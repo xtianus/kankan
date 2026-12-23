@@ -2,7 +2,7 @@
 
 Implements [harness-usage F§2–§5](harness-usage_spec_functional.md). It changes [agents T§2.2](workflowagents_spec_technical.md#22-keys) (one adapter key), [agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle), [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type), [agents T§7.1](workflowagents_spec_technical.md#71-kankan-up) and [operations T§9.1](workflowops_spec_technical.md#91-kankan-status).
 
-- New: `kankan/usage.py`. Changed: `adapters.py`, `adapters_default.json`, `tmux.py`, `workflow.py`, `dispatcher.py`, `agents_up.py`, `diag.py`, `messages.py`.
+- New: `kankan/usage.py`. Changed: `adapters.py`, `adapters_default.json`, `tmux.py`, `model_catalog.py`, `workflow.py`, `dispatcher.py`, `agents_up.py`, `diag.py`, `messages.py`.
 - No new setting, Trello endpoint or board requirement.
 
 ## 1. Evidence
@@ -19,6 +19,8 @@ Observed on 2026-12-23 with Claude Code 2.1.357, codex-cli 0.180.0 and Devin 300
 - A rehearsal of the Devin protocol of [§3](#3-reading), on its own tmux socket and with a private home, gave the rows in 3.8 and 3.9 seconds and left no process.
 - Devin has no other source. `devin usage` does not exist, `devin auth status` does not show the quota, and the ACP server answers `Unknown command: /usage`. The interactive program works with a private `HOME` that holds only the link to its credentials, and it reports `No usage yet in this session.` after the command.
 - `adapters.parse_resume` gives a date without a year the current year: `resets Jan 2, 11am` read in December becomes a date in the past.
+
+That Devin's free models work with nothing left is the user's statement (card comment of 2026-12-23). If Devin refuses one, its agent stalls and is handled as a limit met by a free type ([§6](#6-choosing-a-type)).
 
 Not observed: the Claude Code text when no session window is open, a plan without one of the windows, and an account paid per request. A line that is missing is a window that is not reported (F§2).
 
@@ -56,26 +58,37 @@ Not observed: the Claude Code text when no session window is open, a plan withou
 
 `Context` gains `usage: UsageView`, by default an empty one: `now`, `allowances` (harness → `Allowance`) and `stale` (a set of harnesses). `context()` builds it once per cycle with `usage.view(project)`. `_fresh_context` keeps it, so the recheck under the project lock compares the same values at the same time and gives the same answer as the walk. A reading that ends in between counts from the next cycle.
 
+`Context` also gains the facts on free types (F§4), which come from the model's `cost` in the catalog kankan already reads ([devin-harness T§8](devin-harness_spec_technical.md)), never from a new reading:
+- `free(type name) -> bool`, by default always false. It is true when the name parses to a model whose `cost` is `free`. A name that no longer parses, or a model without `cost`, is paid. The lookup of `diag._cost` moves to `model_catalog.cost(adapters, agent_type)`, so that `kankan status` and the dispatcher agree on what is free.
+- `limit_types` (harness → type names): the `contributors` of each model-check episode in `boardsettings.limit_blocks`, next to today's `check_limits`.
+
 `Allowance` has `short_left`, `short_reset`, `week_left` and `week_reset`. `usage.allowance(entry, now)` builds it by the rules of F§2, or returns `None` for unknown. A window with `resets_at <= now` has 100 left and no reset.
 
-A harness is **stale** when its adapter has `usage`, it is not logged out, and `tried_at` is missing or older than `FRESH_SECONDS`, with these exceptions:
+Whether a harness is stale does not depend on the types; [§6](#6-choosing-a-type) asks it only for those of paid types. A harness is **stale** when its adapter has `usage`, it is not logged out, and `tried_at` is missing or older than `FRESH_SECONDS`, with these exceptions:
 - its allowance is known and used up: it is read by the background schedule only (F§3);
 - its reading is disabled ([§3](#3-reading));
 - a reading requested by the dispatch step just before this one has ended, with or without success. The exception holds for this one step, which uses that reading. A later step finds the harness stale again when the reading is old. Without the exception, a project whose cycle lasts longer than `FRESH_SECONDS` would ask for ever.
 
 ## 6. Choosing a type
 
-**Implements F§4.** `choose_type` keeps rules 1 to 3 of [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) and the order of their reasons. The rest applies to the types with room (`roomy`):
+**Implements F§4.** `choose_type` keeps rules 1 to 3 of [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) and the order of their reasons, with one change to rule 2, "can take". For a free type:
+- `ctx.check_limits` of its harness blocks it only when one of `ctx.limit_types` is free;
+- an instance in state `limited` blocks it only when the type of that instance (`InstanceView.type`) is free.
 
-1. When a harness of `roomy` is stale, the answer is `READING_USAGE` (`reading harness usage`).
-2. Types whose allowance has 0 left in a window are removed. When none is left, the answer is the "used up" reason of the type that could take the card first: the one whose used-up windows have all reset earliest. The reason shows that time, and no time when one of them has no known reset.
-3. `prefer(types, …)` applies the six steps of F§4 as successive filters. "Within one hour" is `0 < short_reset − now <= 3600`. "Less than 20 points" is `best − left < 20`, where `best` is the highest value among the types compared. An unknown reset sorts last. Step 2 uses the two maker and harness values of today's `preference`, and step 6 its last two.
+For a paid type, both block as today. The test is made in `choose_type`; `_limited`, which the Inspector also uses, takes an optional filter on the instances and keeps its result without it. The type's own model check must still be `ok`.
 
-`choose_type` stays pure. When `dispatch` gets `READING_USAGE` for a card, it collects the stale harnesses of the card's types with room (`stale_for`, which shares the code that computes `roomy`), calls `usage.refresh` with them at once, records the reason and goes on with the walk.
+The rest applies to the types with room (`roomy`):
+
+1. **Free type without readings.** Let `f` be the free type of `roomy` that comes first by the maker and harness values of today's `preference`, then by its last two. When no paid type of `roomy` has lower maker and harness values than `f`, the answer is `f`. Outside the review phase those values are equal for every type, so a free type with room is always the answer.
+2. When a harness of a paid type of `roomy` is stale, the answer is `READING_USAGE` (`reading harness usage`).
+3. Paid types whose allowance has 0 left in a window are removed. When no type is left, the answer is the "used up" reason of the type that could take the card first: the one whose used-up windows have all reset earliest. The reason shows that time, and no time when one of them has no known reset.
+4. `prefer(types, …)` applies the seven steps of F§4 as successive filters. Step 1 never removes a free type, and a free type that remains after step 2 leaves only the free ones, which go to step 7. "Within one hour" is `0 < short_reset − now <= 3600`. "Less than 20 points" is `best − left < 20`, where `best` is the highest value among the types compared. An unknown reset sorts last. Step 2 uses the two maker and harness values of today's `preference`, and step 7 its last two.
+
+`choose_type` stays pure. When `dispatch` gets `READING_USAGE` for a card, it collects the stale harnesses of the card's paid types with room (`stale_for`, which shares the code that computes `roomy`), calls `usage.refresh` with them at once, records the reason and goes on with the walk.
 
 **Waking up.** When the last dispatch step requested at least one reading, the dispatcher's wait before the next cycle ends as soon as all of them have ended. A step that requested none leaves the wait as it is. The extra delay is thus the reading (1 to 6 seconds measured, 30 at most), the one-second step of the wait and the work of one cycle. On this project's board a cycle takes about 23 seconds, 20 of them the wait, so its work takes about 3. The bound of F§3 holds while a cycle's work stays under 25 seconds. Meanwhile `HOLD`, user moves and stop requests are handled as usual.
 
-The `assigned` event gains `usage`: for each type compared, what was left in both windows and their resets. `inspector_dispatch.choose`, `teamreview` and `partners` do not use the allowance.
+The `assigned` event gains `usage`: for each type of `roomy`, whether it is free, what was left in both windows and their resets, with null for an unknown allowance. `inspector_dispatch.choose`, `teamreview` and `partners` do not use the allowance.
 
 ## 7. `kankan up`
 
@@ -99,7 +112,8 @@ The `assigned` event gains `usage`: for each type compared, what was left in bot
 
 - **`tests/test_usage.py`** (new). Parsers on fixtures in `tests/fixtures/usage/`, taken from the answers of [§1](#1-evidence) with account names, IDs and the activity report removed: percentages, resets, missing windows, a value above 100, a changed text. `_converse` with small scripts: an answer that needs the input kept open, no answer, a child process that outlives the deadline. The Devin protocol on a private tmux server with a script that draws the saved screens, including a lost submit key. Cache and scheduling with a fake reader and the virtual clock: ages, the end of a window, two processes, a failure that keeps the last reading, a disabled reading that is neither stale nor due.
 - **`tests/test_adapters_v2.py`:** the key's validation, `null`; `parse_resume` across the end of the year.
-- **`tests/test_choose_type.py`:** every row of F§4's table, the two cases of F§6 test 4, unknown allowances, the "used up" reasons, exact limits (10, 20, one hour), and stale harnesses before anything else. The existing tests pass unchanged.
-- **`tests/test_dispatcher_cycle.py`:** a card waits with `reading harness usage` and is assigned in the next cycle; with the virtual clock and a reading that lasts 30 seconds, it is assigned within one minute; the wait ends early after a request and lasts `wait_poll_seconds` without one; a harness whose reading is disabled still takes cards; a cycle longer than `FRESH_SECONDS` does not ask again in the next step, and asks again in a later one; a reading that ends between the walk and the recheck does not skip the card; a used-up harness takes the card after its reset.
+- **`tests/test_choose_type.py`:** every row of F§4's two tables, the two cases of F§6 test 4, unknown allowances, the "used up" reasons, exact limits (10, 20, one hour), and stale harnesses before the allowance. For free types: chosen with a stale, unknown or used-up allowance; chosen with a stale paid candidate, except when that candidate is a more independent reviewer; not blocked by a `limited` instance or a model-check episode of a paid type, blocked by those of a free type, also when both kinds are present; blocked by a logout, a failed check, a working instance and the maximum. `free` for a free model, a fusion with a paid lead and free sidekick, a model without `cost` and a name that does not parse. The existing tests pass unchanged.
+- **`tests/test_dispatcher_cycle.py`:** a card waits with `reading harness usage` and is assigned in the next cycle; a card that a free type takes is assigned in its first cycle, and no reading is requested for it; with the virtual clock and a reading that lasts 30 seconds, it is assigned within one minute; the wait ends early after a request and lasts `wait_poll_seconds` without one; a harness whose reading is disabled still takes cards; a cycle longer than `FRESH_SECONDS` does not ask again in the next step, and asks again in a later one; a reading that ends between the walk and the recheck does not skip the card; a used-up harness takes the card after its reset.
+- **`tests/test_inspector_dispatch.py`:** the existing tests pass unchanged: a `limited` instance of any type still excludes its harness.
 - **`tests/test_up.py`, `tests/test_status.py`:** §7 and §8.
 - **By hand, once, before integration:** `usage.read` for the three installed harnesses against their own screens (F§6 tests 1 and 8).

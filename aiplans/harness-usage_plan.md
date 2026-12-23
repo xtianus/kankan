@@ -25,7 +25,11 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 
 ## 4. The choice (T§5, T§6)
 
-- `kankan/workflow.py`: `Context.usage`.
+First the free types, which need no reading, then the allowance.
+
+- `kankan/model_catalog.py`: `cost`, moved from `kankan/diag.py`, which uses it.
+- `kankan/workflow.py`: `Context.free`, `Context.limit_types`, `Context.usage`.
+- `kankan/dispatcher.py`: `free` and `limit_types` in `context`; the change to "can take" and the optional filter of `_limited`; the free type chosen without readings.
 - `kankan/dispatcher.py`: the types with room moved out of `choose_type` into a function shared with `stale_for`; `READING_USAGE`; the "used up" filter and reason; `prefer`; the docstrings of the module and of `choose_type`.
 - `kankan/messages.py`: the reasons.
 - Tests: `tests/test_choose_type.py`.
@@ -43,11 +47,11 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 
 ## 7. Documentation and version
 
-- `docs/user-manual.md`: §4.1, how a type is chosen among those that can take a card; §5.6, a used-up harness takes no new card before any agent stalls; §7, the `Usage:` lines and the two new waiting reasons.
+- `docs/user-manual.md`: §4.1, how a type is chosen among those that can take a card, with the free types first and the exception of reviews; §5.6, a used-up harness takes no new card with its paid types before any agent stalls, and a stalled paid agent does not stop the free types; §7, the `Usage:` lines and the two new waiting reasons.
 - `docs/adapter-notes.md`: the observations of T§1.
 - Current specifications, each with a link to this feature: `aispecs/workflowagents_spec_functional.md` §5.4 and §6, `aispecs/workflowagents_spec_technical.md` §2.2, §5.8 (the year), §6.2, §6.3 and §7.1, `aispecs/workflowops_spec_functional.md` §9.1, `aispecs/workflowops_spec_technical.md` §9.1. Drop "(not implemented)" from the two titles of the feature.
 - `aiknowledge/architecture.md` (the module, the cache, the sources), `aiknowledge/workflow.md` (the choice), `aiknowledge/index.md` only if a file is added.
-- `tests/test_acceptance_index.py`: `harness-usage` in `ACCEPTANCE` and `SECTIONS`, one entry for each of the 8 tests of F§6; tests 1 and 8 name the parser and protocol tests and the check by hand of step 2.
+- `tests/test_acceptance_index.py`: `harness-usage` in `ACCEPTANCE` and `SECTIONS`, one entry for each of the 10 tests of F§6; tests 1 and 8 name the parser and protocol tests and the check by hand of step 2.
 - Increment `kankan/VERSION` in each commit that changes the program.
 
 ## 8. Final checks
@@ -76,6 +80,7 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 - `kankan/diag.py`
 - `kankan/dispatcher.py`
 - `kankan/messages.py`
+- `kankan/model_catalog.py`
 - `kankan/tmux.py`
 - `kankan/usage.py`
 - `kankan/workflow.py`
