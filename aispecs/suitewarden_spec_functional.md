@@ -1,8 +1,8 @@
 # Suite warden: full test runs one at a time — functional specification (not implemented)
 
-The **suite warden** is the part of kankan that runs full test suites one at a time, in the order they were asked for. An agent that needs a full run asks for it, gets a **ticket** at once, ends its turn, and is told the result when the run is over.
+The **suite warden** is the part of kankan that runs full test suites one at a time, in the order they were asked for. An agent that needs a full run asks for it, gets a **ticket** at once, ends its turn, and is told the result when the run is over. The user chooses who takes turns together, or turns the suite warden off ([§7](#7-who-takes-turns-with-whom)).
 
-It changes [test-runs F§2](test-runs_spec_functional.md#2-tests-in-each-phase), [partner-tests F§1–F§5](partner-tests_spec_functional.md#1-scope-and-decisions), [background-work F§2](background-work_spec_functional.md#2-what-the-agent-does), [agents F§5.2](workflowagents_spec_functional.md#52-states), [agents F§5.6](workflowagents_spec_functional.md#56-the-agents-terminal), [agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch), [workflow F§4.6](workflow_spec_functional.md#46-card-title-prefix), [workflow F§9.1](workflow_spec_functional.md#91-steps-and-guarantees), [workflow F§12](workflow_spec_functional.md#12-hold), [agents F§7.3](workflowagents_spec_functional.md#73-kankan-stop) and [ops F§4](workflowops_spec_functional.md#4-kankan-doctor), as listed in [§13](#13-changes-to-the-current-specification).
+It changes [test-runs F§2](test-runs_spec_functional.md#2-tests-in-each-phase), [partner-tests F§1–F§5](partner-tests_spec_functional.md#1-scope-and-decisions), [background-work F§2](background-work_spec_functional.md#2-what-the-agent-does), [agents F§5.2](workflowagents_spec_functional.md#52-states), [agents F§5.6](workflowagents_spec_functional.md#56-the-agents-terminal), [agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch), [workflow F§4.3](workflow_spec_functional.md#43-card-checklists), [workflow F§4.6](workflow_spec_functional.md#46-card-title-prefix), [workflow F§9.1](workflow_spec_functional.md#91-steps-and-guarantees), [workflow F§12](workflow_spec_functional.md#12-hold), [agents F§7.3](workflowagents_spec_functional.md#73-kankan-stop), [ops F§2.1](workflowops_spec_functional.md#21-kankan-init) and [ops F§4](workflowops_spec_functional.md#4-kankan-doctor), as listed in [§13](#13-changes-to-the-current-specification).
 
 ## 1. Problem and terms
 
@@ -15,6 +15,8 @@ Agents of one machine often run a project's full test suite at the same time. A 
 - The **turn folder** is the folder through which participants take turns ([§7](#7-who-takes-turns-with-whom)).
 
 ## 2. Which test runs take a ticket
+
+This section and the following ones describe kankan with the suite warden on, which is the default. With the suite warden disabled, every test run is made as it is today ([§7.1](#71-the-type-of-suite-warden)).
 
 | Test run | Takes a ticket |
 |---|---|
@@ -37,7 +39,7 @@ The agent asks for a full run of the current state of its worktree, with the pro
 - the ticket;
 - its position: 1 when no run is ahead of it, 2 when one is, and so on, counting the runs of every participant, the one executing included;
 - the estimated wait until its run starts, and the estimated time its run ends ([§4](#4-the-estimate));
-- a suggested time to wait for the result: one and a half times the estimate, at least 5 minutes.
+- a suggested time to wait for the result: one and a half times the estimated time until its run ends, however short that is. A suite expected to end in 30 seconds gives 45 seconds.
 
 The run starts by itself when its turn comes. The agent has nothing to do then, so an agent that is slow, out of quota or waiting for a login holds up nobody.
 
@@ -53,11 +55,11 @@ The run starts by itself when its turn comes. The agent has nothing to do then, 
 
 ## 4. The estimate
 
-- The expected duration of a run is the median of the latest 10 complete runs of the same command in the same project, whether they passed or failed. Runs that were cancelled or stopped by the time limit are left out.
+- The expected duration of a run is the median of the latest 10 complete runs of the same command in the same project, whether they passed or failed. When there are fewer than 10, it is the median of those there are. Runs that were cancelled or stopped by the time limit are left out.
 - The estimated wait is the time left of the run executing now plus the expected duration of each run waiting ahead. The runs of other participants count with the durations those participants expect.
-- A ticket whose participant has ended leaves the queue at once: it counts neither in the position nor in the estimate. A ticket written by a newer kankan that this one cannot read counts as one of unknown duration.
-- When a run ahead lasts longer than expected, its time left counts as zero and the estimate is given as "at least".
-- **Without a history**, for the ticket's own project or for one ahead of it, kankan says so instead of guessing: "at least 8 minutes; the duration of 1 run is not known yet". The suggested time to wait then uses the time limit of each run whose duration is unknown.
+- A ticket whose participant has ended leaves the queue at once: it counts neither in the position nor in the estimate. A ticket written by a newer kankan that this one cannot read counts as a run without a history.
+- **Without a history**, a run is expected to last 30 seconds, and the answer says so: "no earlier run is known: 30 seconds assumed". This holds for the ticket's own run and for each run ahead of it. The first complete run replaces the assumption.
+- **A run that lasts longer than expected** is then expected to last one and a half times what it has lasted so far, and the answer says that it is taking longer than expected. The estimate thus grows with the delay. When the first run of a project really takes 30 minutes, the agent that waits for it checks its ticket a few times, less and less often, and not every few seconds.
 
 Estimates are given again each time someone asks for the ticket's state.
 
@@ -68,7 +70,7 @@ After it gets a ticket, the agent tells kankan how long it is going to wait (the
 | Event | What the agent is told |
 |---|---|
 | The run ended | passed or failed, the exit code, the duration, the path of the log, and any files that changed during the run |
-| The run did not happen, or was stopped | the reason: the worktree changed, the time limit, a cancellation by the user, a crash of the runner |
+| The run did not happen, or was stopped | the reason: the worktree changed, the time limit, the user stopped it ([§5.3](#53-stopping-the-test-suite)), a crash of the runner |
 | The time to wait is over | the ticket's state and new estimates, and that it must **check the ticket again**, never ask for another run |
 
 After the time to wait is over the ticket keeps its place. The agent waits again, or cancels the ticket if it no longer needs the run.
@@ -83,6 +85,7 @@ The agent can also ask for a ticket's state at any time, and cancel its ticket, 
 
 While an agent waits for a ticket its instance is **`waitingtests`**. It is not `waitinguser`, because nobody has to answer:
 - the card has the title icon 🧪, and gets no label;
+- the card has the item `Stop test suite` in its `User Commands` checklist ([§5.3](#53-stopping-the-test-suite));
 - `kankan status` shows the instance as `waitingtests` with its ticket, position and expected end;
 - a user's comment does not end the wait. It is delivered when the instance next waits for the user, like a comment made while the agent works;
 - if the user attaches to the terminal and gives the agent something to do, the instance is `working` for that turn, and `waitingtests` again afterwards if the ticket is still open;
@@ -96,7 +99,7 @@ When the agent starts to wait, the card gets one comment:
 
 > kankan: full test run `T-4f2a` is in the queue at position 2, expected to start about 14:20 and to end about 14:24. impl-claude-1 waits for the result until 14:45.
 
-With an unknown duration, the times are replaced by "expected to end at 14:28 at the earliest". A run of kankan's verification is called "kankan's verification run".
+Without a history for one of the runs, the times are followed by "(no earlier run is known: 30 seconds assumed)". A run of kankan's verification is called "kankan's verification run".
 
 There is one comment per ticket, and kankan **edits** it so that it is always true: a renewed wait changes the times in it, and the end of the ticket replaces its text with one of these:
 
@@ -108,9 +111,31 @@ There is one comment per ticket, and kankan **edits** it so that it is always tr
 >
 > kankan: full test run `T-4f2a` did not run: `<reason>`.
 >
+> kankan: full test run `T-4f2a` was stopped by the user at 14:22.
+>
 > kankan: full test run `T-4f2a` was cancelled.
 
 When Trello cannot be reached, kankan edits the comment as soon as it can; until then it shows its last text. A comment the user deleted is not written again.
+
+### 5.3 Stopping the test suite
+
+Just before an instance becomes `waitingtests`, kankan adds the unticked item **`Stop test suite`** to the card's `User Commands` checklist. It is there for every wait, kankan's verification included.
+
+**When the user ticks it**, kankan acts within one poll of the board, like for any other item:
+- a suite that is executing is stopped by force, with all the processes it started, and the next ticket gets the turn;
+- a ticket still in the queue is cancelled, and its suite does not start;
+- the agent resumes at once. It is told that the user stopped the run, and gets the path of the log written so far, if any.
+
+**When the agent resumes, kankan deletes the item**, whatever made it resume: the tick, the end of the run, the end of the time to wait, or the user working in its terminal. When the agent waits again, the item is added again, unticked. kankan also deletes it when the instance gives the card back or loses it.
+
+**What the agent does next.** A stopped run is neither a pass nor a failure: it does not count as a test failure of the card, and the card stays with the agent. The agent does not ask again for the same run on its own. It reads the log, and when that shows something to fix, it fixes it and asks for a run of the new state. Otherwise it asks the user whether to run the suite again or to go on without it. In integration, where agents cannot ask questions, it reports that the user stopped the run, and the card gets `Error`. A tip that needs kankan's verification is still not merged without a pass: the user has the suite run again, or ticks an option of the `Workflow` checklist that skips it.
+
+- When the run ends before kankan sees the tick, its result counts and the tick has no effect.
+- An item left on the card from an earlier wait, for example because Trello could not be reached, never stops a later run: kankan replaces it with an unticked one.
+- When Trello cannot be reached as the wait begins, the agent waits all the same, and the item is added as soon as possible.
+- When the user deletes the item, it is not added again during that wait.
+
+`kankan suite cancel`, run by the user in a terminal, has the same effect as the tick.
 
 ## 6. Other cards meanwhile
 
@@ -119,26 +144,64 @@ An instance that waits for its test run does not hold back the other cards of it
 - it still counts against the maximum of its type, which therefore stays the limit on how many agents, and how many test requests, there can be at once;
 - it goes on with its card as soon as its result arrives, even when another instance of its type is working by then. Two instances of a type may thus work at once for a while.
 
-**Short waits.** Starting another agent does not repay a short wait. While the ticket is expected to end within a configurable time (5 minutes by default), the instance counts as `working`. kankan judges this with the current estimate, each time it looks for an agent for a waiting card, so a run that is delayed can free the place later. An agent already started is not affected. The same holds when nothing suggests a longer wait: a run of unknown duration with nothing known ahead of it.
+**Short waits.** Starting another agent does not repay a short wait. While the ticket is expected to end within a configurable time (5 minutes by default), the instance counts as `working`. kankan judges this with the current estimate, each time it looks for an agent for a waiting card, so a run that is delayed can free the place later. An agent already started is not affected. A run without a history counts as working at first, since 30 seconds are assumed. If it goes on, its estimate grows ([§4](#4-the-estimate)), and it frees the place after about 10 minutes.
 
 **Integration is excepted.** An integrator that waits for a test run always counts as `working`. A second integrator would synchronize and test its card without the first one's work, and whichever merges first would make the other's full run useless.
 
 ## 7. Who takes turns with whom
 
-There is one queue for all the projects of a system user, since they compete for the same cores. Without any setting, the turn folder is in the user's home, kankan creates it, and nothing has to be configured.
+### 7.1 The type of suite warden
 
-**Several containers or system users.** When several containers of one host, or several users of one machine, compete for the same cores, the user names a shared turn folder in `~/.config/kankan/suitewarden.properties`, one file per system user, valid for all that user's projects. kankan behaves the same in both cases and never checks whether it runs in a container. The user manual explains how to prepare the folder:
+A setting chooses the type of suite warden:
+
+| Type | Name | Who takes turns together |
+|---|---|---|
+| 0 | disabled | nobody: agents and partners run the tests as they do today |
+| 1 | system user (the default) | all the projects of this system user, in this machine or container |
+| 2 | machine | all the system users and containers of the machine that use the same shared folder |
+
+- **Type 0.** Everything is as before the suite warden: full runs go to partners where the card's workflow says so, kankan's verification runs at once, and there are no tickets, no `waitingtests`, no comment and no `Stop test suite` item. These runs take no turn, so they can overlap those of other participants. A request for a ticket is refused with "the suite warden is disabled", and `kankan suite status` says the same.
+- **Type 1.** The turn folder is in the user's home and kankan creates it. Nothing else has to be configured.
+- **Type 2.** The user also names the shared folder ([§7.2](#72-the-shared-folder)).
+
+The type and the shared folder are in `~/.config/kankan/suitewarden.properties`, one file per system user, valid for all that user's projects, since they compete for the same cores. The user may edit it at any time, also while agents run. A change applies to the runs asked for afterwards; tickets already given keep the turn folder they have. Without the file, or with a type that is not 0, 1 or 2, type 1 applies; `kankan doctor` fails on such a type.
+
+**`kankan init` asks for the type**, after the project's test command:
+
+> Full test suites compete for the same cores. The suite warden can run them one at a time:
+>
+> 0 = disabled: agents and partners run the tests themselves, whenever they need them; suites can overlap
+>
+> 1 = system user: one suite at a time among all your projects on this machine or container; nothing else to configure
+>
+> 2 = machine: one suite at a time among all the system users and containers that use the same shared folder, on a local disk of the machine
+>
+> This choice applies to all the kankan projects of this system user.
+>
+> Type of suite warden [1]:
+
+With 2, it then asks:
+
+> Shared folder of the suite warden (full path):
+
+Both questions offer the values in force, so running `init` in a second project and accepting them changes nothing. An answer that is not 0, 1 or 2 is asked again, and so is a folder that is not a full path. When the shared folder does not exist or cannot be used, `init` saves the answer all the same, says what is wrong, prints the commands that prepare the folder and goes on. Without a terminal it asks nothing and keeps the values in force. A project set up before the suite warden existed has type 1 until the user changes it.
+
+### 7.2 The shared folder
+
+Type 2 is for several containers of one host, or several users of one machine, that compete for the same cores. kankan behaves as with type 1 and never checks whether it runs in a container. The user manual explains how to prepare the folder:
 - it is on a local disk of the host, mounted in every container, not on a network filesystem;
 - every participant can create files in it, also when the containers give their users different IDs;
-- each participant names it in its own settings. One that does not, or whose kankan has no suite warden yet, does not take turns with the others.
+- each participant chooses type 2 and names the folder in its own settings. One that does not, or whose kankan has no suite warden yet, does not take turns with the others.
 
 kankan never creates a shared folder itself: a folder that is missing because the disk is not mounted would otherwise be replaced silently by a private one.
 
+### 7.3 What participants see, and the checks
+
 **What is shared.** The turn folder holds only what is needed for the order and the estimate. It never holds a command, a path or the name of a project or card, and nothing found there is ever executed. Each participant runs only its own projects' suites. Tickets of other participants appear in the queue as "another participant". Participants with different versions of kankan respect each other's turns.
 
-**`kankan doctor`** says which turn folder is in use and checks, the default one included, that it exists, that it can be written, and that a lock on it holds. It warns when the folder is on a network filesystem. For a missing shared folder it prints the commands that create it.
+**`kankan doctor`** says which type of suite warden and which turn folder are in use. Unless the type is 0, it checks the folder, the one of type 1 included: that it exists, that it can be written, and that a lock on it holds. It warns when the folder is on a network filesystem. For a missing shared folder it prints the commands that create it. Type 2 without a shared folder fails the check.
 
-**`kankan suite status`**, run by the user in a project, shows the queue: each ticket's position, state, expected end and, for the user's own project, its card and instance, with any warning of [§9](#9-when-turns-cannot-be-taken). The user can cancel a ticket of the project with `kankan suite cancel`.
+**`kankan suite status`**, run by the user in a project, shows the queue: each ticket's position, state, expected end and, for the user's own project, its card and instance, with any warning of [§9](#9-when-turns-cannot-be-taken). The user can stop a ticket of the project with `kankan suite cancel` ([§5.3](#53-stopping-the-test-suite)).
 
 ## 8. Tickets nobody waits for, and crashes
 
@@ -153,7 +216,7 @@ kankan never creates a shared folder itself: a folder that is missing because th
 ## 9. When turns cannot be taken
 
 The queue must never prevent tests from running.
-- **Folder missing or unusable.** The run starts at once without a turn. If the folder becomes unusable while a ticket waits, the run starts after one minute without access.
+- **Folder missing, unusable, or not named with type 2.** The run starts at once without a turn. If the folder becomes unusable while a ticket waits, the run starts after one minute without access.
 - **A turn kept too long.** A participant that keeps the turn 5 minutes beyond the time limit it announced, or beyond a configurable longest turn (2 hours by default), is passed over: the next ticket starts although the turn was not given back.
 - **A turn not taken.** When the turn is free and the first ticket does not take it for one minute, for example because its container is suspended, the next ticket goes ahead.
 
@@ -170,22 +233,23 @@ The card asked to settle these points. The user's approval of this specification
 3. **A state of its own**, `waitingtests`, rather than `waitinguser` ([§5.1](#51-the-new-state)).
 4. **The wait ends the agent's turn.** The agent's prompt cache may be cold when the result arrives; this is accepted.
 5. **One edited comment per ticket**, so that no comment about a past wait remains.
-6. **No history, no guess:** a lower bound and a longer suggested time ([§4](#4-the-estimate)).
-7. **One setting file per system user** for the turn folder, not a project setting: two projects of a user could otherwise name different folders and overlap.
+6. **Without a history, 30 seconds are assumed**, and the suggested time has no minimum, since the suite of a small project may last 30 seconds (the user's comment of 2026-12-23). A run that lasts longer than expected makes its estimate grow, so that a wrong assumption does not wake the agent again and again ([§4](#4-the-estimate)).
+7. **Three types of suite warden, asked by `kankan init`** (the user's comment of 2026-12-23). The type and the shared folder are one choice per system user, not a project setting: two projects of a user could otherwise choose differently and overlap. Type 1 is the default, as the card asks for a plain machine.
 8. **An ended instance loses its ticket, also when its suite is executing.** The card asks it for waiting tickets. An executing suite is stopped too, because the resumed agent starts a new conversation and may change the worktree under test.
 9. **A passed run of the same commit is reused** ([§3](#3-asking-for-a-run)), the optional point of the card, but never for kankan's verification.
 10. **Integration keeps one agent at work per type** while it waits ([§6](#6-other-cards-meanwhile)), an exception to the card's proposal.
 11. **Not chosen:** a lock in the test suite itself. It would serialize only one project and could give no position, estimate or result.
+12. **`Stop test suite` on the card** (the user's comment of 2026-12-23). It also cancels a ticket still in the queue, and the agent does not repeat the stopped run on its own, which would undo the user's command ([§5.3](#53-stopping-the-test-suite)).
 
 ## 11. Acceptance tests
 
-1. On a machine without containers and without the setting, two agents of the same user, in the same project, ask for a full run at the same moment: both get a ticket at once, and the runs execute one after the other.
+1. On a machine without containers and without the setting file, two agents of the same user, in the same project, ask for a full run at the same moment: both get a ticket at once, and the runs execute one after the other.
 2. The same with agents in two different projects of the user.
 3. Two participants that do not see each other's processes share a turn folder, and ask for three runs in turn: the runs execute one after the other in the order of the tickets, and each position and estimate counts the other participant's runs.
 4. The holder of the turn is killed, or its container is stopped, while its suite runs: the next ticket starts without manual cleanup.
 5. The shared folder is missing, cannot be written, or disappears while a ticket waits: the runs go on, each with the warning in the answer, the card's comment and `kankan suite status`.
 6. A participant keeps the turn beyond its limit: the next ticket starts with a warning. A first ticket that does not take a free turn is passed over after a minute.
-7. An agent gets a ticket, waits and ends its turn. The card shows 🧪 and one comment with position, expected end and the time until which it waits. When the run ends, the agent is told the result and the log, and the comment says how the run ended.
+7. An agent gets a ticket, waits and ends its turn. The card shows 🧪, the unticked item `Stop test suite` and one comment with position, expected end and the time until which it waits. When the run ends, the agent is told the result and the log, the comment says how the run ended, and the item is gone.
 8. The time to wait ends before the run: the agent is told to check the ticket again; it waits again; the ticket keeps its position, and the same comment shows the new times.
 9. The agent cancels a waiting ticket, and another one while its run executes: the suite does not start or stops, the comment says so, and the next ticket gets the turn.
 10. An agent ends its turn with an open ticket without telling kankan that it waits: it becomes `waitingtests`, and its card gets no `Error`.
@@ -196,17 +260,24 @@ The card asked to settle these points. The user's approval of this specification
 15. `HOLD` on the card of a `waitingtests` instance: the ticket is cancelled and the card is given back. An immediate `kankan stop`, a crash of the instance and a reassignment cancel the ticket too; a usage limit and a graceful stop do not.
 16. A ticket waits longer than the project's test time limit and the inactivity time: its run still gets the whole time limit, and the card gets no `Error`.
 17. With a test command, kankan's verification waits for its turn; a pass lets the integrator merge that tip, a failure sends the card back with `kankan: tests failed (1/3)`, and a tip without a passing verification is not merged. When the integration branch moves while the verification waits in the queue, the suite does not run and the integrator synchronizes again.
-18. In a project without any recorded run, the answer says that the duration is not known and gives a lower bound. After one complete run, it gives an estimate.
+18. In a project without any recorded run and with an empty queue, the answer says that 30 seconds are assumed and suggests waiting 45 seconds. After one complete run of 20 seconds, it expects 20 seconds and suggests 30. After three runs, it uses the median of the three.
 19. The same clean commit is submitted again after a pass: the earlier result is given at once; insisting starts a new run. After a failure a new run always starts.
 20. Tickets written by a newer version of kankan in the shared folder: the older kankan still waits for their turn.
 21. Unreadable, oversized or forged files in the shared folder cause no command to run and do not stop the queue.
 22. `kankan doctor` names the turn folder in use, fails a folder that cannot be locked or written, and warns about a network filesystem.
 23. The kankan process that runs a suite is killed: the turn is free at once, although processes started by the tests are still alive, and kankan then stops those processes.
+24. The first run of a project lasts 30 minutes: the agent is told to check its ticket a few times, each time after a longer wait, and the run is never asked for twice.
+25. The user ticks `Stop test suite` while the suite executes: the suite and all its processes end, the agent resumes and is told that the user stopped the run, the item disappears, the comment says so, and the next ticket gets the turn. The agent does not ask again for the same run on its own. With the ticket still in the queue, the suite never starts.
+26. The user ticks `Stop test suite` during kankan's verification: the tip is not merged, the card does not go back to `Implementation`, and its count of test failures does not change.
+27. The time to wait ends: the item is deleted while the agent works, and is there again, unticked, when the agent waits again. A ticked item left from an earlier wait does not stop a new run.
+28. `kankan init` on a terminal explains the three types and asks for one, with 1 as the default. With 2 it asks for the shared folder, and for a missing folder it prints the commands and goes on. In a second project of the same user it offers the values in force. Without a terminal it changes nothing.
+29. With type 0, a full run goes to a partner and kankan's verification runs at once, as before; no ticket, 🧪, comment or `Stop test suite` item appears. After the user changes the type to 1 in the file, the next full run takes a ticket, without a restart of the agents.
 
 ## 12. Out of scope
 
 - Suites started by people in a terminal, by question agents, by analysts, by continuous integration or by a kankan without the suite warden.
 - Taking turns between machines, or through a network filesystem.
+- A type of suite warden for a single project: the choice holds for all the projects of a system user.
 - Priorities: tickets are served in order of arrival only.
 - Running several suites at once on a machine with cores to spare, and limiting the cores a suite uses.
 - Protection from a participant that misuses the shared folder on purpose, beyond the limits of [§9](#9-when-turns-cannot-be-taken).
@@ -215,12 +286,16 @@ The card asked to settle these points. The user's approval of this specification
 
 ## 13. Changes to the current specification
 
+With type 0 ([§7.1](#71-the-type-of-suite-warden)) the current rules stay in force.
+
 - **[test-runs F§2](test-runs_spec_functional.md#2-tests-in-each-phase):** every "full suite" and "test command" entry of the table is executed by the suite warden; the policies are unchanged. Teammates no longer follow a full policy ([§2](#2-which-test-runs-take-a-ticket)).
 - **[partner-tests F§1–F§5](partner-tests_spec_functional.md#1-scope-and-decisions):** "every test run goes to a partner" excludes full runs; the `test runs:` line changes.
 - **[background-work F§2](background-work_spec_functional.md#2-what-the-agent-does):** a full run is not a process of the agent; the agent ends its turn while it waits for one.
 - **[agents F§5.2](workflowagents_spec_functional.md#52-states), [F§5.6](workflowagents_spec_functional.md#56-the-agents-terminal), [F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch):** the state `waitingtests`, its place in the inactivity and capacity rules.
+- **[workflow F§4.3](workflow_spec_functional.md#43-card-checklists):** the item `Stop test suite` of `User Commands`, on task and merge-request cards whose agent waits for a full test run.
 - **[workflow F§4.6](workflow_spec_functional.md#46-card-title-prefix):** the icon 🧪.
 - **[workflow F§9.1](workflow_spec_functional.md#91-steps-and-guarantees):** the verification's time limit counts from the start of its run.
 - **[workflow F§12](workflow_spec_functional.md#12-hold):** `HOLD` cancels the ticket of a card whose agent waits for a test run.
 - **[agents F§7.3](workflowagents_spec_functional.md#73-kankan-stop):** a graceful stop waits for `waitingtests` instances.
+- **[ops F§2.1](workflowops_spec_functional.md#21-kankan-init):** the questions on the type of suite warden and the shared folder.
 - **[ops F§4](workflowops_spec_functional.md#4-kankan-doctor) and [F§9.1](workflowops_spec_functional.md#91-user-commands):** the turn folder among the machine checks, and the commands `kankan suite status` and `kankan suite cancel`.
