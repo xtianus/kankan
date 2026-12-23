@@ -33,6 +33,7 @@ from kankan.errors import KankanError, Status
 
 MARKER_PREFIX = "kankan:"
 BOARD_TOO_MANY_LISTS = "BOARD_TOO_MANY_LISTS"
+TOO_MANY_ARCHIVED = "TOO_MANY_ARCHIVED"
 
 
 def _too_many_lists(status: int, payload: Any) -> bool:
@@ -968,7 +969,8 @@ class TrelloClient:
         if not isinstance(rows, list) or not all(_valid_closed_row(row) for row in rows):
             raise KankanError(Status.TRELLO_ERROR, "Trello archived cards: a malformed page")
         if len(rows) >= limit:
-            raise KankanError(Status.NEEDS_ACTION, messages.TOO_MANY_ARCHIVED_CARDS.format(limit=limit))
+            raise KankanError(Status.NEEDS_ACTION, messages.TOO_MANY_ARCHIVED_CARDS.format(limit=limit),
+                              {"reason": TOO_MANY_ARCHIVED})
         seen: dict[Any, Any] = {}
         for row in rows:
             # compared before deduplicating: two different rows under one ID make the card's place unknown
