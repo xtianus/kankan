@@ -1,8 +1,8 @@
 # Enabling a harness from the setting cards — implementation plan
 
-Implements [harness-enable F](../aispecs/harness-enable_spec_functional.md) and [T](../aispecs/harness-enable_spec_technical.md). Checked against `kankan-agents` at `64e40a3`. Read the test policy of the card again before starting: the branch then contains code changes.
+Implements [harness-enable F](../aispecs/harness-enable_spec_functional.md) and [T](../aispecs/harness-enable_spec_technical.md). Checked against `kankan-agents` at `bcb5e31` (version 0.2.147), merged into the card branch. The changes integrated since the analysis need no new step: the deletion of obsolete labels by `kankan doctor` depends on the known harnesses and on the labels cards carry, not on which harnesses serve a phase, so a disabled harness keeps its labels in use. Its check stays last in `doctor.online_checks`. Read the test policy of the card again before starting: the branch then contains code changes.
 
-Before step 1, create the worktree's own `.venv` ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). Steps 1 to 4 change one contract (the layout of a checklist), so the board tests are green again only after step 4. Each step names the tests that must pass at its end.
+Before step 1, create the worktree's own `.venv` when it is missing ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). Steps 1 to 4 change one contract (the layout of a checklist), so the board tests are green again only after step 4. Each step names the tests that must pass at its end.
 
 ## 1. The switch in the choice tree (T§2)
 
