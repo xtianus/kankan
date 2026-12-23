@@ -16,7 +16,7 @@ It builds on [harness usage and precedence](harness-usage_spec_functional.md) (c
 
 ## 2. The `Global Commands` card
 
-kankan creates the card in the `kankan` list, just below `Alerts`, or at the top when there is no `Alerts` card. After an upgrade it appears by itself once kankan runs again. kankan never moves it afterwards. `Global Commands` becomes a reserved name of the `kankan` list, like `Alerts`: two open cards with this name get `Error` on both, and until one of them is gone the pauses in force stay as they are.
+kankan creates the card in the `kankan` list, just below `Alerts`, or at the top when there is no `Alerts` card. After an upgrade it appears by itself once kankan runs again. kankan never moves it afterwards. `Global Commands` becomes a reserved name of the `kankan` list, like `Alerts`: two open cards with this name get `Error` on both, and until one of them is gone kankan does not follow the ticks of either. The pauses in force go on, and those with an end still end at their time.
 
 The description explains how to use the card:
 
@@ -39,7 +39,7 @@ The checklist **`Commands`** has up to three items for each harness kankan knows
 
 The `until` items stand for the two windows of [harness-usage F§2](harness-usage_spec_functional.md#2-the-allowance-of-a-harness): `5h` (`day` for Devin) and `week`. Times are in the time zone of the machine that runs kankan.
 
-**What the user changes on the card.** A `pause` item, the checklist or the whole card that the user deletes, renames or archives comes back within about half a minute, with the ticks of the pauses in force: only removing a tick ends a pause by hand. Items the user adds are ignored and left alone.
+**What the user changes on the card.** A `pause` item, the checklist or the whole card that the user deletes, renames or archives comes back within about half a minute, with the ticks of the pauses in force: only removing a tick ends a pause by hand. Items the user adds are left alone and have no effect, unless they repeat the text of a command: then they count as that command.
 
 ## 3. Pausing a harness
 

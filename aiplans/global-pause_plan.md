@@ -40,7 +40,7 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 
 - `docs/user-manual.md`: §3.2, the card in the `kankan` list; §4.3, pausing a harness; §5.6, the pause next to the usage limits; §7, the `Paused:` line and the waiting reason.
 - `aispecs/kanban_requirements.md`: C6, C8 and C9 (T§8), in the commit that changes the behaviour.
-- Current specifications, each with a link to this feature: `aispecs/workflow_spec_functional.md` §4.1, §4.4 and §6.5; `aispecs/workflow_spec_technical.md` §3.1 (the state file), §4.4 and §8.1; `aispecs/workflowagents_spec_functional.md` §6; `aispecs/workflowagents_spec_technical.md` §6.2 and §6.3; `aispecs/workflowskills_spec_functional.md` §4; `aispecs/strong-weak_spec_functional.md` §2; `aispecs/inspector_spec_functional.md` §1; `aispecs/harness-usage_spec_functional.md` §3 and `aispecs/harness-usage_spec_technical.md` §4 (every known harness is read); `aispecs/workflowops_spec_functional.md` §2.1, §4 and §9.1. Drop "(not implemented)" from the two titles of the feature.
+- Current specifications, each with a link to this feature: `aispecs/workflow_spec_functional.md` §4.1, §4.4 and §6.5; `aispecs/workflow_spec_technical.md` §3.1 (the state file), §4.4 and §8.1; `aispecs/workflowagents_spec_functional.md` §6; `aispecs/workflowagents_spec_technical.md` §6.2 and §6.3; `aispecs/workflowskills_spec_functional.md` §4 and `aispecs/workflowskills_spec_technical.md` §9.1; `aispecs/strong-weak_spec_functional.md` §2 and `aispecs/strong-weak_spec_technical.md` §5; `aispecs/inspector_spec_functional.md` §1 and `aispecs/inspector_spec_technical.md` (the eligible types); `aispecs/harness-usage_spec_functional.md` §3 and `aispecs/harness-usage_spec_technical.md` §4 (every known harness is read); `aispecs/workflowops_spec_functional.md` §2.1, §4 and §9.1, and the same sections of `aispecs/workflowops_spec_technical.md`. Drop "(not implemented)" from the two titles of the feature.
 - `aiknowledge/globalcommands.md` (new) with its line in `aiknowledge/index.md`; `aiknowledge/workflow.md` (the paused types in the choice).
 - `tests/test_acceptance_index.py`: `global-pause` in `ACCEPTANCE` and `SECTIONS`, one entry for each of the 10 tests of F§6.
 - `tests/live/test_trello_live.py`: `rename_check_item`.
@@ -60,14 +60,18 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 - `aispecs/harness-usage_spec_functional.md`
 - `aispecs/harness-usage_spec_technical.md`
 - `aispecs/inspector_spec_functional.md`
+- `aispecs/inspector_spec_technical.md`
 - `aispecs/kanban_requirements.md`
 - `aispecs/strong-weak_spec_functional.md`
+- `aispecs/strong-weak_spec_technical.md`
 - `aispecs/workflow_spec_functional.md`
 - `aispecs/workflow_spec_technical.md`
 - `aispecs/workflowagents_spec_functional.md`
 - `aispecs/workflowagents_spec_technical.md`
 - `aispecs/workflowops_spec_functional.md`
+- `aispecs/workflowops_spec_technical.md`
 - `aispecs/workflowskills_spec_functional.md`
+- `aispecs/workflowskills_spec_technical.md`
 - `aiknowledge/globalcommands.md`
 - `aiknowledge/index.md`
 - `aiknowledge/workflow.md`

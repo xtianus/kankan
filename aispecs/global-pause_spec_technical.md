@@ -17,7 +17,9 @@ Implements [global-pause F](global-pause_spec_functional.md). It builds on [harn
 
 **Implements F§2.** An item is recognized by its trimmed name: `pause <harness>`, optionally followed by ` until <5h|day|week> reset` and a parenthesis with `YYYY-MM-DD hh:mm`. `5h` and `day` are both the `short` window. Only names of a known harness (`boardsettings.adapters_for`, in its order) count; every other item is left alone. The items are read with `checklists.items(card, "Commands")`. When several items stand for one window, the window is ticked if any of them is, and an untick applies to all of them.
 
-The displayed time is the reset rounded to the nearest minute, in local time: Claude Code's resets vary by some seconds between readings. `usage.py` gains `resets(project)`: harness → window → `(name, reset, left)`, with only the windows whose reset is known and ahead under the rules of `usage.allowance`.
+When ticked items of one window show different times, the latest counts. A renamed checklist is no longer `Commands`: it is left alone and its items are missing.
+
+Resets are rounded to the nearest minute as soon as they are read, and the rounded value is both displayed (in local time) and stored in `until`, so a pause ends at the minute shown. Claude Code's resets vary by some seconds between readings, and rounding avoids a rename for each of them. `usage.py` gains `resets(project)`: harness → window → `(name, reset, left)`, with only the windows whose reset is known and ahead under the rules of `usage.allowance`.
 
 ## 3. The dispatcher step
 
@@ -31,6 +33,7 @@ The displayed time is the reset rounded to the nearest minute, in local time: Cl
 6. **Write the card.** The wanted items are, per harness, `pause <harness>`, then `short` and `week` when `resets` knows them or `pauses` has them. The writes are:
    - an expired item unticked;
    - an item whose name differs renamed, keeping its state;
+   - the checklist `Commands` created, at the end of the card, when the live reread shows no checklist with that exact name; with several of them, missing items go to the first in board order;
    - a missing item created with the tick of its entry, positioned after the previous wanted item and before the next item on the card;
    - an unwanted `until` item deleted after a live reread of the card shows it still unticked. If it is ticked, the next cycle mirrors it.
 
@@ -38,7 +41,7 @@ A failed write is logged (`global_commands_write_failed`) and tried again by the
 
 When `global-commands.json` is lost, step 2 rebuilds the pauses from the names.
 
-**Accepted limits.** A window that the provider resets early and that is already in use again moves the end of a ticked pause to the next reset, as F§4 asks for every reading. An untick followed by a tick between two cycles is not noticed.
+**Accepted limits.** A window that the provider resets early and that is already in use again moves the end of a ticked pause to the next reset, as F§4 asks for every reading. Between two cycles (about 20 seconds), an untick followed by a tick is not noticed, and an untick followed by the deletion of the item or by the archiving of the card is lost: the item comes back ticked, and the user removes the tick again.
 
 ## 4. The card
 
@@ -82,7 +85,7 @@ A reset that moves at every reading costs one rename per window and reading, thu
 
 ## 9. Test strategy
 
-- **`tests/test_globalcommands.py`** (new), with the fake Trello, a fake `usage.resets` and the virtual clock. Item names: parsing, rounding, `day`, unknown harness, a user's item. The step: creation below `Alerts`, without `Alerts`, as last card; tick and untick; several ticks; expiry before a reading of the next window; an unused window and the 60-second margin; rename with the tick kept; unknown reset with the item ticked and unticked; a tick made just before the deletion; an item, the checklist and the card deleted while ticked; two cards; a failed untick followed by a later cycle; the state file lost; a second run that writes nothing.
+- **`tests/test_globalcommands.py`** (new), with the fake Trello, a fake `usage.resets` and the virtual clock. Item names: parsing, rounding, `day`, unknown harness, a user's item. The step: creation below `Alerts`, without `Alerts`, as last card; tick and untick; several ticks; expiry before a reading of the next window; an unused window and the 60-second margin; rename with the tick kept; unknown reset with the item ticked and unticked; a tick made just before the deletion; an item, the checklist and the card deleted while ticked, and the checklist renamed; two checklists; two items of one window with different times; two cards, with a pause that ends meanwhile; a failed untick followed by a later cycle; the state file lost; a second run that writes nothing.
 - **`tests/test_choose_type.py`:** paused alone, with another free type, with another busy type (its reason), all paused (which end is shown), a paused harness with a stale usage reading.
 - **`tests/test_dispatcher_cycle.py`:** the order of the steps, the label removed from a waiting card and from a returning one, the card taken in the cycle that sees the untick, a held card that goes on.
 - **`tests/test_teamreview.py`, `tests/test_partners.py`, `tests/test_inspector_dispatch.py`, `tests/test_usage.py`, `tests/test_status.py`, `tests/test_init.py`, `tests/test_doctor.py`, `tests/test_card_add.py`:** §4 to §7.
