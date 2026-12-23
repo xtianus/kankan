@@ -1,6 +1,6 @@
 # Agent type labels for every phase — implementation plan
 
-Implements [phase labels F](../aispecs/phase-labels_spec_functional.md) as specified in [phase labels T](../aispecs/phase-labels_spec_technical.md). Checked against `kankan-agents` at `bcb5e31`, merged into the card branch. Create the worktree's `.venv` first ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). In each step write the tests first and see them fail.
+Implements [phase labels F](../aispecs/phase-labels_spec_functional.md) as specified in [phase labels T](../aispecs/phase-labels_spec_technical.md). Checked against `kankan-agents` at `6f52d71`, merged into the card branch: the harness switches it brought change how the types of a phase are found, not the fallback of step 3 (`ctx.phase_types` still gives them). Create the worktree's `.venv` first ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). In each step write the tests first and see them fail.
 
 ## 1. Names and recognition (T§1)
 
@@ -29,7 +29,7 @@ Implements [phase labels F](../aispecs/phase-labels_spec_functional.md) as speci
 ## 5. `kankan destroy` (T§5)
 
 - `tests/destroy_helpers.py`: agent type labels on a card of kankan's lists, on the card in `Ideas` and on no card. `tests/test_destroy.py`, `tests/test_destroy_board.py`, `tests/test_destroy_run.py`: check 12, a label that appears after the inventory, an unreadable adapter file.
-- `kankan/adapters.py` (`shipped_types`), `kankan/destroy.py` (`board_plan`, the comments and docstrings that say "Resume label"), `kankan/messages.py`.
+- `kankan/adapters.py` (`shipped_types`), `kankan/destroy.py` (`board_plan`, the comments and docstrings that say "Resume label"), `kankan/messages.py` (the texts of T§5, and every other `destroy` text that tells the user which labels to delete by hand).
 
 ## 6. Documents and version
 
