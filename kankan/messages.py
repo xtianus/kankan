@@ -1489,6 +1489,13 @@ RECONCILE_REASON_MOVED = "the card moved meanwhile"
 RECONCILE_REASON_REFUSED = "Trello refused: {error}"
 RECONCILE_REASON_UNREAD = "kankan could not read the card"
 # kankan doctor (operations T§4)
+DOCTOR_RUNNING_NONE = "kankan is not running"
+DOCTOR_RUNNING_OK = "the running kankan is this one ({version})"
+DOCTOR_RUNNING_SIDE = "{version} from {package} (code {code})"
+DOCTOR_RUNNING_GROUP = "{side}: {names}"
+DOCTOR_RUNNING_OTHER = "this command runs kankan {mine}, but another kankan is running: {groups}"
+DOCTOR_RUNNING_STEP = ("with the kankan that ran this check, run `kankan stop` without --graceful, then "
+                       "`kankan start`: the agents resume their work with it")
 DOCTOR_NOT_FOUND = "{tool} not found"
 DOCTOR_TOO_OLD = "{tool} {version} is too old"
 DOCTOR_INSTALL_GIT = "install Git 2.38 or newer"

@@ -11,7 +11,7 @@ import pytest
 
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref, instance_ref
-from kankan import agents_up, dispatcherstate, instances, instancestate, stopall, tmux_names
+from kankan import agents_up, dispatcherstate, doctor, instances, instancestate, stopall, tmux_names
 from kankan.cards import Record
 from tests.conftest import ROOT
 from tests.helpers import bind_project
@@ -183,6 +183,17 @@ def test_stop_graceful_refuses_other_code(project, holders, tmux_server):
     assert "without --graceful" in err.value.message
     assert not instancestate.load_state(project.paths, "impl-claude-1").stop_requested
     assert stopall.load_record(project.paths) is None
+
+
+def test_doctor_running_version_after_a_stop(project, holders, tmux_server):
+    """Doctor version F§5 test 5: the stopped instances' records no longer count."""
+    holder = hold(project, holders, "impl-claude-1", mode="stubborn",
+                  identity={"code": "0" * 12, "version": "0.1.1", "package": "/old/kankan"})
+    assert doctor.check_running_version(project.paths).status == doctor.MANUAL
+    stopall.stop_all(project, confirm=yes, say=lambda text: None, tmux=tmux_server)
+    assert holder.wait(timeout=10) is not None
+    check = doctor.check_running_version(project.paths)
+    assert (check.status, check.detail) == (doctor.SKIPPED, "kankan is not running")
 
 
 def test_stop_needs_yes_without_a_terminal(project, holders, monkeypatch, capsys):

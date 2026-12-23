@@ -1007,6 +1007,25 @@ ACCEPTANCE = {
              "normalize:only_use_items_follow_the_serving_harnesses"),
         16: ("skill_texts:user_manual_says_card_choices_are_temporary",),
     },
+    "kankan-path": {
+        1: ("build:a_task_and_a_note_through_the_copy_are_handed_over",),
+        2: ("build:a_skill_shown_through_the_copy_is_the_launchers",),
+        3: ("build:a_card_added_through_the_copy_is_created_once",),
+        4: ("build:an_upgrade_is_reported_with_the_installed_version",),
+        5: ("build:a_launchers_kankan_that_cannot_run_is_a_refusal",
+            "agentcmds:an_interpreter_that_cannot_start_leaves_the_refusal"),
+        6: ("build:other_commands_and_no_agent_run_the_copy", "agentcmds:other_commands_never_hand_over"),
+        7: ("build:own_code_runs_the_copy",),
+    },
+    "doctor-version": {
+        1: ("doctor:running_version_names_the_dispatcher_and_the_instances_on_an_older_kankan",),
+        2: ("doctor:running_version_of_the_dispatcher_alone",),
+        3: ("doctor:running_version_with_the_same_version_and_different_files",),
+        4: ("doctor:running_version_ok_when_everything_runs_this_kankan",),
+        5: ("stop_start:doctor_running_version_after_a_stop",
+            "codecheck:running_identities_leaves_out_what_is_not_running"),
+        6: ("doctor:running_version_groups_the_different_kankan",),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
@@ -1014,7 +1033,7 @@ SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflow
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
             'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
-            'obsolete-labels': 6, 'review-skip': 8, 'harness-enable': 11}
+            'obsolete-labels': 6, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5}
 SECTION_TITLES = {'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

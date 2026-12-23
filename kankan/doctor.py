@@ -831,6 +831,34 @@ def _reconcile_step(project: Project) -> str:
 
 # ---------------------------------------------------------------------- entry point
 
+def _running_side(identity: Mapping[str, Any]) -> str:
+    return messages.DOCTOR_RUNNING_SIDE.format(version=identity.get("version") or "?",
+                                               package=identity.get("package") or "?", code=identity.get("code"))
+
+
+def check_running_version(paths: Paths) -> Check:
+    """The running dispatcher and launchers against the kankan running this check (doctor version T§2)."""
+    from kankan import codecheck
+    running = codecheck.running_identities(paths)
+    if not running:
+        return Check("running-version", SKIPPED, messages.DOCTOR_RUNNING_NONE)
+    mine = build.identity()
+    others: Dict[str, List[str]] = {}
+    shown: Dict[str, Dict[str, Any]] = {}
+    for name, identity in running:
+        code = identity["code"]
+        if code != mine["code"]:
+            others.setdefault(code, []).append(name)
+            shown.setdefault(code, identity)
+    if not others:
+        return Check("running-version", OK, messages.DOCTOR_RUNNING_OK.format(version=mine["version"]))
+    groups = "; ".join(messages.DOCTOR_RUNNING_GROUP.format(side=_running_side(shown[code]), names=", ".join(names))
+                       for code, names in others.items())
+    return Check("running-version", MANUAL,
+                 messages.DOCTOR_RUNNING_OTHER.format(mine=_running_side(mine), groups=groups),
+                 messages.DOCTOR_RUNNING_STEP)
+
+
 def project_checks(cwd: Path, fix: bool, online: bool, found: Found) -> None:
     from kankan.project import Project
     try:
@@ -852,6 +880,7 @@ def project_checks(cwd: Path, fix: bool, online: bool, found: Found) -> None:
         found(Check("project", MANUAL, err.message, messages.DOCTOR_CONFIG_STEP))
         return
     found(Check("project", OK, messages.DOCTOR_PROJECT.format(repo=paths.repo, board=project.cfg.board_short)))
+    found(check_running_version(paths))
     _report(check_tune(project.main_checkout, fix), found)
     _report(check_properties(project.main_checkout, fix), found)
     found(check_hook(paths, fix))

@@ -20,7 +20,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, ContextManager, Dict, List, Literal, Optional, Tuple, Union, cast
 
-from kankan import clock, gitutil, procutil
+from kankan import build, clock, gitutil, procutil
 from kankan.config import Paths, atomic_write_json, file_lock, project_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX, Op, RefStore, RefValue, Update, card_ref, instance_ref
@@ -232,7 +232,9 @@ def _occupy(project: Project, name: str, pids: Optional[dict[str, Any]]) -> Leas
             project.log("instance_recovered", instance=name, old=current.oid, new=oid)
         info: dict[str, Any] = {"launcher": os.getpid(), "sid": pane_sid()}
         info.update(pids or {})
-        write_proc(project, name, reset=True, **info)
+        # the identity is recorded here, so `doctor` sees the instance while its worktree is prepared (doctor
+        # version T§1)
+        write_proc(project, name, reset=True, identity=build.identity(), **info)
         project.log("instance_acquired", instance=name, session=session)
     except BaseException:
         _release_fd(fd)

@@ -75,6 +75,8 @@ def isolated_home(tmp_path, monkeypatch, request):
                 "KANKAN_SESSION", "KANKAN_PROJECT", "KANKAN_SEAT_EXISTING_ONLY",
                 "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
         monkeypatch.delenv(var, raising=False)
+    # kankan-path T§3: a command with an instance's identity runs this checkout, never the kankan of a launcher
+    monkeypatch.setenv("KANKAN_OWN_CODE", "1")
     monkeypatch.setenv("GIT_AUTHOR_NAME", "Test")
     monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@example.invalid")
     monkeypatch.setenv("GIT_COMMITTER_NAME", "Test")
