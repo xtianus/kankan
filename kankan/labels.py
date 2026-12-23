@@ -1,6 +1,7 @@
 """kankan's labels on cards (workflow technical §4.2): added and removed one at a time, never by writing a card's label
 list, with the cause of each ``Answer needed`` or ``Error`` recorded in the setter's state; the labels removed when a
-card reaches ``Done``; ``Resume`` labels and their collection.
+card reaches ``Done``; ``Resume`` labels and their collection; which labels kankan composes and which are obsolete
+(obsolete-labels T§1, T§2).
 
 The setter's state is an instance's state for an instance and ``dispatcher.state.json`` for the dispatcher (workflow
 T§4.2), which other modules own: they pass it as a ``CauseStore``, and may build one on the ``label_causes`` mapping of
@@ -9,9 +10,9 @@ their state with ``note_cause``, ``cause_in`` and ``drop_cause``."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Iterable, Mapping, MutableMapping, Protocol
+from typing import TYPE_CHECKING, Any, Collection, Iterable, Mapping, MutableMapping, Protocol
 
-from kankan import clock, inspector
+from kankan import adapters, clock, inspector, model_catalog
 from kankan.boardreader import LIVE
 from kankan.config import project_lock
 from kankan.errors import KankanError
@@ -216,3 +217,52 @@ def gc_resume_labels(project: Project) -> list[str]:
             deleted.append(label.id)
             project.log("resume_label_deleted", label=label.name)
     return deleted
+
+
+# The harnesses and efforts kankan shipped up to version 0.2.72, the last to set implementer labels without the prefix.
+BARE_TYPE_HARNESSES = ("claude", "codex")
+BARE_TYPE_EFFORTS = ("ultra", "max", "xhigh", "high", "medium", "low")
+
+
+def is_dynamic(name: str, harnesses: Collection[str]) -> bool:
+    """Whether ``name`` is a label kankan composes (obsolete-labels T§1): a ``Resume`` label, ``impl: <type>``, or the
+    bare type an earlier version set (``BARE_TYPE_HARNESSES`` only), with a harness of ``harnesses``."""
+    if resume_time(name) is not None:
+        return True
+    prefixed = name.startswith(IMPL_LABEL_PREFIX)
+    found = model_catalog.TYPE_PATTERN.fullmatch(name[len(IMPL_LABEL_PREFIX):] if prefixed else name)
+    if found is None:
+        return False
+    harness, model, effort = found.groups()
+    if harness not in harnesses:
+        return False
+    if prefixed:
+        return True
+    # stricter for a bare name: ``claude-code-review`` and ``devin-swe21-high`` are the user's
+    if harness not in BARE_TYPE_HARNESSES:
+        return False
+    parts = model_catalog.MODEL_PARTS.fullmatch(model)
+    return parts is not None and bool(parts.group(2)) and effort in BARE_TYPE_EFFORTS
+
+
+def obsolete_labels(project: Project) -> list[Label]:
+    """The dynamic labels no card carries, sorted by name (obsolete-labels T§2); the labels of ``config.json`` never.
+
+    Open cards are read before and after the archived ones, so a card archived or restored in between is seen. Raises
+    ``NEEDS_ACTION`` when the archived cards cannot all be read."""
+    harnesses = adapters.adapter_types(project.main_checkout, installed_only=False)
+    fixed = set(project.cfg.labels.values())
+    snap = project.board.snapshot(LIVE)
+    used = {label_id for card in snap.cards.values() for label_id in card.label_ids}
+    candidates = {label.id for label in snap.labels.values()
+                  if label.id not in used and label.id not in fixed and is_dynamic(label.name, harnesses)}
+    if not candidates:
+        return []
+    for card in project.board.closed_cards():
+        candidates.difference_update(card.label_ids)
+    snap = project.board.snapshot(LIVE)
+    for card in snap.cards.values():
+        candidates.difference_update(card.label_ids)
+    # the names of the last read: the user may have renamed a candidate in between
+    return sorted((label for label in snap.labels.values()
+                   if label.id in candidates and is_dynamic(label.name, harnesses)), key=lambda label: label.name)

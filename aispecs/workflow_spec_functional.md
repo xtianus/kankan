@@ -87,6 +87,8 @@ There are no per-agent lists: a card moves only between phase lists, and agents 
 
 kankan never removes a label the user just set, such as `HOLD`, while changing its own. An answer of the user removes only the label that the question or failure it answers set on that card. kankan removes its own `Answer needed`, `Error` and `Resume` labels when their cause ends and when the card reaches `Done`; the implementer label and `Review overflow` stay. `Resume` labels unused by any card, or whose time passed more than an hour ago, are deleted from the board.
 
+`kankan doctor` deletes the implementer and `Resume` labels that no card carries, archived cards included ([obsolete labels F§2](obsolete-labels_spec_functional.md#2-which-labels-are-deleted)); kankan creates them again when a card needs them.
+
 **`integration:` labels.** A label is an `integration:` label when its name starts with `integration:` (the prefix compared without case, spaces around the name ignored); the rest of the name is the branch name, compared exactly. kankan reads these labels by name, so renaming one changes the branch of every card that carries it, and the cards whose card branch already exists then get `Error` as for a changed label ([§9.8.1](#981-the-label)). kankan creates an `integration:` label when a merge request needs one and none exists, all in one colour, and never deletes one.
 
 The label names `question` and `Answer needed` differ because Trello label names are compared without case by users: the old `Question` label of agents' questions is renamed by `kankan migrate` ([ops §3](workflowops_spec_functional.md#3-board-version-and-kankan-migrate)).
