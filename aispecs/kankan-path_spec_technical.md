@@ -20,11 +20,11 @@ A new function of `agentcmds` runs in `cli.main` after parsing and before the co
 2. When the launcher's `package` is unknown or is this copy's `build.PACKAGE`, the command goes on, and `check_code` detects a real upgrade as before. The directories are compared, not the code hashes, because the hash leaves out the skill texts.
 3. Otherwise it replaces this process (`os.execve`) with the launcher's `python` running `build.BOOTSTRAP`, as `build.command` does for this copy, passing the arguments `main` received, the working directory, the standard streams and the environment with the mark of [§3](#3-the-variable-kankan_own_code). The process ID and the exit code are those the agent expects, and nothing is printed before.
 
-Before the replacement it writes one audit record `command_redirected` with the instance, the command and the package directory and version of this copy.
+The started process writes the audit record `command_redirected` with the instance, the command, its own package directory and that of the copy that was called, which the mark carries. The record thus proves which kankan ran the command. A failure to write it is ignored.
 
 The interpreter is used rather than the wrapper in `<gcd>/kankan/bin`: when the installation is gone the wrapper is still there and would end with the shell's exit code 127, and the last launcher or dispatcher started may have written it from another installation.
 
-Any failure of these steps (a launcher started before this field existed, an interpreter that is absent or not executable, an `OSError` of the replacement) leaves the command in this copy. `check_code` then refuses and reports it as today. `skill show` and `card add` then run in this copy, as today.
+Any failure of these steps (a launcher started before this field existed, an interpreter that is absent or not executable, a recorded package directory without `__init__.py`, an `OSError` of the replacement) leaves the command in this copy. `check_code` then refuses and reports it as today. `skill show` and `card add` then run in this copy, as today.
 
 After the replacement, the launcher's installation runs its own `check_code`. If it was upgraded since the launcher started, `codecheck.report` receives the launcher's identity and the installed one, so the comment and the alert name the right versions ([F§3](kankan-path_spec_functional.md#3-real-upgrades)). `check_code`, `codecheck` and their messages do not change.
 
@@ -32,8 +32,8 @@ After the replacement, the launcher's installation runs its own `check_code`. If
 
 | Value | Set by | Effect |
 |---|---|---|
-| `redirected` | the replacement of [§2](#2-handing-the-command-to-the-launchers-kankan) | the started process never redirects again, so a recorded interpreter that leads to a package other than the recorded one cannot start itself for ever. It removes the variable from its environment at once, so that the processes it starts are unaffected |
-| any other non-empty value | a developer, the test suite | the command runs in the copy that was called. `check_code` still applies to agent commands, with its reports |
+| `redirected:<package directory of the called copy>` | the replacement of [§2](#2-handing-the-command-to-the-launchers-kankan) | the started process never redirects again, so a recorded interpreter that leads to a package other than the recorded one cannot start itself for ever. It removes the variable from its environment at once, so that the processes it starts are unaffected |
+| any other non-empty value | a developer, the test suite | the command runs in the copy that was called. `check_code` still applies to agent commands, with its reports. It compares program files ([agents F§11](workflowagents_spec_functional.md#11-version-mismatch)), so a copy that differs only in skill texts is no mismatch and its agent commands run |
 
 `tests/conftest.py` sets it to `1` for every test. Otherwise a test that calls `cli.main` in the pytest process with an instance's identity could replace that process, and subprocesses started in an agent's worktree would test the installed kankan instead of the checkout.
 
@@ -45,13 +45,13 @@ The `.venv` item of [AGENTS.md](../AGENTS.md) gains one sentence: the `.venv` is
 
 - The arguments are parsed by the copy first. An option that only one of the two versions knows gives a `usage_error`.
 - An agent that sets `PYTHONPATH` to its worktree makes the installed kankan import that copy too, also when it is called by name. The command is then refused and reported as today. No session showed this.
-- If kankan is uninstalled from an interpreter that stays, the replaced command ends with Python's import error.
+- An upgrade that also moves the package directory (`pipx` with another minor version of Python) counts as an installation that cannot be found while the old launcher runs: a call to another copy is refused and reported with the version of that copy.
 - The redirection needs both sides: a branch that contains it and a launcher started by an installed kankan that records `python`.
 
 ## 6. Test strategy
 
 The board contract does not change, so [Kanban requirements](kanban_requirements.md) stay as they are.
 
-- **Real processes** (`tests/test_build.py`): a copy of the package in a temporary directory, with another version and another skill text, is run with `python -m kankan` from that directory. The process record holds the identity of the checkout, whose interpreter runs the tests. These tests remove `KANKAN_OWN_CODE` and cover F§6 checks 2, 5, 6 and 7.
-- **Fake board**: checks 1, 3 and 4 run the same copy as a subprocess against the fake Trello server, and compare comments, labels, cards and audit records.
+- **Real processes** (`tests/test_build.py`): a copy of the package in a temporary directory, with another version and another skill text, is run by a small bootstrap that puts the copy's parent directory first in `sys.path`, as an editable install does. The working directory is the agent's worktree, which `card add` needs to find the project. The process record holds the identity of the checkout, whose interpreter runs the tests. These tests remove `KANKAN_OWN_CODE` and cover F§6 checks 2, 5, 6 and 7.
+- **Fake board**: checks 1, 3 and 4 run the same copy as a subprocess against the fake Trello server, and compare comments, labels, cards and audit records. The audit record of each command must name the checkout's package directory.
 - **In process** (`tests/test_agentcmds.py`): the function with `os.execve` replaced by a recorder covers each reason not to redirect, the order after the partner refusal, the interpreter, arguments and environment passed, and the removal of the mark.
