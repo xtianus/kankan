@@ -17,9 +17,9 @@ Tests: `tests/test_tune_settings.py` (valid and invalid paths, `source` for the 
 
 ## 2. The turn folder (T§3)
 
-- New `kankan/suiteturns.py`: `folder`, `TurnFolder`, shared tickets, `Snapshot`, `decide`, `estimate`, `check`, the network filesystem test and the commands for a shared folder. No import of `kankan.project`, no use of `/proc` except `/proc/self/mountinfo` in `check`.
+- New `kankan/suiteturns.py`: `folder`, `TurnFolder`, shared tickets, `Snapshot`, the heartbeat, `decide`, `estimate`, `check`, the network filesystem test and the commands for a shared folder. No import of `kankan.project`, no use of `/proc` except `/proc/self/mountinfo` in `check`.
 
-Tests: new `tests/test_suiteturns.py`, first the pure functions, then files, locks and processes, then two PID namespaces (T§13).
+Tests: new `tests/test_suiteturns.py`, first the pure functions and the simulation of T§13, then files, locks and processes, then two PID namespaces (T§13).
 
 ## 3. Private tickets and the runner (T§4, T§5)
 
@@ -29,15 +29,7 @@ Tests: new `tests/test_suiteturns.py`, first the pure functions, then files, loc
 
 Tests: new `tests/test_suite_runner.py` and `tests/test_suitewarden.py`; `tests/test_partner_runner.py` and `tests/test_partner_ending.py` unchanged and green.
 
-## 4. The `kankan suite` command (T§6)
-
-- `kankan/agentcmds.py`: `Command("suite", …)`, the check of releasing commands with an open ticket next to `_partners_checked`.
-- `kankan/cli.py`: the parser with its four actions, and `_cmd_suite` with the agent's and the user's path.
-- `kankan/messages.py`: help, answers and refusals.
-
-Tests: `tests/test_suitewarden.py` (both paths, every refusal, replacement, `--again`), `tests/test_agentcmds.py` (releasing commands), `tests/test_cli_entry.py`, `tests/test_partners.py` (a partner's `kankan suite` is refused).
-
-## 5. The board (T§8)
+## 4. The board (T§8)
 
 - `kankan/trello.py`: `update_comment`.
 - `kankan/checklists.py`: `STOP_TEST_SUITE`.
@@ -47,15 +39,25 @@ Tests: `tests/test_suitewarden.py` (both paths, every refusal, replacement, `--a
 
 Tests: `tests/test_trello.py`, new `tests/test_suitewait.py` (every text of F§5.2, stale items, deleted comment and item, outage and later repair), `tests/live/test_trello_live.py` (edit a comment on the test board).
 
-## 6. The launcher (T§7)
+## 5. The launcher (T§7)
 
 - `kankan/instancestate.py`: the signal and the comment on the states.
 - `kankan/suitewait.py`: `enter`, `step`, `resume`, `forgotten`.
-- `kankan/launcher.py`: `DERIVED`, `TURN_STATES`, `handle_signal`, the branch of `step`, `working`, the tick in `board_check`, `user_action`, and `end_tickets` in `start`, `shutdown`, `after_login`, `restart_for_model` and `end_task`, each time before the process tree is ended.
+- `kankan/launcher.py`: `DERIVED`, `TURN_STATES`, `handle_signal`, the branch of `step`, `working`, the tick in `board_check`, `user_action` (which releases an instance in `waiting_tests`), and `end_tickets` in `start`, `shutdown`, `after_login`, `restart_for_model` and `end_task`, each time before the process tree is ended.
 - `kankan/instances.py`, `kankan/stopall.py`, `kankan/limit_reassign.py`, `kankan/diag.py` (`reconcile --fix`), `kankan/destroy.py`: `end_tickets` where T§5 says; `stopall._state_line`.
 - `kankan/prefix.py`: the prefix.
 
 Tests: `tests/test_suitewait.py`, `tests/test_launcher_stop.py`, `tests/test_launcher_resume.py`, `tests/test_suspension.py`, `tests/test_limits.py`, `tests/test_limit_reassign.py`, `tests/test_login.py`, `tests/test_stop_start.py`, `tests/test_reconcile.py`, `tests/test_destroy_run.py`, `tests/test_prefix.py`.
+
+## 6. The `kankan suite` command (T§6)
+
+After the launcher, which must know the signal `waitingtests` before a command can write it.
+
+- `kankan/agentcmds.py`: `Command("suite", …)`, the check of releasing commands with an open ticket next to `_partners_checked`.
+- `kankan/cli.py`: the parser with its four actions, and `_cmd_suite` with the agent's and the user's path.
+- `kankan/messages.py`: help, answers and refusals.
+
+Tests: `tests/test_suitewarden.py` (both paths, every refusal, replacement, `--again`), `tests/test_agentcmds.py` (releasing commands), `tests/test_cli_entry.py`, `tests/test_partners.py` (a partner's `kankan suite` is refused).
 
 ## 7. The dispatcher and the status (T§7, T§8)
 

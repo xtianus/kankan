@@ -43,7 +43,7 @@ A ticket thus exists twice: the **private record** in the project, with everythi
 | `turn.lock` | empty | exclusive for a whole run: the turn |
 | `t-<seq>-<rnd>.json` | a shared ticket; `<seq>` is 10 digits, `<rnd>` 8 hexadecimal digits | exclusive, held by the ticket's runner for the ticket's whole life |
 
-The names, the meaning of the three locks and the rule "a ticket whose lock is free is dead" are the contract between versions and never change. Only the JSON content has a version.
+The names, the meaning of the three locks, the rule "a ticket whose lock is free is dead" and the heartbeat of [§3.3](#33-a-shared-ticket) are the contract between versions and never change. Only the JSON content has a version.
 
 ### 3.2 Opening files
 
@@ -63,7 +63,7 @@ Every open uses `O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC` and requires a regular fil
 
 **Creation**, under `queue.lock`: a file `.new-<rnd>` is created exclusively with mode 0644, locked, written, then renamed to its final name. The lock follows the inode, so no participant ever sees a ticket that is unlocked or incomplete. `<seq>` is 1 plus the highest number among the live tickets.
 
-**Update:** the owner rewrites the content in place with one `pwrite` of exactly 512 bytes (JSON padded with spaces). A rename would lose the lock. A reader that finds invalid JSON reads again up to 3 times, 20 ms apart.
+**Update:** the owner rewrites the content in place with one `pwrite` of exactly 512 bytes (JSON padded with spaces). A rename would lose the lock. It does so at every change and at least every 20 s, also with the same content: the new modification time is the ticket's **heartbeat**. A reader that finds invalid JSON reads again up to 3 times, 20 ms apart.
 
 **End:** the owner deletes the file and closes the descriptor. Under `queue.lock`, a creator also deletes the dead tickets and the `.new-*` files that belong to its own user ID and whose lock it can take. It leaves other users' files alone.
 
@@ -87,7 +87,10 @@ After taking the turn, the runner marks its shared ticket `running` with `starte
 
 **Expired turn (F§9).** A running ticket is expired when its elapsed time exceeds the smaller of `limit_seconds` + 300 and the reader's own longest turn. The elapsed time is the larger of now − `started_at` and the time since this runner first saw it running, by its monotonic clock. When `turn.lock` is held and no live ticket is running (a foreign holder, or a file nobody can read), the time counts from the first such observation, against the longest turn alone. A runner that goes ahead this way runs without `turn.lock`, with the warning `overrun`. Those behind it still wait for its running ticket, so only one of them goes ahead at a time.
 
-**Passed over (F§9).** When condition 1 fails only because of waiting or foreign tickets while `turn.lock` is free (a `LOCK_SH | LOCK_NB` probe) for 60 s without interruption, the lowest of them is passed over by this runner for the rest of its wait. When it wakes up, it is first in the queue again, but finds the turn taken and waits for it.
+**Passed over (F§9).** The turn is available when no live ticket is running except expired ones, and `turn.lock` is free (a `LOCK_SH | LOCK_NB` probe) or explained by an expired turn. When it has been available for 60 s without interruption and condition 1 still fails, this runner passes over, for the rest of its own wait, all the lower tickets whose modification time it has not seen change for 60 s, by its monotonic clock. When there is none, it passes over the lowest one only.
+- The waiting tickets of a paused container thus cost one minute in all, however many they are. When the container also holds the turn, that minute follows the time after which the turn expires.
+- The runners that are alive keep their order: each still has the live ones before it ahead.
+- A runner that wakes up is first in the queue again, but finds the turn taken and waits for it.
 
 **Unusable folder (F§9).** Any `OSError` or lock timeout on the folder makes it unusable. At submission, the run starts at once. During the wait, the folder is tried again every second, and the run starts after 60 s without a success. Both use the warning `folder`, with the reason (`it does not exist`, `it cannot be written`, `it cannot be locked`). A ticket file lost during the wait, because the folder was remounted or emptied, is created again at the end of the queue.
 
@@ -118,11 +121,11 @@ The suggested time to wait is `ceil(1.5 × end_seconds)`, at least 1 s. For a ru
 
 **Reuse (F§3).** `submit` answers with an earlier pass when `--again` is absent, the worktree is clean at the pass's commit, the pass is less than 24 h old and its log still exists. No ticket is created.
 
-**Retention.** After each run, the runner keeps the 20 newest tickets that have an `output.log`. Another final ticket is deleted once its board part is settled ([§8](#8-the-comment-and-the-item)) and `notified` is true, or one day after its end.
+**Retention.** After each run, the runner looks at the final tickets. The 20 newest with an `output.log` always stay, notified or not. Every other one, older or without a log, is deleted once its board part is settled ([§8](#8-the-comment-and-the-item)) and `notified` is true, or one day after its end. A pass older than the 20 newest logs can thus no longer be reused.
 
 ## 5. The runner
 
-**Implements F§3, F§5, F§8.** `suitewarden.submit` writes the record (`starting`), then starts the runner as `partners._launch` starts a partner's: `build.command("suite-run", dir)`, `start_new_session`, standard input from `/dev/null`, output to `runner.log`, and a handshake within 10 s in which the runner writes its identity. Its environment is the agent's plus `KANKAN_SUITE_DIR=<ticket dir>`, which marks every process of the run. No code changes its behaviour because of this variable. `submit` answers after the first estimate is in the record. When the handshake fails, the ticket ends as `crashed` and `submit` answers `needs_action`.
+**Implements F§3, F§5, F§8.** `suitewarden.submit` writes the record (`starting`), then starts the runner as `partners._launch` starts a partner's: `build.command("suite-run", dir)`, `start_new_session`, standard input from `/dev/null`, output to `runner.log`, and a handshake within 10 s in which the runner writes its identity. Its environment is the agent's plus `KANKAN_SUITE_DIR=<ticket dir>`, which marks every process of the run. No code changes its behaviour because of this variable. `submit` then waits up to 15 s for the first estimate in the record. Without one it calls `settle`: a ticket that crashed, there or in the handshake, is `needs_action`; for a runner that is alive but slow, `submit` answers `success` with the position and the times `null` and a suggested time computed from the ticket's own expected duration.
 
 The runner:
 1. refuses a directory that is not a ticket in state `starting`, becomes a child subreaper (`procutil.set_child_subreaper`), and installs a `SIGTERM` handler that acts like a stop request;
@@ -181,14 +184,14 @@ The runner:
 - `check_inactivity`, `forward.step` and `approvalwait` do not run in `waiting_tests`. Comments stay behind the cursor and are read at the next `waiting_human`.
 - `limit_reassign.poll` works as in `waiting_human`.
 
-**Capacity (F§6).** `InstanceView` gains `short_test_wait: bool = False`, filled by `dispatcher.instance_views` when the state is `waitingtests`: true for the phase `integration`, when `end_seconds` of the record's estimate, reduced by its age, is below `suite_short_wait_minutes`, and when there is no readable estimate. `InstanceView.working()` returns it for an instance in `waitingtests` that was not restarted in this cycle. The runner writes the estimate again at least every 10 s, so the dispatcher never reads the turn folder.
+**Capacity (F§6).** `InstanceView` gains `short_test_wait: bool = False`, filled by `dispatcher.instance_views` when the state is `waitingtests`: true for the phase `integration`, when `end_seconds` of the record's estimate, reduced by its age, is below `suite_short_wait_minutes`, and when there is no readable estimate. `InstanceView.working()` returns it for an instance in `waitingtests`, before its rule on assigned records. An instance restarted in this cycle is the exception and counts as working: its ticket has ended and its agent gets the task prompt. The runner writes the estimate again at least every 10 s, so the dispatcher never reads the turn folder.
 
 **Display.** `prefix.PREFIXES["waitingtests"] = "🧪 "`; the functions that recognize and remove prefixes read that table. `kankan status` (`diag._instance_row`) adds `test_ticket` (ticket, position, expected end) to the row and its text.
 
 ## 8. The comment and the item
 
 **Implements F§5.2, F§5.3.** The record's `board` holds `comment_id`, `comment_text` (the last text written), `comment_gone`, `item_id`, `checklist_id` and `item_gone`. `suitewait.sync_board(project, dir, waiting)` compares what is wanted with what is written, and makes only the missing calls, under a non-blocking `tickets/<id>/board.lock`:
-- **Item**, wanted while the instance waits for this ticket. A wait begins by deleting every item named `Stop test suite` (`checklists.STOP_TEST_SUITE`) of the card's `User Commands`, then adds a new unticked one with `checklists.ensure_items` and stores its ID. An ID that is not on the card any more sets `item_gone`, which ends with the wait.
+- **Item**, wanted while the instance waits for this ticket. A wait begins by deleting every item named `Stop test suite` (`checklists.STOP_TEST_SUITE`) of the card's `User Commands`, with the existing `Trello.delete_check_item`, then adds a new unticked one with `checklists.ensure_items`, and stores the ID read back from the card. While a deletion fails, no item is added and both are tried again at the next poll, since `ensure_items` would keep the old item with its tick. An ID that is not on the card any more sets `item_gone`, which ends with the wait.
 - **Comment**, wanted from the first wait. It is posted with `comment_once` and the operation ID `suite-<task_id>-<ticket>`, then edited through the new `Trello.update_comment(card_id, comment_id, text)`. The operation marker stays at its end. A 404 sets `comment_gone`, and nothing is written again. The text is built by `suitewait.comment_text(record)` from the messages quoted in F§5.2 and the warning of F§9, with local times as `HH:MM`. Times are taken from the estimate when the wait begins or is renewed.
 
 A failed call is logged and left for the next `wait_poll_seconds`; it never delays the state change or the prompt beyond one attempt with a deadline of 5 s.
@@ -207,7 +210,7 @@ A failed call is logged and left for the next `wait_poll_seconds`; it never dela
 |---|---|
 | none, or `not_run`, `stopped`, `cancelled`, `crashed` | a new verification ticket is submitted, and its wait begins: signal `waitingtests`, `success` with `waiting: true` and the fields of [§6](#6-the-kankan-suite-command) |
 | open | the wait is renewed: the same answer |
-| `passed` | `_preconditions` again, `changed_files` empty, then `verifications[tested]` and today's `success` with `skipped: false` |
+| `passed` | first `changed_files` must be empty and `_preconditions` pass again; only then `verifications[tested]` is written, with today's `success` and `skipped: false` |
 | `failed`, `timeout` | today's failure path: `verifications`, `_return_card`, `needs_action` with `test_failed: true` |
 
 - `kankan verify --tested <hash> [--timeout <seconds>]`: the option is that of `suite wait`.
@@ -237,7 +240,8 @@ Constants of the modules, not settings:
 |---|---|
 | 1 s; 0.2 s | poll of a waiting runner; of a running suite |
 | 10 s; 60 s | owner check; an instance not alive before its ticket is cancelled |
-| 60 s | free turn not taken; folder unusable during a wait |
+| 20 s; 60 s | heartbeat of a shared ticket; without a change, it may be passed over |
+| 60 s | turn available but not taken; folder unusable during a wait |
 | 300 s | time beyond a participant's announced limit |
 | 60 s; 15 s | ready screen before a wait is registered; when one is still running |
 | 5 s | wait for `queue.lock`; one board attempt at a state change |
@@ -253,14 +257,14 @@ The runner is outside every existing limit: `partner_timeout_minutes` concerns p
 - **`kankan-workflow`:** the two task fields; `suite` among the agent commands; in "Tests", the procedure for a full run when `workflow.suite_warden` is true: commit or settle the work, `kankan suite submit --json`, `kankan suite wait --timeout <seconds> --json`, end the turn, leave the worktree alone, act on the prompt that arrives; at "check the ticket again", `kankan suite wait` again, never `submit`. Also the rule after a user's stop (F§5.3): `ask`, or `fail` in integration. "Processes you start" says that a ticket is not such a process.
 - **`kankan-implementation`, `kankan-review`:** where they say that a run goes to a partner, a full run goes to the suite warden when `workflow.suite_warden` is true.
 - **`kankan-integration`:** step 2, the same; step 3, `kankan verify` that answers `waiting: true` ends the turn, and the same command is run again when the prompt says that the run is over; `kankan fail` after a user's stop, an exception to "an obstacle is a `kankan block`".
-- **`kankan-partners`:** "Test runs" excludes full runs when `workflow.suite_warden` is true; the snapshot procedure is not needed for them; the rule about repeating a run once for load applies to a new `submit` of the same state; the note's line of F§2 with `<w>`, only when the suite warden is on.
+- **`kankan-partners`:** "Test runs" excludes full runs when `workflow.suite_warden` is true; the snapshot procedure is not needed for them; the rule about repeating a run once for load applies to a new `submit` of the same state; the note's line of F§2 with `<w>`, only when the suite warden is on. The agent counts its own tickets that ran, as it counts the runs of its partners: the note stays a plain `kankan note` that kankan does not check.
 - **`kankan-teamreview`:** teammates get `focused` when the policy is `full` and the suite warden is on.
 
 Every passage names the condition, so that the same skills serve a project with the suite warden off.
 
 ## 13. Test strategy
 
-- **`tests/test_suiteturns.py`:** `decide` and `estimate` as pure functions, on tables of snapshots: order, position, assumed and overdue runs, expired turns, a free turn passed over, foreign tickets, clamped values. With real files and processes: creation keeps the lock through the rename; a ticket and a turn are free when their holder is killed while its child lives; symbolic links, FIFOs, oversized and invalid files; the folder removed during a wait; umask 077; permission failures (skipped as root).
+- **`tests/test_suiteturns.py`:** `decide` and `estimate` as pure functions, on tables of snapshots: order, position, assumed and overdue runs, expired turns, foreign tickets, clamped values, tickets passed over. A small simulation of several runners with random pauses checks that every ticket runs, and that those never paused run in order and one at a time; it includes a container paused with a running and a waiting ticket. With real files and processes: creation keeps the lock through the rename; a ticket and a turn are free when their holder is killed while its child lives; symbolic links, FIFOs, oversized and invalid files; the folder removed during a wait; umask 077; permission failures (skipped as root).
 - **Two PID namespaces:** the same queue test with one participant under `unshare -Upf`, skipped where user namespaces are not allowed. `suiteturns` never reads `/proc`, so no mount is needed.
 - **`tests/test_suitewarden.py`:** worktree state, reuse, history, retention, replacement, refusals of the other commands, commands in both paths, settings and `source`.
 - **`tests/test_suite_runner.py`:** real runners with short shell commands: pass, failure, time limit, stop while waiting and running, changed worktree before and during, moved integration branch, lost owner, killed runner and its leftovers, daemonized children, no turn folder.
