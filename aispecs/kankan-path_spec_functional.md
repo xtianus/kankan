@@ -32,11 +32,12 @@ An agent developing kankan can also ask for its own copy explicitly, for example
 
 When the installed kankan has been upgraded or edited since the agent's instance started, the refusal, `Error`, the comment and alert A5 are those of [agents F§11](workflowagents_spec_functional.md#11-version-mismatch). This includes an agent that calls another copy after such an upgrade. The comment and the alert then name the version really installed, not the version of the copy.
 
-If the called copy cannot start the kankan that runs the agent, for example because it was uninstalled, an agent command is refused and reported as a version mismatch, as before this change. `kankan skill show` and `kankan card add` run in the copy.
+If the called copy cannot start the kankan that runs the agent, for example because it was uninstalled, an agent command is refused and reported as a version mismatch, also when the two copies have the same version. `kankan skill show` and `kankan card add` run in the copy.
 
 ## 4. Limits
 
 - The correction is part of the copy that is called. A card branch started before this change keeps the old behaviour until it is synchronized with its integration branch.
+- When the kankan that runs the agent was uninstalled from a development (editable) installation whose files are still on disk, a command called through another copy ends with a Python import error: there is no refusal and no report on the card.
 - An `Error` already set by a false report is not removed by this change. The user can remove the label, or restart the instance as the comment says.
 
 ## 5. Out of scope
@@ -50,7 +51,7 @@ If the called copy cannot start the kankan that runs the agent, for example beca
 2. In the same worktree, the agent shows a skill through the copy, whose shipped text for that skill differs, in a project that does not override the skill. It gets the text that the kankan that runs it shows. This also holds when the two copies have the same version and differ only in skill texts.
 3. In the same worktree, the agent adds a card to the board through the copy. The card is created once, and the audit log shows that the command was handed to the kankan that runs the agent.
 4. The installed kankan is upgraded or edited while the instance holds a card, then the agent posts a note through the copy. The note is refused, and the card gets `Error` with one comment naming the version the instance runs and the version installed. The version of the copy does not appear.
-5. The kankan that runs the agent was removed from the disk, and the agent posts a note through the copy. The command ends with a refusal, and the card gets `Error` with one comment.
+5. The kankan that runs the agent was removed from the disk, and the agent posts a note through the copy. The command ends with a refusal, and the card gets `Error` with one comment. This also holds when the two copies have the same version and differ only in skill texts.
 6. In the same worktree, `kankan --version` and `kankan status` called through the copy run the copy. Outside an agent, every command runs in the copy that was called.
 7. The agent asks explicitly for its own copy. Showing a skill gives the copy's text and adding a card succeeds, both without a hand-over in the audit log. Posting a note is refused, and the card gets `Error` with one comment.
 

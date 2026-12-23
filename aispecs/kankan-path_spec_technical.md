@@ -24,9 +24,9 @@ The started process writes the audit record `command_redirected` with the instan
 
 The interpreter is used rather than the wrapper in `<gcd>/kankan/bin`: when the installation is gone the wrapper is still there and would end with the shell's exit code 127, and the last launcher or dispatcher started may have written it from another installation.
 
-Any failure of these steps (a launcher started before this field existed, an interpreter that is absent or not executable, a recorded package directory without `__init__.py`, an `OSError` of the replacement) leaves the command in this copy. `check_code` then refuses and reports it as today. `skill show` and `card add` then run in this copy, as today.
+Any failure of these steps (a launcher started before this field existed, an interpreter that is absent or not executable, a recorded package directory without `__init__.py`, an `OSError` of the replacement) leaves the command in this copy, and the function says so to its caller. `check_code` then refuses and reports an agent command even when the two code hashes are equal, as they are for a copy that differs only in skill texts; the comment then names the same version and code twice. `skill show` and `card add` run in this copy, as today.
 
-After the replacement, the launcher's installation runs its own `check_code`. If it was upgraded since the launcher started, `codecheck.report` receives the launcher's identity and the installed one, so the comment and the alert name the right versions ([F§3](kankan-path_spec_functional.md#3-real-upgrades)). `check_code`, `codecheck` and their messages do not change.
+After the replacement, the launcher's installation runs its own `check_code`. If it was upgraded since the launcher started, `codecheck.report` receives the launcher's identity and the installed one, so the comment and the alert name the right versions ([F§3](kankan-path_spec_functional.md#3-real-upgrades)). `codecheck` and the messages do not change.
 
 ## 3. The variable `KANKAN_OWN_CODE`
 
@@ -45,6 +45,7 @@ The `.venv` item of [AGENTS.md](../AGENTS.md) gains one sentence: the `.venv` is
 
 - The arguments are parsed by the copy first. An option that only one of the two versions knows gives a `usage_error`.
 - An agent that sets `PYTHONPATH` to its worktree makes the installed kankan import that copy too, also when it is called by name. The command is then refused and reported as today. No session showed this.
+- A recorded interpreter that starts but cannot import kankan, although the recorded package directory still has its `__init__.py` (an editable installation that was uninstalled), ends the command with Python's import error after the replacement, without a refusal or a report. Detecting it would need an import by that interpreter before every hand-over, or a way back to the called copy, for a case that a normal installation cannot produce: uninstalling it removes the interpreter or the package directory.
 - An upgrade that also moves the package directory (`pipx` with another minor version of Python) counts as an installation that cannot be found while the old launcher runs: a call to another copy is refused and reported with the version of that copy.
 - The redirection needs both sides: a branch that contains it and a launcher started by an installed kankan that records `python`.
 

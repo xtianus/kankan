@@ -948,8 +948,7 @@ def main(argv: list[str] | None = None) -> int:
             attempt = partners.partner_of_this_process()  # strong-weak T§9: before anything that could act
             if attempt is not None:
                 raise partners.refuse(attempt, args.command)
-            agentcmds.run_as_launcher(command, argv)
-            agentcmds.check_code_first()
+            agentcmds.check_code_first(unavailable=agentcmds.run_as_launcher(command, argv))
         elif (command, getattr(args, "action", None)) in LAUNCHER_COMMANDS:
             from kankan import agentcmds
             agentcmds.run_as_launcher(command, argv)

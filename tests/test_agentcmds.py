@@ -224,18 +224,22 @@ def test_the_command_stays_in_this_copy(project, fake, agents, monkeypatch, tmp_
         instances.write_proc(project, agent.instance, identity={})
     elif reason == "own code":
         monkeypatch.setenv("KANKAN_OWN_CODE", "1")
-    agentcmds.run_as_launcher("note", ["note", "hello"])
+    unavailable = reason in ("no interpreter", "no package directory")
+    # a launcher that recorded no interpreter, or whose package is gone, cannot be started
+    assert agentcmds.run_as_launcher("note", ["note", "hello"]) is unavailable
     assert execve == []
 
 
+@pytest.mark.parametrize("code", ["0123456789ab", None], ids=["other-code", "equal-code"])
 @pytest.mark.parametrize("interpreter", ["absent", "not executable"])
 def test_an_interpreter_that_cannot_start_leaves_the_refusal(project, fake, agents, monkeypatch, tmp_path,
-                                                             interpreter):
+                                                             interpreter, code):
     """The real ``os.execve`` fails, then ``check_code`` refuses and reports as for an upgrade."""
     python = tmp_path / "python"
     if interpreter == "not executable":
         python.write_text("")
-    agent, card = launched(project, fake, agents, monkeypatch, tmp_path, python=str(python), code="0123456789ab")
+    agent, card = launched(project, fake, agents, monkeypatch, tmp_path, python=str(python),
+                           **({"code": code} if code else {}))
     code, envelope = agent.run("note", "hello")
     assert code == 40 and envelope["status"] == "config_error"
     assert project.cfg.labels["error"] in fake.state["cards"][card["id"]]["idLabels"]

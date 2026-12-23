@@ -190,9 +190,12 @@ def test_an_upgrade_is_reported_with_the_installed_version(seat_factory):
     assert seat.redirections() == ["note"]
 
 
-@pytest.mark.parametrize("broken", ["no-interpreter", "no-package-directory", "another-package"])
-def test_a_launchers_kankan_that_cannot_run_is_a_refusal(seat_factory, tmp_path, broken):
-    seat = seat_factory()
+@pytest.mark.parametrize("broken, version", [
+    ("no-interpreter", COPY_VERSION), ("no-package-directory", COPY_VERSION), ("another-package", COPY_VERSION),
+    ("no-interpreter", None), ("no-package-directory", None),  # equal code hashes: only the skill texts differ
+])
+def test_a_launchers_kankan_that_cannot_run_is_a_refusal(seat_factory, tmp_path, broken, version):
+    seat = seat_factory(version)
     if broken == "no-interpreter":
         seat.launched(python=str(tmp_path / "gone" / "python"))
     elif broken == "no-package-directory":
@@ -204,6 +207,20 @@ def test_a_launchers_kankan_that_cannot_run_is_a_refusal(seat_factory, tmp_path,
         seat.launched(package=str(other), code=OTHER_CODE)
     seat.assert_refused("cannot run")
     assert seat.redirections() == (["note"] if broken == "another-package" else [])
+
+
+@pytest.mark.parametrize("broken", ["no-interpreter", "no-package-directory"])
+def test_a_skill_and_a_card_still_run_the_copy_when_the_launchers_cannot(seat_factory, tmp_path, broken):
+    seat = seat_factory(None)
+    if broken == "no-interpreter":
+        seat.launched(python=str(tmp_path / "gone" / "python"))
+    else:
+        seat.launched(package=str(tmp_path / "gone" / "kankan"))
+    assert MARKER in seat.json("skill", "show", SKILL)["data"]["text"]
+    before = set(seat.fake.state["cards"])
+    added = seat.json("card", "add", "kk: Analysis", "Still the copy", "Description.")["data"]
+    assert set(seat.fake.state["cards"]) - before == {added["card"]}
+    assert seat.redirections() == [] and not seat.has_error()
 
 
 def test_other_commands_and_no_agent_run_the_copy(seat_factory):

@@ -152,13 +152,14 @@ def _side(info: Mapping[str, Any], other: Mapping[str, Any]) -> str:
     return f"{text} (code {info.get('code')})" if info.get("version") == other.get("version") else text
 
 
-def check_code(instance: str, project_dir: str = "", cwd: Optional[str] = None) -> None:
+def check_code(instance: str, project_dir: str = "", cwd: Optional[str] = None, unavailable: bool = False) -> None:
     """Refuse (``config_error``) when this command runs other kankan code than the instance's launcher; the refusal
-    posts alert A5 and reports the mismatch on the held card (``codecheck.report``), both best effort."""
+    posts alert A5 and reports the mismatch on the held card (``codecheck.report``), both best effort. With
+    ``unavailable`` (the launcher's kankan is another copy and cannot be started) equal code does not excuse it."""
     cwd = cwd or os.getcwd()
     theirs = _launcher_identity(instance, project_dir, cwd)
     mine = build.identity()
-    if theirs is None or theirs.get("code") == mine["code"]:
+    if theirs is None or (not unavailable and theirs.get("code") == mine["code"]):
         return
     problem = messages.AGENT_CODE_MISMATCH.format(instance=instance, launcher=_side(theirs, mine),
                                                   command=_side(mine, theirs))
@@ -180,35 +181,37 @@ OWN_CODE = "KANKAN_OWN_CODE"  # kankan-path T§3: non-empty runs the copy that w
 REDIRECTED = "redirected:"  # its value after a hand-over, followed by the package directory of the called copy
 
 
-def run_as_launcher(command: str, argv: Sequence[str]) -> None:
+def run_as_launcher(command: str, argv: Sequence[str]) -> bool:
     """Replace this process with the launcher's kankan running ``argv`` when an agent called another copy
-    (kankan-path T§2). Returns when the command is to run in this copy: outside an agent, in the launcher's own
-    package, when asked with ``KANKAN_OWN_CODE``, after a hand-over (recorded in the audit log), or when the
-    launcher's kankan cannot be started, which ``check_code`` then refuses."""
+    (kankan-path T§2). Returns when the command is to run in this copy. True when the launcher's kankan is another
+    copy and cannot be started, which ``check_code`` then refuses; False outside an agent, in the launcher's own
+    package, when asked with ``KANKAN_OWN_CODE``, without a recorded identity or package, and after a hand-over
+    (recorded in the audit log)."""
     own = os.environ.get(OWN_CODE, "")
     handed_over = own.startswith(REDIRECTED)
     if handed_over:
         del os.environ[OWN_CODE]  # the processes this command starts are unaffected
     elif own:
-        return
+        return False
     try:
         instance, _, project_dir = instances.AgentEnv.from_environ()
     except KankanError:
-        return
+        return False
     if handed_over:
         _log_redirected(instance, project_dir, command, own[len(REDIRECTED):])
-        return
+        return False
     theirs = _launcher_identity(instance, project_dir, os.getcwd()) or {}
     package, python = theirs.get("package"), theirs.get("python")
-    if not package or not python or package == str(build.PACKAGE):
-        return
-    if not (Path(package) / "__init__.py").is_file():
-        return
+    if not package or package == str(build.PACKAGE):
+        return False
+    if not python or not (Path(package) / "__init__.py").is_file():
+        return True
     try:
         os.execve(python, build.command(*argv, python=python),
                   {**os.environ, OWN_CODE: f"{REDIRECTED}{build.PACKAGE}"})
     except OSError:  # an interpreter that is absent or not executable
-        return
+        return True
+    return False  # not reached: the process was replaced
 
 
 def _log_redirected(instance: str, project_dir: str, command: str, called: str) -> None:
@@ -221,14 +224,14 @@ def _log_redirected(instance: str, project_dir: str, command: str, called: str) 
         pass
 
 
-def check_code_first() -> None:
+def check_code_first(unavailable: bool = False) -> None:
     """The code check of an agent command, run by the command line before anything else (skills T§5.1). A command
     run outside any agent (no instance) is left to the command itself, which answers ``usage_error``."""
     try:
         instance, _, project_dir = instances.AgentEnv.from_environ()
     except KankanError:
         return
-    check_code(instance, project_dir)
+    check_code(instance, project_dir, unavailable=unavailable)
 
 
 # ---------------------------------------------------------------------- the context and the binding
