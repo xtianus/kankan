@@ -4,10 +4,10 @@ Card [`u6XemDxr`](https://trello.com/c/u6XemDxr). The technical side is in [`har
 
 ## 1. Purpose and scope
 
-kankan knows that a harness has reached a usage limit only when one of its agents has already stalled on it. With this feature, kankan also knows how much of its usage allowance each harness has left and when the allowance renews. It uses this to decide which agent type takes a card, and shows it in `kankan status`. Types with a free model do not depend on the allowance and come first ([§4](#4-which-type-takes-a-card)).
+kankan knows that a harness has reached a usage limit only when one of its agents has already stalled on it. With this feature, kankan also knows how much of its usage allowance each harness has left and when the allowance renews. It uses this to decide which agent type takes a card, and shows it in `kankan status`. Types with a free model do not depend on the allowance and are preferred to the paid ones; only the preference for an independent reviewer comes before ([§4](#4-which-type-takes-a-card)).
 
 The feature covers the assignment of cards in the four phases: `Analysis`, `Implementation`, `Review` and `Integration`. It changes:
-- [agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch), "Taking a card": which types can take a card (step 1) and which one is preferred (step 2);
+- [agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch), "Taking a card": which types can take a card (step 1), also when an agent of their harness is stalled by a usage limit, and which one is preferred (step 2);
 - [agents F§5.4](workflowagents_spec_functional.md#54-stalled-instances): a harness can stop taking new cards before any of its agents stalls, and a usage limit met by a paid type no longer stops the free types of the same harness;
 - [operations F§9.1](workflowops_spec_functional.md#91-user-commands): what `kankan status` shows.
 
@@ -22,14 +22,14 @@ Each harness reports two **windows**. For each one, it says what percentage is u
 | Devin | day | week |
 
 - Devin has no 5-hour window. Its daily window is used wherever this specification says "short window".
-- The percentages are the ones the harness reports. They concern its paid models: Devin's free models can be used also when nothing is left, so the allowance does not limit them ([§4](#4-which-type-takes-a-card)).
+- The percentages are the ones the harness reports. Devin's free models can be used also when nothing is left, so the allowance does not limit them ([§4](#4-which-type-takes-a-card)).
 - A window that a harness does not report, while it reports the other one, does not limit it: it counts as 100% left, with no known reset.
 - A window whose reset time has passed since the last reading counts as 100% left, with no known reset, until the next reading.
 - The allowance is **unknown** when the harness reports neither window, for example because it is paid per request instead of by subscription, or when it cannot be read ([§3](#3-when-the-allowance-is-read)).
 
 ## 3. When the allowance is read
 
-- **Before handing over a card.** When a card is waiting and an agent type could take it, kankan first takes the types that could take the card by the rules that exist today, without looking at the allowance. It reads each of their harnesses that was never read or whose reading is more than 2 minutes old, and only then applies the rules of [§4](#4-which-type-takes-a-card). This also applies when a single type could take the card. Only the harnesses of paid types are read here, and a card that goes to a free type whatever the readings say does not wait for them. Reading normally delays the card by less than half a minute, and never by more than one minute. Meanwhile `kankan status` shows the card's waiting reason as `reading harness usage`.
+- **Before handing over a card.** When a card is waiting and an agent type could take it, kankan first takes the types that could take the card by the rules that exist today, without looking at the allowance. It reads each of their harnesses that was never read or whose reading is more than 2 minutes old, and only then applies the rules of [§4](#4-which-type-takes-a-card). This also applies when a single type could take the card. Only the harnesses of paid types are read here. A card does not wait for the readings when a free type takes it whatever they say: always outside the review phase, and in review when no paid type that could take the card is a more independent reviewer than the free one. Reading normally delays the card by less than half a minute, and never by more than one minute. Meanwhile `kankan status` shows the card's waiting reason as `reading harness usage`.
 - **In the background.** While the project's dispatcher runs, the allowance of every harness that serves a phase is read at least every 15 minutes, so that `kankan status` is up to date also when no card is waiting. A harness that is used up and keeps a card waiting is read at this pace too, and again when its window resets.
 
 Reading the allowance costs no tokens, does not touch the running agents and leaves no conversation in the harness's history. Harnesses that are logged out are not read.
@@ -51,7 +51,7 @@ The rules on which types are allowed and can take a card stay as they are (the `
 
 1. **Nearly finished week.** A paid type whose harness has less than 10% left in its week is set aside, unless every type is in this situation. A free type never is. This comes before the next step: a reviewer that would stall soon is not chosen for its independence.
 2. **Independent review.** In the review phase, as today, a type whose model has another maker than the implementer's is preferred, then a type of another harness.
-3. **Free.** A free type is preferred to the paid ones, whatever is left. If several free types remain, step 7 decides among them.
+3. **Free.** A free type is preferred to the paid ones, whatever is left. Steps 4 to 6 do not apply to free types, because their allowance does not count: if several remain, step 7 decides.
 4. **Known allowance.** Types with a known allowance are preferred to those with an unknown one.
 5. **Most left.** The types are compared on the short window. If the short window of **any** of them resets within one hour, all of them are compared on the week instead. The type with the most left is chosen, together with those whose difference from it is less than 20 percentage points.
 6. **First to reset.** Among those, the type whose compared window resets first is chosen. A window with no known reset comes last.
