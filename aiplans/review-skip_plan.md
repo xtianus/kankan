@@ -4,7 +4,7 @@
 
 ## Integration branch check
 
-Written against `kankan-agents` at `50bc92a` (`kankan/VERSION` `0.2.146`); the card branch starts from `64e40a3`. The commits in between change `docs/user-manual.md`, `kankan/messages.py`, `tests/test_acceptance_index.py`, `tests/test_doctor.py` and `tests/test_skill_texts.py`, away from the places this plan edits. Recheck the version and the number of settings rows before the implementation commit.
+Checked against `kankan-agents` at `50bc92a` (`kankan/VERSION` `0.2.146`), which is merged into the card branch. The settings table, `agentcmds.task_data`, the skill texts and the acceptance index are as the steps describe them, so the steps stand unchanged. The implementation commit takes version `0.2.147`; recheck the version and the number of settings rows before it.
 
 ## Steps
 
