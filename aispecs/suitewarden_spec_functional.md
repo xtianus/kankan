@@ -1,6 +1,6 @@
 # Suite warden: full test runs one at a time — functional specification (not implemented)
 
-The **suite warden** is the part of kankan that runs full test suites one at a time, in the order they were asked for. An agent that needs a full run asks for it, gets a **ticket** at once, ends its turn, and is told the result when the run is over. The user chooses who takes turns together, or turns the suite warden off ([§7](#7-who-takes-turns-with-whom)).
+The **suite warden** is the part of kankan that runs full test suites one at a time, in the order they were asked for. An agent that needs a full run asks for it, gets a **ticket** at once, ends its turn, and is told the result when the run is over. The user can choose who takes turns together, or turn the suite warden off ([§7](#7-who-takes-turns-with-whom)).
 
 It changes [test-runs F§2](test-runs_spec_functional.md#2-tests-in-each-phase), [partner-tests F§1–F§5](partner-tests_spec_functional.md#1-scope-and-decisions), [background-work F§2](background-work_spec_functional.md#2-what-the-agent-does), [agents F§5.2](workflowagents_spec_functional.md#52-states), [agents F§5.6](workflowagents_spec_functional.md#56-the-agents-terminal), [agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch), [workflow F§4.3](workflow_spec_functional.md#43-card-checklists), [workflow F§4.6](workflow_spec_functional.md#46-card-title-prefix), [workflow F§9.1](workflow_spec_functional.md#91-steps-and-guarantees), [workflow F§12](workflow_spec_functional.md#12-hold), [agents F§7.3](workflowagents_spec_functional.md#73-kankan-stop), [ops F§2.1](workflowops_spec_functional.md#21-kankan-init), [ops F§2.5](workflowops_spec_functional.md#25-workflow-customization) and [ops F§4](workflowops_spec_functional.md#4-kankan-doctor), as listed in [§13](#13-changes-to-the-current-specification).
 
@@ -16,7 +16,7 @@ Agents of one machine often run a project's full test suite at the same time. A 
 
 ## 2. Which test runs take a ticket
 
-This section and the following ones describe kankan with the suite warden on, which is the default. With the suite warden disabled, every test run is made as it is today ([§7.1](#71-the-type-of-suite-warden)).
+This section and the following ones describe kankan with the suite warden on, which is the default. With the suite warden off, every test run is made as it is today ([§7.1](#71-the-two-settings)).
 
 | Test run | Takes a ticket |
 |---|---|
@@ -150,66 +150,57 @@ An instance that waits for its test run does not hold back the other cards of it
 
 ## 7. Who takes turns with whom
 
-### 7.1 The type of suite warden
+### 7.1 The two settings
 
-A setting of the project chooses the type of suite warden:
-
-| Type | Name | Who takes turns together |
+| Setting | Default | Meaning |
 |---|---|---|
-| 0 | disabled | nobody: agents and partners run the tests as they do today |
-| 1 | system user (the default) | all the projects of this system user that have type 1, on this machine or in this container |
-| 2 | machine | all the projects that have type 2 and the same shared folder, of any system user and container of the machine |
+| suite warden on or off | on | off: agents and partners run the tests as they do today |
+| turn folder | `~/.config/kankan/suitewarden`, in the user's home | the projects that use the same turn folder take turns with each other |
 
-- **Type 0.** Everything is as before the suite warden: full runs go to partners where the card's workflow says so, kankan's verification runs at once, and there are no tickets, no `waitingtests`, no comment and no `Stop test suite` item. These runs take no turn, so they can overlap those of other participants. A request for a ticket is refused with "the suite warden is disabled", and `kankan suite status` says the same.
-- **Type 1.** The turn folder is in the user's home and kankan creates it. Nothing else has to be configured.
-- **Type 2.** The user also names the shared folder ([§7.2](#72-the-shared-folder)).
+**The turn folder alone decides who takes turns together.** With the default folder, they are all the projects of the system user, on this machine or in this container: kankan creates the folder, and nothing has to be configured. With a folder that several system users or containers can reach, they are all the projects of the machine that name it ([§7.2](#72-a-shared-turn-folder)). kankan behaves the same in both cases.
 
-The type and the shared folder are settings like the others ([ops F§2.5](workflowops_spec_functional.md#25-workflow-customization)). They are in `kankan.tune/config.properties`, which the user commits, and `kankan.tune/config.local.properties` overrides them for one clone, for example where the shared folder has another path or is not mounted. The user may edit both files at any time, also while agents run. A change applies to the runs asked for afterwards; tickets already given keep the turn folder they have. When the type is not set, or is not 0, 1 or 2, type 1 applies, and `kankan doctor` reports the invalid value.
+**With the suite warden off**, everything is as before it existed: full runs go to partners where the card's workflow says so, kankan's verification runs at once, and there are no tickets, no `waitingtests`, no comment and no `Stop test suite` item. These runs take no turn, so they can overlap those of other projects. A request for a ticket is refused with "the suite warden is off", and `kankan suite status` says the same.
 
-**Projects with different choices.** Two projects of the same user can have different types, or different shared folders. They then do not take turns with each other, and their suites can overlap. This is accepted: participants of type 2 can differ in the same way. `kankan doctor` always shows the choice in force, so that the user can compare the projects ([§7.3](#73-what-participants-see-and-the-checks)).
+**Where they are set.** Both are settings like the others ([ops F§2.5](workflowops_spec_functional.md#25-workflow-customization)). They are in `kankan.tune/config.properties`, which the user commits, and `kankan.tune/config.local.properties` overrides them for one clone, for example where the shared folder has another path or is not mounted. The user may edit both files at any time, also while agents run. A change applies to the runs asked for afterwards; tickets already given keep the turn folder they have. The folder is a full path, or a path that starts with `~/`. An invalid value counts as the default, and `kankan doctor` reports it.
 
-**`kankan init` asks for the type**, after the project's test command:
+**Projects with different choices.** Two projects of the same user can use different turn folders, or one of them can have the suite warden off. They then do not take turns with each other, and their suites can overlap. This is accepted. `kankan doctor` always shows the choice in force, so that the user can compare the projects ([§7.3](#73-what-participants-see-and-the-checks)).
 
-> Full test suites compete for the same cores. The suite warden can run them one at a time:
+**`kankan init` asks for both**, after the project's test command:
+
+> Full test suites compete for the same cores. The suite warden runs them one at a time, among all the projects that use the same turn folder. Without it, agents and partners run the tests whenever they need them, and suites can overlap.
 >
-> 0 = disabled: agents and partners run the tests themselves, whenever they need them; suites can overlap
+> Use the suite warden? [Y/n]
+
+With yes, it then asks:
+
+> The default turn folder is used by all your projects on this machine or container. To take turns also with other system users or containers of this machine, give a folder on a local disk that all of them can write.
 >
-> 1 = system user: one suite at a time among your projects of type 1 on this machine or container; nothing else to configure
->
-> 2 = machine: one suite at a time among the projects of type 2, of any system user and container, that use the same shared folder on a local disk of the machine
->
-> This choice is for this project. Projects with a different type or shared folder do not take turns with each other.
->
-> Type of suite warden [1]:
+> Turn folder [~/.config/kankan/suitewarden]:
 
-With 2, it then asks:
+Both questions offer the project's values in force, and accepting them changes nothing. The answers are saved in `kankan.tune/config.properties`, or in `kankan.tune/config.local.properties` when that file already sets the value, since it would win over the other. A folder that is neither a full path nor starts with `~/` is asked again. When a folder other than the default one does not exist or cannot be used, `init` saves the answer all the same, says what is wrong, prints the commands that prepare the folder and goes on. Without a terminal it asks nothing and keeps the values in force. A project set up before the suite warden existed has it on, with the default folder, until the user changes that.
 
-> Shared folder of the suite warden (full path):
+### 7.2 A shared turn folder
 
-Both questions offer the project's values in force, and accepting them changes nothing. The answers are saved in `kankan.tune/config.properties`, or in `kankan.tune/config.local.properties` when that file already sets the value, since it would win over the other. An answer that is not 0, 1 or 2 is asked again, and so is a folder that is not a full path. When the shared folder does not exist or cannot be used, `init` saves the answer all the same, says what is wrong, prints the commands that prepare the folder and goes on. Without a terminal it asks nothing and keeps the values in force. A project set up before the suite warden existed has type 1 until the user changes it.
-
-### 7.2 The shared folder
-
-Type 2 is for several containers of one host, or several users of one machine, that compete for the same cores. kankan behaves as with type 1 and never checks whether it runs in a container. The user manual explains how to prepare the folder:
+A shared folder is for several containers of one host, or several users of one machine, that compete for the same cores. kankan never checks whether it runs in a container, nor who else uses the folder. The user manual explains how to prepare it:
 - it is on a local disk of the host, mounted in every container, not on a network filesystem;
 - every participant can create files in it, also when the containers give their users different IDs;
-- each project chooses type 2 and names the folder in its settings. One that does not, or whose kankan has no suite warden yet, does not take turns with the others.
+- each project names the folder in its settings. One that does not, or whose kankan has no suite warden yet, does not take turns with the others.
 
-kankan never creates a shared folder itself: a folder that is missing because the disk is not mounted would otherwise be replaced silently by a private one.
+kankan creates only the default folder, never one that the user named: a folder that is missing because its disk is not mounted would otherwise be replaced silently by a private one.
 
 ### 7.3 What participants see, and the checks
 
 **What is shared.** The turn folder holds only what is needed for the order and the estimate. It never holds a command, a path or the name of a project or card, and nothing found there is ever executed. Each participant runs only its own project's suite. Tickets of other participants appear in the queue as "another participant". Participants with different versions of kankan respect each other's turns.
 
-**`kankan doctor`** always reports the suite warden of the project, also when nothing is wrong: its type, the turn folder, the longest turn ([§9](#9-when-turns-cannot-be-taken)), and where the type and the shared folder are set. For example:
+**`kankan doctor`** always reports the suite warden of the project, also when nothing is wrong: whether it is on, the turn folder, the longest turn ([§9](#9-when-turns-cannot-be-taken)), and which file sets the first two. For example:
 
-> suite warden: type 2 (machine), shared folder `/data/exchange/kankan-suite` (set in `kankan.tune/config.local.properties`), longest turn 2 hours. It takes turns only with projects of type 2 that use the same folder.
+> suite warden: on (default), turn folder `~/.config/kankan/suitewarden` (default), longest turn 2 hours. It takes turns with the projects that use the same folder.
 >
-> suite warden: type 1 (system user, default), turn folder `<path>`, longest turn 2 hours. It takes turns only with this user's projects of type 1.
+> suite warden: on (default), turn folder `/data/exchange/kankan-suite` (set in `kankan.tune/config.local.properties`), longest turn 2 hours. It takes turns with the projects that use the same folder.
 >
-> suite warden: type 0 (disabled, set in `kankan.tune/config.properties`). Test runs can overlap those of other projects.
+> suite warden: off (set in `kankan.tune/config.properties`). Test runs can overlap those of other projects.
 
-Unless the type is 0, it also checks the turn folder: that it exists, that it can be written, and that a lock on it holds. It warns when the folder is on a network filesystem. For a missing shared folder it prints the commands that create it. Type 2 without a shared folder fails the check.
+With the suite warden on, it also checks the turn folder: that it exists, that it can be written, and that a lock on it holds. It warns when the folder is on a network filesystem. For a missing folder that the user named, it prints the commands that create it.
 
 **`kankan suite status`**, run by the user in a project, shows the queue: each ticket's position, state, expected end and, for this project's tickets, the card and instance, with any warning of [§9](#9-when-turns-cannot-be-taken). The user can stop a ticket of the project with `kankan suite cancel` ([§5.3](#53-stopping-the-test-suite)).
 
@@ -226,7 +217,7 @@ Unless the type is 0, it also checks the turn folder: that it exists, that it ca
 ## 9. When turns cannot be taken
 
 The queue must never prevent tests from running.
-- **Folder missing, unusable, or not named with type 2.** The run starts at once without a turn. If the folder becomes unusable while a ticket waits, the run starts after one minute without access.
+- **Folder missing or unusable.** The run starts at once without a turn. If the folder becomes unusable while a ticket waits, the run starts after one minute without access.
 - **A turn kept too long.** A participant that keeps the turn 5 minutes beyond the time limit it announced, or beyond a configurable longest turn (2 hours by default), is passed over: the next ticket starts although the turn was not given back.
 - **A turn not taken.** When the turn is free and the first ticket does not take it for one minute, for example because its container is suspended, the next ticket goes ahead.
 
@@ -244,7 +235,7 @@ The card asked to settle these points. The user's approval of this specification
 4. **The wait ends the agent's turn.** The agent's prompt cache may be cold when the result arrives; this is accepted.
 5. **One edited comment per ticket**, so that no comment about a past wait remains.
 6. **Without a history, 30 seconds are assumed**, and the suggested time has no minimum, since the suite of a small project may last 30 seconds (the user's comment of 2026-12-23). A run that lasts longer than expected makes its estimate grow, so that a wrong assumption does not wake the agent again and again ([§4](#4-the-estimate)).
-7. **Three types of suite warden, asked by `kankan init`**, with type 1 as the default (the user's first comment of 2026-12-23). The type and the shared folder are settings of the project in `kankan.tune`, not one choice per system user (the user's second comment of 2026-12-23). Projects of a user can therefore choose differently and overlap, which is accepted; `kankan doctor` always reports the choice.
+7. **On or off, and a turn folder; asked by `kankan init`** (the user's comments of 2026-12-23). The types "system user" and "machine", asked for first, are not needed: they behave the same, and only the folder tells them apart. Both settings belong to the project, in `kankan.tune`. Projects of a user can therefore choose differently and overlap, which is accepted; `kankan doctor` always reports the choice.
 8. **An ended instance loses its ticket, also when its suite is executing.** The card asks it for waiting tickets. An executing suite is stopped too, because the resumed agent starts a new conversation and may change the worktree under test.
 9. **A passed run of the same commit is reused** ([§3](#3-asking-for-a-run)), the optional point of the card, but never for kankan's verification.
 10. **Integration keeps one agent at work per type** while it waits ([§6](#6-other-cards-meanwhile)), an exception to the card's proposal.
@@ -253,8 +244,8 @@ The card asked to settle these points. The user's approval of this specification
 
 ## 11. Acceptance tests
 
-1. On a machine without containers and with the type not set, two agents of the same user, in the same project, ask for a full run at the same moment: both get a ticket at once, and the runs execute one after the other.
-2. The same with agents in two different projects of the user, both of type 1.
+1. On a machine without containers and with nothing configured, two agents of the same user, in the same project, ask for a full run at the same moment: both get a ticket at once, and the runs execute one after the other.
+2. The same with agents in two different projects of the user.
 3. Two participants that do not see each other's processes share a turn folder, and ask for three runs in turn: the runs execute one after the other in the order of the tickets, and each position and estimate counts the other participant's runs.
 4. The holder of the turn is killed, or its container is stopped, while its suite runs: the next ticket starts without manual cleanup.
 5. The shared folder is missing, cannot be written, or disappears while a ticket waits: the runs go on, each with the warning in the answer, the card's comment and `kankan suite status`.
@@ -274,21 +265,21 @@ The card asked to settle these points. The user's approval of this specification
 19. The same clean commit is submitted again after a pass: the earlier result is given at once; insisting starts a new run. After a failure a new run always starts.
 20. Tickets written by a newer version of kankan in the shared folder: the older kankan still waits for their turn.
 21. Unreadable, oversized or forged files in the shared folder cause no command to run and do not stop the queue.
-22. `kankan doctor` reports the suite warden as in [§7.3](#73-what-participants-see-and-the-checks) for each of the three types, also when nothing is wrong. It fails a folder that cannot be locked or written, and warns about a network filesystem.
+22. `kankan doctor` reports the suite warden as in [§7.3](#73-what-participants-see-and-the-checks) with the default folder, with another folder and with the suite warden off, also when nothing is wrong. It fails a folder that cannot be locked or written, and warns about a network filesystem.
 23. The kankan process that runs a suite is killed: the turn is free at once, although processes started by the tests are still alive, and kankan then stops those processes.
 24. The first run of a project lasts 30 minutes: the agent is told to check its ticket a few times, each time after a longer wait, and the run is never asked for twice.
 25. The user ticks `Stop test suite` while the suite executes: the suite and all its processes end, the agent resumes and is told that the user stopped the run, the item disappears, the comment says so, and the next ticket gets the turn. The agent does not ask again for the same run on its own. With the ticket still in the queue, the suite never starts.
 26. The user ticks `Stop test suite` during kankan's verification: the tip is not merged, the card does not go back to `Implementation`, and its count of test failures does not change.
 27. The time to wait ends: the item is deleted while the agent works, and is there again, unticked, when the agent waits again. A ticked item left from an earlier wait does not stop a new run.
-28. `kankan init` on a terminal explains the three types and asks for one, with 1 as the default. With 2 it asks for the shared folder, and for a missing folder it prints the commands and goes on. Run again, it offers the project's values in force. Without a terminal it changes nothing.
-29. With type 0, a full run goes to a partner and kankan's verification runs at once, as before; no ticket, 🧪, comment or `Stop test suite` item appears. After the user changes the type to 1 in `kankan.tune/config.properties`, the next full run takes a ticket, without a restart of the agents.
-30. A project has type 1 in `kankan.tune/config.properties` and type 2 with a folder in `kankan.tune/config.local.properties`: type 2 applies in that clone, and `kankan doctor` names the local file. Another project of the same user with type 1 does not take turns with it.
+28. `kankan init` on a terminal explains the suite warden and asks whether to use it, with yes as the default, then asks for the turn folder and offers the default one. For a missing folder other than the default, it prints the commands and goes on without creating it. Run again, it offers the project's values in force. Without a terminal it changes nothing.
+29. With the suite warden off, a full run goes to a partner and kankan's verification runs at once, as before; no ticket, 🧪, comment or `Stop test suite` item appears. After the user turns it on in `kankan.tune/config.properties`, the next full run takes a ticket, without a restart of the agents.
+30. A project names a shared folder in `kankan.tune/config.local.properties` and none in `kankan.tune/config.properties`: that clone uses the shared folder, and `kankan doctor` names the local file. Another project of the same user with the default folder does not take turns with it.
 
 ## 12. Out of scope
 
 - Suites started by people in a terminal, by question agents, by analysts, by continuous integration or by a kankan without the suite warden.
 - Taking turns between machines, or through a network filesystem.
-- Turns between projects that have different types or different shared folders, and a comparison of the projects by kankan: `kankan doctor` reports only the project it runs in.
+- Turns between projects that use different turn folders, and a comparison of the projects by kankan: `kankan doctor` reports only the project it runs in.
 - Priorities: tickets are served in order of arrival only.
 - Running several suites at once on a machine with cores to spare, and limiting the cores a suite uses.
 - Protection from a participant that misuses the shared folder on purpose, beyond the limits of [§9](#9-when-turns-cannot-be-taken).
@@ -297,7 +288,7 @@ The card asked to settle these points. The user's approval of this specification
 
 ## 13. Changes to the current specification
 
-With type 0 ([§7.1](#71-the-type-of-suite-warden)) the current rules stay in force.
+With the suite warden off ([§7.1](#71-the-two-settings)) the current rules stay in force.
 
 - **[test-runs F§2](test-runs_spec_functional.md#2-tests-in-each-phase):** every "full suite" and "test command" entry of the table is executed by the suite warden; the policies are unchanged. Teammates no longer follow a full policy ([§2](#2-which-test-runs-take-a-ticket)).
 - **[partner-tests F§1–F§5](partner-tests_spec_functional.md#1-scope-and-decisions):** "every test run goes to a partner" excludes full runs; the `test runs:` line changes.
@@ -308,6 +299,6 @@ With type 0 ([§7.1](#71-the-type-of-suite-warden)) the current rules stay in fo
 - **[workflow F§9.1](workflow_spec_functional.md#91-steps-and-guarantees):** the verification's time limit counts from the start of its run.
 - **[workflow F§12](workflow_spec_functional.md#12-hold):** `HOLD` cancels the ticket of a card whose agent waits for a test run.
 - **[agents F§7.3](workflowagents_spec_functional.md#73-kankan-stop):** a graceful stop waits for `waitingtests` instances.
-- **[ops F§2.1](workflowops_spec_functional.md#21-kankan-init):** the questions on the type of suite warden and the shared folder.
-- **[ops F§2.5](workflowops_spec_functional.md#25-workflow-customization):** the type, the shared folder and the other settings of the suite warden among the settings of `kankan.tune`.
+- **[ops F§2.1](workflowops_spec_functional.md#21-kankan-init):** the questions on the use of the suite warden and on the turn folder.
+- **[ops F§2.5](workflowops_spec_functional.md#25-workflow-customization):** the two settings of [§7.1](#71-the-two-settings) and the other limits of the suite warden among the settings of `kankan.tune`.
 - **[ops F§4](workflowops_spec_functional.md#4-kankan-doctor) and [F§9.1](workflowops_spec_functional.md#91-user-commands):** the report on the suite warden and the check of its turn folder, and the commands `kankan suite status` and `kankan suite cancel`.
