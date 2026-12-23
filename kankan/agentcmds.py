@@ -7,6 +7,9 @@ ref's session, then the task: the instance state's task and the card record's ``
 requires the same assignment, so a command of an earlier task finishing after the next one began changes nothing
 (``not_owner``). A command outside its phases or kinds (``COMMANDS``) is a ``usage_error`` that changes nothing.
 
+A command called through another copy of kankan than the launcher's is first handed to the launcher's kankan
+(``run_as_launcher``, kankan-path T§2), so the code check only finds real upgrades.
+
 Every command that changes Trello or a record does so under the project lock from a live read of the card, which must
 still be in its list (``ineligible``) and without `HOLD` (``on_hold``); ``yield`` and ``note`` are exempt. A user's action during a
 step wins: nothing is moved back or commented twice.
@@ -140,7 +143,7 @@ def _launcher_identity(instance: str, project_dir: str, cwd: str) -> Optional[di
             return dict(proc["identity"])
     data = instances.read_agent_file(cwd)
     if isinstance(data, dict) and data.get("code") and data.get("instance") == instance:
-        return {key: data.get(key) for key in ("code", "version", "package")}
+        return {key: data.get(key) for key in ("code", "version", "package", "python")}
     return None
 
 
@@ -149,13 +152,14 @@ def _side(info: Mapping[str, Any], other: Mapping[str, Any]) -> str:
     return f"{text} (code {info.get('code')})" if info.get("version") == other.get("version") else text
 
 
-def check_code(instance: str, project_dir: str = "", cwd: Optional[str] = None) -> None:
+def check_code(instance: str, project_dir: str = "", cwd: Optional[str] = None, unavailable: bool = False) -> None:
     """Refuse (``config_error``) when this command runs other kankan code than the instance's launcher; the refusal
-    posts alert A5 and reports the mismatch on the held card (``codecheck.report``), both best effort."""
+    posts alert A5 and reports the mismatch on the held card (``codecheck.report``), both best effort. With
+    ``unavailable`` (the launcher's kankan is another copy and cannot be started) equal code does not excuse it."""
     cwd = cwd or os.getcwd()
     theirs = _launcher_identity(instance, project_dir, cwd)
     mine = build.identity()
-    if theirs is None or theirs.get("code") == mine["code"]:
+    if theirs is None or (not unavailable and theirs.get("code") == mine["code"]):
         return
     problem = messages.AGENT_CODE_MISMATCH.format(instance=instance, launcher=_side(theirs, mine),
                                                   command=_side(mine, theirs))
@@ -173,14 +177,61 @@ def check_code(instance: str, project_dir: str = "", cwd: Optional[str] = None) 
     raise KankanError(Status.CONFIG_ERROR, problem, {"launcher": theirs, "command": mine})
 
 
-def check_code_first() -> None:
+OWN_CODE = "KANKAN_OWN_CODE"  # kankan-path T§3: non-empty runs the copy that was called
+REDIRECTED = "redirected:"  # its value after a hand-over, followed by the package directory of the called copy
+
+
+def run_as_launcher(command: str, argv: Sequence[str]) -> bool:
+    """Replace this process with the launcher's kankan running ``argv`` when an agent called another copy
+    (kankan-path T§2). Returns when the command is to run in this copy. True when the launcher's kankan is another
+    copy and cannot be started, which ``check_code`` then refuses; False outside an agent, in the launcher's own
+    package, when asked with ``KANKAN_OWN_CODE``, without a recorded identity or package, and after a hand-over
+    (recorded in the audit log)."""
+    own = os.environ.get(OWN_CODE, "")
+    handed_over = own.startswith(REDIRECTED)
+    if handed_over:
+        del os.environ[OWN_CODE]  # the processes this command starts are unaffected
+    elif own:
+        return False
+    try:
+        instance, _, project_dir = instances.AgentEnv.from_environ()
+    except KankanError:
+        return False
+    if handed_over:
+        _log_redirected(instance, project_dir, command, own[len(REDIRECTED):])
+        return False
+    theirs = _launcher_identity(instance, project_dir, os.getcwd()) or {}
+    package, python = theirs.get("package"), theirs.get("python")
+    if not package or package == str(build.PACKAGE):
+        return False
+    if not python or not (Path(package) / "__init__.py").is_file():
+        return True
+    try:
+        os.execve(python, build.command(*argv, python=python),
+                  {**os.environ, OWN_CODE: f"{REDIRECTED}{build.PACKAGE}"})
+    except OSError:  # an interpreter that is absent or not executable
+        return True
+    return False  # not reached: the process was replaced
+
+
+def _log_redirected(instance: str, project_dir: str, command: str, called: str) -> None:
+    from kankan import auditlog
+    from kankan.config import Paths
+    try:
+        auditlog.append(Paths.discover(project_dir or os.getcwd(), raw={}), "command_redirected", instance=instance,
+                        command=command, package=str(build.PACKAGE), called=called)
+    except Exception:  # noqa: BLE001 - a record that cannot be written never stops the command
+        pass
+
+
+def check_code_first(unavailable: bool = False) -> None:
     """The code check of an agent command, run by the command line before anything else (skills T§5.1). A command
     run outside any agent (no instance) is left to the command itself, which answers ``usage_error``."""
     try:
         instance, _, project_dir = instances.AgentEnv.from_environ()
     except KankanError:
         return
-    check_code(instance, project_dir)
+    check_code(instance, project_dir, unavailable=unavailable)
 
 
 # ---------------------------------------------------------------------- the context and the binding
@@ -1285,6 +1336,8 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
             "approval_needed": [a for a in selected
                                 if not progress.auto.get(a, analysis_options.get(analysis.AUTO_ITEMS[a], False))]}
     elif phase == "impl":
+        if not is_question:  # review-skip T§4: read from the main checkout at each `kankan task`
+            workflow["skip_objections"] = [rule.as_json() for rule in settings.get("skip_objections_when")]
         step = plan_step(record)
         workflow["revised_plan_approval"] = step is not None and not (record.plan or {}).get("revised_approved") \
             and not options.get(AUTO_REVISED_PLAN, False)
@@ -1374,5 +1427,5 @@ def task_text(data: Mapping[str, Any]) -> str:
 
 
 __all__ = ["COMMANDS", "AgentContext", "Command", "answer", "changes", "check_code", "check_code_first", "context", "done",
-           "done_form", "fail", "handoff", "integration_context", "make_task", "note", "question", "require", "task", "task_data",
-           "task_text", "thread", "yield_"]
+           "done_form", "fail", "handoff", "integration_context", "make_task", "note", "question", "require",
+           "run_as_launcher", "task", "task_data", "task_text", "thread", "yield_"]

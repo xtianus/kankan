@@ -21,9 +21,10 @@ SUFFIXES = {".py", ".json", ".service", ""}  # not the skill text: agents read i
 BOOTSTRAP = "import sys; sys.path[:] = [p for p in sys.path if p]; from kankan.cli import main; sys.exit(main())"
 
 
-def command(*args: str) -> List[str]:
-    """argv running this installation's kankan with ``args``, whatever the working directory holds."""
-    return [sys.executable, "-c", BOOTSTRAP, *args]
+def command(*args: str, python: Optional[str] = None) -> List[str]:
+    """argv running this installation's kankan with ``args``, whatever the working directory holds; with ``python``,
+    the kankan of the installation that interpreter belongs to."""
+    return [python or sys.executable, "-c", BOOTSTRAP, *args]
 
 
 def _hash(package: Path) -> str:
@@ -52,5 +53,6 @@ def disk_code_id() -> str:
 
 
 def identity() -> dict:
-    """What the seat file records about the running kankan: the hash compares, version and location explain."""
-    return {"code": code_id(), "version": __version__, "package": str(PACKAGE)}
+    """What the seat file records about the running kankan: the hash compares, version and location explain,
+    and the interpreter starts it from another copy (kankan-path T§2)."""
+    return {"code": code_id(), "version": __version__, "package": str(PACKAGE), "python": sys.executable}

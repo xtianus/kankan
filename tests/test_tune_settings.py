@@ -7,10 +7,12 @@ from pathlib import Path
 import pytest
 
 from kankan.errors import KankanError, Status
-from kankan import checklists, messages, tune
+from kankan import checklists, messages, skiprules, tune
 
 COMMITTED = "config.properties"
 LOCAL = "config.local.properties"
+SKIP_DEFAULT = ("likelihood < possible and effects < serious and fix effort > small; "
+                "likelihood < certain and effects < serious and fix effort > medium")
 
 
 @pytest.fixture
@@ -50,7 +52,7 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     for setting in tune.SETTINGS:
         if setting.section not in sections:
             sections.append(setting.section)
-    assert sections == ["Workflow", "Tests", "Documents", "Board", "Integration", "Overlap", "Agents", "Login",
+    assert sections == ["Workflow", "Tests", "Documents", "Board", "Integration", "Overlap", "Review", "Agents", "Login",
                         "Board polling", "Alerts", "Attachments"]
     keys = [setting.key for setting in tune.SETTINGS]
     assert len(keys) == len(set(keys))
@@ -59,7 +61,7 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     assert all(s.default == "no" and not s.local for s in workflow)
     setting = by_key()["workflow.skip-affected-files-check"]
     assert (setting.default, setting.local, setting.kind) == ("no", False, "bool")
-    assert len(keys) == 17 + 37  # the 17 workflow defaults and the 37 other rows of the table
+    assert len(keys) == 17 + 38  # the 17 workflow defaults and the 38 other rows of the table
 
 
 def test_table_defaults_and_local_markers_are_those_of_the_specification():
@@ -74,7 +76,7 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                 "login_probe_seconds": "20", "poll_seconds": "60", "wait_poll_seconds": "20",
                 "settings_poll_seconds": "20", "fast_poll_seconds": "3", "fast_window_seconds": "30", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
                 "attachment_max_bytes": "26214400", "list_prefix": "kk:",
-                "overlap_ignore": "", "overlap_small_bytes": "100"}
+                "overlap_ignore": "", "overlap_small_bytes": "100", "skip_objections_when": SKIP_DEFAULT}
     assert {key: table[key].default for key in expected} == expected
     assert table["doc_globs"].default == "*.md, *.txt, *.doc, *.docx, *.pdf, docs/**, aispecs/**, aiplans/**, aiknowledge/**"
     local = {s.key for s in tune.SETTINGS if s.local}
@@ -313,7 +315,7 @@ def test_maintain_creates_a_complete_commented_out_file(main):
     added = tune.maintain_file(path, local=False)
     text = path.read_text()
     assert sections_of(text) == [f"# === {name} ===" for name in [
-        "Workflow", "Tests", "Documents", "Board", "Integration", "Overlap", "Agents", "Login", "Board polling",
+        "Workflow", "Tests", "Documents", "Board", "Integration", "Overlap", "Review", "Agents", "Login", "Board polling",
         "Alerts", "Attachments"]]
     assert text.endswith("\n") and "\r" not in text
     for setting in tune.SETTINGS:
@@ -540,6 +542,40 @@ def test_overlap_tune_values(tmp_path, invalid):
     assert settings.get("overlap_small_bytes") == 100
     assert settings.get("overlap_ignore") == ["docs/**", "*.lock"]
     assert any("overlap_small_bytes" in problem and invalid in problem for problem in settings.problems())
+
+
+def test_skip_rules_setting_is_a_review_row_parsed_into_rules(main):
+    """review-skip T§3: the row, its default and the parsed value."""
+    setting = by_key()["skip_objections_when"]
+    assert (setting.section, setting.default, setting.local, setting.kind) == ("Review", SKIP_DEFAULT, False,
+                                                                             "skip_rules")
+    assert setting.values == ("rules separated by `;`, each one or more conditions joined by `and`; "
+                              "empty: skip none")
+    assert setting.description == ("Rules on the likelihood, effects and fix effort of a review objection: the "
+                                   "implementer skips the objections that meet one.")
+    assert tune.Settings.load(main).get("skip_objections_when") == skiprules.parse(SKIP_DEFAULT)
+    put(main, COMMITTED, "skip_objections_when=effects<=moderate and fix effort=large\n")
+    settings = tune.Settings.load(main)
+    assert [rule.text for rule in settings.get("skip_objections_when")] == [
+        "effects <= moderate and fix effort = large"]
+    assert settings.problems() == []
+    put(main, COMMITTED, "skip_objections_when=\n")
+    settings = tune.Settings.load(main)
+    assert settings.get("skip_objections_when") == [] and settings.problems() == []
+
+
+@pytest.mark.parametrize("invalid", [
+    "severity = minor", "effects ~ minor", "effects = small", "effects = minor;; effects = moderate",
+    "effects = minor;", "effects <", "likelihood < very unlikely", "effects < moderate and effects > minor"])
+@pytest.mark.parametrize("name", [COMMITTED, LOCAL])
+def test_invalid_skip_rules_take_the_default_and_are_reported(main, name, invalid):
+    """review-skip F§8 test 3: also an invalid local value over a valid committed one."""
+    put(main, COMMITTED, "skip_objections_when=effects = minor\n")
+    put(main, name, f"skip_objections_when={invalid}\n")
+    settings = tune.Settings.load(main)
+    assert settings.get("skip_objections_when") == skiprules.parse(SKIP_DEFAULT)
+    [problem] = settings.problems()
+    assert "skip_objections_when" in problem and invalid in problem and name in problem
 
 
 def test_empty_overlap_ignore_is_valid(tmp_path):
