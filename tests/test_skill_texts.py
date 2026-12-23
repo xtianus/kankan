@@ -145,10 +145,11 @@ def test_reviewer_skill_repeats_complete_passes():
     text = skill_text("kankan-review")
     step = text.split("\n2. ", 1)[1].split("\n3. ", 1)[0]
     for sentence in (
-            "Finding some problems is the start of the review, not its end.",
-            "Work in complete passes, with a working file outside the worktree:",
+            "Finding some problems is the start of the review, not its end. Work in complete passes. For every "
+            "review, make a new private directory outside the worktree, for example with `mktemp -d`, to hold the "
+            "working file and the `pass-<n>.diff` files:",
             "A pass is a new reading of the whole change.",
-            "Start every pass by saving the whole diff to a new file `pass-<n>.diff` next to the working file and "
+            "Start every pass by saving the whole diff to a new file `pass-<n>.diff` in that directory and "
             "reading it to the end, then print the changed code of every changed file, with the surrounding code needed "
             "to judge it, even when you remember it.",
             "Output or memory from an earlier pass never counts, and probes are in addition to this reading, never "
@@ -162,7 +163,8 @@ def test_reviewer_skill_repeats_complete_passes():
             "A problem is new in a pass when this review has not listed it yet, even when an earlier report raised it.",
             "Repeat until a complete pass finds no new problem. Make at least 2 passes, even if the first finds "
             "nothing, and at most 6. Do not report your findings before the last pass.",
-            "A review resumed after a suspension or a reassignment starts again from pass 1 with a new working file.",
+            "A review resumed after a suspension or a reassignment starts again from pass 1 with a new private "
+            "directory and working file.",
             "Aim for at least 10 different problems. This is a target to keep you looking, not a quota: fewer, or "
             "none, is a good result when the passes find no more. Never report a doubtful or invented problem to "
             "reach it."):
@@ -185,15 +187,28 @@ def test_reviewer_skill_follows_related_problems_and_earlier_answers():
             "When you find a problem, look for the same kind of mistake elsewhere in the change and for other "
             "circumstances in which the same code goes wrong. Report them now, and make the requested change cover "
             "them all.",
-            "Do not raise again a problem that it answers with a reason (not valid, or correct but left unfixed), "
-            "unless a board member asked in `comments` to fix it (quote the request), or the reason is wrong or no "
-            "longer holds because the code has changed (say why).",
             "Name the report that raised it.",
-            "Without a board member's request, do this only once per problem: a second answer settles it.",
             "Raise again a problem that should have been fixed and is still present, or that has no answer.",
             "When only settled or skipped problems remain, you have found no problems."):
         assert sentence in step, sentence
+    earlier = step.split("Problems from earlier reports follow", 1)[1]
+    bullets = [line.strip() for line in earlier.splitlines() if line.strip().startswith("- ")]
+    assert len(bullets) >= 2
+    for bullet, sentences in zip(bullets, (
+            ("Do not raise again a problem that it answers with a reason (not valid, or correct but left unfixed), "
+             "unless a board member asked in `comments` after that answer to fix it (quote the request), or the "
+             "reason is wrong or no longer holds because the code has changed (say why).",
+             "Contest an answer only once if it is wrong or no longer holds.",
+             "After the implementer answers that contest, the problem is settled unless a board member writes a new "
+             "request or the code changes so that the answer no longer holds."),
+            ("A board member's request reopens only answers given before that request.",
+             "Once the implementer answers the requested problem with a reason, the old request no longer reopens it.",
+             "A requested problem that the implementer judges correct but leaves unfixed should have been fixed: "
+             "raise it again while it is still present."))):
+        for sentence in sentences:
+            assert sentence in bullet, sentence
     assert "You may raise a problem from an earlier report if it is still present" not in text
+    assert "Without a board member's request, do this only once per problem" not in text
     implementation = skill_text("kankan-implementation")
     outcome = implementation.split("\n## Outcome comments\n", 1)[1].split("\n## ", 1)[0]
     for words in ("`Not valid:`", "`Correct, left unfixed:`", "`- <n>. <title>: <reason>`"):
@@ -204,8 +219,21 @@ def test_reviewer_skill_follows_related_problems_and_earlier_answers():
             "The same holds for an objection of an earlier report that was answered as invalid or left unfixed",
             "if it is correct and still unfixed, fix it, also when no report is left to judge",
             "never leave it unfixed because the fix costs too much",
-            "The request does not make a wrong or unsound objection valid."):
+            "The request does not make a wrong or unsound objection valid.",
+            "For a skipped objection of an earlier report that a board member asked to fix, judge it, also when no "
+            "report is left to judge",
+            "If it is correct and still unfixed, fix it; if it is wrong or unsound, refuse it as Outcome comments "
+            "says.",
+            "When a board member asked for the fix of an earlier skipped objection, or of an earlier objection "
+            "answered as invalid or left unfixed, and you judge the objection wrong or unsound, post a note with "
+            "`kankan note --json` beginning with `Review outcome: requested fixes` before you hand the card on.",
+            "Name each refused objection's report, number, title and reason, one line each: "
+            "`- review_<n>.md <m>. <title>: <reason>`.",
+            "Once a fix or a refusal has answered a board member's request, do not judge that request again merely "
+            "because it is still in `comments`, unless the request or the code it names has changed; judge a later "
+            "review objection that contests the answer as part of its report."):
         assert sentence in implementation, sentence
+    assert "Also fix a skipped objection of an earlier report" not in implementation
 
 
 def test_reviewer_skill_reports_its_passes():
@@ -239,7 +267,10 @@ def test_user_manual_describes_repeated_review_passes():
     paragraph = next(part for part in text.split("\n\n") if "Review overflow" in part)
     for words in ("until a complete pass finds nothing new", "2 to 6 passes",
                   "Review passes: 3 (4, 2, 0 new objections)", "answered with a reason", "only once",
-                  "rather than leaving it out because of cost"):
+                  "fixes a problem it judges correct rather than leaving it out because of cost",
+                  "A request reopens only answers given before it",
+                  "an answer given after the request can be contested at most once",
+                  "When the implementer refuses a requested fix, a comment on the card gives the reason"):
         assert words in paragraph, words
 
 
@@ -261,7 +292,7 @@ def test_implementation_skill_skips_low_value_objections_before_judging():
     assert text.index("first compare every numbered objection") < text.index("Then judge the other objections")
     assert "Skip an objection that meets a rule: neither judge it nor fix it, and never change its ratings." in text
     assert "a board member (`role` `user`) asked in `comments` to fix" in text
-    assert "Also fix a skipped objection of an earlier report that a board member asked to fix" in text
+    assert "For a skipped objection of an earlier report that a board member asked to fix, judge it" in text
     assert "also when no report is left to judge" in text
     assert "In any case, with or without a report to judge, look in `comments` for requests to fix skipped" in text
     assert "on task cards and merge requests alike" in text
@@ -276,8 +307,14 @@ def test_reviewer_skill_does_not_raise_skipped_problems_again():
     text = skill_text("kankan-review")
     assert ("Never raise again a problem that a `Review outcome:` comment lists as skipped, not even in other words "
             "or with other ratings") in text
-    assert "quote the request in the objection" in text
-    assert "made it more likely or its effects worse (say what changed)" in text
+    step = text.split("\n2. ", 1)[1].split("\n3. ", 1)[0]
+    for sentence in (
+            "There are two exceptions: a board member asked in `comments` to fix it and the implementer has not "
+            "answered that request yet (quote the request in the objection), or changes made after the skip made it "
+            "more likely or its effects worse (say what changed).",
+            "When the implementer answers the request, follow the rules for earlier reports below instead of the "
+            "skip."):
+        assert sentence in step, sentence
 
 
 def test_user_manual_describes_skipped_objections():
