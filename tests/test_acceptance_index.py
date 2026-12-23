@@ -956,11 +956,28 @@ ACCEPTANCE = {
     "obsolete-labels": {
         1: ("doctor:doctor_deletes_the_obsolete_labels",),
         2: ("labels:is_dynamic", "doctor:doctor_deletes_labels_of_withdrawn_models_and_absent_harnesses"),
-        3: ("labels:obsolete_labels_are_those_no_card_carries", "doctor:doctor_keeps_labels_that_any_card_carries"),
+        3: ("labels:obsolete_labels_are_those_no_unarchived_card_carries",
+            "doctor:doctor_keeps_labels_that_unarchived_cards_carry"),
         4: ("labels:is_dynamic", "doctor:doctor_keeps_labels_that_are_not_dynamic"),
         5: ("doctor:doctor_no_fix_and_offline_delete_no_label",),
-        6: ("doctor:doctor_deletes_no_label_without_all_archived_cards",),
+        6: ("doctor:doctor_deletes_labels_on_a_board_with_many_archived_cards",),
         7: ("doctor:doctor_reports_the_labels_deleted_before_the_board_stops_answering",),
+    },
+    "phase-labels": {
+        1: ("launcher_activation:every_phase_adds_its_label_in_its_harness_colour",),
+        2: ("launcher_activation:a_later_type_of_a_phase_replaces_its_label",),
+        3: ("launcher_activation:labels_of_the_user_stay_beside_the_phase_label",),
+        4: ("launcher_activation:every_phase_adds_its_label_in_its_harness_colour", "labels:is_dynamic"),
+        5: ("launcher_activation:a_question_card_gets_no_agent_type_label",),
+        6: ("launcher_activation:a_removed_label_is_not_restored_by_a_later_phase_or_a_finish",),
+        7: ("choose_type:review_preference_reads_only_implementer_labels",
+            "devin_catalog_refresh:phase_labels_and_user_labels_do_not_hide_the_implementers_harness"),
+        8: ("launcher_activation:a_refused_label_write_is_retried_by_finish",),
+        9: ("doctor:doctor_names_the_obsolete_agent_type_labels",),
+        10: ("doctor:doctor_deletes_labels_of_archived_cards_and_lists",
+             "doctor:doctor_keeps_labels_that_unarchived_cards_carry"),
+        11: ("doctor:doctor_deletes_labels_on_a_board_with_many_archived_cards",),
+        12: ("destroy:destroy_deletes_every_agent_type_label", "destroy_board:board_plan_agent_type_labels"),
     },
     "review-skip": {
         1: ("skiprules:default_value_gives_the_two_rules",
@@ -1033,8 +1050,8 @@ SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflow
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
             'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
-            'obsolete-labels': 6, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5}
-SECTION_TITLES = {'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
+            'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5}
+SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
                ("thorough-review", 3): "Thorough review report",
