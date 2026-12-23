@@ -75,10 +75,10 @@ A reviewer reads the outcome comments of the card. It does not raise again a pro
 
 A skipped problem may be raised again in two cases:
 
-- **A board member asked to fix it.** The user who disagrees with a skip writes a comment on the card naming the objection (for example "fix objection 4 of review_2.md"). The request counts from the next time an agent of the card reads its task, and holds for the rest of the card's life: an implementer fixes the problem, a reviewer that finds it still present raises it, quoting the request, and no implementer skips it again. On a card already in `Integration` or `Done`, no agent acts on the comment until the user moves the card back to `Implementation`.
+- **A board member asked to fix it.** The user who disagrees with a skip writes a comment on the card naming the objection (for example "fix objection 4 of review_2.md"). The request counts from the next time an agent of the card reads its task. Until the implementer answers it, a reviewer that finds the problem still present raises it, quoting the request, and no implementer skips it again. The implementer judges the requested objection: a correct one still present is fixed, whatever its fix costs; a wrong or unsound one is refused with a visible reason on the card, as [thorough-review F§2.3](thorough-review_spec_functional.md#23-later-reviews-of-the-same-card) describes. Once a fix or refusal has answered the request, that request no longer reopens the problem, and later reviews follow thorough-review F§2.3; a correct requested problem left unfixed should have been fixed and remains raisable while it is present. On a card already in `Integration` or `Done`, no agent acts on the comment until the user moves the card back to `Implementation`.
 - **Changes made after the skip made it more likely or its effects worse.** The reviewer says in the objection what changed, and the implementer compares the new ratings with the rules as for any objection.
 
-A correct objection that the implementer judged and left unfixed for another reason may still be raised again, as before.
+A correct objection that the implementer judged and left unfixed for another reason follows [thorough-review F§2.3](thorough-review_spec_functional.md#23-later-reviews-of-the-same-card).
 
 ## 6. What does not change
 
@@ -89,7 +89,7 @@ A correct objection that the implementer judged and left unfixed for another rea
 
 ## 7. The user manual
 
-The user manual describes, where it explains the review of a card, that the implementer skips the objections that meet the project's rules, where they are listed, how to ask for a skipped one to be fixed and how to change the rules or turn them off. Its configuration reference lists the setting, and the syntax of §3 is explained with examples.
+The user manual describes, where it explains the review of a card, that the implementer skips the objections that meet the project's rules, where they are listed, how to ask for a skipped one to be fixed, that the implementer fixes a correct requested one or visibly refuses a wrong or unsound one with its reason, and how to change the rules or turn them off. Its configuration reference lists the setting, and the syntax of §3 is explained with examples.
 
 ## 8. Acceptance tests
 
