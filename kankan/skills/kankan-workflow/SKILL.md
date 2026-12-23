@@ -16,7 +16,7 @@ Run `kankan task --json` and act only on what it says. Run it again when a comma
 | `task_id`, `phase` | the task and its phase: `analysis`, `impl`, `review` or `integration` |
 | `kind` | `task`, `question`, `merge_request` or `hold_wip` (a suspension: commit the work in progress and run `kankan yield --json`) |
 | `step` | analysis: `classify`, `functional`, `approve_functional`, `technical`, `approve_technical`, `plan`, `approve_plan` or `complete`; implementation of a card with a plan: `check_plan`, `approve_revised_plan` or `implement` |
-| `workflow` | `tests` (`full`, `focused` or `none`), `verify`, `teamreview`; for analysis `analysis` (`selected` artifacts and `approval_needed`); for implementation `revised_plan_approval` |
+| `workflow` | `tests` (`full`, `focused` or `none`), `verify`, `teamreview`; for analysis `analysis` (`selected` artifacts and `approval_needed`); for implementation `revised_plan_approval` and `skip_objections` (the rules for skipping review objections) |
 | `card_id`, `short`, `title`, `url` | the Trello card |
 | `desc` | the card's description: the specification |
 | `card_instructions`, `card_instructions_error` | instructions on how to work, see Card instructions; the error is set when the description's agent headings are invalid: go on with `desc` and `kankan note` the problem |
