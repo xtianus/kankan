@@ -148,11 +148,18 @@ def test_reviewer_skill_repeats_complete_passes():
             "Finding some problems is the start of the review, not its end.",
             "Work in complete passes, with a working file outside the worktree:",
             "A pass is a new reading of the whole change.",
-            "Start every pass by printing the diff and the changed code, even when you remember them.",
-            "Before you start the next pass, write a line in the working file for every changed function and every "
-            "other changed file: what you checked in this pass, and the problem found or `none`.",
+            "Start every pass by saving the whole diff to a new file `pass-<n>.diff` next to the working file and "
+            "reading it to the end, then print the changed code of every changed file, with the surrounding code needed "
+            "to judge it, even when you remember it.",
+            "Output or memory from an earlier pass never counts, and probes are in addition to this reading, never "
+            "instead of it.",
+            "A pass that covers only selected files is not a pass.",
+            "At the end of every pass, before you start the next one or post the `Review passes` note, write a line "
+            "in the working file for every changed function and every other changed file: what you checked in this "
+            "pass, and the problem found or `none`.",
             "Never write the lines of two passes together.",
             "A pass without these lines does not count.",
+            "A problem is new in a pass when this review has not listed it yet, even when an earlier report raised it.",
             "Repeat until a complete pass finds no new problem. Make at least 2 passes, even if the first finds "
             "nothing, and at most 6. Do not report your findings before the last pass.",
             "A review resumed after a suspension or a reassignment starts again from pass 1 with a new working file.",
@@ -189,12 +196,16 @@ def test_reviewer_skill_follows_related_problems_and_earlier_answers():
     assert "You may raise a problem from an earlier report if it is still present" not in text
     implementation = skill_text("kankan-implementation")
     outcome = implementation.split("\n## Outcome comments\n", 1)[1].split("\n## ", 1)[0]
-    assert "left unfixed" in outcome
-    unfixed = outcome.index("left unfixed")
-    assert outcome.index("one line per objection you judged invalid") < unfixed
-    assert unfixed < outcome.index("Skipped (reviewers: do not raise these again):")
-    sentence = outcome[outcome.rfind(". ", 0, unfixed) + 2:].split(". ", 1)[0]
-    assert "reason" in sentence, sentence
+    for words in ("`Not valid:`", "`Correct, left unfixed:`", "`- <n>. <title>: <reason>`"):
+        assert words in outcome, words
+    assert outcome.index("`Not valid:`") < outcome.index("`Correct, left unfixed:`")
+    assert outcome.index("`Correct, left unfixed:`") < outcome.index("`Skipped (reviewers: do not raise these again):")
+    for sentence in (
+            "The same holds for an objection of an earlier report that was answered as invalid or left unfixed",
+            "if it is correct and still unfixed, fix it, also when no report is left to judge",
+            "never leave it unfixed because the fix costs too much",
+            "The request does not make a wrong or unsound objection valid."):
+        assert sentence in implementation, sentence
 
 
 def test_reviewer_skill_reports_its_passes():
@@ -227,7 +238,8 @@ def test_user_manual_describes_repeated_review_passes():
     text = (Path(__file__).resolve().parents[1] / "docs/user-manual.md").read_text(encoding="utf-8")
     paragraph = next(part for part in text.split("\n\n") if "Review overflow" in part)
     for words in ("until a complete pass finds nothing new", "2 to 6 passes",
-                  "Review passes: 3 (4, 2, 0 new objections)", "answered with a reason", "only once"):
+                  "Review passes: 3 (4, 2, 0 new objections)", "answered with a reason", "only once",
+                  "rather than leaving it out because of cost"):
         assert words in paragraph, words
 
 
