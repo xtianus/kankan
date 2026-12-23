@@ -5,7 +5,7 @@ Implements [doctor version F](../aispecs/doctor-version_spec_functional.md) as s
 ## 1. Read the running identities (T§1)
 
 - `tests/test_codecheck.py`: the cases of T§4 for `running_identities`. Use the test's own PID for a live process, and `procutil.start_time` plus one for a reused PID.
-- `kankan/codecheck.py`: `running_identities(paths)`. Extend the module docstring, which names two detectors. `codecheck` does not import `instances` today: check that a module-level import creates no cycle, otherwise import `NAME_RE` and `proc_path` inside the function.
+- `kankan/codecheck.py`: `running_identities(paths)`. Extend the module docstring, which names two detectors. A module-level import of `instances` creates no cycle: `codecheck` is imported only inside functions of `launcher` and `agentcmds`.
 
 ## 2. The doctor check (T§2)
 
