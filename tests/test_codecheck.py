@@ -2,12 +2,14 @@
 recording the prompt cache of an instance (agents technical §5.7)."""
 import json
 import os
+import subprocess
+import sys
 
 import pytest
 
 from kankan import statusline
 from kankan.refstore import card_ref
-from kankan import boardsettings, codecheck, instances
+from kankan import boardsettings, build, codecheck, dispatcher, instances, procutil
 from kankan.cards import Record
 from kankan.config import save_config
 from tests.helpers import bind_project
@@ -78,3 +80,91 @@ def test_statusline_records_the_cache_of_an_instance(project, tmp_path, monkeypa
     monkeypatch.setenv("KANKAN_INSTANCE", "impl-claude-1")
     statusline.run(json.dumps({"prompt_cache": {"expires_at": 2000000000}}), str(project.paths.repo))
     assert json.loads(path.read_text())["expires_at"] == 2000000000
+
+
+OLD = {"code": "a" * 12, "version": "0.1.0", "package": "/old/kankan"}
+
+
+def _record(main, pid=None, start=None, boot=None, identity=OLD):
+    pid = os.getpid() if pid is None else pid
+    start = procutil.start_time(os.getpid()) if start is None else start
+    return {"boot_id": procutil.boot_id() if boot is None else boot, "identity": identity,
+            main: {"pid": pid, "start": start}}
+
+
+def _put(path, data):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    if isinstance(data, bytes):
+        path.write_bytes(data)
+    else:
+        path.write_text(json.dumps(data))
+
+
+def test_running_identities_lists_the_dispatcher_then_the_instances_by_name(project):
+    for name in ("review-claude-1", "impl-claude-2", "impl-claude-10"):
+        instances.write_proc(project, name, identity=OLD, launcher=os.getpid())
+    dispatcher.write_proc(project)
+    assert codecheck.running_identities(project.paths) == [
+        ("dispatcher", build.identity()), ("impl-claude-10", OLD), ("impl-claude-2", OLD), ("review-claude-1", OLD)]
+
+
+def test_running_identities_leaves_out_what_is_not_running(project):
+    """A dead process, a reused PID, no start time, another boot (a reboot), no identity, malformed records and file
+    names that are no instance name are left out, without an error."""
+    folder = instances.instances_dir(project.paths)
+    start = procutil.start_time(os.getpid())
+    gone = subprocess.Popen([sys.executable, "-c", "pass"])
+    gone_start = procutil.start_time(gone.pid)
+    gone.wait()
+    bad = [
+        _record("launcher", pid=gone.pid, start=gone_start),
+        _record("launcher", start=start + 1),
+        {**_record("launcher"), "launcher": {"pid": os.getpid()}},
+        {**_record("launcher"), "launcher": {"pid": os.getpid(), "start": str(start)}},
+        {**_record("launcher"), "launcher": {"pid": str(os.getpid()), "start": start}},
+        {**_record("launcher"), "launcher": {"pid": True, "start": start}},
+        {**_record("launcher"), "launcher": {"pid": 10 ** 300, "start": start}},
+        {**_record("launcher"), "launcher": os.getpid()},
+        _record("agent"),
+        _record("launcher", boot="another-boot"),
+        _record("launcher", identity=None),
+        _record("launcher", identity="0.1.0"),
+        _record("launcher", identity={"version": "0.1.0"}),
+        _record("launcher", identity={"code": ["a"]}),
+        [1],
+        b"{not json",
+        b"\xff\xfe",
+        b"[" * 100000,
+    ]
+    for number, data in enumerate(bad, 1):
+        _put(folder / f"impl-claude-{number}.proc.json", data)
+    (folder / "review-claude-1.proc.json").mkdir()
+    for name in ("impl-claude-0", "other", "impl-claude-1.old"):
+        _put(folder / f"{name}.proc.json", _record("launcher"))
+    _put(project.paths.kankan_dir / "dispatcher.proc.json", _record("dispatcher", boot="another-boot"))
+    assert codecheck.running_identities(project.paths) == []
+    _put(folder / "analysis-claude-1.proc.json", _record("launcher"))
+    assert codecheck.running_identities(project.paths) == [("analysis-claude-1", OLD)]
+
+
+def test_running_identities_creates_no_file(project):
+    before = sorted(project.paths.kankan_dir.rglob("*"))
+    assert codecheck.running_identities(project.paths) == []
+    assert sorted(project.paths.kankan_dir.rglob("*")) == before
+
+
+def test_running_identities_sees_an_instance_just_occupied(project):
+    instances.create(project, "impl-claude-1", CLAUDE)
+    lease = instances.occupy(project, "impl-claude-1")
+    try:
+        assert codecheck.running_identities(project.paths) == [("impl-claude-1", build.identity())]
+    finally:
+        instances.release(project, lease)
+
+
+def test_running_identities_sees_a_launcher(project):
+    launcher = make_launcher(project, "impl-claude-1")
+    try:
+        assert codecheck.running_identities(project.paths) == [("impl-claude-1", build.identity())]
+    finally:
+        release(project, launcher)

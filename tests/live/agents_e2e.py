@@ -160,11 +160,41 @@ class Watch:
 
 def choose_settings(client, project) -> None:
     """Ask the board member to switch the review type and wait for the dispatcher to apply the choice."""
-    from kankan import boardsettings
+    from kankan import boardsettings, settingtree
+    from kankan.adapters import load_adapter
+    from kankan.errors import KankanError
+    from kankan.model_catalog import offered_types
     review = next(c for c in client.settings_cards(project.cfg.lists["kankan"]).cards if c.name == "Review Agents")
-    target = next(i.name for checklist in review.checklists for i in checklist.items if i.state != "complete")
-    harness = target.split("-")[0]
-    alert(f"On {review.url}, select only {target} in the {harness} checklist.")
+
+    def enabled(checklist) -> bool:
+        """harness-enable F§2: a checklist counts only while its switch item is ticked."""
+        switch = next((i for i in checklist.items if i.name == f"{checklist.name} enabled"), None)
+        return switch is not None and switch.state == "complete"
+
+    chosen = None
+    for checklist in review.checklists:
+        if not enabled(checklist):
+            continue  # harness-enable F§2: a disabled harness shows no choice items to use
+        harness = checklist.name
+        names = [t.name for t in offered_types(load_adapter(project.main_checkout, harness))]
+        try:
+            current = boardsettings.effective(project, "review", harness)[0].name
+        except KankanError:
+            current = None
+        target = next((name for name in names if name != current), None)
+        if target is not None:
+            chosen = (checklist, harness, current, target, settingtree.Tree.of(names).path_of(target))
+            break
+    if chosen is None:
+        raise TimeoutError("no enabled review harness offers another type")
+    checklist, harness, current, target, path = chosen
+    switch_name = f"{harness} enabled"
+    ticked = [i.name for i in sorted(checklist.items, key=lambda i: i.pos)
+              if i.name != switch_name and i.state == "complete"]
+    untick = f"untick {ticked[0]}, then " if ticked else ""
+    steps = ", ".join(item for _level, item in path)
+    alert(f"On {review.url}, in the {harness} checklist {untick}tick only {steps} "
+          f"as the levels appear, choosing {target}.")
     deadline = time.monotonic() + SETTINGS_WAIT_SECONDS
     while time.monotonic() < deadline:
         if boardsettings.effective(project, "review", harness)[0].name == target:

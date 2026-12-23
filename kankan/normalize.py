@@ -56,11 +56,11 @@ def merge_request(card: Card, record: Optional[Record]) -> bool:
 
 def offered_items(project: Project) -> list[str]:
     """The `only use` items offered now (workflow T§4.3), from the effective phase settings; with an adapter that
-    cannot be read, the configured harnesses and the shortcuts only."""
+    cannot be read, the harnesses serving each phase only."""
     types: dict[str, list[str]] = {}
     harnesses: dict[str, list[str]] = {}
     for phase in ("analysis", "impl", "review"):
-        harnesses[phase] = [harness for harness, _ in boardsettings.configured(project.cfg.agents, phase)]
+        harnesses[phase] = boardsettings.serving(project, phase)
         try:
             types[phase] = [agent_type.name for agent_type in boardsettings.phase_types(project, phase)]
         except KankanError as err:

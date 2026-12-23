@@ -452,11 +452,12 @@ SETTINGS_HELP = (_TREE_HELP + "It is the model version and effort that harness r
                  "complete the harness keeps the value in force. A change applies from the next card an agent of this "
                  "phase takes; an invalid card keeps the last valid value with `Error` until it is fixed. `kankan up` "
                  "ticks the types it is given.")
-SETTINGS_TEAMREVIEW_HELP = (_TREE_HELP + "The types are the teammates team review asks. An empty checklist: that "
-                            "harness is not a teammate. A change applies from the next team review; an invalid card "
+SETTINGS_TEAMREVIEW_HELP = (_TREE_HELP + "The types are the teammates team review asks. An unticked `<harness> "
+                            "enabled`, or a ticked one without a choice: that harness is not a teammate. A change applies from the next team review; an invalid card "
                             "keeps the last valid value with `Error` until it is fixed.")
 SETTINGS_PARTNERS_HELP = (_TREE_HELP + "The types are the partners an agent of implementation, review or integration may hand subtasks "
-                          "to, its own harness included. An empty checklist: that harness offers no partner. A change applies "
+                          "to, its own harness included. An unticked `<harness> enabled`, or a ticked one without a choice: that "
+                          "harness offers no partner. A change applies "
                           "from the next partner started; an invalid card keeps the last valid value with `Error` "
                           "until it is fixed.")
 SETTINGS_APPLIED = "kankan: applied: {changes}, from the next task"
@@ -465,6 +466,11 @@ SETTINGS_INVALID = "kankan: {problem}; still using {current}"
 SETTINGS_FIXED = "kankan: fixed; still using {current}"
 SETTINGS_UNCHANGED = "kankan: unchanged; still using {current}"
 SETTINGS_NONE = "no teammate"
+SETTINGS_DISABLED_VALUE = "disabled"  # harness-enable F§3: one harness of a phase card without a type
+SETTINGS_NO_TYPE = "no agent type"  # and a phase card whose harnesses all have none
+SETTINGS_PHASE_EMPTY = "no harness serves this phase now: its cards wait until one is enabled"
+SETTINGS_NOT_INSTALLED = ("kankan: `{type}` cannot run: the program `{program}` is not installed on the machine that runs "
+                          "kankan; install it or untick `{harness} enabled`")
 SETTINGS_UNKNOWN = "kankan: unknown setting `{name}`"
 SETTINGS_DUPLICATE = "kankan: duplicate card `{name}`: keep one open card of that name in the `kankan` list"
 SETTINGS_UNKNOWN_CHECKLIST = "unknown checklist `{name}`"
@@ -496,12 +502,15 @@ SETTINGS_TREE_CONVERTED = ("kankan: {harness}: several items were ticked; the li
 SETTINGS_LIST_UNAVAILABLE = "the `kankan` list is missing or archived: run `kankan doctor`"
 SETTINGS_CREATED = "{title}: created with {values}"
 SETTINGS_TICKED = "{title}: ticked {values}"
+SETTINGS_DISABLED = "{title}: disabled {harnesses}"
 SETTINGS_PROGRESS_CREATING = "creating card {title} in the kankan list..."
 SETTINGS_PROGRESS_CHECKLIST = "adding checklist {harness} to {title}..."
 SETTINGS_PROGRESS_TICKING = "ticking {item} on {title}..."
-SETTINGS_PROGRESS_UNTICKING = "unticking {harness} on {title}..."
+SETTINGS_PROGRESS_UNTICKING = "disabling {harness} on {title}..."
 SETTINGS_EFFECTIVE = "{phase}: {harness} `{type}` ({origin})"
 SETTINGS_EFFECTIVE_NONE = "{phase}: {harness} none ({origin})"
+SETTINGS_EFFECTIVE_DISABLED = "{phase}: {harness} disabled"
+STATUS_NOT_IN_USE = "{harness}: not in use, choice in progress on {card}"
 SETTINGS_NO_SEED = ("{phase}: no agent type of {harness} is configured or ticked; run `kankan up` naming one")
 SETTINGS_SEED_INVALID = "{phase}: the seed `{type}` of {harness} is not offered any more: {error}"
 
@@ -1480,6 +1489,13 @@ RECONCILE_REASON_MOVED = "the card moved meanwhile"
 RECONCILE_REASON_REFUSED = "Trello refused: {error}"
 RECONCILE_REASON_UNREAD = "kankan could not read the card"
 # kankan doctor (operations T§4)
+DOCTOR_RUNNING_NONE = "kankan is not running"
+DOCTOR_RUNNING_OK = "the running kankan is this one ({version})"
+DOCTOR_RUNNING_SIDE = "{version} from {package} (code {code})"
+DOCTOR_RUNNING_GROUP = "{side}: {names}"
+DOCTOR_RUNNING_OTHER = "this command runs kankan {mine}, but another kankan is running: {groups}"
+DOCTOR_RUNNING_STEP = ("with the kankan that ran this check, run `kankan stop` without --graceful, then "
+                       "`kankan start`: the agents resume their work with it")
 DOCTOR_NOT_FOUND = "{tool} not found"
 DOCTOR_TOO_OLD = "{tool} {version} is too old"
 DOCTOR_INSTALL_GIT = "install Git 2.38 or newer"
@@ -1885,6 +1901,8 @@ SETTINGS_RENAMED = "kankan: {harness}: `{old}` renamed `{new}`"
 SETTINGS_NO_LONGER_FREE = ("kankan: {harness}: `{type}` is no longer free; choose another type, or name it again in "
                            "`kankan up` to accept its cost")
 SETTINGS_COST_ACCEPTED = "kankan: applied: `{type}`, cost accepted, from the next task"
+SETTINGS_HELP_SWITCH = ("Untick `<harness> enabled` to stop using that harness here, without stopping the agents at work; "
+                        "tick it to choose its type again.")
 SETTINGS_HELP_CONFIRM = "kankan answers every completed choice with a comment naming the full types, also when nothing changed."
 SETTINGS_HELP_DEVIN = "devin: choose free or paid models first, then a single model or a fusion of a lead and a sidekick."
 TEAMREVIEW_SAME_MODEL = "`{type}`: same model as the caller"

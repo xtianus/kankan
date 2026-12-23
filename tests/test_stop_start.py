@@ -11,7 +11,7 @@ import pytest
 
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref, instance_ref
-from kankan import agents_up, dispatcherstate, instances, instancestate, stopall, tmux_names
+from kankan import agents_up, dispatcherstate, doctor, instances, instancestate, stopall, tmux_names
 from kankan.cards import Record
 from tests.conftest import ROOT
 from tests.helpers import bind_project
@@ -185,6 +185,17 @@ def test_stop_graceful_refuses_other_code(project, holders, tmux_server):
     assert stopall.load_record(project.paths) is None
 
 
+def test_doctor_running_version_after_a_stop(project, holders, tmux_server):
+    """Doctor version F§5 test 5: the stopped instances' records no longer count."""
+    holder = hold(project, holders, "impl-claude-1", mode="stubborn",
+                  identity={"code": "0" * 12, "version": "0.1.1", "package": "/old/kankan"})
+    assert doctor.check_running_version(project.paths).status == doctor.MANUAL
+    stopall.stop_all(project, confirm=yes, say=lambda text: None, tmux=tmux_server)
+    assert holder.wait(timeout=10) is not None
+    check = doctor.check_running_version(project.paths)
+    assert (check.status, check.detail) == (doctor.SKIPPED, "kankan is not running")
+
+
 def test_stop_needs_yes_without_a_terminal(project, holders, monkeypatch, capsys):
     from kankan import cli
     hold(project, holders, "impl-claude-1")
@@ -337,3 +348,29 @@ def test_stop_immediate_ends_the_partners_of_an_instance_that_no_longer_exists(p
     report = stopall.stop_all(project, confirm=yes, say=lambda text: None, tmux=tmux_server)
     assert not report.get("nothing_to_stop") and ended(orphan)
     assert partners.read_attempt(folder)["status"] == "stopped"
+
+
+def test_stop_then_start_keeps_the_switches_enabled_on_the_cards(project, fake_trello, monkeypatch, tmux_server):
+    """harness-enable F§11 test 7: `kankan stop` followed by `kankan start` runs `up` without a list, so a switch
+    the user ticked on a setting card is not reset to the saved configuration."""
+    monkeypatch.setattr(agents_up, "start_dispatcher", lambda *args, **kwargs: True)
+    monkeypatch.setattr(agents_up, "wait_started", lambda *args, **kwargs: ([], []))
+    monkeypatch.setattr(agents_up, "systemctl", lambda *args: [])
+    agents_up.up(project, [])
+    [impl] = [card for card in fake_trello.state["cards"].values()
+              if card["idList"] == project.cfg.lists["kankan"] and card["name"] == "Implementation Agents"]
+    [checklist] = [c for c in fake_trello.state["checklists"].values()
+                   if c["idCard"] == impl["id"] and c["name"] == "codex"]
+    [switch] = [item for item in checklist["checkItems"] if item["name"] == "codex enabled"]
+    assert switch["state"] == "incomplete"
+    fake_trello.user_tick_check_item(impl["id"], switch["id"], True)
+    unit = agents_up.unit_path(project.paths)
+    unit.parent.mkdir(parents=True, exist_ok=True)
+    unit.write_text("[Unit]\n")
+    stopped = stopall.stop_all(project, confirm=yes, say=lambda text: None, tmux=tmux_server)
+    assert stopped["autostart"] == "disabled"
+    stopall.start_all(project)
+    [checklist] = [c for c in fake_trello.state["checklists"].values()
+                   if c["idCard"] == impl["id"] and c["name"] == "codex"]
+    items = {item["name"]: item["state"] == "complete" for item in checklist["checkItems"]}
+    assert items["codex enabled"] is True

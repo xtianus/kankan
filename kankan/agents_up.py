@@ -23,6 +23,7 @@ from kankan.tmux import Tmux
 from kankan import (alerts, boardsettings, build, dispatcherstate, instances, instancestate, login, messages,
                        settings_setup, tmux_names)
 from kankan.adapters import Adapter
+from kankan.boardsettings import DEFAULT_MAX
 from kankan.config import save_config
 from kankan.model_catalog import AgentType, parse_type
 
@@ -47,7 +48,6 @@ def _quiet(text: str) -> None:
     pass
 
 
-DEFAULT_MAX = 5  # the maximum of an entry given without one (up-short-syntax technical §2)
 LEGACY_MAX = 1  # the maximum of a saved entry without one, as the dispatcher reads it
 
 
@@ -437,7 +437,8 @@ def up(project: Project, items: List[str], *, tmux: Optional[Tmux] = None, say: 
     project.log("up", agents=agents, dispatcher_started=started_session, started=ready, failed=failed,
                 given_up=given_up)
     report = {"agents": agents, "dispatcher_started": started_session, "started": ready, "not_started": failed,
-              "given_up_cleared": given_up, "settings": reports, "cost_accepted": accepted,
+              "given_up_cleared": given_up, "settings": reports, "effective": boardsettings.effective_lines(project),
+              "cost_accepted": accepted,
               "free": free_types(adapters, [t for types in named_types.values() for t in types]
                                  + (teamreview or []) + (partners or []))}
     if failed:
@@ -448,6 +449,7 @@ def up(project: Project, items: List[str], *, tmux: Optional[Tmux] = None, say: 
 def up_text(report: Dict[str, Any]) -> str:
     lines = [messages.UP_SAVED.format(command=up_command(report["agents"]))]
     lines.append(messages.UP_DISPATCHER_STARTED if report["dispatcher_started"] else messages.UP_DISPATCHER_RUNNING)
+    lines += [f"  {line}" for line in report.get("effective", [])]
     if report["started"]:
         lines.append(messages.UP_STARTED.format(instances=", ".join(report["started"])))
     if report["given_up_cleared"]:
@@ -511,11 +513,11 @@ SYSTEM_PATH = ("/usr/local/bin", "/usr/bin", "/bin")
 
 
 def unit_search_path(project: Project) -> str:
-    """The unit's ``PATH``: the directories of ``kankan`` and of each configured harness's command, as this process
-    finds them, then the system directories."""
+    """The unit's ``PATH``: the directories of ``kankan`` and of each harness's command, as this process finds
+    them (a harness can be enabled on a card later), then the system directories."""
     found: List[str] = []
-    for command in ["kankan"] + [adapter.command[0] for harness, adapter in boardsettings.adapters_for(project).items()
-                                 if harness in harnesses_of(project.cfg.agents) and adapter.command]:
+    for command in ["kankan"] + [adapter.command[0] for adapter in boardsettings.adapters_for(project).values()
+                                 if adapter.command]:
         where = shutil.which(command)
         if where:
             found.append(str(Path(where).parent))

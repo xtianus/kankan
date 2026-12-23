@@ -1,17 +1,21 @@
 """An instance's launcher running a different kankan than the installed one, reported on the instance's card (agents
 technical §11). Two detectors share ``report``: an agent command
 refused for running different code than its launcher, and a launcher finding that the package on disk changed since
-it started (``step``, every poll interval)."""
+it started (``step``, every poll interval).
+
+``running_identities`` reads the identities recorded by the running dispatcher and launchers, which ``kankan doctor``
+compares with its own (doctor version T§1)."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Dict, Optional
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Tuple
 
-from kankan import build, clock
+from kankan import build, clock, procutil
 from kankan.boardreader import LIVE
-from kankan.config import file_lock
+from kankan.config import Paths, file_lock, read_json
 from kankan.errors import KankanError
-from kankan import cards, labels, messages, notify
+from kankan import cards, instances, labels, messages, notify
 from kankan.instancestate import InstanceState, Store, instances_dir, load_state, update_state
 
 if TYPE_CHECKING:
@@ -29,6 +33,42 @@ def installed_identity() -> Optional[Dict[str, str]]:
         return {"code": build.disk_code_id(), "version": version, "package": str(build.PACKAGE)}
     except OSError:
         return None
+
+
+def _running_identity(path: Path, main: str, boot: str) -> Optional[Dict[str, Any]]:
+    """The identity in the process record at ``path`` whose ``main`` process is alive since this boot, else None."""
+    try:
+        data = read_json(path, None)
+    except (OSError, ValueError, RecursionError):
+        return None
+    if not isinstance(data, dict) or data.get("boot_id") != boot:
+        return None
+    entry, identity = data.get(main), data.get("identity")
+    if not isinstance(entry, dict) or not isinstance(identity, dict):
+        return None
+    pid, start, code = entry.get("pid"), entry.get("start"), identity.get("code")
+    # `type` rather than `isinstance`: a bool is no pid; the range keeps the /proc path valid
+    if type(pid) is not int or not 0 < pid < 2 ** 31 or type(start) is not int:
+        return None
+    if not isinstance(code, str) or not code or not procutil.alive(pid, start):
+        return None
+    return identity
+
+
+def running_identities(paths: Paths) -> List[Tuple[str, Dict[str, Any]]]:
+    """``(name, identity)`` of each running process of the project: the dispatcher first, then the instances by name.
+    Takes no lock and creates no file (doctor version T§1)."""
+    boot = procutil.boot_id()
+    records = [("dispatcher", paths.kankan_dir / "dispatcher.proc.json", "dispatcher")]
+    suffix = ".proc.json"
+    found = {path.name[:-len(suffix)]: path for path in instances_dir(paths).glob(f"*{suffix}")}
+    records += [(name, found[name], "launcher") for name in sorted(found) if instances.NAME_RE.match(name)]
+    running = []
+    for name, path, main in records:
+        identity = _running_identity(path, main, boot)
+        if identity is not None:
+            running.append((name, identity))
+    return running
 
 
 def _side(info: Dict[str, Any], other: Dict[str, Any]) -> str:
