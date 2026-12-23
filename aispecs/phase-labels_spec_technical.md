@@ -1,4 +1,4 @@
-# Agent type labels for every phase — technical specification (not implemented)
+# Agent type labels for every phase — technical specification
 
 Implements the [functional specification](phase-labels_spec_functional.md) (cited `F§`). Changes [workflow T§4.2](workflow_spec_technical.md#42-labels) and [T§8.1](workflow_spec_technical.md#81-the-implementer-label), [agents T§6.4](workflowagents_spec_technical.md#64-assignment), [devin-harness T§7](devin-harness_spec_technical.md) (review preference), [obsolete labels T§1–§3](obsolete-labels_spec_technical.md) and [operations T§7](workflowops_spec_technical.md#7-kankan-destroy).
 

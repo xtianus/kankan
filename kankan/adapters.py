@@ -314,6 +314,12 @@ def adapter_types(main_checkout: Path | None = None, installed_only: bool = True
             if not key.startswith("_") and (not installed_only or _entry_installed(entry))]
 
 
+def shipped_types() -> list[str]:
+    """The harnesses of the shipped adapters, installed or not: for ``destroy``, which works with an unreadable
+    adapter file (phase-labels T§5)."""
+    return [key for key in _shipped() if not key.startswith("_")]
+
+
 def optional_harness(harness: str) -> bool:
     """devin-harness T§3: the shipped adapter of ``harness`` is optional (Devin)."""
     return bool(_shipped().get(harness, {}).get("optional"))

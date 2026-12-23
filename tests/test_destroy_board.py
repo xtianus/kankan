@@ -1,13 +1,16 @@
 """``kankan destroy`` of version 0.2: the board inventory (operations F§7 "What is removed and kept", T§7 "On the
 board"), ported from ``tests/test_destroy_board.py``: kankan's eight lists are emptied and kept, none archived."""
 
+import os
+from pathlib import Path
+
 import pytest
 
 from kankan import messages as trello_messages
 from kankan.config import REGISTRY_START, write_registry_block
 from kankan.errors import KankanError, Status
 from kankan.trello import TrelloClient
-from kankan import destroy, labels, messages
+from kankan import adapters, destroy, labels, messages
 from tests.helpers import bind_project
 
 LISTS = ("Normalization", "Analysis", "Blocked", "kankan", "Implementation", "Review", "Integration", "Done")
@@ -138,6 +141,38 @@ def test_board_plan_resume_labels(kproject, fake_trello):
     assert sorted(plan.labels) == sorted([unused, on_target])
     assert plan.kept_labels == ["Resume 2026-11-21 09:00"]
     only_gets(fake_trello)
+
+
+def test_board_plan_agent_type_labels(kproject, fake_trello):
+    """Phase labels F§5: every agent type label, whoever carries it; the user's look-alikes stay."""
+    ids = setup_board(kproject, fake_trello)
+    board_id = kproject.cfg.board_id
+    agent = [fake_trello.add_label(board_id, name)["id"]
+             for name in ("analysis: claude-opus56-high", "impl: claude-opus56-low", "review: devin-swe21-medium",
+                          "integ: claude-sonnet56-low", "claude-opus55-medium")]
+    others = [fake_trello.add_label(board_id, name)["id"]
+              for name in ("review: needs-more-work", "claude-code-review", "integration: claude-sonnet56-low",
+                           "impl: nosuch-opus56-low", "Review overflow")]
+    outside = fake_trello.add_card(ids["Ideas"], "idea")["id"]
+    for label_id in agent[:2] + others[:1]:
+        fake_trello.user_label(outside, label_id)
+    plan, _ = plan_of(kproject)
+    assert sorted(plan.labels) == sorted(agent)
+    assert plan.kept_labels == []
+    only_gets(fake_trello)
+
+
+def test_board_plan_with_an_unreadable_adapter_file(kproject, fake_trello):
+    """Phase labels T§5: the shipped harnesses serve when an adapter file cannot be read."""
+    setup_board(kproject, fake_trello)
+    label = fake_trello.add_label(kproject.cfg.board_id, "review: devin-swe21-medium")["id"]
+    override = Path(os.path.expanduser("~")) / ".config" / "kankan" / "agents.json"
+    override.parent.mkdir(parents=True, exist_ok=True)
+    override.write_text("not json")
+    with pytest.raises(KankanError):
+        adapters.adapter_types(kproject.paths.repo, installed_only=False)
+    plan, _ = plan_of(kproject)
+    assert plan.labels == [label]
 
 
 def test_board_plan_duplicate_names(kproject, fake_trello):

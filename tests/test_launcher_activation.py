@@ -55,8 +55,9 @@ def record_of(project, card_id):
 
 def reserve(project, card, stage, instance, assignment, **fields):
     """A record as the dispatcher's assignment writes it (agents T§6.4 step 3)."""
-    record = Record(card=card["id"], short=card["shortLink"], stage=stage, holder=instance, holder_type=CLAUDE,
-                    assignment=assignment, held="assigned", **fields)
+    fields.setdefault("holder_type", CLAUDE)
+    record = Record(card=card["id"], short=card["shortLink"], stage=stage, holder=instance, assignment=assignment,
+                    held="assigned", **fields)
     current = project.refs.read(card_ref(card["id"]))
     oid = project.refs.write_blob(record.to_dict())
     if current is None:
@@ -179,13 +180,14 @@ def test_members_added_at_first_analyst_activation(project, fake, leases):
 
 def test_implementer_label_added_at_activation(project, fake, leases):
     """WF§15 test 6 (ruling R4): the activation of an implementation task without ``implementer_type`` adds the
-    type's label `impl: <type>` (created on demand) and records ``implementer_type``; an analysis activation adds none."""
+    type's label `impl: <type>` (created on demand) and records ``implementer_type``; an analysis activation adds only
+    its ``analysis:`` label (phase-labels F§2)."""
     cfg = project.cfg
     analysed = fake.add_card(cfg.lists["analysis"], "Analysis")
     analyst = leases("analysis-claude-1")
     reserve(project, analysed, "analysis", analyst.instance, "3" * 16)
     assert activation.activate(project, analyst, analysed["id"], "3" * 16) is not None
-    assert not any(fake.state["labels"][l]["name"] == IMPL_CLAUDE for l in fake.state["cards"][analysed["id"]]["idLabels"])
+    assert label_names(fake, analysed["id"]) == [f"analysis: {CLAUDE}"]
 
     card = fake.add_card(cfg.lists["impl"], "Implement")
     lease = leases("impl-claude-1")
@@ -197,6 +199,177 @@ def test_implementer_label_added_at_activation(project, fake, leases):
     assert colour and [fake.state["labels"][l]["color"] for l in fake.state["cards"][card["id"]]["idLabels"]
                        if fake.state["labels"][l]["name"] == IMPL_CLAUDE] == [colour]  # the harness's colour
     assert record_of(project, card["id"]).implementer_type == CLAUDE
+
+
+# ------------------------------------------- the agent type label of each phase (phase-labels F§2, T§2)
+
+CODEX = "codex-gpt61sol-high"
+PHASE_LISTS = {"analysis": "analysis", "impl": "impl", "review": "review", "integration": "integration"}
+
+
+def label_names(fake, card_id):
+    return [fake.state["labels"][label]["name"] for label in fake.state["cards"][card_id]["idLabels"]]
+
+
+def label_colours(fake, card_id):
+    return {fake.state["labels"][label]["name"]: fake.state["labels"][label]["color"]
+            for label in fake.state["cards"][card_id]["idLabels"]}
+
+
+class Phases:
+    """One card taken through the phases, each activation reserved as the dispatcher would write it."""
+
+    def __init__(self, project, fake, leases, card=None):
+        self.project, self.fake, self.leases = project, fake, leases
+        self.card = card or fake.add_card(project.cfg.lists["analysis"], "Through the phases")
+        self.count = 0
+        self.held = {}
+
+    def lease(self, phase, agent_type):
+        name = f"{phase}-{agent_type.split('-')[0]}-1"
+        if name not in self.held:
+            self.held[name] = self.leases(name, agent_type)
+        return self.held[name]
+
+    def give(self, phase, agent_type=CLAUDE, **fields):
+        self.count += 1
+        assignment = f"{self.count:016x}"
+        self.fake.state["cards"][self.card["id"]]["idList"] = self.project.cfg.lists[PHASE_LISTS[phase]]
+        previous = record_of(self.project, self.card["id"])
+        if previous is not None:
+            for key in ("branch", "integration_branch", "label_snapshot", "implementer_type", "kind", "merge_request"):
+                fields.setdefault(key, getattr(previous, key))
+        lease = self.lease(phase, agent_type)
+        reserve(self.project, self.card, phase, lease.instance, assignment, holder_type=agent_type, **fields)
+        done = activation.activate(self.project, lease, self.card["id"], assignment)
+        assert done is not None
+        return lease, done
+
+
+def test_every_phase_adds_its_label_in_its_harness_colour(project, fake, leases):
+    """F§7 check 1: one label per phase, each with the type that worked in it and the colour of its harness; an
+    ``integ:`` label leaves the card's integration branch alone (check 4)."""
+    phases = Phases(project, fake, leases)
+    phases.give("analysis")
+    phases.give("impl", CODEX)
+    phases.give("review", CLAUDE)
+    phases.give("integration", CODEX)
+    card_id = phases.card["id"]
+    assert sorted(label_names(fake, card_id)) == sorted(
+        [f"analysis: {CLAUDE}", f"impl: {CODEX}", f"review: {CLAUDE}", f"integ: {CODEX}"])
+    adapters = boardsettings.adapters_for(project)
+    colours = label_colours(fake, card_id)
+    for name, colour in colours.items():
+        assert colour == adapters[name.split(": ")[1].split("-")[0]].label_color and colour
+    assert record_of(project, card_id).integration_branch == "kankan-agents"
+
+
+def test_a_later_type_of_a_phase_replaces_its_label(project, fake, leases):
+    """F§7 check 2: another type taking the same phase replaces its label, the other phases' stay; the same type again
+    writes nothing."""
+    phases = Phases(project, fake, leases)
+    phases.give("analysis")
+    phases.give("impl")
+    phases.give("review", CLAUDE)
+    phases.give("review", CODEX)
+    card_id = phases.card["id"]
+    expected = sorted([f"analysis: {CLAUDE}", f"impl: {CLAUDE}", f"review: {CODEX}"])
+    assert sorted(label_names(fake, card_id)) == expected
+    writes = [r for r in fake.requests if r[0] in ("POST", "DELETE") and "idLabels" in r[1]]
+    phases.give("review", CODEX)
+    assert sorted(label_names(fake, card_id)) == expected
+    assert [r for r in fake.requests if r[0] in ("POST", "DELETE") and "idLabels" in r[1]] == writes
+
+
+def test_labels_of_the_user_stay_beside_the_phase_label(project, fake, leases):
+    """F§7 check 3: replacing a label removes only the phase's prefix plus an agent type."""
+    phases = Phases(project, fake, leases)
+    phases.give("analysis")
+    card_id = phases.card["id"]
+    for name in ("review: needs-more-work", f"review: {CODEX}", "review: nosuch-opus56-low"):
+        fake.user_label(card_id, fake.add_label(project.cfg.board_id, name, "green")["id"])
+    phases.give("impl")
+    phases.give("review")
+    names = label_names(fake, card_id)
+    assert {"review: needs-more-work", "review: nosuch-opus56-low", f"review: {CLAUDE}"} <= set(names)
+    assert f"review: {CODEX}" not in names
+
+
+def test_an_existing_phase_label_is_adopted_not_duplicated(project, fake, leases):
+    existing = fake.add_label(project.cfg.board_id, f"analysis: {CLAUDE}", "pink")
+    phases = Phases(project, fake, leases)
+    phases.give("analysis")
+    assert existing["id"] in fake.state["cards"][phases.card["id"]]["idLabels"]
+    names = [label["name"] for label in fake.state["labels"].values()]
+    assert names.count(f"analysis: {CLAUDE}") == 1
+
+
+def test_a_question_card_gets_no_agent_type_label(project, fake, leases):
+    """F§7 check 5."""
+    card = fake.add_card(project.cfg.lists["analysis"], "Why?")
+    fake.user_label(card["id"], project.cfg.labels["question"])
+    lease = leases("analysis-claude-1")
+    reserve(project, card, "analysis", lease.instance, "7" * 16, kind="question")
+    done = activation.activate(project, lease, card["id"], "7" * 16)
+    assert done is not None and "label" not in done.task["after_lock"]
+    assert label_names(fake, card["id"]) == ["question"]
+
+
+def test_a_merge_request_gets_the_labels_of_its_phases_after_implementation(project, fake, leases):
+    """F§2: a merge request card gets ``review:`` and ``integ:`` labels like a task card, and no ``impl:`` one."""
+    card = fake.add_card(project.cfg.lists["review"], "Merge it")
+    branch = worktrees.branch_name(card["shortLink"])
+    gitutil.out(project.paths.repo, ["branch", branch, "kankan-agents"])
+    phases = Phases(project, fake, leases, card)
+    fields = {"kind": "merge_request", "branch": branch, "integration_branch": "kankan-agents", "label_snapshot": []}
+    phases.give("review", **fields)
+    phases.give("integration")
+    assert sorted(label_names(fake, card["id"])) == sorted([f"review: {CLAUDE}", f"integ: {CLAUDE}"])
+
+
+def test_a_removed_label_is_not_restored_by_a_later_phase_or_a_finish(project, fake, leases):
+    """F§7 check 6: nothing brings the ``analysis:`` label back once the user removed it."""
+    phases = Phases(project, fake, leases)
+    lease, done = phases.give("analysis")
+    card_id = phases.card["id"]
+    fake.state["cards"][card_id]["idLabels"].clear()
+    record = record_of(project, card_id)
+    assert activation.finish(project, lease, record, instancestate.load_state(project.paths, lease.instance).task) == []
+    phases.give("impl")
+    phases.give("review")
+    phases.give("integration")
+    assert not any(name.startswith("analysis: ") for name in label_names(fake, card_id))
+
+
+@pytest.mark.parametrize("method, path", [("POST", r"/1/labels$"), ("POST", r"/idLabels$"),
+                                          ("DELETE", r"/idLabels/")])
+def test_a_refused_label_write_is_retried_by_finish(project, fake, leases, method, path):
+    """F§7 check 8: the agent works, the step stays in ``after_lock`` and a later ``finish`` completes it; a refused
+    removal leaves both labels, never none."""
+    phases = Phases(project, fake, leases)
+    phases.give("analysis")
+    phases.give("impl")
+    phases.give("review", CLAUDE)
+    card_id = phases.card["id"]
+    old = f"review: {CLAUDE}"
+    fake.inject(method, path, "403")  # a 400 to a removal means the label is already off the card
+    lease, done = phases.give("review", CODEX)
+    assert done.pending == ["label"]
+    assert old in label_names(fake, card_id)
+    assert (f"review: {CODEX}" in label_names(fake, card_id)) is (method == "DELETE")
+    task = instancestate.load_state(project.paths, lease.instance).task
+    assert task["after_lock"] == ["label"]
+    assert activation.finish(project, lease, record_of(project, card_id), task) == []
+    names = label_names(fake, card_id)
+    assert f"review: {CODEX}" in names and old not in names
+    assert instancestate.load_state(project.paths, lease.instance).task["after_lock"] == []
+
+
+def test_phase_label_of_a_card_that_is_gone_does_nothing(project, fake):
+    card = fake.add_card(project.cfg.lists["analysis"], "Deleted")
+    fake.user_delete(card["id"])
+    activation.phase_label(project, card["id"], "analysis", CLAUDE)
+    assert not any(label["name"].startswith("analysis: ") for label in fake.state["labels"].values())
 
 
 def test_existing_implementer_label_is_adopted_not_duplicated(project, fake, leases):

@@ -845,6 +845,17 @@ def test_new_card_during_question_stops(full_project):
     assert not writes(full.fake) and err.data["board"]["cards_deleted"] == {}
 
 
+def test_new_agent_type_label_during_question_stops(full_project):
+    """Phase labels F§5: an agent type label that appears after the inventory stops the run with nothing changed."""
+    full = full_project
+
+    def add():
+        full.fake.add_label(full.cfg.board_id, "review: claude-opus56-low")
+        return board_phrase()
+    assert_needs_action_nothing_deleted(full, Script(add), messages.DESTROY_BOARD_CHANGED_AFTER)
+    assert not writes(full.fake)
+
+
 def test_card_moved_between_target_lists_stops(full_project):
     full = full_project
     card = next(c for c in full.fake.state["cards"].values() if c["idList"] == full.cfg.lists["analysis"])["id"]

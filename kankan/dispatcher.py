@@ -185,10 +185,12 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
     if not roomy:
         return MAX_REACHED
     implementer = label_types(card, ctx) if phase == "review" else []
-    # a label whose type is no longer offered contributes its harness only (devin-harness T§7)
+    # an implementer label whose type is no longer offered contributes its harness only (devin-harness T§7,
+    # phase-labels T§3): only a candidate's harness matters to the comparison
+    harnesses = [agent_type.harness for agent_type in ctx.phase_types.get(phase, [])]
     label_harness = implementer[0].harness if implementer else next(
-        (_harness_of(text) for text in (labels.implementer_label_type(name) for name in ctx.label_names(card))
-         if text is not None), None) if phase == "review" else None
+        (_harness_of(labels.implementer_label_type(name) or "") for name in ctx.label_names(card)
+         if labels.is_agent_label(name, harnesses, "impl")), None) if phase == "review" else None
     label_maker = ctx.maker(implementer[0]) if implementer else None
     order = [agent_type.name for agent_type in ctx.phase_types.get(phase, [])]
 

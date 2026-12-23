@@ -1,4 +1,4 @@
-# Agent type labels for every phase — functional specification (not implemented)
+# Agent type labels for every phase — functional specification
 
 Extends the labels of [workflow F§4.2](workflow_spec_functional.md#42-labels). Today only the implementer's agent type is shown on a card, by the `impl: <type>` label ([workflow F§6.5](workflow_spec_functional.md#65-implementation-and-the-implementer-label)). This feature shows the agent type of the other phases in the same way. It also changes which labels are deleted by `kankan doctor` ([obsolete labels F§2](obsolete-labels_spec_functional.md#2-which-labels-are-deleted)) and by `kankan destroy` ([operations F§7](workflowops_spec_functional.md#7-kankan-destroy)).
 

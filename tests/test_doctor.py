@@ -1081,18 +1081,45 @@ def test_doctor_deletes_labels_of_withdrawn_models_and_absent_harnesses(project,
     assert not set(added) & label_names(fake_trello, project)
 
 
-def test_doctor_keeps_labels_that_any_card_carries(project, fake_trello):
-    """Obsolete labels F§6 test 3."""
+def test_doctor_keeps_labels_that_unarchived_cards_carry(project, fake_trello):
+    """Obsolete labels F§6 test 3, phase labels F§7 check 10: on an unarchived card of an unarchived list, kankan's or
+    the user's, a label stays."""
     board = project.cfg.board_id
-    lists = [project.cfg.lists["impl"], fake_trello.add_list(board, "Ideas")["id"],
-             fake_trello.add_list(board, "Old", closed=True)["id"], project.cfg.lists["done"]]
-    added = ["impl: claude-opus56-low", "impl: claude-opus56-high", "claude-opus55-medium", "Resume 2026-12-22 18:30"]
+    lists = [project.cfg.lists["impl"], fake_trello.add_list(board, "Ideas")["id"], project.cfg.lists["done"]]
+    added = ["impl: claude-opus56-low", "review: claude-opus56-high", "Resume 2026-12-22 18:30"]
     for list_id, label_id in zip(lists, add_labels(fake_trello, project, *added)):
-        card = fake_trello.add_card(list_id, "card")
-        fake_trello.user_label(card["id"], label_id)
-    fake_trello.state["cards"][card["id"]]["closed"] = True
+        fake_trello.user_label(fake_trello.add_card(list_id, "card")["id"], label_id)
     assert obsolete(doctor.run(project.paths.repo)).status == doctor.OK
     assert set(added) <= label_names(fake_trello, project)
+
+
+def test_doctor_deletes_labels_of_archived_cards_and_lists(project, fake_trello):
+    """Phase labels F§7 check 10."""
+    board = project.cfg.board_id
+    old = fake_trello.add_list(board, "Old", closed=True)["id"]
+    impl, review = add_labels(fake_trello, project, "impl: claude-opus56-low", "review: claude-opus56-low")
+    archived = fake_trello.add_card(project.cfg.lists["done"], "archived")["id"]
+    fake_trello.user_label(archived, impl)
+    fake_trello.state["cards"][archived]["closed"] = True
+    fake_trello.user_label(fake_trello.add_card(old, "in an archived list")["id"], review)
+    check = obsolete(doctor.run(project.paths.repo))
+    assert (check.status, check.detail) == (
+        doctor.FIXED, "deleted: `impl: claude-opus56-low`, `review: claude-opus56-low`")
+
+
+@pytest.mark.parametrize("fix", [True, False])
+def test_doctor_names_the_obsolete_agent_type_labels(project, fake_trello, fix):
+    """Phase labels F§7 check 9."""
+    added = ("analysis: claude-opus56-low", "impl: claude-opus56-low", "integ: claude-opus56-low",
+             "review: claude-opus56-low")
+    kept = ("review: needs-more-work", "integration:cms-rework")
+    add_labels(fake_trello, project, *added, *kept)
+    check = obsolete(doctor.run(project.paths.repo, fix=fix))
+    listed = ", ".join(f"`{name}`" for name in added)
+    assert (check.status, check.detail) == ((doctor.FIXED, "deleted: " + listed) if fix
+                                            else (doctor.WARN, "on no unarchived card: " + listed))
+    assert bool(set(added) & label_names(fake_trello, project)) is not fix
+    assert set(kept) <= label_names(fake_trello, project)
 
 
 def test_doctor_keeps_labels_that_are_not_dynamic(project, fake_trello):
@@ -1115,28 +1142,22 @@ def test_doctor_no_fix_and_offline_delete_no_label(project, fake_trello):
     fake_trello.requests.clear()
     check = obsolete(doctor.run(project.paths.repo, fix=False))
     assert (check.status, check.action) == (doctor.WARN, messages.DOCTOR_RUN_FIX)
-    assert check.detail == "on no card: " + ", ".join(f"`{name}`" for name in OBSOLETE)
+    assert check.detail == "on no unarchived card: " + ", ".join(f"`{name}`" for name in OBSOLETE)
     assert set(OBSOLETE) <= label_names(fake_trello, project)
     assert writes(fake_trello.requests) == []
     assert by_name(doctor.run(project.paths.repo, online=False), "obsolete-labels") == []
     assert set(OBSOLETE) <= label_names(fake_trello, project)
 
 
-@pytest.mark.parametrize("fix", [True, False])
-def test_doctor_deletes_no_label_without_all_archived_cards(project, fake_trello, monkeypatch, fix):
-    """Obsolete labels F§6 test 6."""
+def test_doctor_deletes_labels_on_a_board_with_many_archived_cards(project, fake_trello):
+    """Obsolete labels F§6 test 6, phase labels F§7 check 11."""
     add_labels(fake_trello, project, "impl: claude-opus56-low")
-    fake_trello.add_card(project.cfg.lists["done"], "old")["closed"] = True
-    original = TrelloClient.closed_cards
-    monkeypatch.setattr(TrelloClient, "closed_cards", lambda self, board_id, limit=1000: original(self, board_id, limit=1))
-    checks = doctor.run(project.paths.repo, fix=fix)
-    check = obsolete(checks)
-    assert (check.status, check.detail, check.action) == (
-        doctor.WARN, messages.DOCTOR_OBSOLETE_LABELS_UNKNOWN, messages.DOCTOR_OBSOLETE_LABELS_UNKNOWN_STEP)
-    assert by_name(checks, "board") == []
-    if fix:
-        assert [c for c in checks if c.status == doctor.MANUAL] == []
-    assert "impl: claude-opus56-low" in label_names(fake_trello, project)
+    for index in range(1000):
+        fake_trello.add_card(project.cfg.lists["done"], f"old {index}")["closed"] = True
+    fake_trello.requests.clear()
+    check = obsolete(doctor.run(project.paths.repo))
+    assert (check.status, check.detail) == (doctor.FIXED, "deleted: `impl: claude-opus56-low`")
+    assert [path for _, path in fake_trello.requests if path.endswith("/cards/closed")] == []
 
 
 def test_doctor_reports_the_labels_deleted_before_the_board_stops_answering(project, fake_trello, monkeypatch):
