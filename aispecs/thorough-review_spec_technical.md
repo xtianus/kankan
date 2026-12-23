@@ -51,7 +51,7 @@ The earlier rule named only the goal, "list every problem", and a reviewer at `l
 - for every changed function and every other changed file it writes one line: what it checked in this pass, and the problem found or `none`;
 - the sentence "A pass without these lines does not count." closes the rule.
 
-The working file is a private aid: kankan neither reads nor attaches it, and the report and the `Review passes` note are the only results. After a suspension or a reassignment the review starts again with a new file, so nothing has to survive.
+The working file is a private aid: kankan neither reads nor attaches it, and the report and the `Review passes` note are the only results. After a suspension or a reassignment the review starts again with a new file, so nothing has to survive. The skill says so in a sentence of its own, added after the trials: "A review resumed after a suspension or a reassignment starts again from pass 1 with a new working file."
 
 ### 2a.2 What each pass does
 
@@ -64,7 +64,7 @@ Step 2 opens the procedure with "Finding some problems is the start of the revie
 So the 2 passes that every review has already cover the three sides of F§2.1. The probes are general questions, not the known problems of one card.
 
 The other sentences of the procedure:
-- "Repeat until a complete pass finds no new problem. Make at least 2 passes, even if the first finds nothing, and at most 6. Send nothing before the last pass."
+- "Repeat until a complete pass finds no new problem. Make at least 2 passes, even if the first finds nothing, and at most 6. Do not report your findings before the last pass."
 - "Aim for at least 10 different problems. This is a target to keep you looking, not a quota: fewer, or none, is a good result when the passes find no more. Never report a doubtful or invented problem to reach it." The number is only in this text: kankan does not know it, and neither the end of the review nor the `Review passes` note depends on it.
 - the search for related problems (F§2.2), with a requested change that covers them all.
 
@@ -83,7 +83,7 @@ The sentence on a board member's answer to a block stays as it is.
 
 ### 2a.4 The two notes
 
-- **`Review passes`** (F§2.4). Step 4 begins with this note, before `kankan done` or `kankan changes`, in the three forms of F§2.4, posted with `kankan note --json`. It counts the new objections of each pass and only passes really made. `note` is already allowed in review, and its operation id depends on the task and the text, so a repeated command posts nothing twice.
+- **`Review passes`** (F§2.4). Step 4 begins with this note, for both outcomes, before the `kankan done` of the same step and the `kankan changes` of step 5, in the three forms of F§2.4, posted with `kankan note --json`. It counts the new objections of each pass and only passes really made. `note` is already allowed in review, and its operation id depends on the task and the text, so a repeated command posts nothing twice.
 - **Review outcome** (F§2.3). In `kankan-implementation`, "Outcome comments", the counts are followed by one line per invalid objection with its reason, as before, and then by one line per correct objection left unfixed with its reason. The first line does not change, so `agentcmds` still finds the outcome of a report (`outcome_posted`). This extends the format of [skills T§9.3](workflowskills_spec_technical.md#93-outcome-comments).
 
 ### 2a.5 The rehearsal
@@ -105,11 +105,35 @@ The wording was tried before it was specified. A reviewer without a board gets t
 What follows from it:
 - With Claude, the passes turn a review that missed everything known, and once declared the change free of problems, into one that finds the same two problems each time, one of them serious. With Codex, they raise the known problems from 2 to 3.3 on average and the objections from 3.5 to 5.3. A review takes two to three times as long.
 - The third draft asks for more lines and finds no more, so the second one is specified. With Claude, more effort brought more minor objections, not more of the known problems.
-- The aim of 10 problems brought more objections (7.5 on average instead of 5.3) and no invented ones. The additional ones were mostly minor. It was tried only with Codex: the two runs with Claude were stopped by a usage limit.
+- The aim of 10 problems brought more objections (7.5 on average instead of 5.3) and none that looked invented when read. The additional ones were mostly minor. It was tried only with Codex: the two runs with Claude were stopped by a usage limit.
 - Every run with passes stopped after 3. The working files show real tests in pass 2 for the changed code, while many of the lines for test files repeat pass 1.
 - One review does not find everything. Claude's runs missed the same problems each time. Codex's first three runs with passes together found five of the six, and the sentence in the manual was found only with the current text.
 
 Two runs with Devin SWE-2.1 at `medium` gave no result in ten minutes and were stopped.
+
+### 2a.6 The text
+
+This is the text that was tried, with three later corrections: the sentence on a resumed review, "Do not report your findings before the last pass" instead of "Send nothing before the last pass" (which would also forbid questions and blocks), and "whether or not you found problems" in step 4. The skill uses it word for word. The procedure uses bullets, never lines that begin with a number and a dot, since the tests cut the skill at its numbered steps. Step 1 gains "(with `answers_block` and the `Review outcome:` comments)" and, after the fixes made for earlier reports, "which you review as new code. When a command's output is cut, read the missing part." Step 2 gains, after the sentence on a board member's answer:
+
+> Finding some problems is the start of the review, not its end. Work in complete passes, with a working file outside the worktree:
+>
+> - A pass is a new reading of the whole change. Print the diff and the changed code again instead of relying on what you remember. For every changed function and every other changed file, write a line in the working file: what you checked in this pass, and the problem found or `none`. A pass without these lines does not count.
+> - In pass 1, check every requirement of the specifications and the plan against the code, the tests (would they fail without the change?), the test data, the documents and the project's own rules.
+> - In pass 2, try to make every changed function and its callers give a wrong result. Try input that is empty, cut at either end, repeated or out of date, that contains the very text the code looks for, or that has something unexpected before or after it. Try a call that fails, a step that is interrupted, and somebody else acting in between through every way the program offers. Write down what you tried and what happens.
+> - In every later pass, do both again, starting from the lines that say `none`.
+> - When you find a problem, look for the same kind of mistake elsewhere in the change and for other circumstances in which the same code goes wrong. Report them now, and make the requested change cover them all.
+> - Repeat until a complete pass finds no new problem. Make at least 2 passes, even if the first finds nothing, and at most 6. Do not report your findings before the last pass. A review resumed after a suspension or a reassignment starts again from pass 1 with a new working file.
+> - Aim for at least 10 different problems. This is a target to keep you looking, not a quota: fewer, or none, is a good result when the passes find no more. Never report a doubtful or invented problem to reach it.
+>
+> Problems from earlier reports follow the implementer's `Review outcome:` comment:
+>
+> - Do not raise again a problem that it answers with a reason (not valid, or correct but left unfixed), unless the reason is wrong or no longer holds because the code has changed. Then name the report that raised it and say why the answer does not settle it. Do this only once per problem: a second answer settles it.
+> - Raise again a problem that should have been fixed and is still present, or that has no answer.
+> - When only settled problems remain, you have found no problems.
+
+Step 4 begins with:
+
+> After the last pass, whether or not you found problems, post the number of new problems of each pass with `kankan note --json`, in one of these forms: `Review passes: 3 (4, 2, 0 new objections)`, `Review passes: 2 (0, 0 new objections)` when you found none, or `Review passes: 6, limit reached (5, 3, 2, 2, 1, 1 new objections)` when pass 6 still found some. Count only passes you really made.
 
 ## 3. The report format in the skill
 
@@ -147,9 +171,9 @@ Every item of the summary is on its own source line, so the four items stay apar
 - Test 4 is covered by existing tests: `test_review_changes_header_and_fourth_report_to_integration` in `tests/test_agentcmds.py` attaches reports without summaries with their header and routes them, and `test_override_replaces_and_keeps_shipped_front_matter_when_missing` in `tests/test_effective_skills.py` shows an override replacing the default text.
 - Test 3 is a live check: `docs/developer-manual.md` [§3.5](../docs/developer-manual.md#35-live-run-with-real-agents) gains the checklist item **Thorough review report**, with a written answer key: six distinct planted problems spread over at least three files of the disposable clone (for example a wrong boundary, an unchecked error, a missing test for a new branch, a security slip, a misleading name), their expected severity order (ties allowed) and the designated minor one. A task card with the default review skill and no card instruction changing review depth reaches `Review` with them on its branch; the first `review_<n>.md` lists all six in the expected order, each opening with an English summary with scale values from F§3, the minor one's `Effects:` beginning with `minor`. The checker opens the attachment from the card on Trello and confirms the four items appear on separate lines, whether Trello shows it rendered or as plain text.
 - For the repeated passes (not implemented), in `tests/test_skill_texts.py`:
-  - `test_reviewer_skill_repeats_complete_passes` (test 6): step 2 contains the sentences quoted in §2a.1 and §2a.2, the aim included, and names pass 1, pass 2 and the later passes in this order;
-  - `test_reviewer_skill_follows_related_problems_and_earlier_answers` (test 7): the related problems, the fixes reviewed as new code, the once-only rule; the sentence "You may raise a problem from an earlier report if it is still present" is gone; the implementation skill lists the correct objections left unfixed after the invalid ones;
-  - `test_reviewer_skill_reports_its_passes` (test 8): the three forms of the note, in step 4, before `kankan done --json` and before the `kankan changes` of step 5;
+  - `test_reviewer_skill_repeats_complete_passes` (test 6): step 2 contains the sentences quoted in §2a.1 and §2a.2, the aim and the resumed review included, and names pass 1, pass 2 and the later passes in this order;
+  - `test_reviewer_skill_follows_related_problems_and_earlier_answers` (test 7): the related problems, the fixes reviewed as new code, the once-only rule; step 1 names the `Review outcome:` comments and asks for the missing part of a cut output; the sentence "You may raise a problem from an earlier report if it is still present" is gone; the implementation skill lists the correct objections left unfixed after the invalid ones;
+  - `test_reviewer_skill_reports_its_passes` (test 8): the three forms of the note, in step 4, "whether or not you found problems", before `kankan done --json` and before the `kankan changes` of step 5;
   - `test_user_manual_describes_repeated_review_passes` (test 10): the paragraph naming `Review overflow` mentions the repeated passes, `Review passes:` and the answered problems.
 - Test 9 (not implemented) is a live check, the item **Repeated review passes** of `docs/developer-manual.md` [§3.5](../docs/developer-manual.md#35-live-run-with-real-agents). A disposable clone gets a card whose branch is `fc4fcb7` and whose integration branch is `a9b02aa`, both kept in this repository's history, with no later commit reachable, so that the reviewer cannot read the fixes. The item lists the six known problems for the person who checks, asks to record how many the report names, states that there is no minimum, and says how to repeat the rehearsal of §2a.5 without a board. `ACCEPTANCE["thorough-review"]` gains 6 to 8 and 10 with the tests above (6 and 8 also with the existing `skill show` test) and 9 as `()` with `LIVE_CHECKS[("thorough-review", 9)] = "Repeated review passes"`.
 - `tests/test_acceptance_index.py`: `SECTIONS` gains `"thorough-review": 6`; `ACCEPTANCE["thorough-review"]` maps 1 and 2 to the two skill text tests together with `effective_skills:skill_show_header_comment_format_and_outside_any_project_prints_default` (that `kankan skill show` prints the shipped text), 3 to `()` with `LIVE_CHECKS[("thorough-review", 3)] = "Thorough review report"`, 4 to the two existing tests above and 5 to the user manual test.

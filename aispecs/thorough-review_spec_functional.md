@@ -34,7 +34,7 @@ A report lists **every** problem the reviewer finds in the change, however many 
 
 ### 2.1 Repeated passes
 
-A review consists of several passes. In each pass the reviewer goes through the whole change again, looking for problems it has not listed yet. Each pass looks at the change from another side: whether it does everything the specification asks, how the code behaves when something fails or arrives in an unusual order, and whether the tests, the documents and the project's own rules are respected.
+A review consists of several passes. In each pass the reviewer goes through the whole change again, looking for problems it has not listed yet. The passes look at the change from different sides: whether it does everything the specification asks, how the code behaves when something fails or arrives in an unusual order, and whether the tests, the documents and the project's own rules are respected.
 
 - The review ends after the first complete pass that finds no new problem, but it always has at least two passes. A card is therefore declared free of problems only after two complete passes without a finding.
 - After 6 passes the review ends even if the last one still found something, and the reviewer sends what it has.
