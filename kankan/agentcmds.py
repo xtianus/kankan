@@ -1285,6 +1285,8 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
             "approval_needed": [a for a in selected
                                 if not progress.auto.get(a, analysis_options.get(analysis.AUTO_ITEMS[a], False))]}
     elif phase == "impl":
+        if not is_question:  # review-skip T§4: read from the main checkout at each `kankan task`
+            workflow["skip_objections"] = [rule.as_json() for rule in settings.get("skip_objections_when")]
         step = plan_step(record)
         workflow["revised_plan_approval"] = step is not None and not (record.plan or {}).get("revised_approved") \
             and not options.get(AUTO_REVISED_PLAN, False)

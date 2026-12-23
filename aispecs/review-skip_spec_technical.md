@@ -1,4 +1,4 @@
-# Skipping low-value review objections — technical specification (not implemented)
+# Skipping low-value review objections — technical specification
 
 Implements [review-skip F](review-skip_spec_functional.md). It extends [operations T§2.5](workflowops_spec_technical.md#25-settings) (the settings table), [skills T§6](workflowskills_spec_technical.md#6-the-task) (the task fields) and [skills T§9.3](workflowskills_spec_technical.md#93-outcome-comments) (the outcome comment), and changes the default skills of [skills T§4.1, T§4.3 and T§4.4](workflowskills_spec_technical.md#4-skill-contents).
 

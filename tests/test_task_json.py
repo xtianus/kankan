@@ -345,3 +345,53 @@ def test_workflow_partners_stay_false_in_analysis_and_on_question_cards(project,
     asker = agents.activate(question, "impl", name="impl-codex-1", agent_type=CODEX, kind="question")
     assert asker.ok("task")["workflow"]["partners"] is False
     assert "partners_enabled" not in asker.state().task
+
+
+DEFAULT_SKIP = [
+    {"rule": "likelihood < possible and effects < serious and fix effort > small",
+     "ratings": {"likelihood": ["very unlikely", "unlikely"], "effects": ["minor", "moderate"],
+                 "fix effort": ["medium", "large"]}},
+    {"rule": "likelihood < certain and effects < serious and fix effort > medium",
+     "ratings": {"likelihood": ["very unlikely", "unlikely", "possible", "likely"],
+                 "effects": ["minor", "moderate"], "fix effort": ["large"]}},
+]
+
+
+def test_workflow_skip_objections_follows_the_setting_at_each_read(project, fake, agents):
+    """review-skip T§4 and F§8 tests 1 and 2: committed, local over committed and empty values."""
+    card = fake.add_card(project.cfg.lists["impl"], "Implement me", desc=DESC)
+    agent = agents.activate(card, "impl")
+    folder = project.main_checkout / tune.TUNE_DIR
+    folder.mkdir(exist_ok=True)
+    first = agent.ok("task")
+    assert first["workflow"]["skip_objections"] == DEFAULT_SKIP
+    one = [{"rule": "effects = minor and fix effort >= medium",
+            "ratings": {"effects": ["minor"], "fix effort": ["medium", "large"]}}]
+    tune.write_value(folder / tune.COMMITTED_FILE, "skip_objections_when",
+                     "effects = minor and fix effort >= medium")
+    second = agent.ok("task")
+    assert second["task_id"] == first["task_id"] and second["workflow"]["skip_objections"] == one
+    tune.write_value(folder / tune.LOCAL_FILE, "skip_objections_when", "likelihood = very unlikely")
+    assert agent.ok("task")["workflow"]["skip_objections"] == [
+        {"rule": "likelihood = very unlikely", "ratings": {"likelihood": ["very unlikely"]}}]
+    tune.write_value(folder / tune.LOCAL_FILE, "skip_objections_when", "")
+    assert agent.ok("task")["workflow"]["skip_objections"] == []
+
+
+def test_workflow_skip_objections_only_in_implementation_tasks(project, fake, agents):
+    """review-skip T§4: not on analysis, review and question tasks, but kept while the card is suspended."""
+    analysed = fake.add_card(project.cfg.lists["analysis"], "Analyse me", desc=DESC)
+    assert "skip_objections" not in agents.activate(analysed, "analysis").ok("task")["workflow"]
+    reviewed = fake.add_card(project.cfg.lists["review"], "Review me", desc=DESC)
+    reviewer = agents.activate(reviewed, "review", name="review-codex-1", agent_type=CODEX)
+    assert "skip_objections" not in reviewer.ok("task")["workflow"]
+    question = fake.add_card(project.cfg.lists["impl"], "Why?", desc=DESC)
+    asker = agents.activate(question, "impl", name="impl-codex-1", agent_type=CODEX, kind="question")
+    data = asker.ok("task")
+    assert data["kind"] == "question" and "skip_objections" not in data["workflow"]
+    built = fake.add_card(project.cfg.lists["impl"], "Build me", desc=DESC)
+    agent = agents.activate(built, "impl")
+    instancestate.update_state(project.paths, agent.instance,
+                               lambda state: setattr(state, "suspend_requested", {"reason": "hold"}))
+    data = agent.ok("task")
+    assert data["kind"] == "hold_wip" and data["workflow"]["skip_objections"] == DEFAULT_SKIP

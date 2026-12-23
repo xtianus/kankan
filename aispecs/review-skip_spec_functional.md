@@ -1,4 +1,4 @@
-# Skipping low-value review objections — functional specification (not implemented)
+# Skipping low-value review objections — functional specification
 
 When a card comes back from `Review` with a report, the implementer leaves out the objections whose ratings show that the fix costs more than the problem is worth, says so on the card, and the next reviewers do not raise them again. A setting says which combinations of ratings are left out.
 

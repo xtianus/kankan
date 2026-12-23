@@ -145,6 +145,8 @@ TUNE_DESCRIPTIONS = {
     "overlap_ignore": "Paths or globs left out of the check of overlapping cards in Implementation.",
     "overlap_small_bytes": ("Files of at most this many bytes on the integration branch are left out of the check "
                             "of overlapping cards; 0 turns this off."),
+    "skip_objections_when": ("Rules on the likelihood, effects and fix effort of a review objection: the implementer "
+                             "skips the objections that meet one."),
     "project_name": "Name of the project in session and worktree names; empty: the name of the clone directory.",
     "worktree_root": "Directory of the agents' worktrees: an absolute path or `~/...`, outside <git common dir>/kankan.",
     "list_prefix": "Prefix of the names of the lists kankan creates, followed by one space; `kankan init` asks for it and renames kankan's lists that carry the old one.",
