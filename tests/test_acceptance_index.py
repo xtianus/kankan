@@ -962,6 +962,21 @@ ACCEPTANCE = {
         6: ("doctor:doctor_deletes_no_label_without_all_archived_cards",),
         7: ("doctor:doctor_reports_the_labels_deleted_before_the_board_stops_answering",),
     },
+    "review-skip": {
+        1: ("skiprules:default_value_gives_the_two_rules",
+            "task_json:workflow_skip_objections_follows_the_setting_at_each_read"),
+        2: ("task_json:workflow_skip_objections_follows_the_setting_at_each_read",
+            "tune_settings:skip_rules_setting_is_a_review_row_parsed_into_rules"),
+        3: ("skiprules:invalid_values_are_refused",
+            "tune_settings:invalid_skip_rules_take_the_default_and_are_reported",
+            "status:status_reports_invalid_skip_rules",
+            "doctor:doctor_reports_invalid_skip_rules_as_a_settings_check"),
+        4: ("skill_texts:implementation_skill_skips_low_value_objections_before_judging",),
+        5: ("skill_texts:reviewer_skill_does_not_raise_skipped_problems_again",),
+        6: (),
+        7: ("skill_texts:user_manual_describes_skipped_objections",
+            "acceptance_index:config_reference_matches_settings"),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
@@ -969,11 +984,12 @@ SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflow
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
             'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
-            'obsolete-labels': 6}
+            'obsolete-labels': 6, 'review-skip': 8}
 SECTION_TITLES = {'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
                ("thorough-review", 3): "Thorough review report",
+               ("review-skip", 6): "Skipped review objections",
                ("devin-delivery", 6): "Devin delivery and live prompt delivery",
                ("devin-echo", 7): "Devin delivery and live prompt delivery"}
 

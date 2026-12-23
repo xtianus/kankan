@@ -287,6 +287,17 @@ def test_doctor_reports_tune_problems_and_stale_integration(project, fake_trello
     assert "4 commits ahead of and 0 behind main" in stale.detail and "8 days old" in stale.detail
 
 
+def test_doctor_reports_invalid_skip_rules_as_a_settings_check(project, fake_trello):
+    """review-skip F§8 test 3."""
+    path = project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE
+    path.parent.mkdir(exist_ok=True)
+    tune.write_value(path, "skip_objections_when", "likelihood < very unlikely")
+    checks = doctor.run(project.paths.repo, fix=False, online=False)
+    [problem] = by_name(checks, "settings")
+    assert problem.status == doctor.MANUAL
+    assert "skip_objections_when" in problem.detail and "likelihood < very unlikely" in problem.detail
+
+
 def test_doctor_offers_to_delete_older_caches_and_never_touches_newer(tmp_path):
     """Operations T§4: version 1's loose cache files and `v1/` are offered for deletion; `v2/` (this kankan's) is
     kept and a newer `v3/` never touched; with `--no-fix` or without a terminal they are only reported."""
