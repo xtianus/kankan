@@ -500,8 +500,11 @@ def test_an_unreadable_cache_is_empty_and_an_unwritable_one_ends_the_reading(pro
     assert "claude" in usage.view(project).stale
     (boardsettings.checks_dir() / "usage.json").unlink()
     (boardsettings.checks_dir() / "usage.json").mkdir()
+    logged = []
+    monkeypatch.setattr(type(project), "log", lambda self, event, /, **fields: logged.append((event, fields)))
     step(project, "claude")
     finish()
+    assert logged == [("usage_failed", {"harness": "claude", "reason": "IsADirectoryError"})]
     assert not usage.pending(project) and "claude" not in step(project).stale
 
 
