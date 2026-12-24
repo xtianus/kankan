@@ -14,7 +14,7 @@ Implements [card-members F](../aispecs/card-members_spec_functional.md) and [car
 - `kankan/notify.py`: the check of the setting and `always` in `ensure_members`; the module's docstring (T§2).
 - `kankan/boardsettings.py`: `ensure_list_members` becomes `ensure_alerts_members`; its call in `_judge` and the comment there; the loop of `drain_actions` removed. `kankan/settings_setup.py`: the renamed call, and `always=True` in `ensure_alerts_card`.
 - `kankan/login.py`, `kankan/controlcards.py`: the calls removed, with the docstring of `ensure_card` and any import left unused. `kankan/boardconfig.py`: the comment on `members_done`.
-- Tests with `add_card_members=True` where they expect card members: `tests/test_notify.py` (its fixture), `tests/test_normalize.py`, `tests/test_launcher_activation.py`, `tests/test_dispatcher_cycle.py`. New cases in the same files with the setting off: nobody added, and the claim comment still posted.
+- Tests with `add_card_members=True` where they expect card members: `tests/test_notify.py` (its fixture), `tests/test_normalize.py`, `tests/test_launcher_activation.py`, `tests/test_dispatcher_cycle.py`. New cases in the same files with the setting off: nobody added, and the claim comment still posted. In `tests/test_launcher_activation.py`, the change from off to on to off on one open project (T§5, F§4 test 10).
 - New tests on the `kankan` list with both values: `tests/test_init.py` (`Alerts` against the setting cards and `Instructions`), `tests/test_phase_settings.py` (a settings poll gives card members to `Alerts` only, retries after a failure and drops old `members_done` IDs), `tests/test_login.py`, `tests/test_controlcards.py`. `tests/test_alerts.py` must pass unchanged.
 
 ## Step 3: mentions
@@ -30,7 +30,7 @@ Implements [card-members F](../aispecs/card-members_spec_functional.md) and [car
 - Drop "(not implemented)" from both `card-members` titles.
 - `aispecs/workflow_spec_functional.md`: §14.1 (the setting, the exception of `Alerts`, the notifying comments added), §9.8.5 (the control card has no card members), test 23 of §15, and the normalization row of the decisions. §5.1 refers to §14.1 and stays.
 - `aispecs/workflow_spec_technical.md`: §20.1 and the control card's **Existence** paragraph in §15.6.
-- `aispecs/workflowagents_spec_functional.md` §8 and `aispecs/workflowagents_spec_technical.md` (the `Login` card is no longer given members).
+- `aispecs/workflowagents_spec_functional.md`: §8, and the comments on an invalid setting card (§4) and on an unrecognized screen (§5), which say they notify "the card's members": they notify as workflow F§14.1 says. Also `aispecs/workflowagents_spec_technical.md` §8 (the `Login` card is not given card members).
 - `aispecs/workflowops_spec_technical.md` §2.5: the row. `aispecs/kanban_requirements.md`: B6, M3, M8, M9 (T§4).
 - `docs/user-manual.md` §5.3: who is notified, the setting, and how to follow a card without it. `docs/developer-manual.md`, the passages on the test board's notifications: in the live run the board's admin is mentioned, since the bot creates the cards, and is not added to them.
 - `aiknowledge/trello.md` (the paragraph on notifications) and `aiknowledge/boardsettings.md` (`members_done`).

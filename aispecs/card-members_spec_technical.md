@@ -29,7 +29,7 @@ Kind `bool`, description in `messages.TUNE_DESCRIPTIONS`. Reading, invalid value
 
 `alerts._find_card` adds the card members of an `Alerts` card it creates by itself and does not change.
 
-`ensure_alerts_members` keeps `members_done` in `board-settings.json`, now for `Alerts` cards only: a card is recorded when nothing more is due, a Trello failure retries at the next read, and the IDs of other cards that an earlier version recorded are dropped at the first write. The file's format stays the same, so an earlier version can still read it. The card's name is compared directly: `Alerts` has no fast-poll window, hence no title indicator.
+`ensure_alerts_members` keeps `members_done` in `board-settings.json`, now for `Alerts` cards only: a card is recorded when nothing more is due, a card on which nobody could be added is tried again at the next read (after a partial failure the people already added count as its card members, as today), and the IDs of other cards that an earlier version recorded are dropped at the first write. The file's format stays the same, so an earlier version can still read it. The card's name is compared directly: `Alerts` has no fast-poll window, hence no title indicator.
 
 ## 3. Mentions
 
@@ -62,9 +62,10 @@ Doing it in `set_label` makes the mention the rule for any later `Error` with a 
 
 Offline tests with the fake Trello server. `bind_project` keeps the default (`no`), so the whole suite runs with the setting off; the tests about adding card members pass `add_card_members=True`.
 
-- `tests/test_tune_settings.py`: the row, its default, the number of settings; `true` is reported and counts as `no`.
+- `tests/test_tune_settings.py`: the row, its default, the number of settings; `true` is reported by `Settings.problems()`, which `status` and `doctor` print, and counts as `no`; the local file wins.
 - `tests/test_notify.py`: `ensure_members` with the setting off makes no request, with `always` adds; `with_mention` for a card without, with and formerly with card members, and with a text longer than the room.
 - `tests/test_labels.py`: a label's comment gets the mention once; `mention=False` leaves the text alone.
 - Per caller: activation, normalization and invalid headings with both values; `kankan` list cards after `init`, a settings poll, a login and a control card's creation, with both values; `Alerts` in each case.
+- Changing the setting while a project is open: off, a card is assigned and gets nobody; on, the same card gets card members at its next assignment and the setting cards still get nobody; off again, it keeps them and a later card gets nobody.
 - Per comment of §3: the mention on a card that never had card members. For the third test failure also a summary longer than a comment.
 - The [acceptance index](../tests/test_acceptance_index.py) gets the entry `card-members`, one entry per numbered test of F§4.
