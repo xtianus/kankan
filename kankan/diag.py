@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 
+from kankan import clock
 from kankan import fastpoll_titles
 from kankan import gitutil
 from kankan.boardreader import LIVE, max_age
@@ -19,10 +20,10 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX, card_ref
 from kankan.trello import Card, Snapshot
 from kankan.adapters import Adapter
-from kankan.model_catalog import AgentType, parse_type
+from kankan.model_catalog import AgentType, cost, parse_type
 from kankan import (adapters, boardconfig, boardsettings, cards, cardsections, config, controlcards, deps,
                     dispatcherstate, ibranches, instances, instancestate, login, messages, notify, prefix, promptcache,
-                    tune, workflow, worktrees)
+                    tune, usage, workflow, worktrees)
 
 if TYPE_CHECKING:
     from kankan.tmux import Tmux
@@ -46,6 +47,30 @@ def _clock(value: Any) -> Optional[str]:
     """``YYYY-MM-DD hh:mm`` local time of a recorded time, or None."""
     when = _wall(value)
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(when)) if when is not None else None
+
+
+def _percent(left: float) -> str:
+    """A whole percentage that never overstates what is left, nor shows 0 while something is."""
+    if 0 < left < 1:
+        return "<1"
+    return str(int(left + 1e-9))
+
+
+def _usage_line(entry: Mapping[str, Any]) -> str:
+    """harness-usage F§5: one harness's allowance, or why it is unknown."""
+    if entry["reason"] is not None:
+        return messages.STATUS_USAGE_UNKNOWN.format(harness=entry["harness"], reason=entry["reason"])
+    windows = []
+    for window in (entry["short"], entry["week"]):
+        if window is None:
+            continue
+        reset = _clock(window["resets_at"])
+        template = messages.STATUS_USAGE_WINDOW if reset is None else messages.STATUS_USAGE_WINDOW_RESET
+        windows.append(template.format(name=window["name"], left=_percent(window["left"]), reset=reset))
+    read_at = _wall(entry["read_at"])
+    minutes = 0 if read_at is None else max(0, int((clock.now().timestamp() - read_at) // 60))
+    line = messages.STATUS_USAGE_LINE_FAILED if entry["failed"] else messages.STATUS_USAGE_LINE
+    return line.format(harness=entry["harness"], windows="; ".join(windows), minutes=minutes)
 
 
 # ---------------------------------------------------------------------- integration branches (workflow T§15.6)
@@ -215,7 +240,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
             phase_types = []
         for agent_type in phase_types:
             types.append({"type": agent_type.name, "display": agent_type.display, "effort": agent_type.effort,
-                          "max": maxima.get((phase, agent_type.harness), 1), "cost": _cost(loaded, agent_type)})
+                          "max": maxima.get((phase, agent_type.harness), 1), "cost": cost(loaded, agent_type)})
         rows = []
         for name in names:
             try:
@@ -274,6 +299,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
                                          "cause": episode.get("cause"), "reset": episode.get("reset"),
                                          "episode": episode.get("id")}
                                for harness, episode in sorted(boardsettings.limit_blocks(project).items())},
+        "usage": [] if adapter_error else usage.status_entries(project),
         "integration": integration_branches(project),
         "settings_problems": project.settings.problems(),
         "fast_poll": fast_poll_windows(project),
@@ -395,13 +421,6 @@ def _instance_text(row: Dict[str, Any]) -> List[str]:
     return lines
 
 
-def _cost(loaded: Mapping[str, Adapter], agent_type: AgentType) -> Optional[str]:
-    """devin-harness T§8: ``free`` or ``paid`` for a model whose catalog states its cost (Devin's), else None."""
-    adapter = loaded.get(agent_type.harness)
-    model = adapter.models.get(agent_type.model) if adapter is not None else None
-    return model.get("cost") if model is not None else None
-
-
 def _phase_line(phase: str, types: List[Dict[str, Any]], default: int) -> str:
     """Status-format technical §2: the phase's assignment as `kankan up` accepts it (``:<max>`` unless the maximum is
     the default), then the spelled-out description of each type."""
@@ -498,6 +517,9 @@ def status_text(data: Dict[str, Any]) -> str:
         lines.append(messages.STATUS_LOGIN_EXPIRES.format(harness=harness, left=warning["left"]))
     for harness, limit in data.get("model_check_limits", {}).items():
         lines.append(messages.STATUS_MODEL_CHECK_LIMIT.format(reason=limit["reason"], harness=harness))
+    if data.get("usage"):
+        lines.append(messages.STATUS_USAGE)
+        lines += [f"  {_usage_line(entry)}" for entry in data["usage"]]
     branch_lines = integration_lines(data["integration"])
     if branch_lines:
         lines.append(messages.STATUS_IBRANCHES)

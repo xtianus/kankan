@@ -496,6 +496,16 @@ SETTINGS_REJECTED_BY_KEY = {
 # claude-model-checks F§2: a usage limit met by the model checks, and a logout they confirmed
 MODEL_CHECK_LIMIT = "{name} {cause}"
 MODEL_CHECK_LIMIT_RESET = "{name} {cause} until {reset}"
+# harness-usage F§4: why a card waits while its harnesses' allowances are used up
+USAGE_USED_UP = "{harness} allowance used up"
+USAGE_USED_UP_RESET = "{harness} allowance used up, resets {reset}"
+# harness-usage F§5: the `Usage:` lines of `kankan status`
+STATUS_USAGE = "Usage:"
+STATUS_USAGE_LINE = "{harness}: {windows} (read {minutes} min ago)"
+STATUS_USAGE_LINE_FAILED = "{harness}: {windows} (read {minutes} min ago, last reading failed)"
+STATUS_USAGE_UNKNOWN = "{harness}: unknown ({reason})"
+STATUS_USAGE_WINDOW = "{name} {left}% left"
+STATUS_USAGE_WINDOW_RESET = "{name} {left}% left, resets {reset}"
 MODEL_CHECK_LIMIT_ALERT = ("{reason}. The model check of {harness} met this limit: kankan gives {harness} agents no new "
                            "work in this project and keeps the selected models; other harnesses keep working.")
 MODEL_CHECK_LOGGED_OUT = "a model check found the harness logged out"
@@ -1309,6 +1319,8 @@ UP_PROGRESS_STILL = "still waiting ({seconds} s)"
 UP_WAITING_INSTANCES = "Waiting for the agents of {instances} to start..."
 UP_NOT_STARTED = ("these instances did not start their agent in time: {instances}; look at their tmux sessions and "
                   "`kankan status`, then run `kankan up` again")
+UP_READING_USAGE = ("some cards still wait for the usage allowance of their harnesses; the dispatcher starts their "
+                    "instances next")
 UP_SAVED = "agent configuration saved: {command}"
 UP_DISPATCHER_STARTED = "dispatcher started"
 UP_DISPATCHER_RUNNING = "dispatcher already running"

@@ -20,8 +20,8 @@ from kankan.config import Paths, atomic_write_json, file_lock, project_lock, rea
 from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX
 from kankan.tmux import Tmux
-from kankan import (alerts, boardsettings, build, dispatcherstate, instances, instancestate, login, messages,
-                       settings_setup, tmux_names)
+from kankan import (alerts, boardsettings, build, dispatcher, dispatcherstate, instances, instancestate, login,
+                       messages, settings_setup, tmux_names, usage)
 from kankan.adapters import Adapter
 from kankan.boardsettings import DEFAULT_MAX
 from kankan.config import save_config
@@ -348,27 +348,40 @@ def wait_started(project: Project, before: int, tmux: Optional[Tmux], *, adapter
                  sleep: Callable[[float], None] = time.sleep) -> Tuple[List[str], List[str]]:
     """Wait for the dispatcher's next completed cycle (its ``cycle`` counter beyond ``before``), then for each
     instance that cycle started to have its agent ready (``launcher_state`` past ``starting``) within the adapter's
-    ``start_timeout_seconds`` plus 30 seconds. Returns (started, not started); ``needs_action`` when no cycle
-    completes in time."""
+    ``start_timeout_seconds`` plus 30 seconds. While the last cycle left a card waiting for the usage of a harness
+    (harness-usage T§7) the wait goes on, its deadline grown once by ``usage.READ_SECONDS``, and collects the
+    instances of every cycle. Returns (started, not started); ``needs_action`` when no cycle completes in time."""
     session = tmux_names.dispatcher_session(project.paths.project)
     cycle_seconds = project.settings.get("wait_poll_seconds") + CYCLE_SLACK_SECONDS
     say(messages.UP_PROGRESS_CYCLE.format(seconds=int(cycle_seconds)))
     heartbeat = _Heartbeat(say, clock_now)
     deadline = heartbeat.started_at + cycle_seconds
     start_by = clock_now() + DISPATCHER_START_SECONDS
+    seen = before
+    started: List[str] = []
+    reading = False
     while True:
         state = dispatcherstate.load(project.paths)
-        if state.cycle > before:
-            break
-        alive = login.dispatcher_alive(project.paths)
-        if not alive and clock_now() >= start_by and (
-                tmux is None or session not in tmux_names.project_sessions(tmux, project.paths.repo)):
-            raise KankanError(Status.NEEDS_ACTION, messages.UP_DISPATCHER_NOT_STARTED.format(session=session))
+        if state.cycle > seen:
+            seen = state.cycle
+            started += [name for name in state.started if instances.NAME_RE.match(name) and name not in started]
+            if dispatcher.READING_USAGE not in state.reasons.values():
+                break
+            if not reading:
+                reading = True
+                deadline += usage.READ_SECONDS
+        if seen == before:
+            alive = login.dispatcher_alive(project.paths)
+            if not alive and clock_now() >= start_by and (
+                    tmux is None or session not in tmux_names.project_sessions(tmux, project.paths.repo)):
+                raise KankanError(Status.NEEDS_ACTION, messages.UP_DISPATCHER_NOT_STARTED.format(session=session))
         if clock_now() >= deadline:
-            raise KankanError(Status.NEEDS_ACTION, messages.UP_NO_CYCLE.format(session=session))
+            if seen == before:
+                raise KankanError(Status.NEEDS_ACTION, messages.UP_NO_CYCLE.format(session=session))
+            say(messages.UP_READING_USAGE)
+            break
         heartbeat.beat()
         sleep(POLL_SECONDS)
-    started = [name for name in state.started if instances.NAME_RE.match(name)]
     if started:
         say(messages.UP_WAITING_INSTANCES.format(instances=", ".join(started)))
     heartbeat = _Heartbeat(say, clock_now)

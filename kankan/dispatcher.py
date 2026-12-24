@@ -2,7 +2,8 @@
 normalizes cards, routes question cards, maintains control cards and sweeps stale prefixes and `Resume` labels.
 
 ``choose_type`` and ``decide`` are pure decisions over a ``workflow.Context``; ``assign`` rechecks them on live data
-under the project lock and writes the assignment in one ref transaction."""
+under the project lock and writes the assignment in one ref transaction. ``choose_type`` also weighs the harnesses'
+usage allowances (harness-usage T§6), which the context carries."""
 
 from __future__ import annotations
 
@@ -31,7 +32,7 @@ from kankan.trello import Card, Snapshot
 from kankan import (alerts, boardsettings, cards, fastpoll, fastpoll_titles, cardsections, cardsections_feedback,
                        config, controlcards, deps, dirtyworktree, dispatcherstate, ibranches, inspector, instances, instancestate, labels,
                        limit_reassign, login, messages, model_catalog, normalize, notify, overlap, prefix, teamreview,
-                       tmux_names, trello, unheld, workflow, worktrees)
+                       tmux_names, trello, unheld, usage, workflow, worktrees)
 from kankan.adapters import Adapter, adapter_types, load_adapter, maker, named_catalog
 from kankan.model_catalog import AgentType, offered_types, parse_type
 from kankan.workflow import Context, InstanceView
@@ -48,6 +49,10 @@ NO_LONGER_FREE = "no longer free"  # devin-harness T§8: a type chosen while fre
 LOGGED_OUT = "harness logged out"
 NOT_STARTING = "type {type} not starting"
 NO_TYPE = "no agent type enabled"  # harness-enable F§3: every harness of the phase is disabled
+READING_USAGE = "reading harness usage"  # harness-usage T§6: the card waits for the allowance of a harness
+NEARLY_FINISHED_WEEK = 10  # harness-usage F§4: less than this left in the week sets a paid type aside
+RESET_SOON_SECONDS = 3600  # a short window that resets within this makes the week decide
+SIMILAR_LEFT = 20  # percentage points under which two allowances are alike
 
 
 def _harness_of(name: str) -> str:
@@ -117,9 +122,11 @@ def _in_phase(ctx: Context, phase: str, harness: str) -> list[InstanceView]:
     return [view for view in ctx.instances if view.phase == phase and view.harness == harness]
 
 
-def _limited(ctx: Context, harness: str) -> Optional[InstanceView]:
-    return min((view for view in ctx.instances if view.harness == harness and view.launcher_state == "limited"),
-               key=lambda view: view.name, default=None)
+def _limited(ctx: Context, harness: str,
+             counts: Optional[Callable[[InstanceView], bool]] = None) -> Optional[InstanceView]:
+    """The first instance of ``harness`` stalled by a usage limit, of those ``counts`` accepts."""
+    return min((view for view in ctx.instances if view.harness == harness and view.launcher_state == "limited"
+                and (counts is None or counts(view))), key=lambda view: view.name, default=None)
 
 
 def idle_instance(ctx: Context, phase: str, agent_type: AgentType) -> Optional[InstanceView]:
@@ -134,12 +141,9 @@ def _counted(ctx: Context, phase: str, harness: str) -> list[InstanceView]:
     return [view for view in _in_phase(ctx, phase, harness) if not (view.stop_requested and not view.holds)]
 
 
-def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
-    """The type that takes ``card`` in ``phase`` (agents T§6.3), or the reason none does: rule 1 (allowed), rule 2
-    (can take: no `working` instance of its harness in the phase, none `limited`, none of the type not starting,
-    harness logged in and not paused by a model check's usage limit, check `ok`), rule 3 (room: an idle unblocked instance of the type, or fewer instances of its harness in the phase than its
-    maximum), rule 4 (preference: in review another maker than the implementer label's type's, then another harness
-    (devin-harness T§7), then fewest instances in the phase, then the order of `up`)."""
+def _takers(card: Card, phase: str, ctx: Context) -> Union[list[AgentType], str]:
+    """Rules 1 to 3 of agents T§6.3: the types that can take ``card`` and have room for it, or the reason none does.
+    A free type (harness-usage F§4) is stopped by a usage limit only when a free type of its harness met it."""
     allowed = _allowed(card, phase, ctx)
     if isinstance(allowed, str):
         return allowed
@@ -149,9 +153,11 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
     paused: Optional[AgentType] = None
     instance_limit: Optional[InstanceView] = None
     for agent_type in allowed:
+        free = ctx.free(agent_type.name)
         if agent_type.harness in ctx.logged_out:
             logged_out = True
-        elif agent_type.harness in ctx.check_limits:
+        elif agent_type.harness in ctx.check_limits and (
+                not free or any(ctx.free(name) for name in ctx.limit_types.get(agent_type.harness, []))):
             limited = limited or ctx.check_limits[agent_type.harness]
         elif ctx.check(agent_type) != "ok":
             unverified = True
@@ -160,7 +166,8 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
         elif any(view.not_starting and view.type == agent_type.name
                  for view in _in_phase(ctx, phase, agent_type.harness)):
             paused = paused or agent_type  # assignment fallback T§4, before `working`: it may hold its kept card
-        elif (blocker := _limited(ctx, agent_type.harness)) is not None:
+        elif (blocker := _limited(ctx, agent_type.harness,
+                                  (lambda view: ctx.free(view.type)) if free else None)) is not None:
             instance_limit = instance_limit or blocker
         elif any(view.working() for view in _in_phase(ctx, phase, agent_type.harness)):
             continue
@@ -182,8 +189,24 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
         return UNAVAILABLE if workflow.only_use(card, phase) else BUSY.format(type=allowed[0].name)
     roomy = [agent_type for agent_type in takers if idle_instance(ctx, phase, agent_type) is not None
              or len(_counted(ctx, phase, agent_type.harness)) < ctx.maxima.get((phase, agent_type.harness), 1)]
-    if not roomy:
-        return MAX_REACHED
+    return roomy or MAX_REACHED
+
+
+def roomy_types(card: Card, phase: str, ctx: Context) -> list[AgentType]:
+    """The types that can take ``card`` in ``phase`` and have room for it, before the usage allowances."""
+    found = _takers(card, phase, ctx)
+    return [] if isinstance(found, str) else found
+
+
+def stale_for(card: Card, phase: str, ctx: Context) -> set[str]:
+    """The harnesses to read before ``card`` is given to a paid type (harness-usage T§6)."""
+    return {agent_type.harness for agent_type in roomy_types(card, phase, ctx)
+            if not ctx.free(agent_type.name)} & ctx.usage.stale
+
+
+def _independence(card: Card, phase: str, ctx: Context) -> Callable[[AgentType], tuple[int, int]]:
+    """devin-harness T§7: in review, whether a type's model has the maker of the implementer label's type, then whether
+    it has its harness; lower is more independent. Equal for every type in the other phases."""
     implementer = label_types(card, ctx) if phase == "review" else []
     # an implementer label whose type is no longer offered contributes its harness only (devin-harness T§7,
     # phase-labels T§3): only a candidate's harness matters to the comparison
@@ -192,13 +215,86 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
         (_harness_of(labels.implementer_label_type(name) or "") for name in ctx.label_names(card)
          if labels.is_agent_label(name, harnesses, "impl")), None) if phase == "review" else None
     label_maker = ctx.maker(implementer[0]) if implementer else None
+
+    def independence(agent_type: AgentType) -> tuple[int, int]:
+        return (int(label_maker is not None and label_maker == ctx.maker(agent_type)),
+                int(label_harness == agent_type.harness))
+    return independence
+
+
+def prefer(types: Sequence[AgentType], ctx: Context, independence: Callable[[AgentType], tuple[int, int]],
+           balance: Callable[[AgentType], tuple[int, int]]) -> AgentType:
+    """The seven steps of harness-usage F§4 as successive filters over ``types``, none of the paid ones used up:
+    nearly finished week, independent review, free, known allowance, most left, first to reset, ``balance``."""
+    usage = ctx.usage
+    types = [t for t in types if ctx.free(t.name) or t.harness not in usage.allowances
+             or usage.allowances[t.harness].week_left >= NEARLY_FINISHED_WEEK] or list(types)
+    best_independence = min(map(independence, types))
+    types = [t for t in types if independence(t) == best_independence]
+    free = [t for t in types if ctx.free(t.name)]
+    if free:
+        return min(free, key=balance)
+    known = [t for t in types if t.harness in usage.allowances]
+    if not known:
+        return min(types, key=balance)
+    found = {t.harness: usage.allowances[t.harness] for t in known}
+    weekly = any(a.short_reset is not None and 0 < a.short_reset - usage.now <= RESET_SOON_SECONDS
+                 for a in found.values())
+    windows = {harness: (a.week_left, a.week_reset) if weekly else (a.short_left, a.short_reset)
+               for harness, a in found.items()}
+    best = max(left for left, _ in windows.values())
+    similar = [t for t in known if best - windows[t.harness][0] < SIMILAR_LEFT]
+
+    def reset_order(agent_type: AgentType) -> tuple[bool, float]:
+        reset = windows[agent_type.harness][1]
+        return reset is None, reset or 0.0
+    first = min(map(reset_order, similar))
+    return min((t for t in similar if reset_order(t) == first), key=balance)
+
+
+def _used_up(types: Sequence[AgentType], ctx: Context) -> str:
+    """The reason when every type's allowance is used up: the one whose harness is back first."""
+    def back(agent_type: AgentType) -> tuple[bool, float]:
+        reset = ctx.usage.allowances[agent_type.harness].back_at()
+        return reset is None, reset or 0.0
+    first = min(types, key=back)
+    unknown, reset = back(first)
+    if unknown:
+        return messages.USAGE_USED_UP.format(harness=first.harness)
+    when = datetime.fromtimestamp(reset).strftime("%Y-%m-%d %H:%M")
+    return messages.USAGE_USED_UP_RESET.format(harness=first.harness, reset=when)
+
+
+def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
+    """The type that takes ``card`` in ``phase`` (agents T§6.3, harness-usage T§6), or the reason none does: rule 1
+    (allowed), rule 2 (can take: no `working` instance of its harness in the phase, none `limited`, none of the type not
+    starting, harness logged in and not paused by a model check's usage limit, check `ok`; a free type is stopped only
+    by a usage limit of a free type), rule 3 (room: an idle unblocked instance of the type, or fewer instances of its
+    harness in the phase than its maximum). Then a free type that no paid one beats as a reviewer takes the card at
+    once; else the card waits while a paid type's harness is stale, used-up harnesses are left out and ``prefer``
+    decides, with the fewest instances in the phase and then the order of `up` last."""
+    roomy = _takers(card, phase, ctx)
+    if isinstance(roomy, str):
+        return roomy
+    independence = _independence(card, phase, ctx)
     order = [agent_type.name for agent_type in ctx.phase_types.get(phase, [])]
 
-    def preference(agent_type: AgentType) -> tuple[int, int, int, int]:
-        same_maker = int(label_maker is not None and label_maker == ctx.maker(agent_type))
-        same = int(label_harness == agent_type.harness)
-        return same_maker, same, len(_in_phase(ctx, phase, agent_type.harness)), order.index(agent_type.name)
-    return min(roomy, key=preference)
+    def balance(agent_type: AgentType) -> tuple[int, int]:
+        return len(_in_phase(ctx, phase, agent_type.harness)), order.index(agent_type.name)
+    free = [agent_type for agent_type in roomy if ctx.free(agent_type.name)]
+    paid = [agent_type for agent_type in roomy if not ctx.free(agent_type.name)]
+    if free:
+        first = min(free, key=lambda agent_type: (independence(agent_type), balance(agent_type)))
+        if not any(independence(agent_type) < independence(first) for agent_type in paid):
+            return first
+    if any(agent_type.harness in ctx.usage.stale for agent_type in paid):
+        return READING_USAGE
+    exhausted = [agent_type for agent_type in paid if agent_type.harness in ctx.usage.allowances
+                 and ctx.usage.allowances[agent_type.harness].used_up()]
+    left = [agent_type for agent_type in roomy if agent_type not in exhausted]
+    if not left:
+        return _used_up(exhausted, ctx)
+    return prefer(left, ctx, independence, balance)
 
 
 INSPECTOR_GATED = "Inspector fix card not complete yet"
@@ -348,6 +444,16 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
         return ibranches.label_branch(names, record, default=cfg.integration_branch, user=cfg.user_branch,
                                       store=project.refs)[0]
 
+    def free(name: str) -> bool:
+        if _harness_of(name) not in adapters:
+            return False
+        try:
+            return model_catalog.cost(adapters, parse_type(name, adapters)) == "free"
+        except KankanError:
+            return False
+
+    limit_blocks = boardsettings.limit_blocks(project)
+
     return Context(
         project=project, snapshot=snapshot, records=records, oids=oids, members=members, harnesses=harnesses,
         offered=offered, named=[h for h, a in adapters.items() if named_catalog(a)], control_cards=controlcards.card_ids(project.paths),
@@ -357,9 +463,10 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
         unserved=[phase for phase in instances.PHASES if not boardsettings.serving(project, phase)],
         maxima=maxima(project), instances=instance_views(project, records, restarted=restarted),
         logged_out=set(login.out(project.paths)), check=lambda agent_type: boardsettings.check_status(project, agent_type),
-        check_limits={harness: boardsettings.limit_text(episode, harness)
-                      for harness, episode in boardsettings.limit_blocks(project).items()},
-        label_type=label_type, maker=lambda agent_type: _maker(adapters, agent_type),
+        check_limits={harness: boardsettings.limit_text(episode, harness) for harness, episode in limit_blocks.items()},
+        free=free,
+        limit_types={harness: list(episode.get("contributors", [])) for harness, episode in limit_blocks.items()},
+        label_type=label_type, maker=lambda agent_type: _maker(adapters, agent_type), usage=usage.view(project),
         cost_refused=lambda phase, agent_type: boardsettings.cost_refused(project, phase, agent_type))
 
 
@@ -417,6 +524,18 @@ def _fresh_context(project: Project, ctx: Context, fresh: Card,
     return fresh_ctx
 
 
+def _usage_entries(card: Card, phase: str, ctx: Context) -> dict[str, dict[str, Any]]:
+    """The ``usage`` of the ``assigned`` event (harness-usage T§6): per type with room, whether it is free and what
+    its harness has left, null when unknown."""
+    entries: dict[str, dict[str, Any]] = {}
+    for agent_type in roomy_types(card, phase, ctx):
+        known = ctx.usage.allowances.get(agent_type.harness)
+        entries[agent_type.name] = {"free": ctx.free(agent_type.name), **{
+            name: getattr(known, name) if known is not None else None
+            for name in ("short_left", "short_reset", "week_left", "week_reset")}}
+    return entries
+
+
 def assign(project: Project, card: Card, phase: str, agent_type: AgentType, actor: cards.DispatcherActor,
            ctx: Context) -> Optional[Assignment]:
     """Assign ``card`` to an instance of ``agent_type`` (agents T§6.4 steps 1–3): under the project lock, from a live
@@ -461,6 +580,7 @@ def assign(project: Project, card: Card, phase: str, agent_type: AgentType, acto
             changes.update(claim_order=next_claim(project, fresh_ctx.records), claim_assignment=assignment)
         new = base.evolve(**changes)
         oid = project.refs.write_blob(new.to_dict())
+        allowances = _usage_entries(fresh, phase, fresh_ctx)  # before the record makes the instance busy
         ops: list[Op] = [Verify(dispatcher_ref(), actor.ref_oid)]
         if view is not None:
             ops.append(Verify(instance_ref(name), view.ref_oid))
@@ -473,7 +593,7 @@ def assign(project: Project, card: Card, phase: str, agent_type: AgentType, acto
             project.log("assignment_failed", card=card.id, instance=name, status="already_claimed")
             return None
         project.log("assigned", card=card.id, instance=name, type=agent_type.name, assignment=assignment,
-                    new=view is None, claim_order=new.claim_order)
+                    new=view is None, claim_order=new.claim_order, usage=allowances)
         faults.point("v2_dispatch_after_assign_tx")
         return Assignment(card.id, name, agent_type, assignment, view is None, oid)
 
@@ -617,7 +737,8 @@ def dispatch(project: Project, actor: cards.DispatcherActor, ctx: Context, start
     """Per phase, independently, in the order analysis, impl, review, integration: walk the phase list from the top
     (Trello ``pos``); an eligible card gets a type and an assignment, a card that cannot be taken records its reason
     and the walk goes on. The records and instances are read again after each assignment, so the next card sees the
-    capacity and the claim order it took. Returns the assignments, reasons and reported overlap waits; ``watch``
+    capacity and the claim order it took. A card that waits for the usage of a harness has its reading started at once
+    (harness-usage T§6). Returns the assignments, reasons and reported overlap waits; ``watch``
     collects the dependency observations of the walk."""
     done: list[Assignment] = []
     reasons: dict[str, str] = {}
@@ -633,6 +754,8 @@ def dispatch(project: Project, actor: cards.DispatcherActor, ctx: Context, start
             if isinstance(chosen, str):
                 if chosen not in (workflow.HELD, workflow.NOT_QUEUED, workflow.CONTROL_CARD):
                     reasons[card.id] = chosen
+                if chosen == READING_USAGE:
+                    usage.refresh(project, stale_for(card, phase, ctx))
                 wait = ctx.overlaps.get(card.id)
                 if phase == "impl" and wait is not None and chosen == workflow.OVERLAPS.format(short=wait.short_link):
                     waits[card.id] = wait
@@ -1261,6 +1384,10 @@ def _settings(cycle: Cycle) -> None:
     boardsettings.record_installed(project)
     boardsettings.run_needed_checks(project)
     catalog_refresh(project)
+    try:
+        usage.refresh_due(project)
+    except Exception as err:  # noqa: BLE001 - a reading never stops the work (harness-usage T§4)
+        project.log("usage_failed", reason=type(err).__name__)
     login.coordinate(project, is_dispatcher=True, tmux=cycle.tmux)
 
 
@@ -1457,6 +1584,7 @@ def notifying(project: Project, card_id: str, text: str) -> str:
 def _dispatch(cycle: Cycle) -> None:
     project = cycle.project
     cycle.refresh()
+    usage.begin_step(project)
     ctx = context(project, cycle.snapshot, cycle.raw, restarted=cycle.report.restarted)
     cycle.dispatch_ctx = ctx
     cycle.report.assignments, cycle.report.reasons, cycle.report.waits = dispatch(project, cycle.actor, ctx, cycle.start,
@@ -1721,6 +1849,37 @@ def cycle(project: Project, actor: Optional[cards.DispatcherActor] = None, *, st
     return run.report
 
 
+def readings_ended(project: Project, report: Optional[CycleReport]) -> bool:
+    """harness-usage T§6 "Waking up": whether the dispatch step of the last cycle (``report``, None when it failed)
+    asked for usage readings that have all ended. A cycle without a completed dispatch step never counts: the requests
+    of an earlier one would end every wait."""
+    if report is None or "dispatch" not in report.steps or "dispatch" in report.errors:
+        return False
+    return usage.requested(project) and not usage.pending(project)
+
+
+def wait_next_cycle(project: Project, actor: cards.DispatcherActor, report: Optional[CycleReport],
+                    next_title: float = 0.0) -> float:
+    """Wait ``wait_poll_seconds`` for the next cycle, running the fast steps, until a stop request or until the
+    readings the last cycle asked for have ended (``readings_ended``). ``next_title`` spaces the extra fast steps of
+    title work that stays due, across waits; returns its new value."""
+    deadline = clock.monotonic() + project.settings.get("wait_poll_seconds")
+    next_fast = clock.monotonic() + project.settings.get("fast_poll_seconds")
+    while clock.monotonic() < deadline and not dispatcherstate.load(project.paths).stop_requested \
+            and not readings_ended(project, report):
+        clock.sleep(min(1.0, max(0.0, deadline - clock.monotonic())))
+        now = clock.monotonic()
+        # fast-poll-indicator T§3: a final window's expiry or a retry does not wait for the next fast step
+        due_at = fastpoll_titles.next_due_at(project)
+        title_due = due_at is not None and due_at <= time.time() and now >= next_title
+        if title_due or (now >= next_fast and now < deadline):
+            next_fast = now + project.settings.get("fast_poll_seconds")
+            if title_due:
+                next_title = next_fast
+            _fast_step(project, actor)
+    return next_title
+
+
 def _log_without_project(cwd: Optional[str], err: KankanError) -> None:
     """Log a start failure in the clone's audit log when the clone can still be found; best effort."""
     try:
@@ -1756,32 +1915,21 @@ def main(cwd: Optional[str] = None) -> int:
         write_proc(project)
         actor = occupy_lease(project)
         project.log("dispatcher_started", pid=os.getpid())
-        next_title = 0.0  # spaces the extra fast steps of title work that stays due
+        next_title = 0.0
         while True:
             if dispatcherstate.load(project.paths).stop_requested:
                 project.log("dispatcher_stopped")
                 return 0
+            report: Optional[CycleReport] = None
             try:
-                cycle(project, actor)
+                report = cycle(project, actor)
             except KankanError as err:
                 if err.status not in (Status.NETWORK_ERROR, Status.TRELLO_ERROR):
                     raise
                 # agents T§6.1: only a binding, board-version or list error stops the dispatcher; the board being
                 # unreachable is retried at the next poll (an exit would make the supervisor give up in a minute)
                 project.log("dispatcher_cycle_failed", status=err.status.value, error=err.message)
-            deadline = time.monotonic() + project.settings.get("wait_poll_seconds")
-            next_fast = time.monotonic() + project.settings.get("fast_poll_seconds")
-            while time.monotonic() < deadline and not dispatcherstate.load(project.paths).stop_requested:
-                time.sleep(min(1.0, max(0.0, deadline - time.monotonic())))
-                now = time.monotonic()
-                # fast-poll-indicator T§3: a final window's expiry or a retry does not wait for the next fast step
-                due_at = fastpoll_titles.next_due_at(project)
-                title_due = due_at is not None and due_at <= time.time() and now >= next_title
-                if title_due or (now >= next_fast and now < deadline):
-                    next_fast = now + project.settings.get("fast_poll_seconds")
-                    if title_due:
-                        next_title = next_fast
-                    _fast_step(project, actor)
+            next_title = wait_next_cycle(project, actor, report, next_title)
     except KankanError as err:
         project.log("dispatcher_error", status=err.status.value, error=err.message)
         print(messages.DISPATCHER_STOPPED.format(status=err.status.value, error=err.message), flush=True)

@@ -1,4 +1,4 @@
-# Harness usage and precedence — functional specification (not implemented)
+# Harness usage and precedence — functional specification
 
 Card [`u6XemDxr`](https://trello.com/c/u6XemDxr). The technical side is in [`harness-usage_spec_technical.md`](harness-usage_spec_technical.md).
 
@@ -91,7 +91,7 @@ In the review phase, the independent review comes before the free type: a card i
 - `devin: day 100% left, resets 2026-12-24 08:59; week 49% left, resets 2026-12-27 08:11 (read 4 min ago)`
 - `codex: unknown (<reason>)`, for example `codex: unknown (not read yet)` or `codex: unknown (reading failed)`
 
-Times are in the machine's time zone. A window without a known reset is shown without the `resets` part, and a window that the harness does not report is left out. When the last attempt failed and an earlier reading is still in use, the line ends with `(read 12 min ago, last reading failed)`. The machine-readable output of `kankan status` has the same information.
+Times are in the machine's time zone. Percentages are rounded down to whole numbers, and `<1%` is shown when less than one percent is left. A window without a known reset is shown without the `resets` part, and a window that the harness does not report is left out. When the last attempt failed and an earlier reading is still in use, the line ends with `(read 12 min ago, last reading failed)`. The machine-readable output of `kankan status` has the same information.
 
 ## 6. Acceptance tests
 

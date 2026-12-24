@@ -1,10 +1,12 @@
 """``kankan status`` and ``kankan adapter check`` of version 0.2 (operations technical §9.1, agents technical §2.4;
 operations functional §10 tests 3, 10 and 20)."""
 import json
+import time
+from datetime import datetime, timezone
 
 import pytest
 
-from kankan import gitutil
+from kankan import boardsettings, clock, gitutil, usage
 from kankan.refstore import instance_ref
 from kankan import cli as v2_cli
 from kankan import diag, dispatcher, dispatcherstate, ibranches, instances, instancestate, messages, tune, workflow
@@ -757,3 +759,84 @@ def test_disabled_and_not_in_use_status_lines_without_a_duplicate_progress_line(
     data = diag.status(seeded)
     assert data["settings_in_progress"] == []
     assert "  review: codex disabled" in diag.status_text(data)
+
+
+# ---------------------------------------------------------------------- the usage section (harness-usage F§5, T§8)
+
+def cache_reading(project, harness, short=None, week=None, age=65, error=None, read=True):
+    """A cache entry as a reading ``age`` seconds old left it."""
+    at = clock.now().timestamp() - age
+    adapter = boardsettings.adapters_for(project)[harness]
+    usage._store(usage.cache_key(adapter), {"short": short, "week": week, "at": at if read else None,
+                                            "tried_at": at, "error": error})
+
+
+def window(name, used, resets_at=None):
+    return {"name": name, "used": used, "resets_at": resets_at}
+
+
+def serve(monkeypatch, *harnesses):
+    monkeypatch.setattr(boardsettings, "serving", lambda project, phase: list(harnesses) if phase == "impl" else [])
+
+
+def usage_lines(project):
+    lines = diag.status_text(diag.status(project)).splitlines()
+    if messages.STATUS_USAGE not in lines:
+        return []
+    rows = lines[lines.index(messages.STATUS_USAGE) + 1:]
+    return rows[:next((i for i, line in enumerate(rows) if not line.startswith("  ")), len(rows))]
+
+
+def local(stamp):
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(stamp))
+
+
+def test_status_shows_the_usage_of_the_serving_harnesses(project, monkeypatch):
+    serve(monkeypatch, "claude")
+    reset = int(clock.now().timestamp()) + 7200
+    cache_reading(project, "claude", window("5h", 59, reset), window("week", 49.0, reset + 3600))
+    cache_reading(project, "codex", window("5h", 0), window("week", 0))  # serves no phase
+    assert usage_lines(project) == [
+        f"  claude: 5h 41% left, resets {local(reset)}; week 51% left, resets {local(reset + 3600)} (read 1 min ago)"]
+    entry, = diag.status(project)["usage"]
+    assert set(entry) == {"harness", "short", "week", "read_at", "failed", "reason"}
+    assert entry["short"] == {"name": "5h", "left": 41.0, "resets_at": clock.iso(datetime.fromtimestamp(reset, timezone.utc))}
+    assert (entry["harness"], entry["failed"], entry["reason"]) == ("claude", False, None)
+
+
+@pytest.mark.parametrize("used, shown", [(100, "0"), (99.6, "<1"), (99, "1"), (33.3, "66"), (0.2, "99")])
+def test_status_percentage_never_hides_or_invents_an_allowance(project, monkeypatch, used, shown):
+    serve(monkeypatch, "claude")
+    cache_reading(project, "claude", week=window("week", used))
+    assert usage_lines(project) == [f"  claude: week {shown}% left (read 1 min ago)"]
+
+
+def test_status_keeps_a_reading_when_the_last_attempt_failed(project, monkeypatch):
+    serve(monkeypatch, "claude")
+    cache_reading(project, "claude", window("5h", 10), age=600, error="timed out")
+    assert usage_lines(project) == ["  claude: 5h 90% left (read 10 min ago, last reading failed)"]
+
+
+def test_status_names_why_the_usage_is_unknown(project, monkeypatch):
+    serve(monkeypatch, "claude", "codex")
+    assert usage_lines(project) == ["  claude: unknown (not read yet)", "  codex: unknown (not read yet)"]
+    cache_reading(project, "claude", error="no answer", read=False)
+    cache_reading(project, "codex")
+    assert usage_lines(project) == ["  claude: unknown (reading failed)",
+                                    "  codex: unknown (not reported by the harness)"]
+    assert [entry["reason"] for entry in diag.status(project)["usage"]] == ["reading failed",
+                                                                            "not reported by the harness"]
+
+
+def test_status_names_a_harness_without_a_usage_source(project, monkeypatch):
+    serve(monkeypatch, "claude")
+    loaded = boardsettings.adapters_for(project)
+    loaded["claude"].usage = {}
+    monkeypatch.setattr(boardsettings, "adapters_for", lambda project: loaded)
+    assert usage_lines(project) == ["  claude: unknown (not supported)"]
+
+
+def test_status_has_no_usage_section_without_a_serving_harness(project, monkeypatch):
+    serve(monkeypatch)
+    data = diag.status(project)
+    assert data["usage"] == [] and messages.STATUS_USAGE not in diag.status_text(data).splitlines()

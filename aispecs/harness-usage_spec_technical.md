@@ -1,4 +1,4 @@
-# Harness usage and precedence — technical specification (not implemented)
+# Harness usage and precedence — technical specification
 
 Implements [harness-usage F§2–§5](harness-usage_spec_functional.md). It changes [agents T§2.2](workflowagents_spec_technical.md#22-keys) (one adapter key), [agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle), [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type), [agents T§7.1](workflowagents_spec_technical.md#71-kankan-up) and [operations T§9.1](workflowops_spec_technical.md#91-kankan-status).
 
@@ -32,16 +32,16 @@ Not observed: the Claude Code text when no session window is open, a plan withou
 
 **Implements F§2, F§3.** `usage.read(adapter)` returns `{"short", "week"}`, each a window `{"name", "used", "resets_at"}` or null, or raises `UsageError` with a short reason. It runs in `modelcheck.check_sandbox(adapter.model_check_home)`: an empty work directory and, for Codex and Devin, the private home. The harness's history, settings and running agents are therefore not involved. The whole reading has a deadline of `READ_SECONDS` (30). Its output is never logged, because it may name the account.
 
-- **One helper for the two pipe protocols.** `_converse(argv, lines, accept, env, cwd, deadline)` starts the command in its own session, writes `lines`, keeps the input open, and returns the first output line that `accept` recognizes. It always ends the process group and reaps the child, also at the deadline.
+- **One helper for the two pipe protocols.** `_converse(argv, lines, accept, env, cwd, deadline)` starts the command in its own session, writes `lines` and keeps the input open (without lines the command gets no standard input, so that it does not wait for it), and returns the first output line that `accept` recognizes. It always ends the process group and reaps the child, also at the deadline.
 - **`claude-usage`:** no input lines. The answer is accepted only when `local_command` is `usage`, `num_turns` is 0 and `is_error` is false. An answer without `local_command: "usage"` means that this version treated the text as a prompt, which spends tokens: the reading is **disabled**: the attempt is recorded as failed, and the process does not read that harness again until it restarts (event `usage_disabled`). A disabled harness is never stale or due, so its allowance becomes unknown and its types keep taking cards. The two windows are matched by the start of their line: `Current session:` and `Current week (all models):`. Lines for a single model are ignored (F§7).
 - **`codex-app-server`:** the response with the id of the third request. A window of at most 1440 minutes is the short one, a window of at least 10080 minutes is the week, whichever of `primary` and `secondary` holds it.
-- **`devin-screen`:** a tmux server of its own, on the socket `kankan-usage-<hash of the cache directory>`, started with an empty configuration file (`Tmux` gains an optional `config` path) and a pane of 160×45. Any server left on that socket is ended first. The pane runs `timeout -k 5 60 env -u <each XDG root> HOME=<private home> <command>`, so Devin ends by itself if the dispatcher dies. When the captured pane matches the adapter's `ready` patterns and does not show `Starting session`, it types `/usage` and sends the submit key after `submit_delay_seconds`; when the text is still in the composer after 2 seconds, it sends the key once more. It reads the rows below the last `Usage` heading, then ends the server. The row pattern is shared with `adapters._devin_usage_reset`.
+- **`devin-screen`:** a tmux server of its own, on the socket `kankan-usage-<hash of the cache directory>`, started with an empty configuration file (`Tmux` gains an optional `config` path) and a pane of 160×45. Any server left on that socket is ended first. The pane runs `timeout -k 5 60 env -u <each XDG root> HOME=<private home> <command>`, so Devin ends by itself if the dispatcher dies. When the captured pane matches the adapter's `ready` patterns and does not show `Starting session`, it types `/usage` and sends the submit key after `submit_delay_seconds`; when the text is still in the composer after 2 seconds, it sends the key once more. It reads the rows below the last `Usage` heading, then ends the server. A heading that shows no row for 5 seconds is a reading with both windows empty; a `Daily` or `Weekly` row in an unexpected format is a failure. The row pattern is shared with `adapters._devin_usage_reset`.
 
 **Values.** `used` is a number; one above 100 counts as 100. `resets_at` is in epoch seconds, or null when the text has no reset. Texts are read with `adapters.parse_resume`. That function is corrected: a month and day without a year that would be more than 180 days in the past belong to the next year. This also corrects the `Resume` labels of a limit that crosses the end of the year. `name` is `5h` for 300 minutes and for Claude Code, `day` for 1440 minutes and for Devin, `week` for the long window.
 
 ## 4. Cache and scheduling
 
-**Implements F§3.** The readings are kept in `boardsettings.checks_dir()/usage.json`, shared by the projects of the machine, like the model checks. Each key is the hash of the harness, its `usage` object and the value of its home variable. An entry holds `short`, `week` and `at` of the last successful reading, and `tried_at` and `error` of the last attempt. The file is written atomically under `usage.lock`; an unreadable file is an empty one.
+**Implements F§3.** The readings are kept in `boardsettings.checks_dir()/usage.json` (`~/.cache/kankan/v2`), shared by the projects of the machine, like the model checks. Each key is the hash of the harness, its `usage` object and the value of its home variable. An entry holds `short`, `week` and `at` of the last successful reading, and `tried_at` and `error` of the last attempt. The file is written atomically under `usage.lock`; an unreadable file is an empty one.
 
 `usage.refresh(project, harnesses)` starts one daemon thread per harness that has none running in this process. The thread takes the file lock `usage-locks/<key>.lock`, waiting at most `READ_SECONDS`. When another process has tried after the request was made, it uses that result; otherwise it reads. It writes the entry, logs `usage_read` (harness, windows, duration) or `usage_failed` (harness, reason), and never raises.
 
@@ -96,7 +96,7 @@ The `assigned` event gains `usage`: for each type of `roomy`, whether it is free
 
 ## 8. `kankan status`
 
-**Implements F§5.** `diag.status` adds `usage`, a list with one entry per harness that serves a phase, in harness order: `harness`, `short` and `week` (`name`, `left`, `resets_at` as an ISO date, or null), `read_at`, `failed` (the last attempt failed) and `reason` (null when the allowance is known). It reads the cache only. The reasons are `not read yet`, `reading failed`, `not reported by the harness` and `not supported`. `status_text` prints the section after the `Logged out` and `Usage limit` lines. The texts are in `messages.py`.
+**Implements F§5.** `diag.status` adds `usage`, a list with one entry per harness that serves a phase, in harness order: `harness`, `short` and `week` (`name`, `left`, `resets_at` as an ISO date, or null), `read_at`, `failed` (the last attempt failed) and `reason` (null when the allowance is known). It reads the cache only. The reasons are `not read yet`, `reading failed`, `not reported by the harness` and `not supported`. `status_text` prints the section after the `Logged out` and `Usage limit` lines, with percentages rounded down to whole numbers and `<1%` for less than one. The texts are in `messages.py`.
 
 ## 9. Errors
 
@@ -106,7 +106,7 @@ The `assigned` event gains `usage`: for each type of `roomy`, whether it is free
 | Neither window in a valid answer | a successful reading with both windows null: unknown allowance |
 | Harness logged out | not read; the types cannot take cards anyway |
 | `usage.json` unreadable or not writable | no known allowance; `usage_failed` logged; the requested reading counts as ended |
-| Dispatcher killed during a reading | the pipe commands end when their input closes, Devin within its `timeout`; the next reading ends a leftover tmux server |
+| Dispatcher killed during a reading | the Codex command ends when its input closes, Claude Code's ends by itself after answering, Devin within its `timeout`; the next reading ends a leftover tmux server |
 
 ## 10. Test strategy
 

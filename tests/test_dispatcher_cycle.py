@@ -1,14 +1,18 @@
 """The dispatch cycle's work on cards no instance holds (agents technical §6.2 step 3): question routing (WF§15 tests 2,
 39), analysis completions waiting for dependencies, approvals, label and heading reports (WF§15 test 23), and the
 user's action winning over a step decided from the snapshot (review focus 2)."""
+import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from kankan import gitutil
 from kankan.boardreader import LIVE, BoardReader
 from kankan.refstore import card_ref, instance_ref
-from kankan import analysis, boardsettings, checklists, dispatcher, dispatcherstate, instances, teamreview
+from kankan import (analysis, boardsettings, checklists, clock, dispatcher, dispatcherstate, instances, model_catalog,
+                    teamreview, usage)
 from kankan.cards import Record
 from kankan.config import save_config
 from kankan.errors import KankanError, Status
@@ -661,3 +665,183 @@ def test_disabled_harness_idle_exits_while_its_holder_keeps_the_card_and_label_i
         assert record_of(project, unheld["id"]).implementer_type is None
     finally:
         close_all(fds)
+
+
+# ---------------------------------------------------------------------- usage readings (harness-usage T§6, T§10)
+
+class Readings:
+    """A fake ``usage.read`` with a virtual clock: ``used`` percent of both windows; ``gate`` holds a reading back."""
+
+    def __init__(self, offset):
+        self.offset = offset
+        self.count = 0
+        self.used = 10.0
+        self.reset = None
+        self.error = None
+        self.gate = threading.Event()
+        self.gate.set()
+
+    def __call__(self, adapter):
+        self.count += 1
+        assert self.gate.wait(30)
+        if self.error is not None:
+            raise self.error
+        window = {"name": "5h", "used": self.used, "resets_at": self.reset}
+        return {"short": window, "week": {**window, "name": "week"}}
+
+    def finish(self):
+        for thread in list(usage._RUNNING.values()):
+            thread.join(30)
+            assert not thread.is_alive()
+
+
+@pytest.fixture
+def readings(project, monkeypatch, virtual_time):
+    """Usage readings on (the other preflight work stays off), none in the background."""
+    fake_reader = Readings(virtual_time)
+    started = datetime.now(timezone.utc)
+    monkeypatch.setattr(clock, "now", lambda: started + timedelta(seconds=virtual_time[0]))
+    monkeypatch.setattr(usage, "_skipped", lambda: False)
+    monkeypatch.setattr(usage, "read", fake_reader)
+    monkeypatch.setattr(usage, "refresh_due", lambda project: None)
+    for name, value in (("_RUNNING", {}), ("_DISABLED", set()), ("_STEPS", {})):
+        monkeypatch.setattr(usage, name, value)
+    yield fake_reader
+    fake_reader.gate.set()
+    fake_reader.finish()
+
+
+def assigned_cards(report):
+    return [assignment.card for assignment in report.assignments]
+
+
+def test_a_card_waits_for_the_usage_and_is_assigned_in_the_next_cycle(project, fake, readings, monkeypatch):
+    events = []
+    log = project.log
+    monkeypatch.setattr(project, "log", lambda event, **data: (events.append((event, data)), log(event, **data)))
+    raw = fake.add_card(project.cfg.lists["impl"], "Card")
+    report = run(project)
+    assert report.reasons[raw["id"]] == dispatcher.READING_USAGE and not report.assignments
+    readings.finish()
+    assert dispatcher.readings_ended(project, report)
+    report = run(project)
+    assert assigned_cards(report) == [raw["id"]] and readings.count == 1
+    [event] = [data for name, data in events if name == "assigned"]
+    assert event["usage"] == {CLAUDE: {"free": False, "short_left": 90.0, "short_reset": None, "week_left": 90.0,
+                                       "week_reset": None}}
+    assert not dispatcher.readings_ended(project, report)  # this step asked for none
+
+
+def test_a_card_a_free_type_takes_needs_no_reading(project, fake, readings, monkeypatch):
+    monkeypatch.setattr(model_catalog, "cost", lambda adapters, agent_type: "free")
+    raw = fake.add_card(project.cfg.lists["impl"], "Card")
+    report = run(project)
+    assert assigned_cards(report) == [raw["id"]] and readings.count == 0
+    assert not usage.requested(project)
+
+
+def test_a_card_waiting_for_a_slow_reading_is_assigned_within_a_minute(project, fake, readings, monkeypatch,
+                                                                       virtual_time):
+    raw = fake.add_card(project.cfg.lists["impl"], "Card")
+    readings.gate.clear()
+    advance = clock.sleep
+
+    def sleep(seconds):
+        advance(seconds)
+        if virtual_time[0] >= usage.READ_SECONDS:
+            readings.gate.set()
+            readings.finish()
+    monkeypatch.setattr(clock, "sleep", sleep)
+    actor = dispatcher.occupy_lease(project)
+    started = clock.monotonic()
+    for _ in range(4):
+        report = dispatcher.cycle(project, actor, start=Starts())
+        if report.assignments:
+            break
+        assert report.reasons[raw["id"]] == dispatcher.READING_USAGE
+        dispatcher.wait_next_cycle(project, actor, report)
+    assert assigned_cards(report) == [raw["id"]] and readings.count == 1
+    assert clock.monotonic() - started < 60
+
+
+def test_the_wait_ends_early_only_for_requested_readings(project, fake, readings, virtual_time):
+    actor = dispatcher.occupy_lease(project)
+    seconds = project.settings.get("wait_poll_seconds")
+
+    def waited(report):
+        before = virtual_time[0]
+        dispatcher.wait_next_cycle(project, actor, report)
+        return virtual_time[0] - before
+    assert waited(dispatcher.cycle(project, actor, start=Starts())) >= seconds - 1  # nothing asked for
+    fake.add_card(project.cfg.lists["impl"], "Card")
+    readings.gate.clear()
+    report = dispatcher.cycle(project, actor, start=Starts())
+    assert not dispatcher.readings_ended(project, report)  # still running
+    assert waited(report) >= seconds - 1
+    readings.gate.set()
+    readings.finish()
+    assert waited(report) == 0
+    # an earlier request ends no wait after a cycle that failed before or in its dispatch step
+    assert not dispatcher.readings_ended(project, None)
+    failed = dispatcher.CycleReport(steps=["read", "dispatch"], errors={"dispatch": "boom"})
+    assert not dispatcher.readings_ended(project, failed)
+    assert not dispatcher.readings_ended(project, dispatcher.CycleReport(steps=["read"]))
+
+
+def test_a_disabled_reading_still_lets_the_harness_take_cards(project, fake, readings):
+    readings.error = usage.UsageDisabled("the command was taken as a prompt")
+    first = fake.add_card(project.cfg.lists["impl"], "Card")
+    assert run(project).reasons[first["id"]] == dispatcher.READING_USAGE
+    readings.finish()
+    assert assigned_cards(run(project)) == [first["id"]]
+    second = fake.add_card(project.cfg.lists["review"], "Second")
+    readings.offset[0] += 10 * usage.FRESH_SECONDS
+    assert assigned_cards(run(project)) == [second["id"]] and readings.count == 1
+
+
+def test_a_long_cycle_does_not_ask_again_in_the_next_step_only(project, fake, readings):
+    first = fake.add_card(project.cfg.lists["impl"], "Card")
+    run(project)
+    readings.finish()
+    readings.offset[0] += 2 * usage.FRESH_SECONDS
+    assert assigned_cards(run(project)) == [first["id"]] and readings.count == 1
+    second = fake.add_card(project.cfg.lists["review"], "Second")
+    assert run(project).reasons[second["id"]] == dispatcher.READING_USAGE
+    readings.finish()
+    assert readings.count == 2
+
+
+def test_the_recheck_keeps_the_usage_of_the_walk(project, fake, readings, monkeypatch):
+    raw = fake.add_card(project.cfg.lists["impl"], "Card")
+    actor = dispatcher.occupy_lease(project)
+    snapshot = project.board.snapshot(LIVE)
+    ctx = dispatcher.context(project, snapshot)
+    ctx = replace(ctx, usage=usage.UsageView(ctx.usage.now))
+    monkeypatch.setattr(usage, "view",
+                        lambda project: usage.UsageView(ctx.usage.now, {}, frozenset(["claude"])))
+    chosen = dispatcher.decide(snapshot.cards[raw["id"]], "impl", ctx)
+    assert dispatcher.assign(project, snapshot.cards[raw["id"]], "impl", chosen, actor, ctx) is not None
+
+
+def test_a_used_up_harness_takes_the_card_after_its_reset(project, fake, readings):
+    raw = fake.add_card(project.cfg.lists["impl"], "Card")
+    readings.used, readings.reset = 100.0, clock.now().timestamp() + 600
+    run(project)
+    readings.finish()
+    report = run(project)
+    assert report.reasons[raw["id"]].startswith("claude allowance used up, resets ")
+    readings.used, readings.reset = 10.0, None
+    readings.offset[0] += 601
+    assert run(project).reasons[raw["id"]] == dispatcher.READING_USAGE
+    readings.finish()
+    assert assigned_cards(run(project)) == [raw["id"]]
+
+
+def test_a_failing_background_reading_does_not_stop_the_login_coordination(project, monkeypatch):
+    coordinated = []
+
+    def fail(project):
+        raise RuntimeError("boom")
+    monkeypatch.setattr(usage, "refresh_due", fail)
+    monkeypatch.setattr(dispatcher.login, "coordinate", lambda *args, **kwargs: coordinated.append(1))
+    assert "settings" not in run(project).errors and coordinated == [1]
