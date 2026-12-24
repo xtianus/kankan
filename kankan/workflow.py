@@ -20,6 +20,7 @@ from kankan.trello import Card, CheckItem, Comment, Label, Snapshot
 from kankan import analysis, cardsections, checklists, deps, ibranches, overlap, worktrees
 from kankan.cards import PHASE_STAGES, Record, list_stage, reassigning
 from kankan.model_catalog import AgentType
+from kankan.usage import UsageView
 
 if TYPE_CHECKING:
     from kankan.project import Project
@@ -224,6 +225,11 @@ class Context:
     # devin-harness T§7: a type's model maker (its harness when unknown); T§8: whether a type is refused for its cost
     maker: Callable[[AgentType], str] = lambda agent_type: agent_type.harness
     cost_refused: Callable[[str, AgentType], bool] = lambda phase, agent_type: False
+    # harness-usage T§5: whether a type name's model costs nothing, per harness the types of its model-check usage-limit
+    # episode, and the allowances of the harnesses
+    free: Callable[[str], bool] = lambda name: False
+    limit_types: dict[str, list[str]] = field(default_factory=dict)
+    usage: UsageView = field(default_factory=UsageView)
     own_worktree: Optional[Path] = None  # an activation recheck: the activating instance's worktree (rule 8)
     _deps: dict[str, deps.DepStatus] = field(default_factory=dict)
     _dep_evaluator: Optional[deps.Evaluator] = field(default=None, init=False, repr=False)

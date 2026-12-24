@@ -12,6 +12,7 @@ from kankan.config import atomic_write_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX
 from kankan import agents_up, alerts, boardconfig, boardsettings, build, dispatcherstate, instances, instancestate, tmux_names
+from kankan import dispatcher, messages, usage
 from kankan import diag, settings_setup
 from kankan.config import discover, file_lock, load_config
 from kankan.project import Project
@@ -736,3 +737,40 @@ def test_up_prints_effective_values_and_the_harnesses_it_disables(project):
     text = agents_up.up_text(report)
     assert "  analysis: claude `claude-opus55-high` (seed)" in text
     assert "  integration: codex disabled" in text
+
+
+@pytest.mark.parametrize("reading_ends", [True, False])
+def test_wait_started_goes_on_while_cards_wait_for_the_usage(project, reading_ends):
+    """harness-usage T§7: the wait collects the instances of every cycle; its deadline grows once by
+    ``usage.READ_SECONDS``, and after it a still waiting card is only reported."""
+    now = [0.0]
+    lines = []
+    first_at = project.settings.get("wait_poll_seconds") + agents_up.CYCLE_SLACK_SECONDS - 1
+
+    def cycle(started, reasons):
+        def finish(state):
+            state.cycle += 1
+            state.started = started
+            state.reasons = reasons
+        dispatcherstate.update(project.paths, finish)
+        for name in started:
+            instancestate.update_state(project.paths, name, lambda state: setattr(state, "launcher_state", "idle"))
+
+    def sleep(seconds):
+        now[0] += seconds
+        if now[0] == first_at:
+            cycle(["impl-claude-1"], {"card": dispatcher.READING_USAGE})
+        if reading_ends and now[0] == first_at + 5:
+            cycle(["review-codex-1"], {"card": "max reached"})
+        if not reading_ends and now[0] == first_at + 10:
+            cycle([], {"card": dispatcher.READING_USAGE})  # the deadline does not grow again
+
+    with file_lock(project.paths.kankan_dir / "dispatcher.lock", what="dispatcher"):
+        ready, failed = agents_up.wait_started(project, 0, None, adapters=boardsettings.adapters_for(project),
+                                               say=lines.append, clock_now=lambda: now[0], sleep=sleep)
+    assert failed == []
+    if reading_ends:
+        assert ready == ["impl-claude-1", "review-codex-1"] and messages.UP_READING_USAGE not in lines
+    else:
+        assert ready == ["impl-claude-1"] and messages.UP_READING_USAGE in lines
+        assert first_at + 1 + usage.READ_SECONDS <= now[0] <= first_at + 2 + usage.READ_SECONDS

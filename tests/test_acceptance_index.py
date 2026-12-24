@@ -1208,6 +1208,23 @@ ACCEPTANCE = {
         4: ("choose_type:type_item_against_the_type_in_force",
             "agent_reports:tick_names_an_old_type"),
     },
+    "harness-usage": {
+        # the comparison of the three real readings with the harnesses' own screens is in harness-usage T§1
+        1: ("usage:claude_answer_gives_both_windows", "usage:codex_windows_go_by_their_duration",
+            "usage:devin_screen_gives_both_windows", "status:status_shows_the_usage_of_the_serving_harnesses"),
+        2: ("dispatcher_cycle:a_card_waits_for_the_usage_and_is_assigned_in_the_next_cycle",
+            "dispatcher_cycle:a_card_waiting_for_a_slow_reading_is_assigned_within_a_minute"),
+        3: ("choose_type:usage_examples_with_paid_types", "choose_type:usage_examples_with_a_free_type"),
+        4: ("choose_type:usage_independence_needs_a_week_left",),
+        5: ("choose_type:usage_used_up_reasons", "dispatcher_cycle:a_used_up_harness_takes_the_card_after_its_reset"),
+        6: ("usage:a_failure_keeps_the_last_reading", "choose_type:usage_unknown_allowances",
+            "status:status_names_why_the_usage_is_unknown"),
+        7: ("choose_type:usage_unknown_allowances",),
+        8: ("usage:read_runs_the_two_pipe_protocols", "usage:devin_screen_protocol"),
+        9: ("choose_type:usage_free_types_and_limits",),
+        10: ("dispatcher_cycle:a_card_a_free_type_takes_needs_no_reading",
+             "choose_type:usage_free_type_is_chosen_whatever_the_allowance"),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
@@ -1216,7 +1233,7 @@ SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflow
             'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
             'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11,
-            'unavailable-agents': 5, 'harness-items': 5}
+            'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

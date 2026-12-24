@@ -169,6 +169,13 @@ def offered_types(adapter: Adapter) -> list[AgentType]:
     return [_type_of(adapter.type, slug, model, effort) for slug, model in ordered for effort in model["efforts"]]
 
 
+def cost(adapters: Mapping[str, Adapter], agent_type: AgentType) -> str | None:
+    """devin-harness T§8: ``free`` or ``paid`` for a model whose catalog states its cost (Devin's), else None."""
+    adapter = adapters.get(agent_type.harness)
+    model = adapter.models.get(agent_type.model) if adapter is not None else None
+    return model.get("cost") if model is not None else None
+
+
 def resolve_alias(adapter: Adapter, alias: str) -> str | None:
     """The slug of the model an old board's model name stands for, for `migrate` (operations technical §3): a model the
     adapter lists is kept; an alias without a version (``sonnet``) names the newest version of that family (the first
