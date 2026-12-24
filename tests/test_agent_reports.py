@@ -249,6 +249,7 @@ def test_one_comment_per_problem(project, fake):
     run(project)
     first, second = comments(fake, card_id)
     assert "claude-opus55-high" in second and error_on(project, fake, card_id)
+    assert first.count("@boardowner") == 1 and second.count("@boardowner") == 1
 
 
 @pytest.mark.parametrize("how", ["untick", "setting"])

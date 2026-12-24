@@ -1,4 +1,4 @@
-# Card members only when asked for — functional specification (not implemented)
+# Card members only when asked for — functional specification
 
 kankan stops adding people to the members of the cards it works on, unless the user turns that on. The cards kankan maintains in the `kankan` list never get any, except `Alerts`, which always does. Questions, errors and blocks still reach the user, through a mention in the comment.
 
@@ -18,7 +18,7 @@ A new setting of `kankan.tune`, `add_card_members`, says whether kankan adds car
 |---|---|---|
 | Cards in the workflow lists | kankan adds nobody | card members added as in workflow F§14.1 |
 | The `Alerts` card | card members added as in workflow F§14.1 | the same |
-| The other cards of the `kankan` list (setting cards, `Instructions`, `Login`, control cards) | kankan adds nobody | the same |
+| The other cards of the `kankan` list (setting cards, `Instructions`, `Global Commands`, `Login`, control cards) | kankan adds nobody | the same |
 
 With either value:
 

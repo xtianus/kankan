@@ -61,7 +61,7 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     assert all(s.default == "no" and not s.local for s in workflow)
     setting = by_key()["workflow.skip-affected-files-check"]
     assert (setting.default, setting.local, setting.kind) == ("no", False, "bool")
-    assert len(keys) == 17 + 42  # the 17 workflow defaults and the 42 other rows of the table
+    assert len(keys) == 17 + 43  # the 17 workflow defaults and the 43 other rows of the table
 
 
 def test_table_defaults_and_local_markers_are_those_of_the_specification():
@@ -77,7 +77,7 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                 "login_poll_minutes": "2", "login_attempt_minutes": "15",
                 "login_probe_seconds": "20", "poll_seconds": "60", "wait_poll_seconds": "20",
                 "settings_poll_seconds": "20", "fast_poll_seconds": "3", "fast_window_seconds": "30", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
-                "attachment_max_bytes": "26214400", "list_prefix": "kk:",
+                "attachment_max_bytes": "26214400", "list_prefix": "kk:", "add_card_members": "no",
                 "overlap_ignore": "", "overlap_small_bytes": "100", "skip_objections_when": SKIP_DEFAULT}
     assert {key: table[key].default for key in expected} == expected
     assert table["doc_globs"].default == "*.md, *.txt, *.doc, *.docx, *.pdf, docs/**, aispecs/**, aiplans/**, aiknowledge/**"
@@ -200,6 +200,20 @@ def test_invalid_value_takes_default_and_is_reported(main):
         assert fragment in text, fragment
     assert "ready_settle_seconds" not in text and "alert_min_interval_minutes" not in text
     assert text.count("\n") + 1 == 13  # one problem each
+
+
+def test_add_card_members_is_off_by_default_takes_yes_and_no_and_the_local_file_wins(main):
+    setting = by_key()["add_card_members"]
+    assert (setting.section, setting.default, setting.local, setting.kind) == ("Board", "no", False, "bool")
+    assert tune.Settings.load(main).get("add_card_members") is False
+    put(main, COMMITTED, "add_card_members=true\n")
+    settings = tune.Settings.load(main)
+    assert settings.get("add_card_members") is False
+    assert len(settings.problems()) == 1 and "`add_card_members`" in settings.problems()[0]
+    put(main, COMMITTED, "add_card_members=yes\n")
+    assert tune.Settings.load(main).get("add_card_members") is True
+    put(main, LOCAL, "add_card_members=no\n")
+    assert tune.Settings.load(main).get("add_card_members") is False
 
 
 def test_start_failure_threshold_defaults_to_3_and_is_at_least_1(main):

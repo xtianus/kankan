@@ -1,8 +1,9 @@
 """Who kankan notifies and whose comments it forwards (workflow F§14.1, F§14.3, T§20.1), for the
 version 0.2 project: its polling interval is the ``poll_seconds`` setting.
 
-kankan acts through its own Trello account (the token owner). Trello notifies a card's members about its comments;
-kankan gives the cards it works on members when they have none and never had any. Only a card that never had members
+kankan acts through its own Trello account (the token owner). Trello notifies a card's members about its comments.
+With ``add_card_members`` on, kankan gives the cards it works on members when they have none and never had any; the
+`Alerts` card gets them whatever the setting (card-members T§2). Only a card that never had members
 gets a mention of the human behind it: the card's creator, or the board's admins when kankan itself created the card
 (or the creator is unknown). A card whose members were all removed is not notified. Every comment not written by
 kankan's account is an answer for the agent.
@@ -14,10 +15,13 @@ from typing import TYPE_CHECKING, Iterable
 
 from kankan.boardreader import LIVE, Freshness, max_age
 from kankan.errors import KankanError, Status
-from kankan.trello import Comment
+from kankan.trello import COMMENT_MAX, Comment
 
 if TYPE_CHECKING:
     from kankan.project import Project
+
+TRUNCATED = "… (truncated)"
+COMMENT_ROOM = COMMENT_MAX - 80  # what fits in one Trello comment with its marker (workflow T§20.2)
 
 
 def kankan_member_id(project: Project) -> str:
@@ -54,10 +58,13 @@ def had_members(project: Project, card_id: str) -> bool:
     return any(m != me for m in project.board.member_history(card_id))
 
 
-def ensure_members(project: Project, card_id: str) -> bool:
-    """Workflow F§14.1: a card without members that never had any gets the board's admins and normal members
-    other than kankan's account. Returns True when nothing more is due; False after a Trello failure (logged: the
-    caller goes on and the comment that follows falls back to a mention)."""
+def ensure_members(project: Project, card_id: str, *, always: bool = False) -> bool:
+    """Workflow F§14.1: with ``add_card_members`` on, or ``always`` (the `Alerts` card), a card without members that
+    never had any gets the board's admins and normal members other than kankan's account. Returns True when nothing
+    more is due; False after a Trello failure (logged: the caller goes on and the comment that follows falls back to
+    a mention)."""
+    if not always and not project.settings.get("add_card_members"):
+        return True
     try:
         current = members(project, card_id)
         if current is None or current or had_members(project, card_id):
@@ -100,6 +107,19 @@ def mention(project: Project, card_id: str) -> str:
         project.log("mention_failed", card=card_id, error=err.message)
         return ""
     return " ".join(f"@{username}" for _, username in people if username)
+
+
+def cut(text: str, room: int) -> str:
+    """``text`` cut to ``room`` characters, ending with ``TRUNCATED`` when something was left out."""
+    return text if len(text) <= room else text[:room - len(TRUNCATED) - 1] + "\n" + TRUNCATED
+
+
+def with_mention(project: Project, card_id: str, text: str, room: int | None = None) -> str:
+    """The text of a notifying comment (card-members T§3) with the card's ``mention``, when there is one, as a
+    paragraph of its own. With ``room``, the text is cut, never the mention, so that the whole fits."""
+    who = mention(project, card_id)
+    tail = f"\n\n{who}" if who else ""
+    return (text if room is None else cut(text, room - len(tail))) + tail
 
 
 def input_members(project: Project, fresh: Freshness | None = None) -> set[str]:

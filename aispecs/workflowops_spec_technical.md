@@ -87,6 +87,7 @@ The `integration:` branches kankan created are recorded by ownership refs ([work
 | Agents | `project_name` | letters, digits, `_`, `-`; empty: the clone directory's name | empty | yes |
 | Agents | `worktree_root` | absolute path or `~/…`, outside `<gcd>/kankan` | `~/coding/.kankan` | yes |
 | Board | `list_prefix` | text before the name of each list kankan creates; empty: none ([workflow T§4.1](workflow_spec_technical.md#41-lists-and-their-order)) | `kk:` | |
+| Board | `add_card_members` | `yes`, `no`: whether kankan adds card members to the cards in the workflow lists ([card-members T§1](card-members_spec_technical.md#1-the-setting)) | `no` | |
 | Agents | `session_prefix` | letters, digits or `_`, then `-` ([agents T§4.3](workflowagents_spec_technical.md#43-tmux-sessions)) | `kk-` | yes |
 | Agents | `idle_ready_minutes` | minutes, ≥ 1: the inactivity time | `10` | |
 | Agents | `idle_exit_minutes` | minutes, ≥ 1, or empty: never | empty | yes |

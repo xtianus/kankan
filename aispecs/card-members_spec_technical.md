@@ -1,4 +1,4 @@
-# Card members only when asked for — technical specification (not implemented)
+# Card members only when asked for — technical specification
 
 Implements [card-members F](card-members_spec_functional.md). Changes [workflow T§20.1](workflow_spec_technical.md#201-members-and-mentions), the control card's creation in [workflow T§15.6](workflow_spec_technical.md#156-control-cards), the `Login` card in agents T ([workflowagents_spec_technical.md](workflowagents_spec_technical.md)) and the settings table of [operations T§2.5](workflowops_spec_technical.md#25-settings).
 

@@ -605,7 +605,8 @@ class Coordinator:
             (record.get("attempts") or {}).pop(harness, None)
         change(self.paths, drop)
         if text:
-            self.post(text, f"login-{op}-{harness}-{int(attempt.get('started_at') or 0)}")
+            self.post(text, f"login-{op}-{harness}-{int(attempt.get('started_at') or 0)}",
+                      mention=op in ("failed", "expired"))
 
     def capture(self, session: str) -> Optional[str]:
         if not self.tmux.has_session(session):
@@ -685,7 +686,7 @@ class Coordinator:
             command = "login" if len(logged_out) == 1 else f"login {harness}"
             text = messages.LOGIN_REFUSED_AGAIN.format(harness=harness) if entry.get("resend_blocked") \
                 else messages.LOGIN_OUT.format(harness=harness, host=entry.get("host") or host(), command=command)
-            self.post(text, f"login-out-{harness}-{entry.get('episode')}-{entry.get('since')}")
+            self.post(text, f"login-out-{harness}-{entry.get('episode')}-{entry.get('since')}", mention=True)
 
             def announced(record: Dict[str, Any], name: str = harness, episode: Any = entry.get("episode")) -> None:
                 _harnesses(record)[name]["announced"] = episode
@@ -710,7 +711,7 @@ class Coordinator:
             command = "login" if len(concerned) == 1 else f"login {harness}"
             self.post(messages.LOGIN_EXPIRING.format(harness=harness, host=warning.get("host") or host(),
                                                      left=warning.get("left"), command=command),
-                      f"login-expiring-{harness}-{today}")
+                      f"login-expiring-{harness}-{today}", mention=True)
 
             def notified(record: Dict[str, Any], name: str = harness) -> None:
                 warned = _harnesses(record)[name].get("expiring")
@@ -735,8 +736,8 @@ class Coordinator:
             or any(expiring_fresh(entry, now) for entry in (data.get("harnesses") or {}).values() if isinstance(entry, dict))
 
     def ensure_card(self) -> Optional[str]:
-        """The open `Login` card of the `kankan` list (the upper one of two), created on top when missing, with its
-        members and a current description; None when the `kankan` list is unavailable."""
+        """The open `Login` card of the `kankan` list (the upper one of two), created on top when missing, with
+        a current description and no card members (card-members F§2); None when the `kankan` list is unavailable."""
         list_id = self.project.cfg.lists["kankan"]
         data = load(self.paths)
         known = (data.get("login_card") or {}).get("id")
@@ -752,7 +753,6 @@ class Coordinator:
                 lambda: next((c for c in self.project.board.settings_cards(list_id, LIVE).cards
                               if c.name == messages.LOGIN_TITLE and not c.closed), None))
             self.log("login_card_created", card=created.id)
-            notify.ensure_members(self.project, created.id)
             card_id = created.id
         else:
             card_id = card.id
@@ -766,11 +766,14 @@ class Coordinator:
             change(self.paths, put)
         return card_id
 
-    def post(self, text: str, op_id: str) -> None:
+    def post(self, text: str, op_id: str, mention: bool = False) -> None:
+        """Comment on the `Login` card; ``mention`` for the comments that need someone to sign in (card-members F§3)."""
         card_id = self.ensure_card()
         if card_id is None:
             self.log("login_comment_skipped", reason="no kankan list", op=op_id)
             return
+        if mention:
+            text = notify.with_mention(self.project, card_id, text)
         self.project.trello.comment_once(card_id, text, op_id)
 
     def archive(self, data: Dict[str, Any]) -> None:

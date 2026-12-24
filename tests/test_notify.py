@@ -13,7 +13,7 @@ COLLEAGUE = {"id": "6b00000000000000000000bb", "username": "colleague", "fullNam
 
 @pytest.fixture
 def env(git_repo, fake_trello, monkeypatch):
-    project = bind_project(git_repo, fake_trello, monkeypatch)
+    project = bind_project(git_repo, fake_trello, monkeypatch, add_card_members=True)
     fake_trello.add_board_member(project.cfg.board_id, OBSERVER, "observer")
     fake_trello.add_board_member(project.cfg.board_id, COLLEAGUE, "normal")
     return project, fake_trello
@@ -116,7 +116,7 @@ def test_answers_are_the_comments_of_board_members_other_than_kankan(env):
 
 
 def test_the_members_are_read_at_the_poll_seconds_setting(git_repo, fake_trello, monkeypatch):
-    project = bind_project(git_repo, fake_trello, monkeypatch, poll_seconds=7)
+    project = bind_project(git_repo, fake_trello, monkeypatch, poll_seconds=7, add_card_members=True)
     ages = []
     real = project.board.members
     monkeypatch.setattr(project.board, "members", lambda fresh: ages.append(fresh) or real(fresh))
@@ -184,3 +184,34 @@ def test_a_member_who_joins_after_the_kept_roster_is_forwarded_and_an_outsider_c
         assert _roster_reads(fake) == before + 1
     finally:
         agents.release_all()
+
+
+def test_with_the_setting_off_nothing_is_requested_unless_always(git_repo, fake_trello, monkeypatch):
+    project = bind_project(git_repo, fake_trello, monkeypatch)
+    card = fake_trello.add_card(project.cfg.lists["analysis"], "c")
+    before = len(fake_trello.requests)
+    assert notify.ensure_members(project, card["id"]) is True
+    assert len(fake_trello.requests) == before
+    assert _members(fake_trello, card["id"]) == []
+    assert notify.ensure_members(project, card["id"], always=True) is True
+    assert _members(fake_trello, card["id"]) == [fake_trello.owner["id"]]
+
+
+def test_with_mention_adds_a_paragraph_only_to_a_card_that_never_had_members(env):
+    project, fake = env
+    bare = _card(env)
+    assert notify.with_mention(project, bare["id"], "text") == "text\n\n@boardowner"
+    held = _card(env)
+    fake.user_add_card_member(held["id"], fake.owner["id"])
+    assert notify.with_mention(project, held["id"], "text") == "text"
+    fake.user_remove_card_member(held["id"], fake.owner["id"])
+    assert notify.with_mention(project, held["id"], "text") == "text"
+
+
+def test_with_mention_cuts_the_text_and_never_the_mention(env):
+    project, _ = env
+    card = _card(env)
+    text = notify.with_mention(project, card["id"], "x" * 500, room=100)
+    assert len(text) == 100
+    assert text.endswith(f"{notify.TRUNCATED}\n\n@boardowner")
+    assert notify.with_mention(project, card["id"], "short", room=100) == "short\n\n@boardowner"

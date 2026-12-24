@@ -92,6 +92,7 @@ SETTINGS: list[Setting] = [
     _setting("Documents", "plan_dir", _PATH_INSIDE, "aiplans", kind="relpath"),
     _setting("Board", "list_prefix", "text before the name of each list kankan creates; empty: none", "kk:",
              kind="list_prefix"),
+    _setting("Board", "add_card_members", "yes, no", "no", kind="bool"),
     _setting("Integration", "push_main", "yes, no", "no", True, kind="bool"),
     _setting("Integration", "main_moved_retries", "count, >= 1", "5", kind="int", minimum=1),
     _setting("Integration", "delete_card_branches", "yes, no", "no", kind="bool"),

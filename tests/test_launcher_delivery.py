@@ -164,7 +164,8 @@ def test_prompt_unconfirmed_twice_sets_error_then_removal_retries_and_work_recov
     assert launcher.tmux.pastes == [PROMPT, PROMPT]
     error = project.cfg.labels["error"]
     assert error in fake.state["cards"][card["id"]]["idLabels"]
-    assert any("did not take the task prompt twice" in text for text in fake.card_comments(card["id"]))
+    [refused] = [text for text in fake.card_comments(card["id"]) if "did not take the task prompt twice" in text]
+    assert refused.count("@boardowner") == 1
     fake.user_label(card["id"], error, add=False)
     run_steps(launcher, 10)
     assert launcher.tmux.pastes == [PROMPT, PROMPT, PROMPT]
@@ -433,6 +434,7 @@ def test_a_devin_draft_gets_one_submit_only_retry_then_the_delivery_error(projec
     assert project.cfg.labels["error"] in fake.state["cards"][card["id"]]["idLabels"]
     errors = delivery_errors(fake, card["id"])
     assert len(errors) == 1 and "Press Enter to submit the draft you see" in errors[0]
+    assert errors[0].count("@boardowner") == 1
     assert f"❭ {PROMPT}" in errors[0]
     assert screen_blocks(fake, card["id"]) == []
     assert instancestate.load_state(project.paths, launcher.instance).screen_blocked is None

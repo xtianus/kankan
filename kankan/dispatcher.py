@@ -1180,7 +1180,8 @@ def _label_reports(cycle: Cycle) -> None:
                     project.trello.comment_once(card.id, text, op_id)
                 else:
                     labels.set_label(project, card.id, error, "integration_label", cycle.store, text, op_id,
-                                     attribution=inspector.no_agent("; ".join(problems), "integration"))
+                                     attribution=inspector.no_agent("; ".join(problems), "integration"),
+                                     mention=False)
             dispatcherstate.update(project.paths, lambda state: state.ilabel_reported.__setitem__(card.id, key))
         elif not problems and card.id in reported:
             _clear_ilabel(cycle, card.id)
@@ -1232,7 +1233,7 @@ def _branch_reports(cycle: Cycle) -> None:
                 project.trello.comment_once(card.id, text, op_id)
             else:
                 labels.set_label(project, card.id, error, cause, cycle.store, text, op_id,
-                                 attribution=inspector.no_agent(f"{cause}: {detail}"))
+                                 attribution=inspector.no_agent(f"{cause}: {detail}"), mention=False)
         dispatcherstate.update(project.paths, lambda state: state.branch_reported.__setitem__(card.id, key))
     for card_id, value in reported.items():
         if card_id not in seen:

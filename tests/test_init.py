@@ -165,6 +165,19 @@ def test_init_creates_eight_lists_in_order_and_tune_folder(git_repo, env):
     assert any("[make test]" in q for q in asked.asked)
 
 
+@pytest.mark.parametrize("add", ["no", "yes"])
+def test_init_gives_card_members_to_alerts_only(git_repo, env, add):
+    fake, board = env
+    tune.ensure_structure(git_repo)
+    tune.write_value(git_repo / tune.TUNE_DIR / tune.COMMITTED_FILE, "add_card_members", add)
+    cfg, _, _ = run(git_repo, board, interactive=False)
+    members = {card["name"]: card["idMembers"] for card in fake.state["cards"].values()
+               if card["idList"] == cfg.lists["kankan"]}
+    assert sorted(members) == ["Alerts", "Global Commands", "Instructions"]
+    assert members.pop("Alerts") == [fake.owner["id"]]
+    assert set(map(len, members.values())) == {0}
+
+
 def test_init_without_terminal_asks_nothing_and_keeps_values(git_repo, env):
     fake, board = env
     cfg, _, asked = run(git_repo, board, interactive=False)
