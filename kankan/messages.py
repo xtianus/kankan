@@ -711,14 +711,19 @@ AGENTS_STUCK = ("kankan: this card is stuck: no agent can take it for {phase}. {
                 "`Error` it set.")
 AGENTS_NO_TYPE = "`{harness}` (no usable type)"
 AGENTS_WHY_ITEMS_CONFLICT = "Its `Workflow` checklist has {items} ticked, and no agent can match them all."
-AGENTS_FIX_ITEMS_CONFLICT = "leave ticked only items that match one of the configured agents"
+AGENTS_FIX_ITEMS_CONFLICT = "of these items, leave ticked only those that name the same configured agent"
 AGENTS_WHY_ITEMS_UNAVAILABLE = "Its `Workflow` checklist has {items} ticked, and no configured agent matches."
-AGENTS_FIX_ITEMS_UNAVAILABLE = ("untick it to accept any configured agent, tick an item that names a configured agent "
-                                "instead (add it by hand if it is missing), or, if the agent it names is still "
+AGENTS_FIX_ITEMS_UNAVAILABLE = ("untick it and, to choose another agent, tick an `only use` item that names a "
+                                "configured one (add it by hand if it is missing), or, if the agent it names is still "
                                 "offered, choose it on the `{card}` card in the `kankan` list")
-AGENTS_FIX_ITEMS_UNAVAILABLE_MANY = ("untick them to accept any configured agent, tick an item that names a configured "
-                                     "agent instead (add it by hand if it is missing), or, if the agent they name is "
+AGENTS_FIX_ITEMS_UNAVAILABLE_MANY = ("untick them and, to choose another agent, tick an `only use` item that names a "
+                                     "configured one (add it by hand if it is missing), or, if the agent they name is "
                                      "still offered, choose it on the `{card}` card in the `kankan` list")
+AGENTS_WHY_ITEMS_EXCLUDED = "Its `Workflow` checklist has {items} ticked, which rules out every configured agent."
+AGENTS_FIX_ITEMS_EXCLUDED = ("untick it, or enable an agent it does not exclude on the `{card}` card in the `kankan` "
+                             "list")
+AGENTS_FIX_ITEMS_EXCLUDED_MANY = ("untick one or more of them, or enable an agent they do not exclude on the `{card}` "
+                                  "card in the `kankan` list")
 AGENTS_WHY_LABELS_CONFLICT = "Its labels {labels} name different agents."
 AGENTS_FIX_LABELS_CONFLICT = "keep at most one of these labels"
 AGENTS_WHY_LABEL_ITEMS = ("Its label {labels} reserves it for that agent, but its `Workflow` checklist has {items} "
@@ -825,7 +830,8 @@ LIMIT_REASSIGN_QUESTION = ("Its question checkout was discarded; the next agent 
 LIMIT_REASSIGN_NOTHING = "Its worktree had no uncommitted work."
 LIMIT_REASSIGN_NO_OTHER_TYPE = ("kankan: the card stays with {instance}: reassigning it needs an agent type other than "
                                 "`{type}` permitted in {phase}, and there is none. Change the agents of the phase or the "
-                                "card's `only use` items, then tick `{item}` again.")
+                                "`do not use` and `only use` items of the card's `Workflow` checklist, then tick "
+                                "`{item}` again.")
 LIMIT_REASSIGN_OBSTACLE = ("kankan: the card cannot be reassigned yet: {reason}. kankan keeps the request and tries "
                            "again while {instance} stays stalled.")
 LIMIT_REASSIGN_PENDING = "{short}: a reassignment of a usage-limited holder is in progress (`{state}`); try again later"

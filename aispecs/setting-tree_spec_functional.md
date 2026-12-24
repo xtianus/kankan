@@ -101,5 +101,5 @@ Wherever kankan ticks a type today, it writes the ticked switch followed by the 
 ## 9. Out of scope
 
 - A terminal picker for agent types. No terminal step asks the user to choose among agent types: `kankan init` asks for none, and `kankan up` takes them as arguments ([agents F§7.1](workflowagents_spec_functional.md#71-kankan-up)).
-- The `only use <type or harness> for <phase>` items of the `Workflow` checklist of work cards ([workflow F§4.3](workflow_spec_functional.md#43-card-checklists)), which stay as they are.
+- The `do not use <harness> for <phase>` and `only use <type or harness> for <phase>` items ([excluded-agents F§3](excluded-agents_spec_functional.md#3-what-a-tick-means)) of the `Workflow` checklist of work cards ([workflow F§4.3](workflow_spec_functional.md#43-card-checklists)), which stay as they are.
 - Faster noticing of the first step on a card, which belongs to the fast-poll window.

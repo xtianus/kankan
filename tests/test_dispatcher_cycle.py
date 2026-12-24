@@ -927,3 +927,20 @@ def test_tick_pauses_and_untick_resumes_within_one_cycle(project, fake):
     tick_command(fake, project, "pause claude", False)
     run(project)
     assert record_of(project, raw["id"]).holder_type == CLAUDE
+
+
+def test_excluding_a_begun_cards_harness_leaves_it_with_its_agent(project, fake):
+    """excluded-agents F§8 test 11: only a card the agent has not begun is given back."""
+    both_types(project)
+    run(project)
+    raw = fake.add_card(project.cfg.lists["impl"], "Begun")
+    run(project)
+    value = project.refs.read(card_ref(raw["id"]))
+    record = Record.from_blob(value.meta).evolve(held="active", session="session")
+    assert project.refs.update(card_ref(raw["id"]), project.refs.write_blob(record.to_dict()), value.oid)
+    holder, holder_type = record.holder, record.holder_type
+    add_item(project, raw["id"], checklists.WORKFLOW,
+             f"do not use {holder_type.split('-', 1)[0]} for implementation", True)
+    run(project)
+    record = record_of(project, raw["id"])
+    assert (record.holder, record.holder_type) == (holder, holder_type)
