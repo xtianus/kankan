@@ -1,6 +1,7 @@
 """kankan's labels on cards (workflow technical §4.2): added and removed one at a time, never by writing a card's label
 list, with the cause of each ``Answer needed`` or ``Error`` recorded in the setter's state; the labels removed when a
-card reaches ``Done``; ``Resume`` labels and their collection.
+card reaches ``Done``; ``Resume`` labels and their collection; which labels kankan composes and which are obsolete
+(phase-labels T§1, T§4).
 
 The setter's state is an instance's state for an instance and ``dispatcher.state.json`` for the dispatcher (workflow
 T§4.2), which other modules own: they pass it as a ``CauseStore``, and may build one on the ``label_causes`` mapping of
@@ -9,9 +10,9 @@ their state with ``note_cause``, ``cause_in`` and ``drop_cause``."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, Iterable, Mapping, MutableMapping, Protocol
+from typing import TYPE_CHECKING, Any, Collection, Iterable, Mapping, MutableMapping, Protocol
 
-from kankan import clock, inspector
+from kankan import adapters, clock, inspector, model_catalog
 from kankan.boardreader import LIVE
 from kankan.config import project_lock
 from kankan.errors import KankanError
@@ -22,6 +23,9 @@ if TYPE_CHECKING:
 
 RESUME_PREFIX = "Resume "
 IMPL_LABEL_PREFIX = "impl: "
+# phase -> the prefix of its agent type label (phase-labels T§1); ``integration:`` would name a branch
+AGENT_LABEL_PREFIXES = {"analysis": "analysis: ", "impl": IMPL_LABEL_PREFIX, "review": "review: ",
+                        "integration": "integ: "}
 REVIEW_OVERFLOW = "Review overflow"
 
 # ``label_causes`` of a state: card ID -> label ID -> {"cause": ..., "at": ...}
@@ -90,9 +94,14 @@ def clear_label(project: Project, card_id: str, label_id: str, cause: str | None
     return True
 
 
+def agent_label_name(phase: str, agent_type: str) -> str:
+    """The name of the label showing the agent type of a phase (phase-labels T§1), such as ``review: <type>``."""
+    return f"{AGENT_LABEL_PREFIXES[phase]}{agent_type}"
+
+
 def implementer_label_name(agent_type: str) -> str:
     """The name of the implementer label of an agent type (workflow T§8.1): ``impl: <type>``."""
-    return f"{IMPL_LABEL_PREFIX}{agent_type}"
+    return agent_label_name("impl", agent_type)
 
 
 def implementer_label_type(name: str) -> str | None:
@@ -216,3 +225,50 @@ def gc_resume_labels(project: Project) -> list[str]:
             deleted.append(label.id)
             project.log("resume_label_deleted", label=label.name)
     return deleted
+
+
+# The harnesses and efforts kankan shipped up to version 0.2.72, the last to set implementer labels without the prefix.
+BARE_TYPE_HARNESSES = ("claude", "codex")
+BARE_TYPE_EFFORTS = ("ultra", "max", "xhigh", "high", "medium", "low")
+
+
+def is_agent_label(name: str, harnesses: Collection[str], phase: str | None = None) -> bool:
+    """Whether ``name`` is an agent type label (phase-labels T§1), of ``phase`` when given: a phase's prefix and a type
+    with a harness of ``harnesses``, or the bare type an earlier version set as the implementer label
+    (``BARE_TYPE_HARNESSES`` only)."""
+    prefixes = AGENT_LABEL_PREFIXES.values() if phase is None else (AGENT_LABEL_PREFIXES[phase],)
+    prefix = next((prefix for prefix in prefixes if name.startswith(prefix)), None)
+    if prefix is None and phase not in (None, "impl"):
+        return False
+    found = model_catalog.TYPE_PATTERN.fullmatch(name[len(prefix or ""):])
+    if found is None:
+        return False
+    harness, model, effort = found.groups()
+    if harness not in harnesses:
+        return False
+    if prefix is not None:
+        return True
+    # stricter for a bare name: ``claude-code-review`` and ``devin-swe21-high`` are the user's
+    if harness not in BARE_TYPE_HARNESSES:
+        return False
+    parts = model_catalog.MODEL_PARTS.fullmatch(model)
+    return parts is not None and bool(parts.group(2)) and effort in BARE_TYPE_EFFORTS
+
+
+def is_dynamic(name: str, harnesses: Collection[str]) -> bool:
+    """Whether ``name`` is a label kankan composes (obsolete-labels T§1): a ``Resume`` label or an agent type label."""
+    return resume_time(name) is not None or is_agent_label(name, harnesses)
+
+
+def obsolete_labels(project: Project) -> list[Label]:
+    """The dynamic labels no unarchived card of an unarchived list carries, sorted by name (phase-labels T§4); the
+    labels of ``config.json`` never. A card whose list is not in the snapshot counts as unarchived."""
+    harnesses = adapters.adapter_types(project.main_checkout, installed_only=False)
+    fixed = set(project.cfg.labels.values())
+    snap = project.board.snapshot(LIVE)
+    archived = {lst.id for lst in snap.lists.values() if lst.closed}
+    used = {label_id for card in snap.cards.values() if not card.closed and card.list_id not in archived
+            for label_id in card.label_ids}
+    return sorted((label for label in snap.labels.values()
+                   if label.id not in used and label.id not in fixed and is_dynamic(label.name, harnesses)),
+                  key=lambda label: label.name)

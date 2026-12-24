@@ -137,16 +137,6 @@ def test_create_check_item_without_pos_goes_last(fake, board):
 
 
 # ---------------------------------------------------------------- deletions
-def test_delete_checklist_removes_it_and_a_missing_one_is_success(fake, board):
-    card = board[3]
-    trello, checklist, _ = checklist_with_item(fake, card)
-    other = trello.create_checklist(card["id"], "User Commands")
-    trello.delete_checklist(checklist.id, card_id=card["id"])
-    assert [c.name for c in trello.card(card["id"]).checklists] == ["User Commands"]
-    trello.delete_checklist(checklist.id)  # already gone: success
-    assert other.id in fake.state["checklists"]
-
-
 def test_delete_attachment_removes_it_and_a_missing_one_is_success(fake, board):
     card = board[3]
     trello = client(fake)
@@ -157,18 +147,19 @@ def test_delete_attachment_removes_it_and_a_missing_one_is_success(fake, board):
     trello.delete_attachment(card["id"], drop.id)  # already gone: success
 
 
-def test_delete_checklist_and_attachment_mark_units(fake, board):
+def test_delete_check_item_and_attachment_mark_units(fake, board):
     _, _, _, card = board
-    trello, checklist, _ = checklist_with_item(fake, card)
+    trello, checklist, item = checklist_with_item(fake, card)
     attachment = trello.upload_attachment(card["id"], "a.md", b"a")
     other = trello.create_checklist(card["id"], "Other")
+    second = trello.create_check_item(other.id, "two", False, card_id=card["id"])
     effects = []
     trello.on_write = effects.append
     trello.delete_attachment(card["id"], attachment.id)
-    trello.delete_checklist(checklist.id, card_id=card["id"])
+    trello.delete_check_item(checklist.id, item.id, card_id=card["id"])
     assert [(e.kind, e.card_id) for e in effects] == [("card", card["id"])] * 2
     del effects[:]
-    trello.delete_checklist(other.id)  # the card is not known: the board unit is marked
+    trello.delete_check_item(other.id, second.id)  # the card is not known: the board unit is marked
     assert [(e.kind, e.card_id) for e in effects] == [("board", None)]
 
 

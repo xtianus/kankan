@@ -37,6 +37,7 @@ no_implicit_optional = true
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+tmp_path_retention_policy = "failed"
 markers = [
     "trello_live: tests against a real Trello test board",
     "tmux: tests that need a real tmux server",

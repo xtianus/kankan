@@ -4,7 +4,6 @@ every model carries the family, version and variant that make agent types."""
 
 from __future__ import annotations
 
-import copy
 import json
 import os
 import re
@@ -203,22 +202,24 @@ RESERVED_MESSAGE = "the adapter type `all` is reserved"
 
 def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
     """Objects merge key by key, every other value replaces, a ``null`` deletes the key (agents T§2.1). ``models`` is the
-    exception that keeps v1's rule: an override replaces the whole list, so the user can remove and reorder models."""
-    result = copy.deepcopy(base)
+    exception that keeps v1's rule: an override replaces the whole list, so the user can remove and reorder models.
+    Neither argument is changed; the result shares their unmerged values, so callers pass data they have just read."""
+    result = dict(base)
     for key, value in (override or {}).items():
         if value is None:
             result.pop(key, None)
-        elif key != "models" and isinstance(value, dict) and isinstance(result.get(key), dict):
-            result[key] = _deep_merge(result[key], value)
+        elif isinstance(value, dict):
+            current = result.get(key)
+            result[key] = _deep_merge(current if key != "models" and isinstance(current, dict) else {}, value)  # no null survives
         else:
-            result[key] = _deep_merge({}, value) if isinstance(value, dict) else copy.deepcopy(value)  # no null survives
+            result[key] = value
     return result
 
 
 def _read(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
     try:
+        if not path.exists():
+            return {}
         data = json.loads(path.read_text())
         if not isinstance(data, dict):
             raise ValueError("expected an object")
@@ -226,7 +227,7 @@ def _read(path: Path) -> dict[str, Any]:
             if not key.startswith("_") and value is not None and not isinstance(value, dict):
                 raise ValueError(f"adapter `{key}` must be an object or null")
         return data
-    except ValueError as err:
+    except (OSError, ValueError) as err:
         raise KankanError(Status.CONFIG_ERROR, f"invalid adapter overrides in {path}: {err}")
 
 
@@ -311,6 +312,12 @@ def adapter_types(main_checkout: Path | None = None, installed_only: bool = True
         raise KankanError(Status.CONFIG_ERROR, RESERVED_MESSAGE)
     return [key for key, entry in data.items()
             if not key.startswith("_") and (not installed_only or _entry_installed(entry))]
+
+
+def shipped_types() -> list[str]:
+    """The harnesses of the shipped adapters, installed or not: for ``destroy``, which works with an unreadable
+    adapter file (phase-labels T§5)."""
+    return [key for key in _shipped() if not key.startswith("_")]
 
 
 def optional_harness(harness: str) -> bool:

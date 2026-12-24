@@ -4,7 +4,28 @@ from pathlib import Path
 
 import pytest
 
+from tests import suite_speed
+
 pytest_plugins = ("pytester",)
+
+
+def pytest_configure(config):
+    """Keep the temporary files in memory when there is room: a slow filesystem slows a full run down. An explicit
+    ``--basetemp`` or ``PYTEST_DEBUG_TEMPROOT`` wins; xdist workers get their directory from the main process."""
+    if hasattr(config, "workerinput") or config.option.basetemp or os.environ.get("PYTEST_DEBUG_TEMPROOT"):
+        return
+    root = suite_speed.ram_temproot()
+    if root is not None:
+        os.environ["PYTEST_DEBUG_TEMPROOT"] = str(root)
+
+
+@pytest.hookimpl(trylast=True)  # after -m and -k removed the tests that do not run
+def pytest_collection_modifyitems(config, items):
+    """In a parallel run every worker starts with the tests marked ``slow``."""
+    workerinput = getattr(config, "workerinput", None)
+    if workerinput is not None:
+        items[:] = suite_speed.spread_slow(items, lambda item: item.get_closest_marker("slow") is not None,
+                                           workerinput["workercount"])
 
 
 def git(repo, *args, check=True):
@@ -36,9 +57,10 @@ def _git_repo_template(tmp_path_factory):
 
 
 @pytest.fixture(autouse=True)
-def board_reader_test_hooks(monkeypatch):
+def board_reader_test_hooks(tmp_path, monkeypatch):
     """Board reader test switch: polling reads behave as live ones, since tests change the fake board directly, which
-    sets no write mark (the reader's own tests unset it)."""
+    sets no write mark (the reader's own tests unset it). This is the first autouse fixture and requests ``tmp_path``
+    before ``monkeypatch``, so a test's patches and working directory are undone before its directory is deleted."""
     monkeypatch.setenv("KANKAN_TEST_NO_CACHE", "1")
 
 
@@ -53,6 +75,8 @@ def isolated_home(tmp_path, monkeypatch, request):
                 "KANKAN_SESSION", "KANKAN_PROJECT", "KANKAN_SEAT_EXISTING_ONLY",
                 "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
         monkeypatch.delenv(var, raising=False)
+    # kankan-path T§3: a command with an instance's identity runs this checkout, never the kankan of a launcher
+    monkeypatch.setenv("KANKAN_OWN_CODE", "1")
     monkeypatch.setenv("GIT_AUTHOR_NAME", "Test")
     monkeypatch.setenv("GIT_AUTHOR_EMAIL", "test@example.invalid")
     monkeypatch.setenv("GIT_COMMITTER_NAME", "Test")

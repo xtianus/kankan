@@ -1070,13 +1070,6 @@ class TrelloClient:
         if status not in (200, 404):
             raise KankanError(Status.TRELLO_ERROR, f"Trello delete checklist item: HTTP {status}")
 
-    @_reports("card_or_board", card="card_id")
-    def delete_checklist(self, checklist_id: str, *, card_id: Optional[str] = None) -> None:
-        """C13: delete a checklist with its items; one already gone (404) counts as deleted."""
-        status, _ = self._request("DELETE", f"/1/checklists/{checklist_id}")
-        if status not in (200, 404):
-            raise KankanError(Status.TRELLO_ERROR, f"Trello delete checklist: HTTP {status}")
-
     @_reports("comment_edit", card="card_id")
     def delete_comment(self, card_id: str, comment_id: str) -> None:
         status, _ = self._request("DELETE", f"/1/cards/{card_id}/actions/{comment_id}/comments")

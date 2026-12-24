@@ -232,3 +232,22 @@ def test_help_text():
     assert "go here" not in many  # too long with the placeholder lines: the headings only
     assert normalize_help(text.replace("\n", "\r\n") + "  \n\n") == normalize_help(text)
     assert normalize_help(text + "x") != normalize_help(text)
+
+
+def test_agent_headings_and_instructions_accept_a_harness_disabled_everywhere(git_repo, fake_trello, monkeypatch):
+    """harness-enable F§7 and F§11 test 15: `## agent: impl codex` stays valid while Codex serves no phase, and the
+    Instructions card still documents every known harness."""
+    from kankan import cardsections_feedback, settings_setup
+    from kankan.config import save_config
+    from tests.helpers import bind_project
+    from tests.test_choose_type import write_card_values
+    project = bind_project(git_repo, fake_trello, monkeypatch)
+    project.cfg.agents = {"phases": {phase: [{"type": "claude-opus55-medium", "max": 1}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+    for phase in ("analysis", "impl", "review", "integration"):
+        write_card_values(project, phase, {"codex": None})
+    harnesses, types = cardsections_feedback.targets(project)
+    assert "codex" in harnesses and "codex-gpt61sol-high" in types
+    assert parse("Spec.\n## agent: impl codex\nbody", harnesses, types).valid
+    assert "## agent: impl codex" in settings_setup.instructions_text(project)

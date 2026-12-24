@@ -3,6 +3,8 @@
 cards of the `kankan` list (workflow technical §4.4)."""
 
 import json
+import os
+import shutil
 import time
 from pathlib import Path
 
@@ -15,6 +17,8 @@ from kankan.model_catalog import offered_types
 from kankan.adapters import _shipped
 from kankan.cards import Record
 from kankan.config import save_config
+from kankan.errors import KankanError
+from kankan.boardreader import LIVE
 from kankan.model_catalog import parse_type
 from tests.helpers import bind_project
 
@@ -86,17 +90,17 @@ def tree_of(harness):
 def tree_read(fake, card_id, harness):
     [checklist] = checklists(fake, card_id, harness)
     return settingtree.read(tree_of(harness), [(i["name"], i["state"] == "complete", i["pos"])
-                                               for i in checklist["checkItems"]], harness)
+                                               for i in checklist["checkItems"]], harness, False)
 
 
 def ticked(fake, card_id, name):
-    """The type a checklist names: ``[type]`` for a complete path, ``[]`` for an empty or incomplete one, and the
-    ticked item names of a flat or invalid one."""
+    """The type a checklist names: ``[type]`` for a complete path, ``[]`` for a disabled, empty or incomplete one, and
+    the ticked item names of a flat or invalid one."""
     [checklist] = checklists(fake, card_id, name)
     read = tree_read(fake, card_id, name)
     if read.kind == "complete":
         return [read.type]
-    if read.kind in ("empty", "incomplete"):
+    if read.kind in ("disabled", "empty", "incomplete"):
         return []
     return [item["name"] for item in checklist["checkItems"] if item["state"] == "complete"]
 
@@ -110,7 +114,8 @@ def tick(fake, card_id, harness, type_name, on=True):
     if flat:
         fake.user_tick_check_item(card_id, flat[0]["id"], on)
         return
-    items = sorted(checklist["checkItems"], key=lambda i: i["pos"])
+    switch = next(i for i in checklist["checkItems"] if i["name"] == settingtree.switch(harness))
+    items = sorted((i for i in checklist["checkItems"] if i is not switch), key=lambda i: i["pos"])
     if not on:
         first = next(i for i in items if i["state"] == "complete")
         fake.user_tick_check_item(card_id, first["id"], False)
@@ -124,8 +129,10 @@ def tick(fake, card_id, harness, type_name, on=True):
         item = {"id": fake.new_id(), "name": path[level][1], "state": "incomplete", "pos": sibling["pos"] + 1}
         checklist["checkItems"].append(item)
     else:
-        checklist["checkItems"] = [{"id": fake.new_id(), "name": value, "state": "complete", "pos": (i + 1) * 1024}
-                                   for i, (_, value) in enumerate(path)]
+        switch["state"] = "complete"
+        checklist["checkItems"] = [switch] + [
+            {"id": fake.new_id(), "name": value, "state": "complete", "pos": switch["pos"] + (i + 1) * 1024}
+            for i, (_, value) in enumerate(path)]
         item = checklist["checkItems"][-1]
         item["state"] = "incomplete"
     fake.user_tick_check_item(card_id, item["id"])
@@ -136,6 +143,32 @@ def choose(fake, card_id, harness, type_name):
     if ticked(fake, card_id, harness):
         tick(fake, card_id, harness, None, False)
     tick(fake, card_id, harness, type_name)
+
+
+def names_of(fake, card_id, harness):
+    """The (name, ticked) items of the card's ``harness`` checklist in position order."""
+    [checklist] = checklists(fake, card_id, harness)
+    return [(i["name"], i["state"] == "complete") for i in sorted(checklist["checkItems"], key=lambda i: i["pos"])]
+
+
+def switch(fake, card_id, harness, on):
+    """The user ticks or unticks the harness's switch."""
+    [checklist] = checklists(fake, card_id, harness)
+    [item] = [i for i in checklist["checkItems"] if i["name"] == settingtree.switch(harness)]
+    fake.user_tick_check_item(card_id, item["id"], on)
+
+
+def replace_items(fake, card_id, harness, entries):
+    """Replace the items of the harness's checklist with ``(name, ticked)`` entries, as an old board can show them."""
+    [checklist] = checklists(fake, card_id, harness)
+    checklist["checkItems"] = [
+        {"id": fake.new_id(), "name": name, "state": "complete" if ticked else "incomplete", "pos": (i + 1) * 1024}
+        for i, (name, ticked) in enumerate(entries)]
+
+
+def step(project):
+    """One tree step on a live read of the `kankan` list, as `poll` runs it."""
+    boardsettings.tree_step(project, project.board.settings_cards(boardsettings.kankan_list(project), LIVE))
 
 
 def has_error(project, fake, card_id):
@@ -173,8 +206,8 @@ def test_up_creates_the_cards_with_the_seeds_ticked(project, fake_trello):
     impl = card(project, fake_trello, IMPL)
     assert ticked(fake_trello, impl["id"], "claude") == ["claude-opus55-medium"]
     assert ticked(fake_trello, impl["id"], "codex") == ["codex-gpt61sol-high"]
-    assert impl["desc"] == f"{messages.SETTINGS_HELP} {messages.SETTINGS_HELP_CONFIRM}"
-    assert [c["name"] for c in fake_trello.state["checklists"].values() if c["idCard"] == card(project, fake_trello, "Review Agents")["id"]] == ["codex"]
+    assert impl["desc"] == f"{messages.SETTINGS_HELP} {messages.SETTINGS_HELP_SWITCH} {messages.SETTINGS_HELP_CONFIRM}"
+    assert [c["name"] for c in fake_trello.state["checklists"].values() if c["idCard"] == card(project, fake_trello, "Review Agents")["id"]] == ["codex", "claude"]
     team = card(project, fake_trello, TEAM)
     assert sorted(c["name"] for c in fake_trello.state["checklists"].values() if c["idCard"] == team["id"]) == ["claude", "codex"]
     assert ticked(fake_trello, team["id"], "claude") == [] and ticked(fake_trello, team["id"], "codex") == []
@@ -182,12 +215,253 @@ def test_up_creates_the_cards_with_the_seeds_ticked(project, fake_trello):
     # setting-tree F§8 test 10: the seed's complete path, ticked; an optional harness without a type is empty
     [claude] = checklists(fake_trello, impl["id"], "claude")
     names = [(i["name"], i["state"]) for i in sorted(claude["checkItems"], key=lambda i: i["pos"])]
-    assert names == [("opus", "complete"), ("55", "complete"), ("medium", "complete")]
+    assert names == [("claude enabled", "complete"), ("opus", "complete"), ("55", "complete"), ("medium", "complete")]
     [team_claude] = checklists(fake_trello, team["id"], "claude")
     assert [i["name"] for i in sorted(team_claude["checkItems"], key=lambda i: i["pos"])] == [
-        "fable", "opus", "sonnet", "haiku"]
+        "claude enabled"]  # harness-enable F§2: an optional harness without a type is disabled
     assert effective_name(project, "impl", "claude") == ("claude-opus55-medium", "seed")
     assert [t.name for t in boardsettings.phase_types(project, "impl")] == ["claude-opus55-medium", "codex-gpt61sol-high"]
+
+
+def test_first_up_seeds_the_switches_on_every_card(project, fake_trello):
+    """harness-enable F§11 test 1: every card has a checklist per known harness, with the configured path or only
+    the unticked switch. Devin's row is covered in `test_devin_board.py`, where the harness is installed."""
+    up(project)
+    expected = {
+        "analysis": {"claude": ["claude-opus55-high"], "codex": []},
+        "impl": {"claude": ["claude-opus55-medium"], "codex": ["codex-gpt61sol-high"]},
+        "review": {"claude": [], "codex": ["codex-gpt61sol-high"]},
+        "integration": {"claude": ["claude-sonnet5-medium"], "codex": []},
+        "teamreview": {"claude": [], "codex": []},
+        "partners": {"claude": [], "codex": []},
+    }
+    for key, by_harness in expected.items():
+        card_id = card(project, fake_trello, boardconfig.TITLES[key])["id"]
+        assert sorted(c["name"] for c in fake_trello.state["checklists"].values() if c["idCard"] == card_id) == [
+            "claude", "codex"]
+        for harness, types in by_harness.items():
+            assert ticked(fake_trello, card_id, harness) == types
+            if not types:
+                assert names_of(fake_trello, card_id, harness) == [(f"{harness} enabled", False)]
+            else:
+                assert names_of(fake_trello, card_id, harness)[0] == (f"{harness} enabled", True)
+
+
+def test_disabling_and_reenabling_a_harness_judges_disabled_and_empty(project, fake_trello):
+    """harness-enable T§4: an unticked switch chooses None whatever the other items; a ticked switch without a choice
+    is progress without an entry. A stored None is not replaced by the seed (T§5). Covers F§11 tests 2 and 4."""
+    up(project)
+    judge(project, fake_trello)
+    impl = card(project, fake_trello, IMPL)["id"]
+    switch(fake_trello, impl, "codex", False)
+    judge(project, fake_trello)
+    judge(project, fake_trello)
+    assert boardsettings.load(project).settings["impl"]["value"]["codex"] is None
+    assert [t.name for t in boardsettings.phase_types(project, "impl")] == ["claude-opus55-medium"]
+    with pytest.raises(KankanError):
+        boardsettings.effective(project, "impl", "codex")
+    assert kankan_comments(fake_trello, impl, "applied: `codex-gpt61sol-high` → disabled, from the next task")
+
+    step(project)
+    assert names_of(fake_trello, impl, "codex") == [("codex enabled", False)]
+    switch(fake_trello, impl, "codex", True)
+    step(project)
+    first = tree_of("codex").options(()).values
+    assert names_of(fake_trello, impl, "codex") == [("codex enabled", True)] + [(name, False) for name in first]
+    applied = len(kankan_comments(fake_trello, impl, "applied"))
+    judge(project, fake_trello)
+    assert len(kankan_comments(fake_trello, impl, "applied")) == applied  # a choice in progress is not applied
+    assert [t.name for t in boardsettings.phase_types(project, "impl")] == ["claude-opus55-medium"]
+
+    choose(fake_trello, impl, "codex", "codex-gpt61sol-high")
+    judge(project, fake_trello)
+    judge(project, fake_trello)
+    assert [t.name for t in boardsettings.phase_types(project, "impl")] == [
+        "claude-opus55-medium", "codex-gpt61sol-high"]
+    assert kankan_comments(fake_trello, impl, "applied: disabled → `codex-gpt61sol-high`, from the next task")
+
+
+def test_undoing_an_untick_before_and_after_the_items_are_deleted(project, fake_trello):
+    """harness-enable F§4, F§11 test 6: re-ticking the switch before kankan reads the untick leaves the path untouched;
+    after the items were deleted the tree restarts, while the type in force stays until a new choice completes."""
+    up(project)
+    judge(project, fake_trello)
+    impl = card(project, fake_trello, IMPL)["id"]
+    before = names_of(fake_trello, impl, "codex")
+    switch(fake_trello, impl, "codex", False)
+    switch(fake_trello, impl, "codex", True)
+    judge(project, fake_trello)
+    judge(project, fake_trello)
+    assert names_of(fake_trello, impl, "codex") == before
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card")
+    assert kankan_comments(fake_trello, impl, "unchanged; still using")
+    assert not kankan_comments(fake_trello, impl, "applied")
+
+    switch(fake_trello, impl, "codex", False)
+    step(project)
+    assert names_of(fake_trello, impl, "codex") == [("codex enabled", False)]
+    switch(fake_trello, impl, "codex", True)
+    step(project)
+    first = tree_of("codex").options(()).values
+    assert names_of(fake_trello, impl, "codex") == [("codex enabled", True)] + [(name, False) for name in first]
+    judge(project, fake_trello)
+    judge(project, fake_trello)
+    assert effective_name(project, "impl", "codex") == ("codex-gpt61sol-high", "card")
+    assert not kankan_comments(fake_trello, impl, "applied")
+
+
+def test_a_deleted_switch_comes_back_with_the_tick_of_the_value_in_force(project, fake_trello):
+    """harness-enable F§6, F§11 test 12: a missing switch is recreated ticked where the harness has a type in force,
+    unticked where it is disabled."""
+    up(project)
+    judge(project, fake_trello)
+    impl = card(project, fake_trello, IMPL)["id"]
+    review = card(project, fake_trello, "Review Agents")["id"]
+    for card_id, harness in ((impl, "claude"), (review, "claude")):
+        [checklist] = checklists(fake_trello, card_id, harness)
+        checklist["checkItems"] = [i for i in checklist["checkItems"] if i["name"] != settingtree.switch(harness)]
+    step(project)
+    assert names_of(fake_trello, impl, "claude")[0] == ("claude enabled", True)
+    assert names_of(fake_trello, review, "claude") == [("claude enabled", False)]
+    judge(project, fake_trello)
+    assert effective_name(project, "impl", "claude") == ("claude-opus55-medium", "card")
+    assert not has_error(project, fake_trello, impl)
+
+
+def test_disabling_every_harness_reports_no_agent_type(project, fake_trello):
+    """harness-enable F§3, T§4: a phase may have no harness; its comments say `disabled`, `no agent type` and
+    SETTINGS_PHASE_EMPTY. Covers F§11 test 11."""
+    up(project)
+    judge(project, fake_trello)
+    review = card(project, fake_trello, "Review Agents")["id"]
+    switch(fake_trello, review, "codex", False)
+    judge(project, fake_trello)
+    judge(project, fake_trello)
+    expected = ("kankan: applied: `codex-gpt61sol-high` → disabled, from the next task; "
+                + messages.SETTINGS_PHASE_EMPTY)
+    assert kankan_comments(fake_trello, review, expected)
+    assert "review: codex disabled" in boardsettings.effective_lines(project)
+    assert "review: claude disabled" in boardsettings.effective_lines(project)
+
+    duplicate = project.trello.create_checklist(review, "claude")
+    judge(project, fake_trello)
+    judge(project, fake_trello)
+    assert has_error(project, fake_trello, review)
+    assert kankan_comments(fake_trello, review, "still using no agent type")
+    fake_trello.state["checklists"].pop(duplicate.id)
+    judge(project, fake_trello)
+    judge(project, fake_trello)
+    assert not has_error(project, fake_trello, review)
+    assert kankan_comments(fake_trello, review, "fixed; still using no agent type")
+
+
+@pytest.mark.parametrize("key,title,in_force", OPTIONAL)
+def test_invalid_optional_card_without_a_type_says_no_teammate(project, fake_trello, key, title, in_force):
+    """harness-enable T§4: on the optional cards the text without any type stays `no teammate`."""
+    up(project)
+    judge(project, fake_trello)
+    card_id = card(project, fake_trello, title)["id"]
+    project.trello.create_checklist(card_id, "claude")
+    judge(project, fake_trello)
+    judge(project, fake_trello)
+    assert has_error(project, fake_trello, card_id)
+    assert kankan_comments(fake_trello, card_id, "still using no teammate")
+    assert in_force(project) == []
+
+
+def test_missing_checklist_of_harness_without_a_type_is_valid(project, fake_trello):
+    """harness-enable T§4: a phase card may lack the checklist of a harness with no type in force; construction adds
+    it back disabled."""
+    up(project)
+    judge(project, fake_trello)
+    review = card(project, fake_trello, "Review Agents")["id"]
+    [claude] = checklists(fake_trello, review, "claude")
+    fake_trello.state["checklists"].pop(claude["id"])
+    judge(project, fake_trello)
+    judge(project, fake_trello)
+    assert not has_error(project, fake_trello, review)
+    assert not kankan_comments(fake_trello, review, "missing checklist")
+    settings_setup.ensure(project)
+    assert names_of(fake_trello, review, "claude") == [("claude enabled", False)]
+
+
+def test_stale_value_of_a_leaving_harness_is_ignored(project, fake_trello):
+    """harness-enable T§4, T§7: before its card is converted, a harness `up` does not name is leaving: its stored type
+    and old ticked checklist do not count, and the checklist becomes the unticked switch. Covers F§11 test 14."""
+    up(project)
+    judge(project, fake_trello)
+    review = card(project, fake_trello, "Review Agents")["id"]
+    state = boardsettings.load(project)
+    state.switched.remove("review")
+    state.settings.setdefault("review", {}).setdefault("value", {})["claude"] = "claude-opus55-high"
+    boardsettings._save(project, state)
+    replace_items(fake_trello, review, "claude", [("opus", True), ("55", True), ("high", True)])
+
+    spec = boardsettings.specs(project, boardsettings.load(project), boardsettings.adapters_for(project))["review"]
+    assert "claude" in spec.leaving
+    assert boardconfig.in_force(boardsettings.load(project), spec)["claude"] is None
+    assert [t.name for t in boardsettings.phase_types(project, "review")] == ["codex-gpt61sol-high"]
+    judge(project, fake_trello)
+    assert not has_error(project, fake_trello, review)
+    step(project)
+    assert names_of(fake_trello, review, "claude") == [("claude enabled", False)]
+    state = boardsettings.load(project)
+    assert "review" in state.switched and "claude" not in state.settings["review"].get("value", {})
+
+
+def test_up_without_arguments_and_keep_switches(project, fake_trello):
+    """harness-enable F§5, F§11 test 7: `up` without arguments and `settings_setup.ensure` keep a harness enabled only
+    on a card, a harness disabled there and a user's path."""
+    up(project)
+    judge(project, fake_trello)
+    analysis = card(project, fake_trello, "Analysis Agents")["id"]
+    impl = card(project, fake_trello, IMPL)["id"]
+    choose(fake_trello, analysis, "codex", "codex-gpt61sol-high")
+    judge(project, fake_trello)
+    switch(fake_trello, impl, "codex", False)
+    step(project)
+    judge(project, fake_trello)
+    choose(fake_trello, impl, "claude", "claude-opus5-medium")
+    judge(project, fake_trello)
+    before_analysis = names_of(fake_trello, analysis, "codex")
+    before_impl = names_of(fake_trello, impl, "codex")
+
+    up(project, named=())
+    settings_setup.ensure(project)
+    assert names_of(fake_trello, analysis, "codex") == before_analysis
+    assert names_of(fake_trello, impl, "codex") == before_impl
+    assert ticked(fake_trello, impl, "claude") == ["claude-opus5-medium"]
+    assert [t.name for t in boardsettings.phase_types(project, "analysis")] == [
+        "claude-opus55-high", "codex-gpt61sol-high"]
+    assert [t.name for t in boardsettings.phase_types(project, "impl")] == ["claude-opus5-medium"]
+
+
+def test_up_phase_and_empty_optional_lists_set_switches(project, fake_trello):
+    """harness-enable F§5, F§11 tests 8 and 9: a phase list disables the harnesses it leaves out only on its card;
+    `teamreview=` unticks every teammate switch and a partner list ticks one and unticks the others."""
+    up(project)
+    judge(project, fake_trello)
+    analysis = card(project, fake_trello, "Analysis Agents")["id"]
+    impl = card(project, fake_trello, IMPL)["id"]
+    choose(fake_trello, analysis, "codex", "codex-gpt61sol-high")
+    judge(project, fake_trello)
+    agents = json.loads(json.dumps(AGENTS))
+    agents["phases"]["analysis"] = [{"type": "claude-opus55-high", "max": 2}]
+    reports = up(project, agents, named=("analysis",))
+    assert names_of(fake_trello, analysis, "codex") == [("codex enabled", False)]
+    assert ticked(fake_trello, analysis, "claude") == ["claude-opus55-high"]
+    assert ticked(fake_trello, impl, "codex") == ["codex-gpt61sol-high"]  # another card is unchanged
+    assert "Analysis Agents: disabled `codex`" in reports
+
+    up_optional(project, "teamreview", ["codex-gpt61sol-high"], named=())
+    up_optional(project, "teamreview", [], named=())
+    team = card(project, fake_trello, TEAM)["id"]
+    assert names_of(fake_trello, team, "claude") == [("claude enabled", False)]
+    assert names_of(fake_trello, team, "codex") == [("codex enabled", False)]
+    up_optional(project, "partners", ["claude-sonnet46-medium"], named=())
+    partners = card(project, fake_trello, "Partner Agents")["id"]
+    assert ticked(fake_trello, partners, "claude") == ["claude-sonnet46-medium"]
+    assert names_of(fake_trello, partners, "codex") == [("codex enabled", False)]
 
 
 def test_judged_only_after_ten_seconds_of_activity_age(project, fake_trello):
@@ -340,9 +614,10 @@ def test_omitting_optional_key_on_later_up_keeps_its_ticks(project, fake_trello,
     assert [t.name for t in in_force(project)] == ["claude-opus55-max"]
     lines = []
     up_optional(project, key, [], named=(), say=lines.append, progress=lines.append)
-    assert lines[0] == f"unticking claude on {title}..."
-    assert len(lines) == 2 and lines[1].startswith(f"{title}: ticked ")
+    assert lines[0] == f"disabling claude on {title}..."
+    assert lines[1:] == [f"{title}: disabled `claude`"]
     assert ticked(fake_trello, team, "claude") == []
+    assert kankan_comments(fake_trello, team, "applied: `claude-opus55-max` → no teammate")
     judge(project, fake_trello)
     assert in_force(project) == []
 
@@ -369,20 +644,22 @@ def test_later_up_ticks_another_seed_and_the_same_seed_changes_nothing(project, 
     assert "impl: claude `claude-opus48-medium` (card)" in lines and "teamreview: claude none (card)" in lines
 
 
-def test_up_announces_new_harness_before_adding_its_checklist(project, fake_trello):
+def test_up_announces_a_newly_configured_harness_before_ticking_its_checklist(project, fake_trello):
+    """harness-enable F§2, F§5: the checklist already exists, disabled; `up` announces the seed before ticking it."""
     agents = json.loads(json.dumps(AGENTS))
     agents["phases"]["impl"].pop()
     up(project, agents)
     judge(project, fake_trello)
     impl = card(project, fake_trello, IMPL)["id"]
+    assert names_of(fake_trello, impl, "codex") == [("codex enabled", False)]
     lines = []
 
     def progress(line):
-        assert checklists(fake_trello, impl, "codex") == []
+        assert names_of(fake_trello, impl, "codex") == [("codex enabled", False)]
         lines.append(line)
 
     up(project, AGENTS, named=("impl",), progress=progress)
-    assert lines == ["adding checklist codex to Implementation Agents..."]
+    assert lines == ["ticking codex-gpt61sol-high on Implementation Agents..."]
     assert ticked(fake_trello, impl, "codex") == ["codex-gpt61sol-high"]
 
 
@@ -569,7 +846,8 @@ def test_setting_card_keeps_latest_ten_kankan_comments(project, fake_trello):
     assert any("a person's note" in t for t in texts) and any("replacement" in t for t in texts)
 
 
-def test_removed_harness_checklist_deleted_after_held_cards_finish(project, fake_trello):
+def test_removed_harness_checklist_stays_disabled_while_a_holder_keeps_its_card(project, fake_trello):
+    """harness-enable F§5, T§6: the checklist of a harness that `up` leaves out stays, disabled, holder or not."""
     up(project)
     judge(project, fake_trello)
     impl = card(project, fake_trello, IMPL)["id"]
@@ -579,19 +857,107 @@ def test_removed_harness_checklist_deleted_after_held_cards_finish(project, fake
     project.refs.create(card_ref(holder), project.refs.write_blob(record.to_dict()))
     agents = json.loads(json.dumps(AGENTS))
     agents["phases"]["impl"] = agents["phases"]["impl"][:1]  # codex removed from implementation
-    up(project, agents, named=("impl",))
-    assert checklists(fake_trello, impl, "codex")
-    assert boardsettings.load(project).retiring == {"impl": ["codex"]}
-    assert boardsettings.remove_retired_checklists(project) == []
-    judge(project, fake_trello)
-    assert not has_error(project, fake_trello, impl)  # the retiring checklist is not an unknown one
-    assert [t.name for t in boardsettings.phase_types(project, "impl")] == ["claude-opus55-medium"]
-    project.refs.delete(card_ref(holder), project.refs.read(card_ref(holder)).oid)
-    assert boardsettings.remove_retired_checklists(project) == ["impl:codex"]
-    assert not checklists(fake_trello, impl, "codex")
-    assert boardsettings.load(project).retiring == {}
+    reports = up(project, agents, named=("impl",))
+    assert f"{IMPL}: disabled `codex`" in reports
+    assert names_of(fake_trello, impl, "codex") == [("codex enabled", False)]
     judge(project, fake_trello)
     assert not has_error(project, fake_trello, impl)
+    assert [t.name for t in boardsettings.phase_types(project, "impl")] == ["claude-opus55-medium"]
+    assert project.refs.read(card_ref(holder)) is not None
+
+
+# ------------------------------------------------------ a harness program not installed (harness-enable T§8)
+
+def only_claude_on_path(agent_path, tmp_path, monkeypatch):
+    """Put a directory with `claude` alone on PATH, so `codex` is not installed for `record_installed`."""
+    bindir = tmp_path / "only-claude-bin"
+    bindir.mkdir()
+    (bindir / "claude").symlink_to(agent_path / "claude")
+    (bindir / "git").symlink_to(shutil.which("git"))  # judgements read the project's refs
+    monkeypatch.setenv("PATH", str(bindir))
+
+
+def missing_codex_comments(fake, card_id):
+    text = messages.SETTINGS_NOT_INSTALLED.format(type="codex-gpt61sol-high", harness="codex", program="codex")
+    return kankan_comments(fake, card_id, text)
+
+
+def test_record_installed_marks_missing_program_once_and_recovers(project, fake_trello, agent_path, tmp_path,
+                                                                  monkeypatch):
+    """harness-enable T§8, F§11 test 13: with KANKAN_SKIP_PREFLIGHT unset and no `codex` on PATH the cards with a
+    Codex type in force get Error and one comment; an unrelated change and later judgements keep it, and the program's
+    return removes it."""
+    up(project)
+    judge(project, fake_trello)
+    impl = card(project, fake_trello, IMPL)["id"]
+    review = card(project, fake_trello, "Review Agents")["id"]
+    original_path = os.environ["PATH"]
+    only_claude_on_path(agent_path, tmp_path, monkeypatch)
+    monkeypatch.delenv("KANKAN_SKIP_PREFLIGHT")
+
+    boardsettings.record_installed(project)
+    boardsettings.record_installed(project)
+    for card_id in (impl, review):
+        assert has_error(project, fake_trello, card_id)
+        assert len(missing_codex_comments(fake_trello, card_id)) == 1
+    analysis = card(project, fake_trello, "Analysis Agents")["id"]
+    assert not has_error(project, fake_trello, analysis)  # Codex is disabled there: no type in force
+
+    choose(fake_trello, impl, "claude", "claude-opus5-medium")  # unrelated to the missing program
+    judge(project, fake_trello)
+    judge(project, fake_trello)
+    assert has_error(project, fake_trello, impl)
+    assert len(missing_codex_comments(fake_trello, impl)) == 1
+    judge(project, fake_trello)
+    assert has_error(project, fake_trello, impl)
+
+    monkeypatch.setenv("PATH", original_path)
+    boardsettings.record_installed(project)
+    assert not has_error(project, fake_trello, impl)
+    assert not has_error(project, fake_trello, review)
+
+
+def test_record_installed_error_is_removed_when_the_harness_is_disabled(project, fake_trello, agent_path, tmp_path,
+                                                                        monkeypatch):
+    """harness-enable T§8, F§11 test 13: unticking the switch of the harness whose program is missing ends the cause;
+    the next installation check removes the Error it set."""
+    up(project)
+    judge(project, fake_trello)
+    impl = card(project, fake_trello, IMPL)["id"]
+    only_claude_on_path(agent_path, tmp_path, monkeypatch)
+    monkeypatch.delenv("KANKAN_SKIP_PREFLIGHT")
+    boardsettings.record_installed(project)
+    assert has_error(project, fake_trello, impl)
+
+    switch(fake_trello, impl, "codex", False)
+    judge(project, fake_trello)
+    judge(project, fake_trello)
+    assert has_error(project, fake_trello, impl)  # an unrelated judgement does not remove the recorded cause by itself
+    boardsettings.record_installed(project)
+    assert not has_error(project, fake_trello, impl)
+    assert boardsettings.load(project).cards[impl].get("missing") == {}
+
+
+def test_record_installed_error_follows_another_type_of_the_missing_harness(project, fake_trello, agent_path,
+                                                                            tmp_path, monkeypatch):
+    """harness-enable F§4: the Error is removed only when the harness gets a usable type; another type of the same
+    missing program is not usable, so the cause follows the type in force instead of disappearing."""
+    up(project)
+    judge(project, fake_trello)
+    impl = card(project, fake_trello, IMPL)["id"]
+    only_claude_on_path(agent_path, tmp_path, monkeypatch)
+    monkeypatch.delenv("KANKAN_SKIP_PREFLIGHT")
+    boardsettings.record_installed(project)
+    assert missing_codex_comments(fake_trello, impl)
+
+    choose(fake_trello, impl, "codex", "codex-gpt61terra-medium")
+    judge(project, fake_trello)
+    judge(project, fake_trello)
+    boardsettings.record_installed(project)
+    assert has_error(project, fake_trello, impl)
+    assert kankan_comments(
+        fake_trello, impl,
+        messages.SETTINGS_NOT_INSTALLED.format(type="codex-gpt61terra-medium", harness="codex", program="codex"))
 
 
 # ---------------------------------------------------------------- model checks (agents F§4.5, T§3.6)
@@ -689,6 +1055,7 @@ def test_rejected_check_sets_error_and_not_verified(project, fake_trello, agent_
     scenario(tmp_path, monkeypatch)
     boardsettings.run_checks(project)
     assert boardsettings.check_status(project, high) == "timeout"  # not due yet
+    write_user_adapters(isolated_home, {"claude": {"model_check_timeout_seconds": 90}})
     path = boardsettings.check_cache_path()
     data = json.loads(path.read_text())
     for entry in data["results"].values():

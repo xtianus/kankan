@@ -43,6 +43,7 @@ def test_closed_cards_full_page_refuses(fake_trello, board, count, kwargs):
         client(fake_trello).closed_cards(board["id"], **kwargs)
     assert err.value.status == Status.NEEDS_ACTION
     assert err.value.message == messages.TOO_MANY_ARCHIVED_CARDS.format(limit=kwargs.get("limit", 1000))
+    assert err.value.data is None
     assert "1000" in messages.TOO_MANY_ARCHIVED_CARDS.format(limit=1000)
     assert sum(1 for m, p in fake_trello.requests if p.endswith("/cards/closed")) == 1
 

@@ -70,6 +70,7 @@ def label_names(fake, card_id):
             if l in fake.state["labels"]]
 
 
+@pytest.mark.slow
 def test_limit_sets_resume_label_and_stale_limit_ignored(project, fake, launchers):
     """A limit screen: ``limited`` (stalled) and `Resume <time>`; a prompt line then the ready screen below the
     message end the limit, remove the label and restore the state; kankan writes nothing because a limit ended. No

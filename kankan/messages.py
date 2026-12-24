@@ -145,6 +145,8 @@ TUNE_DESCRIPTIONS = {
     "overlap_ignore": "Paths or globs left out of the check of overlapping cards in Implementation.",
     "overlap_small_bytes": ("Files of at most this many bytes on the integration branch are left out of the check "
                             "of overlapping cards; 0 turns this off."),
+    "skip_objections_when": ("Rules on the likelihood, effects and fix effort of a review objection: the implementer "
+                             "skips the objections that meet one."),
     "project_name": "Name of the project in session and worktree names; empty: the name of the clone directory.",
     "worktree_root": "Directory of the agents' worktrees: an absolute path or `~/...`, outside <git common dir>/kankan.",
     "list_prefix": "Prefix of the names of the lists kankan creates, followed by one space; `kankan init` asks for it and renames kankan's lists that carry the old one.",
@@ -450,11 +452,12 @@ SETTINGS_HELP = (_TREE_HELP + "It is the model version and effort that harness r
                  "complete the harness keeps the value in force. A change applies from the next card an agent of this "
                  "phase takes; an invalid card keeps the last valid value with `Error` until it is fixed. `kankan up` "
                  "ticks the types it is given.")
-SETTINGS_TEAMREVIEW_HELP = (_TREE_HELP + "The types are the teammates team review asks. An empty checklist: that "
-                            "harness is not a teammate. A change applies from the next team review; an invalid card "
+SETTINGS_TEAMREVIEW_HELP = (_TREE_HELP + "The types are the teammates team review asks. An unticked `<harness> "
+                            "enabled`, or a ticked one without a choice: that harness is not a teammate. A change applies from the next team review; an invalid card "
                             "keeps the last valid value with `Error` until it is fixed.")
 SETTINGS_PARTNERS_HELP = (_TREE_HELP + "The types are the partners an agent of implementation, review or integration may hand subtasks "
-                          "to, its own harness included. An empty checklist: that harness offers no partner. A change applies "
+                          "to, its own harness included. An unticked `<harness> enabled`, or a ticked one without a choice: that "
+                          "harness offers no partner. A change applies "
                           "from the next partner started; an invalid card keeps the last valid value with `Error` "
                           "until it is fixed.")
 SETTINGS_APPLIED = "kankan: applied: {changes}, from the next task"
@@ -463,6 +466,11 @@ SETTINGS_INVALID = "kankan: {problem}; still using {current}"
 SETTINGS_FIXED = "kankan: fixed; still using {current}"
 SETTINGS_UNCHANGED = "kankan: unchanged; still using {current}"
 SETTINGS_NONE = "no teammate"
+SETTINGS_DISABLED_VALUE = "disabled"  # harness-enable F§3: one harness of a phase card without a type
+SETTINGS_NO_TYPE = "no agent type"  # and a phase card whose harnesses all have none
+SETTINGS_PHASE_EMPTY = "no harness serves this phase now: its cards wait until one is enabled"
+SETTINGS_NOT_INSTALLED = ("kankan: `{type}` cannot run: the program `{program}` is not installed on the machine that runs "
+                          "kankan; install it or untick `{harness} enabled`")
 SETTINGS_UNKNOWN = "kankan: unknown setting `{name}`"
 SETTINGS_DUPLICATE = "kankan: duplicate card `{name}`: keep one open card of that name in the `kankan` list"
 SETTINGS_UNKNOWN_CHECKLIST = "unknown checklist `{name}`"
@@ -494,12 +502,15 @@ SETTINGS_TREE_CONVERTED = ("kankan: {harness}: several items were ticked; the li
 SETTINGS_LIST_UNAVAILABLE = "the `kankan` list is missing or archived: run `kankan doctor`"
 SETTINGS_CREATED = "{title}: created with {values}"
 SETTINGS_TICKED = "{title}: ticked {values}"
+SETTINGS_DISABLED = "{title}: disabled {harnesses}"
 SETTINGS_PROGRESS_CREATING = "creating card {title} in the kankan list..."
 SETTINGS_PROGRESS_CHECKLIST = "adding checklist {harness} to {title}..."
 SETTINGS_PROGRESS_TICKING = "ticking {item} on {title}..."
-SETTINGS_PROGRESS_UNTICKING = "unticking {harness} on {title}..."
+SETTINGS_PROGRESS_UNTICKING = "disabling {harness} on {title}..."
 SETTINGS_EFFECTIVE = "{phase}: {harness} `{type}` ({origin})"
 SETTINGS_EFFECTIVE_NONE = "{phase}: {harness} none ({origin})"
+SETTINGS_EFFECTIVE_DISABLED = "{phase}: {harness} disabled"
+STATUS_NOT_IN_USE = "{harness}: not in use, choice in progress on {card}"
 SETTINGS_NO_SEED = ("{phase}: no agent type of {harness} is configured or ticked; run `kankan up` naming one")
 SETTINGS_SEED_INVALID = "{phase}: the seed `{type}` of {harness} is not offered any more: {error}"
 
@@ -1039,8 +1050,12 @@ PARTNER_RULES = (
     "- When your brief asks only for a test run, change no tracked file and leave only files the repository "
     "ignores. Report the command, the tested state (`git rev-parse HEAD` and whether `git status --porcelain` showed "
     "uncommitted changes), the verdict the output supports, the counts when the test runner shows them, and each "
-    "failing test with its error and likely cause. Read the whole output; when the test runner shows nothing more, its "
-    "exit status with the verdict it supports is a usable report. When a failing test may come from the machine's "
+    "failing test with its error and likely cause. Say whether each error is about time (an expired wait or timeout, "
+    "a passed deadline, an event that had not happened yet when the test checked), about unexpected state (an extra "
+    "or missing process, file, record or value that waiting would not change) or not told by the output (it does not "
+    "show whether waiting would have changed what the test found), and quote the values that show it. Read the whole "
+    "output; when the test runner shows nothing more, its exit status with the verdict it supports is a usable report. "
+    "When a failing test may come from the machine's "
     "load, run it once more on its own and report both results: the run's verdict stays the same.\n"
     "- End with a short report as your final message: what you did, the files you changed, the tests you ran and "
     "their results, and anything left open or that you could not do.\n"
@@ -1474,6 +1489,13 @@ RECONCILE_REASON_MOVED = "the card moved meanwhile"
 RECONCILE_REASON_REFUSED = "Trello refused: {error}"
 RECONCILE_REASON_UNREAD = "kankan could not read the card"
 # kankan doctor (operations T§4)
+DOCTOR_RUNNING_NONE = "kankan is not running"
+DOCTOR_RUNNING_OK = "the running kankan is this one ({version})"
+DOCTOR_RUNNING_SIDE = "{version} from {package} (code {code})"
+DOCTOR_RUNNING_GROUP = "{side}: {names}"
+DOCTOR_RUNNING_OTHER = "this command runs kankan {mine}, but another kankan is running: {groups}"
+DOCTOR_RUNNING_STEP = ("with the kankan that ran this check, run `kankan stop` without --graceful, then "
+                       "`kankan start`: the agents resume their work with it")
 DOCTOR_NOT_FOUND = "{tool} not found"
 DOCTOR_TOO_OLD = "{tool} {version} is too old"
 DOCTOR_INSTALL_GIT = "install Git 2.38 or newer"
@@ -1587,6 +1609,9 @@ DOCTOR_RECONCILE = "{count} issue(s)"
 DOCTOR_RECONCILE_STEP = "kankan reconcile, then kankan reconcile --fix if appropriate"
 DOCTOR_RECONCILE_START_STEP = "start kankan with {start}, then run kankan reconcile to see what remains"
 DOCTOR_CONSISTENT = "consistent"
+DOCTOR_OBSOLETE_LABELS_NONE = "none"
+DOCTOR_OBSOLETE_LABELS_FOUND = "on no unarchived card: {names}"
+DOCTOR_OBSOLETE_LABELS_DELETED = "deleted: {names}"
 DOCTOR_NOT_A_CLONE = "{cwd} is not inside a Git clone: machine checks only"
 DOCTOR_NOT_BOUND = "{repo} is not bound to a board"
 DOCTOR_CONFIG_STEP = "fix the project configuration (kankan init)"
@@ -1680,7 +1705,7 @@ DESTROY_BOARD_LINE = "Board {url}"
 DESTROY_BOARD_CARDS = "  delete {count} cards ({lists}), archived cards included"
 DESTROY_BOARD_NO_CARDS = "  delete no card (kankan's lists are already empty)"
 DESTROY_BOARD_SEAT_LISTS = "  archive {count} version-1 seat lists: {names}"
-DESTROY_BOARD_LABELS = "  delete {count} Resume labels: {names}"
+DESTROY_BOARD_LABELS = "  delete {count} labels: {names}"
 DESTROY_BOARD_REGISTRY = "  remove the kankan-registry block of the board description (the rest is kept)"
 DESTROY_BOARD_NO_REGISTRY = "  the kankan-registry block is already gone"
 DESTROY_BOARD_KEEPS = "  keep, empty: the lists {names} and the labels HOLD, Question, Error"
@@ -1688,9 +1713,11 @@ DESTROY_BOARD_KEEPS_LABEL = "  keep the label {name}: a card outside kankan's li
 DESTROY_SKIP_NO_CONFIG = "Board: none known (no kankan configuration); only the local state is removed"
 DESTROY_SKIP_OTHER_CLONE = "Board: left alone, another clone uses it; only the local state is removed"
 DESTROY_SKIP_UNREADABLE = ("Board: cannot be read ({status}); only the local state is removed. If the board still "
-                           "exists, clean it by hand: kankan's cards, only the labels named exactly "
-                           "`Resume YYYY-MM-DD hh:mm` that no card outside kankan's lists carries (archived cards "
-                           "included), and the kankan-registry block in the board description")
+                           "exists, clean it by hand: kankan's cards, the agent type labels (`analysis:`, `impl:`, "
+                           "`review:` or `integ:` followed by an agent type, and the unprefixed Claude or Codex implementer "
+                           "labels of earlier versions, such as `claude-opus55-medium`) whoever carries them, only the "
+                           "other labels named exactly `Resume YYYY-MM-DD hh:mm` that no card outside kankan's lists "
+                           "carries (archived cards included), and the kankan-registry block in the board description")
 DESTROY_WORKTREE = "  remove the worktree {path} ({head}){ignored}"
 DESTROY_WORKTREE_MISSING = "  unregister the worktree {path} (its directory is already gone)"
 DESTROY_WORKTREE_IGNORED = "; {count} ignored files deleted with it, e.g. {examples}"
@@ -1725,7 +1752,7 @@ DESTROY_RISK_BLOCK_LAUNCH = ("  complete it: kankan up (the launcher of {seat} r
 DESTROY_RISK_BLOCK_V1 = ("  only version 1's launcher of seat {seat} completes it: inspect the snapshot and keep what you need "
                          "before discarding it")
 DESTROY_PROGRESS_CARDS = "deleted {done} of {total} cards"
-DESTROY_STEP_BOARD = ("board: {cards} cards deleted, {lists} version-1 seat lists archived, {labels} Resume labels deleted, "
+DESTROY_STEP_BOARD = ("board: {cards} cards deleted, {lists} version-1 seat lists archived, {labels} labels deleted, "
                       "registry block {registry}")
 DESTROY_STEP_WORKTREES = "worktrees removed: {count}"
 DESTROY_STEP_REFS = "agent refs deleted: {count}"
@@ -1733,7 +1760,7 @@ DESTROY_STEP_GIT = "pre-push hook: {hook}; git config entry removed: {config}; e
 DESTROY_STEP_STATE = "project state removed: {path}"
 DESTROY_REPORT_CANCELLED = "cancelled: nothing changed"
 DESTROY_REPORT_NOTHING = "nothing to destroy: kankan has no state, worktree, ref, hook or board item left here"
-DESTROY_REPORT_BOARD = "Board {url}: {cards} cards deleted{per_list}; version-1 seat lists archived: {lists}; Resume labels deleted: {labels}; registry block {registry}"
+DESTROY_REPORT_BOARD = "Board {url}: {cards} cards deleted{per_list}; version-1 seat lists archived: {lists}; labels deleted: {labels}; registry block {registry}"
 DESTROY_REPORT_WORKTREES = "Worktrees removed: {paths}"
 DESTROY_REPORT_REFS = "Agent refs deleted: {count}"
 DESTROY_REPORT_HOOK = "pre-push hook: {hook}"
@@ -1754,9 +1781,11 @@ DESTROY_REPORT_KEPT_USER = ("every git branch, the kankan.tune folder, the crede
 DESTROY_REPORT_OTHER_CLONE = "The board was left alone: another clone uses it."
 DESTROY_REPORT_NO_CONFIG = "No board is known (no kankan configuration): only the local state was removed."
 DESTROY_REPORT_MANUAL = ("The board could not be read ({status}) and was not touched. If it still exists, clean it by "
-                         "hand: kankan's cards, only the labels named exactly `Resume YYYY-MM-DD hh:mm` "
-                         "that no card outside kankan's lists carries (archived cards included), and the "
-                         "kankan-registry block in the board description.")
+                         "hand: kankan's cards, the agent type labels (`analysis:`, `impl:`, `review:` or `integ:` "
+                         "followed by an agent type, and the unprefixed Claude or Codex implementer labels of earlier "
+                         "versions, such as `claude-opus55-medium`) whoever carries them, only the other labels named "
+                         "exactly `Resume YYYY-MM-DD hh:mm` that no card outside kankan's lists carries (archived cards "
+                         "included), and the kankan-registry block in the board description.")
 DESTROY_REPORT_NEXT = "Next: {command}"
 DESTROY_INTEGRATION_KEPT = ("The integration branch `{name}` is kept ({where}). The next `kankan init` will reuse it, "
                             "with all the work merged so far.")
@@ -1776,7 +1805,7 @@ DESTROY_WHERE_UNKNOWN = "on `origin`: unknown"
 DESTROY_CLONE_LINE = "In this clone ({path}):"
 DESTROY_LEFT_CARDS = "{count} cards to delete"
 DESTROY_LEFT_LISTS = "version-1 seat lists to archive: {names}"
-DESTROY_LEFT_LABELS = "Resume labels to delete: {names}"
+DESTROY_LEFT_LABELS = "labels to delete: {names}"
 DESTROY_LEFT_REGISTRY = "the kankan-registry block of the board description"
 DESTROY_LEFT_WORKTREES = "worktrees to remove: {paths}"
 DESTROY_LEFT_REFS = "{count} agent refs to delete"
@@ -1844,8 +1873,8 @@ DESTROY_BOARD_CARDS_REMAIN = ("{count} cards are in kankan's lists again (added 
 DESTROY_LEFT_CARDS_REMAIN = "{count} cards that arrived in kankan's lists during the run"
 DESTROY_REPORT_SKIPPED = ("{count} card(s) left kankan's lists during the run and were not deleted (they are where the "
                           "user moved them)")
-DESTROY_REPORT_LABELS_KEPT = ("Resume labels kept because a card outside kankan's lists carries them now (or they are "
-                              "gone): {names}")
+DESTROY_REPORT_LABELS_KEPT = ("Labels kept because a card outside kankan's lists carries them now (`Resume` labels), "
+                              "or because they are gone or renamed: {names}")
 DESTROY_HOOK_KEEP_SHARED = ("  keep kankan's pre-push hook {path}: it is in a hooks directory shared with other "
                             "repositories (core.hooksPath outside this repository's own configuration)")
 DESTROY_REPORT_KEPT_HOOK_SHARED = ("kankan's pre-push hook {path} (a shared hooks directory: other repositories may use "
@@ -1874,6 +1903,8 @@ SETTINGS_RENAMED = "kankan: {harness}: `{old}` renamed `{new}`"
 SETTINGS_NO_LONGER_FREE = ("kankan: {harness}: `{type}` is no longer free; choose another type, or name it again in "
                            "`kankan up` to accept its cost")
 SETTINGS_COST_ACCEPTED = "kankan: applied: `{type}`, cost accepted, from the next task"
+SETTINGS_HELP_SWITCH = ("Untick `<harness> enabled` to stop using that harness here, without stopping the agents at work; "
+                        "tick it to choose its type again.")
 SETTINGS_HELP_CONFIRM = "kankan answers every completed choice with a comment naming the full types, also when nothing changed."
 SETTINGS_HELP_DEVIN = "devin: choose free or paid models first, then a single model or a fusion of a lead and a sidekick."
 TEAMREVIEW_SAME_MODEL = "`{type}`: same model as the caller"

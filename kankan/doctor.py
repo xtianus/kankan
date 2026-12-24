@@ -276,13 +276,16 @@ def check_caches(fix: bool, ask: Ask, interactive: bool, root: Optional[Path] = 
 
 
 def configured_harnesses(main_checkout: Optional[Path]) -> List[str]:
-    """The harnesses the clone's ``config.json`` uses (operations T§4 "each configured harness"); empty outside a clone,
-    without a readable configuration or before agents are configured."""
-    from kankan import agents_up
+    """The harnesses the clone uses: those of ``config.json`` and those with a type in force on a setting card
+    (operations T§4, harness-enable T§5); empty outside a clone, without a readable configuration or before agents are
+    configured."""
+    from kankan import agents_up, boardsettings
     if main_checkout is None:
         return []
     try:
-        return agents_up.harnesses_of(config.load_config(config.discover(main_checkout)).agents or {})
+        paths = config.discover(main_checkout)
+        agents = config.load_config(paths).agents or {}
+        return list(dict.fromkeys(agents_up.harnesses_of(agents) + boardsettings.harnesses_on_cards(paths, agents)))
     except KankanError:
         return []
 
@@ -776,6 +779,36 @@ def online_checks(project: Project, fix: bool, found: Found) -> None:
     issues = diag.reconcile(project)
     found(Check("reconcile", WARN, messages.DOCTOR_RECONCILE.format(count=len(issues)),
                 _reconcile_step(project)) if issues else Check("reconcile", OK, messages.DOCTOR_CONSISTENT))
+    _obsolete_labels(project, fix, found)
+
+
+def _obsolete_labels(project: Project, fix: bool, found: Found) -> None:
+    """Delete (with ``fix``) or list the dynamic labels no unarchived card carries (obsolete-labels T§3, phase-labels
+    T§4). Runs last, so that a failure hides no other finding; the labels deleted before one are reported."""
+    from kankan import labels
+    name = "obsolete-labels"
+    obsolete = labels.obsolete_labels(project)
+
+    def names(of: List[str]) -> str:
+        return ", ".join(f"`{label}`" for label in of)
+
+    if not obsolete:
+        found(Check(name, OK, messages.DOCTOR_OBSOLETE_LABELS_NONE))
+        return
+    if not fix:
+        found(Check(name, WARN, messages.DOCTOR_OBSOLETE_LABELS_FOUND.format(
+            names=names([label.name for label in obsolete])), messages.DOCTOR_RUN_FIX))
+        return
+    deleted: List[str] = []
+    try:
+        with project_lock(project.paths):
+            for label in obsolete:
+                project.trello.delete_label(label.id)
+                deleted.append(label.name)
+                project.log("obsolete_label_deleted", label=label.name)
+    finally:
+        if deleted:
+            found(Check(name, FIXED, messages.DOCTOR_OBSOLETE_LABELS_DELETED.format(names=names(deleted))))
 
 
 def _reconcile_step(project: Project) -> str:
@@ -790,6 +823,34 @@ def _reconcile_step(project: Project) -> str:
 
 
 # ---------------------------------------------------------------------- entry point
+
+def _running_side(identity: Mapping[str, Any]) -> str:
+    return messages.DOCTOR_RUNNING_SIDE.format(version=identity.get("version") or "?",
+                                               package=identity.get("package") or "?", code=identity.get("code"))
+
+
+def check_running_version(paths: Paths) -> Check:
+    """The running dispatcher and launchers against the kankan running this check (doctor version T§2)."""
+    from kankan import codecheck
+    running = codecheck.running_identities(paths)
+    if not running:
+        return Check("running-version", SKIPPED, messages.DOCTOR_RUNNING_NONE)
+    mine = build.identity()
+    others: Dict[str, List[str]] = {}
+    shown: Dict[str, Dict[str, Any]] = {}
+    for name, identity in running:
+        code = identity["code"]
+        if code != mine["code"]:
+            others.setdefault(code, []).append(name)
+            shown.setdefault(code, identity)
+    if not others:
+        return Check("running-version", OK, messages.DOCTOR_RUNNING_OK.format(version=mine["version"]))
+    groups = "; ".join(messages.DOCTOR_RUNNING_GROUP.format(side=_running_side(shown[code]), names=", ".join(names))
+                       for code, names in others.items())
+    return Check("running-version", MANUAL,
+                 messages.DOCTOR_RUNNING_OTHER.format(mine=_running_side(mine), groups=groups),
+                 messages.DOCTOR_RUNNING_STEP)
+
 
 def project_checks(cwd: Path, fix: bool, online: bool, found: Found) -> None:
     from kankan.project import Project
@@ -812,6 +873,7 @@ def project_checks(cwd: Path, fix: bool, online: bool, found: Found) -> None:
         found(Check("project", MANUAL, err.message, messages.DOCTOR_CONFIG_STEP))
         return
     found(Check("project", OK, messages.DOCTOR_PROJECT.format(repo=paths.repo, board=project.cfg.board_short)))
+    found(check_running_version(paths))
     _report(check_tune(project.main_checkout, fix), found)
     _report(check_properties(project.main_checkout, fix), found)
     found(check_hook(paths, fix))

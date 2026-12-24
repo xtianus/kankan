@@ -23,6 +23,13 @@ def items(*spec: str) -> list[tuple[str, bool, float]]:
     return [(s.rstrip("+"), s.endswith("+"), float(i)) for i, s in enumerate(spec)]
 
 
+def read_enabled(tree: st.Tree, entries: list[tuple[str, bool, float]], harness: str,
+                 in_use: bool = True) -> st.TreeRead:
+    """Read a checklist of the new layout: its ticked switch first, then ``entries`` (harness-enable T§2)."""
+    switch = (st.switch(harness), True, -1.0)
+    return st.read(tree, [switch, *entries], harness, in_use)
+
+
 @dataclass(frozen=True)
 class FakeItem:
     id: str
@@ -80,99 +87,159 @@ def test_path_of_every_shipped_type(harness: str) -> None:
 
 
 def test_read_complete_shows_only_the_path() -> None:  # F§8 test 1
-    result = st.read(codex, items("62+", "sol+", "medium+"), "codex")
+    result = read_enabled(codex, items("62+", "sol+", "medium+"), "codex")
     assert result.kind == "complete" and result.type == "codex-gpt62sol-medium"
-    assert result.layout == (("62", True), ("sol", True), ("medium", True))
+    assert result.layout == (("codex enabled", True), ("62", True), ("sol", True), ("medium", True))
 
 
 def test_read_effort_ticked_with_siblings_still_there_is_complete() -> None:
-    result = st.read(codex, items("62+", "terra+", "high+", "medium", "low"), "codex")
+    result = read_enabled(codex, items("62+", "terra+", "high+", "medium", "low"), "codex")
     assert result.kind == "complete" and result.type == "codex-gpt62terra-high"
 
 
 def test_read_incomplete_and_empty() -> None:
-    result = st.read(codex, items("62+", "astra", "sol", "terra", "luna"), "codex")
+    result = read_enabled(codex, items("62+", "astra", "sol", "terra", "luna"), "codex")
     assert result.kind == "incomplete" and result.path == (("version", "62"),)
-    assert st.read(codex, items("62", "61", "6"), "codex").kind == "empty"
-    assert st.read(codex, [], "codex").layout == (("62", False), ("61", False), ("6", False))
+    assert read_enabled(codex, items("62", "61", "6"), "codex").kind == "empty"
+    assert read_enabled(codex, [], "codex").layout == (
+        ("codex enabled", True), ("62", False), ("61", False), ("6", False))
 
 
 def test_untick_middle_item_orphans_the_levels_below() -> None:  # F§8 test 2
-    result = st.read(codex, items("62+", "sol", "medium+"), "codex")
+    result = read_enabled(codex, items("62+", "sol", "medium+"), "codex")
     assert result.kind == "incomplete" and result.path == (("version", "62"),)
-    assert result.layout == (("62", True), ("astra", False), ("sol", False), ("terra", False), ("luna", False))
+    assert result.layout == (
+        ("codex enabled", True), ("62", True), ("astra", False), ("sol", False), ("terra", False), ("luna", False))
 
 
 def test_untick_first_item_empties_the_path() -> None:  # F§8 tests 4, 5
-    result = st.read(codex, items("62", "sol+", "medium+"), "codex")
+    result = read_enabled(codex, items("62", "sol+", "medium+"), "codex")
     assert result.kind == "empty"
-    assert result.layout == (("62", False), ("61", False), ("6", False))
-    result = st.read(claude, items("opus", "55+", "high+"), "claude")
-    assert [name for name, _ in result.layout] == ["fable", "opus", "sonnet", "haiku"]
+    assert result.layout == (("codex enabled", True), ("62", False), ("61", False), ("6", False))
+    result = read_enabled(claude, items("opus", "55+", "high+"), "claude")
+    assert [name for name, _ in result.layout] == ["claude enabled", "fable", "opus", "sonnet", "haiku"]
 
 
 def test_tick_of_the_open_level_after_unticked_siblings_extends_the_path() -> None:  # F§8 test 3
-    result = st.read(codex, items("62+", "astra", "sol", "terra+", "luna"), "codex")
+    result = read_enabled(codex, items("62+", "astra", "sol", "terra+", "luna"), "codex")
     assert result.kind == "incomplete" and result.path == (("version", "62"), ("variant", "terra"))
-    assert result.layout == (("62", True), ("terra", True), ("high", False), ("medium", False), ("low", False))
+    assert result.layout == (
+        ("codex enabled", True), ("62", True), ("terra", True), ("high", False), ("medium", False), ("low", False))
 
 
 def test_two_ticks_at_one_level_are_invalid() -> None:  # F§8 test 8
-    result = st.read(codex, items("62+", "astra", "sol+", "terra+", "luna"), "codex")
+    result = read_enabled(codex, items("62+", "astra", "sol+", "terra+", "luna"), "codex")
     assert result.kind == "invalid"
     assert result.problem == messages.SETTINGS_TREE_TWO_TICKS.format(harness="codex", level="variant")
     assert result.layout == ()
 
 
 def test_wrong_ticks_are_invalid() -> None:
-    hand_made = st.read(codex, items("62+", "sol", "foo+"), "codex")
+    hand_made = read_enabled(codex, items("62+", "sol", "foo+"), "codex")
     assert hand_made.problem == messages.SETTINGS_NOT_OFFERED.format(harness="codex", item="foo")
-    wrong_level = st.read(codex, items("medium+", "62", "61"), "codex")
+    wrong_level = read_enabled(codex, items("medium+", "62", "61"), "codex")
     assert wrong_level.kind == "invalid"
-    after_complete = st.read(codex, items("62+", "sol+", "medium+", "extra+"), "codex")
+    after_complete = read_enabled(codex, items("62+", "sol+", "medium+", "extra+"), "codex")
     assert after_complete.kind == "invalid"
 
 
 def test_flat_items_are_recognized() -> None:
-    assert st.read(codex, items("codex-gpt62sol-medium+", "62"), "codex").kind == "flat"
+    assert read_enabled(codex, items("codex-gpt62sol-medium+", "62"), "codex").kind == "flat"
 
 
 def test_names_are_normalized_and_sorted_by_position() -> None:
-    result = st.read(codex, [("medium", True, 3.0), (" 6 2", True, 1.0), ("sol", True, 2.0)], "codex")
+    result = read_enabled(codex, [("medium", True, 3.0), (" 6 2", True, 1.0), ("sol", True, 2.0)], "codex")
     assert result.type == "codex-gpt62sol-medium"
 
 
+def test_switch_states_missing_duplicates_and_position() -> None:
+    """harness-enable T§2, T§12 "Pure": the first switch decides; a missing one is read from the ticks and use."""
+    path = items("62+", "sol+", "medium+")
+    ticked = st.read(codex, [(st.switch("codex"), True, -1.0), *path], "codex", False)
+    assert ticked.kind == "complete" and ticked.layout[0] == ("codex enabled", True)
+    unticked = st.read(codex, [(st.switch("codex"), False, -1.0), *path], "codex", True)
+    assert unticked.kind == "disabled" and unticked.layout == (("codex enabled", False),)
+
+    assert st.read(codex, [], "codex", True).kind == "empty"  # missing, but the harness is in use
+    assert st.read(codex, [], "codex", False).kind == "disabled"  # missing, nothing ticked, not in use
+    assert st.read(codex, items("62+"), "codex", False).kind == "incomplete"  # another tick reads as enabled
+    assert st.read(codex, items("62+"), "codex", True).kind == "incomplete"
+
+    first_unticked = [("codex enabled", False, 1.0), ("codex enabled", True, 2.0), *path]
+    assert st.read(codex, first_unticked, "codex", True).kind == "disabled"
+    first_ticked = [("62", True, 1.0), ("codex enabled", True, 2.0), ("codex enabled", False, 3.0),
+                    ("sol", True, 4.0), ("medium", True, 5.0)]
+    out_of_place = st.read(codex, first_ticked, "codex", False)
+    assert out_of_place.kind == "complete" and out_of_place.layout[0] == ("codex enabled", True)
+
+
+def test_unticked_switch_wins_over_flat_and_orphan_items_and_an_empty_tree_has_no_options() -> None:
+    """harness-enable T§2, T§12 "Pure": disabled is decided before the earlier layout; a tree without types is bare."""
+    entries = items("codex enabled", "codex-gpt62sol-medium+", "62", "sol", "medium+")
+    disabled = st.read(codex, entries, "codex", True)
+    assert disabled.kind == "disabled" and disabled.layout == (("codex enabled", False),)
+    empty = st.Tree.of(())
+    ticked = st.read(empty, items("codex enabled+"), "codex", False)
+    assert ticked.kind == "empty" and ticked.layout == (("codex enabled", True),)
+    assert st.read(empty, items("codex enabled"), "codex", True).layout == (("codex enabled", False),)
+
+
+def test_flat_checklist_without_a_tick_depends_on_use() -> None:
+    """harness-enable T§2, T§12 "Pure": full-type items without a tick are flat only while the harness is in use."""
+    entries = items("codex-gpt62sol-medium", "codex-gpt62terra-high")
+    assert st.read(codex, entries, "codex", True).kind == "flat"
+    disabled = st.read(codex, entries, "codex", False)
+    assert disabled.kind == "disabled" and disabled.layout == (("codex enabled", False),)
+
+
+def test_edits_create_a_missing_switch_with_its_state_without_ticking_existing_items() -> None:
+    """harness-enable T§2, T§12 "Pure": creation carries the switch's tick; user ticks are never rewritten here."""
+    enabled = st.edits(checklist("62+"), st.layout_of("codex", codex, ()))
+    created = [op for op in enabled if op.kind == "create" and op.name == "codex enabled"]
+    assert len(created) == 1 and created[0].ticked is True
+    disabled = st.edits(checklist("62+"), st.layout_of("codex", codex, None))
+    created = [op for op in disabled if op.kind == "create" and op.name == "codex enabled"]
+    assert len(created) == 1 and created[0].ticked is False
+
+    wrong_state = st.edits(checklist("codex enabled", "62+"), st.layout_of("codex", codex, ()))
+    assert not [op for op in wrong_state if op.kind == "tick"]
+    wrong_state = st.edits(checklist("codex enabled+", "62+"), st.layout_of("codex", codex, None))
+    assert not [op for op in wrong_state if op.kind == "tick"]
+
+
 def test_edits_minimal_writes_without_ticks() -> None:
-    current = checklist("62+", "sol", "medium+")
-    layout = st.read(codex, items("62+", "sol", "medium+"), "codex").layout
+    current = checklist("codex enabled+", "62+", "sol", "medium+")
+    layout = read_enabled(codex, items("62+", "sol", "medium+"), "codex").layout
     ops = st.edits(current, layout)
     assert all(op.kind != "tick" for op in ops)
     assert [op.name for op in ops if op.kind == "create"] == ["astra", "terra", "luna"]
     assert all(not op.ticked for op in ops if op.kind == "create")
-    assert [op.item_id for op in ops if op.kind == "delete"] == ["i2"]
+    assert [op.item_id for op in ops if op.kind == "delete"] == ["i3"]
     kinds = [op.kind for op in ops]
     assert kinds == sorted(kinds, key=["create", "tick", "move", "delete"].index)
 
 
 def test_edits_nothing_when_at_layout() -> None:
-    assert st.edits(checklist("62+", "sol+", "medium+"), (("62", True), ("sol", True), ("medium", True))) == []
+    assert st.edits(checklist("codex enabled+", "62+", "sol+", "medium+"),
+                      (("codex enabled", True), ("62", True), ("sol", True), ("medium", True))) == []
 
 
 def test_edits_tick_path_writes_ticks_and_deletes_ticked_last() -> None:
-    current = checklist("codex-gpt62sol-medium+", "codex-gpt62sol-low", "sol")
-    ops = st.edits(current, (("62", True), ("sol", True), ("medium", True)), tick_path=True)
+    current = checklist("codex enabled+", "codex-gpt62sol-medium+", "codex-gpt62sol-low", "sol")
+    ops = st.edits(current, (("codex enabled", True), ("62", True), ("sol", True), ("medium", True)), tick_path=True)
     creates = [op for op in ops if op.kind == "create"]
     assert [(op.name, op.ticked) for op in creates] == [("62", True), ("medium", True)]
-    assert [op for op in ops if op.kind == "tick"] == [st.Op("tick", ticked=True, item_id="i2")]
-    assert [op.item_id for op in ops if op.kind == "delete"] == ["i1", "i0"]
-    lowest = 1024.0
+    assert [op for op in ops if op.kind == "tick"] == [st.Op("tick", ticked=True, item_id="i3")]
+    assert [op.item_id for op in ops if op.kind == "delete"] == ["i2", "i1"]
+    lowest = 2048.0  # the first item left out of the layout: every layout position comes before it
     assert all(op.pos < lowest for op in ops if op.kind in ("create", "move"))
 
 
 def test_edits_tick_path_unticks_for_an_empty_layout() -> None:
-    ops = st.edits(checklist("62+", "sol+", "medium+"), codex.layout(()), tick_path=True)
-    assert st.Op("tick", ticked=False, item_id="i0") in ops
-    assert {op.item_id for op in ops if op.kind == "delete"} == {"i1", "i2"}
+    ops = st.edits(checklist("codex enabled+", "62+", "sol+", "medium+"),
+                   st.layout_of("codex", codex, ()), tick_path=True)
+    assert st.Op("tick", ticked=False, item_id="i1") in ops
+    assert {op.item_id for op in ops if op.kind == "delete"} == {"i2", "i3"}
 
 
 # ---------------------------------------------------------------------- evaluator (setting-tree T§3)
@@ -186,12 +253,14 @@ NOW = datetime(2026, 12, 17, 12, 0, 0, tzinfo=timezone.utc)
 SEED = "codex-gpt62sol-medium"
 
 
-def setting_card(key: str, *spec: str, age: float = 30.0, card_id: str = "c1") -> Card:
+def setting_card(key: str, *spec: str, age: float = 30.0, card_id: str = "c1", harness: str = "codex",
+                 switched: bool = True) -> Card:
     stamp = (NOW - timedelta(seconds=age)).isoformat().replace("+00:00", "Z")
-    entries = [CheckItem(f"{card_id}-{i}", s.rstrip("+"), "complete" if s.endswith("+") else "incomplete",
-                         float((i + 1) * 1024)) for i, s in enumerate(spec)]
+    names = [f"{harness} enabled+", *spec] if switched else list(spec)
+    entries = [CheckItem(f"{card_id}-{harness}-{i}", s.rstrip("+"), "complete" if s.endswith("+") else "incomplete",
+                         float((i + 1) * 1024)) for i, s in enumerate(names)]
     return Card(card_id, "s", "b", boardconfig.TITLES[key], "", "", "l", 1.0, [], [], False, stamp,
-                [Checklist("k1", card_id, "codex", 1.0, entries)])
+                [Checklist("k1", card_id, harness, 1.0, entries)])
 
 
 def spec_of(key: str) -> boardconfig.CardSpec:
@@ -228,7 +297,7 @@ def test_empty_optional_card_means_none_and_is_applied() -> None:  # F§8 test 7
 def test_complete_path_applies_its_type() -> None:  # F§8 test 3
     result = evaluate(setting_card("impl", "62+", "terra+", "high+"), in_force_state("impl", SEED))
     assert result.values["impl"] == {"codex": "codex-gpt62terra-high"}
-    assert result.actions[0].text == boardconfig.applied_text({"codex": SEED}, {"codex": "codex-gpt62terra-high"})
+    assert result.actions[0].text == boardconfig.applied_text({"codex": SEED}, {"codex": "codex-gpt62terra-high"}, "impl")
 
 
 def test_two_ticks_give_error_and_keep_the_value() -> None:  # F§8 test 8
@@ -239,8 +308,8 @@ def test_two_ticks_give_error_and_keep_the_value() -> None:  # F§8 test 8
 
 
 def test_flat_checklist_keeps_the_one_tick_rules() -> None:
-    result = evaluate(setting_card("impl", "codex-gpt62sol-medium", "codex-gpt62terra-high+", "62+"),
-                      in_force_state("impl", SEED))
+    result = evaluate(setting_card("impl", "codex-gpt62sol-medium", "codex-gpt62terra-high+", "62+",
+                                   switched=False), in_force_state("impl", SEED))
     assert result.values["impl"] == {"codex": "codex-gpt62terra-high"}
 
 
@@ -340,16 +409,17 @@ def test_paid_swe_21_shows_lightning_and_priority_never_standard(devin):
 
 def test_a_devin_checklist_is_read_and_edited_like_any_other(devin):
     path = devin_path(devin, "paid", "fusion", "opus")
-    read = st.read(devin, items("paid+", "single", "fusion+", "opus+"), "devin")
+    read = read_enabled(devin, items("paid+", "single", "fusion+", "opus+"), "devin")
     assert read.kind == "incomplete" and read.path == path
     assert [name for name, _ in devin.layout(read.path)] == ["paid", "fusion", "opus", "55", "5"]
-    done = st.read(devin, items("paid+", "fusion+", "opus+", "55+", "standard+", "medium+", "+swe21medium+"), "devin")
+    done = read_enabled(devin, items("paid+", "fusion+", "opus+", "55+", "standard+", "medium+", "+swe21medium+"), "devin")
     assert (done.kind, done.type) == ("complete", "devin-fopus55swe21medium-medium")
     # unticking an item shows the alternatives again: the path stops there
-    again = st.read(devin, items("paid+", "single", "fusion"), "devin")
+    again = read_enabled(devin, items("paid+", "single", "fusion"), "devin")
     assert again.kind == "incomplete" and again.path == (("cost", "paid"),)
     # a layout is written like any other: the missing items are created, the stale ones deleted
-    ops = st.edits(checklist("free", "paid+"), [("paid", True), ("single", False), ("fusion", False)])
+    ops = st.edits(checklist("devin enabled+", "free", "paid+"),
+                   [("devin enabled", True), ("paid", True), ("single", False), ("fusion", False)])
     assert sorted(op.kind for op in ops) == ["create", "create", "delete", "move"]
 
 
@@ -471,7 +541,7 @@ def test_malformed_confirmation_is_dropped(damage: dict[str, object] | None) -> 
 
 def two_harness_card(key: str = "impl", optional: bool = False) -> tuple[Card, boardconfig.CardSpec]:
     card = setting_card(key, "62+", "sol+", "medium+")
-    other = setting_card(key, "opus+", "55+", "high+").checklists[0]
+    other = setting_card(key, "opus+", "55+", "high+", harness="claude").checklists[0]
     other.id, other.name, other.pos = "k2", "claude", 0.0
     card.checklists.append(other)
     spec = boardconfig.CardSpec(key, {"codex": CODEX, "claude": CLAUDE},
@@ -485,7 +555,7 @@ def test_other_checklist_progress_delays_all_ticks() -> None:
     state = boardconfig.evaluate(SettingsRead([card], NOW, True), boardconfig.SettingsState(), {"impl": spec}).state
     state.cards["c1"]["confirm"] = boardconfig.new_confirm("impl", evidence_tick("old", 60).date)
     progress, _ = two_harness_card()
-    progress.checklists[1].items = setting_card("impl", "opus+", "55", "5").checklists[0].items
+    progress.checklists[1].items = setting_card("impl", "opus+", "55", "5", harness="claude").checklists[0].items
     ticks = {"c1": [evidence_tick("a"), evidence_tick("b", 19, "k2")]}
     pending = boardconfig.evaluate(SettingsRead([progress], NOW, True), state, {"impl": spec}, evidence=ticks)
     assert pending.actions == []

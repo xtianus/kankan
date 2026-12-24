@@ -68,6 +68,14 @@ def test_project_override_reads_kankan_tune_and_null_deletes_key(tmp_path):
     assert load_adapter(None, "codex").known and load_adapter(None, "codex").status is not None  # no project: the shipped value
 
 
+def test_merging_leaves_both_inputs_unchanged():
+    base = {"a": {"b": {"c": 1}, "models": {"x": 1}}, "l": [1]}
+    override = {"a": {"b": {"d": 2, "c": None}, "models": {"y": 2}}, "l": [2]}
+    before = json.dumps([base, override])
+    assert adapters._deep_merge(base, override) == {"a": {"b": {"d": 2}, "models": {"y": 2}}, "l": [2]}
+    assert json.dumps([base, override]) == before
+
+
 def test_null_deletes_nested_keys_and_whole_harnesses(tmp_path):
     assert adapters._deep_merge({"a": {"b": 1, "c": 2}, "d": 3}, {"a": {"b": None}, "d": None, "e": None}) == {"a": {"c": 2}}
     assert adapters._deep_merge({"a": {"b": 1}}, {"a": {"x": {"y": None}}}) == {"a": {"b": 1, "x": {}}}
@@ -121,6 +129,9 @@ def test_unreadable_override_files_are_config_errors(tmp_path):
     assert "invalid adapter overrides" in refused(checkout=checkout)
     (checkout / "kankan.tune" / "agents.json").write_text(json.dumps({"claude": "x"}))
     assert "must be an object" in refused(checkout=checkout)
+    (checkout / "kankan.tune" / "agents.json").unlink()
+    (checkout / "kankan.tune" / "agents.json").mkdir()  # reading a directory fails, also as root
+    assert "invalid adapter overrides" in refused(checkout=checkout)
 
 
 # ---------------------------------------------------------------------- validation (§2.1)

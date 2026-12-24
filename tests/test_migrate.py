@@ -169,6 +169,12 @@ def test_migrate_full(v1, fake_trello, capsys):
                        if c["idCard"] == settings[title].id and c["name"] == "claude"]
         assert checklist_types(checklist) == [agent_type]
         assert not any("-" in item["name"] for item in checklist["checkItems"])
+        first = min(checklist["checkItems"], key=lambda item: item["pos"])
+        assert (first["name"], first["state"]) == ("claude enabled", "complete")  # harness-enable T§7
+        others = [c for c in fake.state["checklists"].values()
+                  if c["idCard"] == settings[title].id and c["name"] != "claude"]
+        assert all([(i["name"], i["state"]) for i in c["checkItems"]] == [(f"{c['name']} enabled", "incomplete")]
+                   for c in others)  # harness-enable F§8: `up` names no other harness
 
 
 def test_migrate_board_list_limit_preserves_cards_and_reuses_first_list(v1, fake_trello, capsys):

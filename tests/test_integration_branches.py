@@ -27,7 +27,7 @@ def test_integration_branch_journeys(git_repo, fake_trello, monkeypatch, tmp_pat
     git(git_repo, "commit", "-qm", "my work")
     git(git_repo, "checkout", "-q", "main")
     commit = git(git_repo, "rev-parse", "my-work")
-    os.chdir(git_repo)
+    monkeypatch.chdir(git_repo)
     card = integrate.merge_request(project, AdminActor(), "my-work", "26-cms")
     agents = Agents(project, fake, monkeypatch)
     try:

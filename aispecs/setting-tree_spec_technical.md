@@ -18,15 +18,16 @@ Implements [setting-tree F§1–§9](setting-tree_spec_functional.md). It change
 
 ## 2. Reading a checklist
 
-**Implements F§3, F§4, F§6.** `settingtree.read(tree, items)` takes the checklist's items as `(name, ticked, pos)`, sorts them by position and normalizes each name with `boardconfig.item_name`. It returns a `TreeRead`:
+**Implements F§3, F§4, F§6.** `settingtree.read(tree, items, harness, in_use)` takes the checklist's items as `(name, ticked, pos)`, sorts them by position and normalizes each name with `boardconfig.item_name`. It reads the switch first: an unticked one gives the kind `disabled`, and the rules below apply to the other items only when it is ticked ([harness-enable T§2](harness-enable_spec_technical.md#2-the-switch-in-the-choice-tree)). It returns a `TreeRead`:
 
 - `kind`:
   - `flat` when any item name contains `-` ([§6](#6-existing-boards));
+  - `disabled` when the switch is unticked;
   - `complete`, `incomplete` or `empty` from the ticked path;
   - `invalid` with a `problem`;
 - `path`: the ticked path;
 - `type`: the type name when `complete`;
-- `layout`: the item list kankan wants for that path, as `(name, ticked)` pairs. It holds the path ticked, followed by `options(path)` unticked, in the tree's order. The item just unticked thus takes its place among its siblings.
+- `layout`: the item list kankan wants for that path, as `(name, ticked)` pairs. It holds the ticked switch, the path ticked and `options(path)` unticked, in the tree's order (`disabled`: the unticked switch alone), built by `settingtree.layout_of` ([harness-enable T§2](harness-enable_spec_technical.md#2-the-switch-in-the-choice-tree)). The item just unticked thus takes its place among its siblings.
 
 The ticked items, in position order, are matched one level at a time:
 
@@ -39,7 +40,7 @@ Unticked items never extend the path: they are the open level, leftovers of an e
 
 ## 3. Judgement
 
-**Implements F§5, F§6.** `boardconfig._validate` calls `settingtree.read` for each required checklist:
+**Implements F§5, F§6.** `boardconfig._validate` calls `settingtree.read` for each required checklist. A `disabled` one chooses `None` on every card, and the cases of a missing, `leaving` or `absent` checklist are those of [harness-enable T§4](harness-enable_spec_technical.md#4-judgement). For the others:
 
 | `kind` | Phase card | Optional card |
 |---|---|---|
@@ -61,17 +62,17 @@ In `evaluate`, a card whose `last_activity` is not later than `own_activity`, an
 
 ## 4. The tree step
 
-**Implements F§4, F§5.** `boardsettings.tree_step(project, read)` brings each checklist to its `layout`. It runs after `apply_read` in `boardsettings.poll`, the usual and the fast pace alike, since the fast step calls `poll` ([fast-poll T§5](fast-poll_spec_technical.md#5-the-fast-step)). It also runs at the end of `settings_setup._construct` (`up`, `doctor`). It never runs in `refresh`, so `kankan status` writes nothing.
+**Implements F§4, F§5.** `boardsettings.tree_step(project, read)` brings each checklist to its `layout`; for a `disabled` checklist that deletes every item but the switch ([harness-enable T§6](harness-enable_spec_technical.md#6-writing-the-checklists)). It runs after `apply_read` in `boardsettings.poll`, the usual and the fast pace alike, since the fast step calls `poll` ([fast-poll T§5](fast-poll_spec_technical.md#5-the-fast-step)). It also runs at the end of `settings_setup._construct` (`up`, `doctor`). It never runs in `refresh`, so `kankan status` writes nothing.
 
 1. It takes `settings-construction.lock` without waiting (a new `blocking=False` form of `settings_setup.construction_lock`). When `up` or `doctor` holds the lock, the step is skipped until the next poll.
 2. For each setting card of `read` that is not under construction (`state.construction`), and each checklist of a harness in its spec, it computes `settingtree.read`. It acts on `incomplete`, `empty` and `complete` when the items differ from `layout`, for example an effort just ticked with its siblings still there. It leaves `invalid` alone. It leaves `flat` to [§6](#6-existing-boards). It also leaves alone a `complete` path whose type is no longer offered, which can only be `invalid` and is repaired by `doctor` ([§7](#7-paths-written-by-kankan)). No judgement is needed first: the 10-second rule applies only to the value, never to the rewrite.
 3. Before writing, it reads the card live (`project.board.card(card_id, LIVE)`) and computes again from that read. When the fresh read is `invalid` or already at its layout, nothing is written. This live read's `last_activity` is the `user_activity` stored in step 5, so a tick made between the triggering read and this one is not judged early. A tick the user makes during the writes is seen at the next step and rewritten from there. A sibling the user ticks between the live read and its deletion is lost: an accepted race.
-4. `settingtree.edits(items, layout)` gives the writes, all existing C8 calls ([kanban requirements C8](kanban_requirements.md)):
+4. `settingtree.edits(items, layout)` gives the writes, all existing C8 calls ([kanban requirements C8](kanban_requirements.md)); a missing switch is created with the tick of its layout:
    - match each layout entry to the first unused item with the same name, preferring one with the same tick state;
    - create the missing entries at their positions (`create_check_item`, unticked);
    - move the matched items whose position differs (`move_check_item`);
    - delete the other items (`delete_check_item`).
-   Positions are `index * settings_setup.POS_STEP`. The tree step never ticks or unticks an item: the ticks are the user's. Any interruption converges at the next step, since the layout is recomputed from the board.
+   Positions are `index * settings_setup.POS_STEP`. The tree step never ticks or unticks an existing item: the ticks are the user's. Any interruption converges at the next step, since the layout is recomputed from the board.
 5. After writing, it reads the card live again and, under the project lock, stores `trees[card_id]` ([§3](#3-judgement)) with the `last_activity` of step 3's live read as `user_activity`.
 
 The writes are made with kankan's account, so the fast-poll activity read never counts them ([fast-poll T§4](fast-poll_spec_technical.md#4-observing-activity), step 6), and they never open or extend a window. Each step costs two live card reads and as many writes as items change, about 4–14 for one level (efforts are at most 6 items). That fits within the client's sliding window of 90 attempts per 10 seconds.
@@ -85,11 +86,11 @@ The writes are made with kankan's account, so the fast-poll activity read never 
 - tick one alternative per level;
 - the type applies once the effort is ticked.
 
-The optional cards add that an empty checklist means none. `settings_setup._build` rewrites the description of an existing card when it differs from `_help(key)`, so `doctor` and `up` update older boards.
+The six cards add one sentence on the switch (`SETTINGS_HELP_SWITCH`); on the optional cards, an unticked switch, or a ticked one without a choice, means none ([harness-enable T§6](harness-enable_spec_technical.md#6-writing-the-checklists)). `settings_setup._build` rewrites the description of an existing card when it differs from `_help(key)`, so `doctor` and `up` update older boards.
 
 ## 6. Existing boards
 
-**Implements F§7, "Existing boards".** A `flat` checklist is one with any item whose name contains `-`: the full-type items of the earlier layout, and of `kankan migrate`, which keeps writing them ([ops T§3](workflowops_spec_technical.md#3-board-version-and-kankan-migrate)). The tree step and `_construct` convert it. The conversion is the one rewrite that ticks items, using `settingtree.edits(..., tick_path=True)`:
+**Implements F§7, "Existing boards".** The switches of an existing board are added as in [harness-enable T§7](harness-enable_spec_technical.md#7-existing-boards); an unticked switch disables a `flat` checklist too. A `flat` checklist is one with any item whose name contains `-`: the full-type items of the earlier layout, and of `kankan migrate`, which keeps writing them ([ops T§3](workflowops_spec_technical.md#3-board-version-and-kankan-migrate)). The tree step and `_construct` convert it. The conversion is the one rewrite that ticks items, using `settingtree.edits(..., tick_path=True)`:
 
 - **one valid tick (on the full-type items):** the target is the complete path of the ticked type;
 - **no tick:** the target is the empty layout, the first shown level unticked;
@@ -103,8 +104,8 @@ The judgement of a `flat` checklist keeps the earlier one-tick rules on its full
 
 **Implements F§7.** `settings_setup` replaces its flat-list helpers with tree writes that use `settingtree.edits`:
 
-- `_build` on a new checklist: the items are `Tree.path_of(wanted)` ticked, or the empty layout for `None` on an optional card.
-- `_tick` (seeds, F§7 "Seeds"): the layout of `path_of(target)` with every path item ticked, or the empty layout for `None`. Here the path items are created or ticked by kankan, and items outside the layout are deleted. It keeps its contract of reading the checklist again first and returning whether anything was written.
+- `_build` on a new checklist: the items are the layout of `settingtree.layout_of`: the ticked switch and `Tree.path_of(wanted)` ticked, or the unticked switch alone for `None` ([harness-enable T§6](harness-enable_spec_technical.md#6-writing-the-checklists)).
+- `_tick` (seeds, F§7 "Seeds"): the layout of the ticked switch and `path_of(target)` with every path item ticked, or the unticked switch alone for `None`. Here the path items are created or ticked by kankan, and items outside the layout are deleted. It keeps its contract of reading the checklist again first and returning whether anything was written.
 - `_sync_checklist` (withdrawn types, [agents T§3.6](workflowagents_spec_technical.md#36-model-checks)), for a `complete` path whose type is no longer offered: the path of the value in force when still offered, otherwise the seed, ticked. The comment is the existing `SETTINGS_RETICKED`/`SETTINGS_RETICKED_SEED`, with the withdrawn type's name in place of the item. The tick-before-delete order is kept: the new path's items are created ticked before the old ones are deleted. An `incomplete` or `empty` checklist is brought to its layout. New options appear in the open level by construction. A path whose ticked items are a complete path of the value in force or the seed that is no longer offered is recognized by `settingtree.names_path`, since its tree is gone. When neither the value in force nor the seed is offered, the checklist becomes the empty tree, which leaves the choice to the user. Any other `invalid` checklist is cut before its first ticked item that is not an option of its position (`settingtree.truncated`): a withdrawn version, variant or effort of an incomplete path, and also an item added by hand. Two ticked options of one level are left alone, for the user to fix.
 
 After any of these writes, `trees[card_id]` is updated as in [§4](#4-the-tree-step), step 5.
@@ -139,7 +140,7 @@ After any of these writes, `trees[card_id]` is updated as in [§4](#4-the-tree-s
 - **Integration** (`tests/test_settingtree_board.py`, `tests/test_phase_settings.py`, `tests/test_doctor.py`, `tests/test_status.py`, fake Trello, controllable clock, with the fast-poll window):
   - untick, tick and tick an effort, each answered at the fast pace, with the "applied" comment 10–13 s after the last tick (tests 2, 3);
   - kankan's rewrites neither open nor extend a window (test 9);
-  - `up` seeds and creation write complete paths, and an optional harness without a type gets an empty checklist (test 10);
+  - `up` seeds and creation write complete paths, and an optional harness without a type gets an unticked switch (test 10, [harness-enable T§6](harness-enable_spec_technical.md#6-writing-the-checklists));
   - `doctor` after a catalog withdrawal (test 11);
   - conversion of a flat board with one tick, no tick and two ticks, with no "applied" comment and no change of value (test 12). The same on `Team Review Agents` with one tick, which keeps the teammate. An interrupted conversion, with tree items beside the full-type items, is judged by the full-type items and completed by the next step;
   - the tree step skipped while `settings-construction.lock` is held;

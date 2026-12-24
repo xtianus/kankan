@@ -39,7 +39,7 @@ def test_up_announces_before_board_check_and_keeps_stdout_json(git_repo, fake_tr
     result = json.loads(out)
     assert result["ok"] and result["status"] == "success"
     assert set(result["data"]) == {"agents", "dispatcher_started", "started", "not_started", "given_up_cleared", "settings",
-                                   "cost_accepted", "free"}
+                                   "cost_accepted", "free", "effective"}
     assert all(": created with " in line for line in result["data"]["settings"])
 
 

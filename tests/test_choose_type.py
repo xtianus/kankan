@@ -1,5 +1,6 @@
 """Choosing a type (agents technical §6.3; agents functional §12 tests 1–4, 7; workflow functional §15 test 7;
 workflow technical §8.1; agents technical §5.9)."""
+import json
 from dataclasses import replace
 
 import pytest
@@ -8,6 +9,7 @@ from kankan.boardreader import LIVE
 from kankan.refstore import card_ref
 from kankan import boardsettings, checklists, dispatcher, labels
 from kankan.cards import Record
+from kankan.config import save_config
 from kankan.model_catalog import parse_type
 from kankan.workflow import Context, InstanceView
 from tests.helpers import bind_project
@@ -15,6 +17,7 @@ from tests.helpers import bind_project
 CLAUDE = "claude-opus55-medium"
 CLAUDE_OLD = "claude-opus48-medium"
 CODEX = "codex-gpt61sol-high"
+CLAUDE_GONE = "claude-opus1-max"  # a type no adapter offers any more
 
 
 @pytest.fixture
@@ -183,6 +186,22 @@ def test_review_prefers_another_harness_unless_capped(project, fake, types):
                   views=[view("review-codex-1", CODEX)]) == CLAUDE  # the Codex reviewer works
 
 
+@pytest.mark.parametrize("names, expected", [
+    ([f"analysis: {CODEX}", f"impl: {CLAUDE_GONE}"], CODEX),
+    ([f"impl: {CLAUDE_GONE}"], CODEX),
+    (["claude-related", f"impl: {CLAUDE_GONE}"], CODEX),
+    (["codex-related", f"impl: {CLAUDE_GONE}"], CODEX),
+    (["claude-related"], CLAUDE),  # not an implementer label: no preference
+    ([f"analysis: {CLAUDE}"], CLAUDE),
+])
+def test_review_preference_reads_only_implementer_labels(project, fake, types, names, expected):
+    """phase-labels F§3 and F§7 check 7 (T§3): the harness of an implementer label whose type is no longer offered."""
+    review = {"review": [CLAUDE, CODEX]}
+    room = {("review", "claude"): 2, ("review", "codex"): 2}
+    labelled = card(project, fake, "review", labels=names)
+    assert choose(project, types, labelled, "review", phase_types=review, maxima=room) == expected
+
+
 # ---------------------------------------------------------------------- a type paused by an instance not starting
 
 CODEX_MEDIUM = "codex-gpt61sol-medium"
@@ -278,3 +297,43 @@ def test_instance_limit_reason_and_precedence(project, fake, types):
     assert dispatcher.choose_type(ctx.snapshot.cards[plain], "impl", ctx) == "model check limit"
     assert choose(project, types, plain, phase_types={"impl": [CLAUDE, CODEX]}, views=limited +
                   [view("impl-codex-1", CODEX, "waitinguser")]) == dispatcher.MAX_REACHED
+
+
+# ---------------------------------------------------------------------- harnesses enabled on the setting cards (harness-enable T§5)
+
+def write_card_values(project, key, values):
+    """Replace the values in force of one setting card in ``board-settings.json`` and mark its phase converted."""
+    path = project.paths.kankan_dir / "board-settings.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    state = json.loads(path.read_text()) if path.exists() else {}
+    record = state.setdefault("settings", {}).setdefault(key, {})
+    record["value"] = values
+    if key in ("analysis", "impl", "review", "integration") and key not in state.setdefault("switched", []):
+        state["switched"].append(key)
+    path.write_text(json.dumps(state))
+
+
+def test_unserved_phase_waits_with_no_agent_type_enabled(project, fake, types):
+    """harness-enable F§11 test 11: the reason of a phase whose harnesses are all disabled precedes the card's other
+    type restrictions."""
+    restricted = card(project, fake, labels=[CLAUDE], ticks=["only use codex for implementation"])
+    ctx = replace(ctx_for(project, types, {"impl": [CLAUDE, CODEX]}), unserved=["impl"])
+    assert dispatcher.choose_type(ctx.snapshot.cards[restricted], "impl", ctx) == dispatcher.NO_TYPE
+
+
+def test_serving_order_and_default_maximum_of_card_only_harnesses(project, isolated_home):
+    """harness-enable F§4 and T§5: configured harnesses keep the order of `up`; the others follow claude, codex,
+    devin and then an override, and a harness enabled only on the card has the default maximum of 5."""
+    overrides = isolated_home / ".config" / "kankan" / "agents.json"
+    data = json.loads(overrides.read_text())
+    data.update({"zzz1": {}, "zzz2": {}, "zzz9": {}})
+    overrides.write_text(json.dumps(data))
+    project.cfg.agents = {"phases": {"impl": [{"type": "zzz2-x1-medium", "max": 7},
+                                              {"type": "zzz1-x1-medium", "max": 8}]}}
+    save_config(project.paths, project.cfg)
+    write_card_values(project, "impl", {"claude": CLAUDE, "codex": CODEX,
+                                        "devin": "devin-swe21-medium", "zzz9": "zzz9-x1-medium"})
+    assert boardsettings.serving(project, "impl") == ["zzz2", "zzz1", "claude", "codex", "devin", "zzz9"]
+    maxima = dispatcher.maxima(project)
+    assert maxima[("impl", "zzz2")] == 7 and maxima[("impl", "zzz1")] == 8
+    assert all(maxima[("impl", harness)] == 5 for harness in ("claude", "codex", "devin", "zzz9"))

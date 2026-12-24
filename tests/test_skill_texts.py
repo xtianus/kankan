@@ -140,6 +140,124 @@ def test_reviewer_skill_opens_each_objection_with_a_summary():
         assert tuple(re.findall(r"`([^`]+)`", line)[1:1 + len(values)]) == values
 
 
+def test_reviewer_skill_repeats_complete_passes():
+    """Thorough-review F§6 test 6: the passes, their limits, the aim and the single report."""
+    text = skill_text("kankan-review")
+    step = text.split("\n2. ", 1)[1].split("\n3. ", 1)[0]
+    for sentence in (
+            "Finding some problems is the start of the review, not its end. Work in complete passes. For every "
+            "review, make a new private directory outside the worktree, for example with `mktemp -d`, to hold the "
+            "working file and the `pass-<n>.diff` files:",
+            "A pass is a new reading of the whole change.",
+            "Start every pass by saving the whole diff to a new file `pass-<n>.diff` in that directory and "
+            "reading it to the end, then print the changed code of every changed file, with the surrounding code needed "
+            "to judge it, even when you remember it.",
+            "Output or memory from an earlier pass never counts, and probes are in addition to this reading, never "
+            "instead of it.",
+            "A pass that covers only selected files is not a pass.",
+            "At the end of every pass, before you start the next one or post the `Review passes` note, write a line "
+            "in the working file for every changed function and every other changed file: what you checked in this "
+            "pass, and the problem found or `none`.",
+            "Never write the lines of two passes together.",
+            "A pass without these lines does not count.",
+            "A problem is new in a pass when this review has not listed it yet, even when an earlier report raised it.",
+            "Repeat until a complete pass finds no new problem. Make at least 2 passes, even if the first finds "
+            "nothing, and at most 6. Do not report your findings before the last pass.",
+            "A review resumed after a suspension or a reassignment starts again from pass 1 with a new private "
+            "directory and working file.",
+            "Aim for at least 10 different problems. This is a target to keep you looking, not a quota: fewer, or "
+            "none, is a good result when the passes find no more. Never report a doubtful or invented problem to "
+            "reach it."):
+        assert sentence in step, sentence
+    bullets = [line.strip() for line in step.splitlines()]
+    positions = [next((number for number, line in enumerate(bullets) if line.startswith(f"- In {name},")), None)
+                 for name in ("pass 1", "pass 2", "every later pass")]
+    assert None not in positions and positions == sorted(positions), positions
+
+
+def test_reviewer_skill_follows_related_problems_and_earlier_answers():
+    """Thorough-review F§6 test 7: related problems, fixes, earlier reports and unfixed objections."""
+    text = skill_text("kankan-review")
+    reading = text.split("\n1. ", 1)[1].split("\n2. ", 1)[0]
+    assert "`Review outcome:` comments" in reading
+    assert "which you review as new code." in reading
+    assert "When a command's output is cut, read the missing part." in reading
+    step = text.split("\n2. ", 1)[1].split("\n3. ", 1)[0]
+    for sentence in (
+            "When you find a problem, look for the same kind of mistake elsewhere in the change and for other "
+            "circumstances in which the same code goes wrong. Report them now, and make the requested change cover "
+            "them all.",
+            "Name the report that raised it.",
+            "Raise again a problem that should have been fixed and is still present, or that has no answer.",
+            "When only settled or skipped problems remain, you have found no problems."):
+        assert sentence in step, sentence
+    earlier = step.split("Problems from earlier reports follow", 1)[1]
+    bullets = [line.strip() for line in earlier.splitlines() if line.strip().startswith("- ")]
+    assert len(bullets) >= 2
+    for bullet, sentences in zip(bullets, (
+            ("Do not raise again a problem that it answers with a reason (not valid, or correct but left unfixed), "
+             "unless a board member asked in `comments` after that answer to fix it (quote the request), or the "
+             "reason is wrong or no longer holds because the code has changed (say why).",
+             "Contest an answer only once if it is wrong or no longer holds.",
+             "After the implementer answers that contest, the problem is settled unless a board member writes a new "
+             "request or the code changes so that the answer no longer holds.",
+             "This once-only limit does not settle a requested problem that the implementer judges correct but "
+             "leaves unfixed; the next bullet governs it."),
+            ("A board member's request reopens only answers given before that request.",
+             "Once the implementer refuses the requested problem with a reason, the old request no longer reopens it.",
+             "A requested problem that the implementer judges correct but leaves unfixed should have been fixed: "
+             "raise it again while it is still present."))):
+        for sentence in sentences:
+            assert sentence in bullet, sentence
+    assert "You may raise a problem from an earlier report if it is still present" not in text
+    assert "Without a board member's request, do this only once per problem" not in text
+    implementation = skill_text("kankan-implementation")
+    outcome = implementation.split("\n## Outcome comments\n", 1)[1].split("\n## ", 1)[0]
+    for words in ("`Not valid:`", "`Correct, left unfixed:`", "`- <n>. <title>: <reason>`"):
+        assert words in outcome, words
+    assert outcome.index("`Not valid:`") < outcome.index("`Correct, left unfixed:`")
+    assert outcome.index("`Correct, left unfixed:`") < outcome.index("`Skipped (reviewers: do not raise these again):")
+    for sentence in (
+            "The same holds for an objection of an earlier report that was answered as invalid or left unfixed",
+            "if it is correct and still unfixed, fix it, also when no report is left to judge",
+            "never leave it unfixed because the fix costs too much",
+            "The request does not make a wrong or unsound objection valid.",
+            "For a skipped objection of an earlier report that a board member asked to fix, judge it, also when no "
+            "report is left to judge",
+            "If it is correct and still unfixed, fix it; if it is wrong or unsound, refuse it as Outcome comments "
+            "says.",
+            "When a board member asked for the fix of a review objection and you judge the objection wrong or "
+            "unsound, post a note with `kankan note --json` beginning with `Review outcome: requested fixes` before "
+            "you hand the card on.",
+            "Name each refused objection's report, number, title and reason, one line each: "
+            "`- review_<n>.md <m>. <title>: <reason>`.",
+            "When the refused objection is also in a report you judge, list it in that report's outcome too. Post "
+            "that outcome first, then the requested-fix outcome. In the requested-fix outcome, name the report and "
+            "number the board member's request names; when it names none, use the report and number you judged.",
+            "Once a fix or a refusal has answered a board member's request, do not judge that request again merely "
+            "because it is still in `comments`, unless the request or the code it names has changed; judge a later "
+            "review objection that contests the answer as part of its report."):
+        assert sentence in implementation, sentence
+    assert "Also fix a skipped objection of an earlier report" not in implementation
+
+
+def test_reviewer_skill_reports_its_passes():
+    """Thorough-review F§6 test 8: the three forms of the note, posted before the card leaves `Review`."""
+    text = skill_text("kankan-review")
+    step = text.split("\n4. ", 1)[1].split("\n5. ", 1)[0]
+    assert step.startswith("After the last pass, whether or not you found problems, post the number of new "
+                           "problems of each pass with `kankan note --json`")
+    for form in ("`Review passes: 3 (4, 2, 0 new objections)`",
+                 "`Review passes: 2 (0, 0 new objections)` when you found none",
+                 "`Review passes: 6, limit reached (5, 3, 2, 2, 1, 1 new objections)` when pass 6 still found some"):
+        assert form in step, form
+    assert "Count only passes you really made." in step
+    note = text.index("`kankan note --json`, in one of these forms")
+    assert note < text.index("`kankan done --json`", note)
+    assert note < text.index("`kankan changes --file <path> --json`")
+    assert step.index("Count only passes you really made.") < step.index("`kankan done --json`")
+
+
 def test_user_manual_describes_thorough_review_reports():
     text = (Path(__file__).resolve().parents[1] / "docs/user-manual.md").read_text(encoding="utf-8")
     paragraph = next(part for part in text.split("\n\n") if "Review overflow" in part)
@@ -148,15 +266,76 @@ def test_user_manual_describes_thorough_review_reports():
         assert item in paragraph
 
 
+def test_user_manual_describes_repeated_review_passes():
+    """Thorough-review F§6 test 10: the passes, their note and the answered problems."""
+    text = (Path(__file__).resolve().parents[1] / "docs/user-manual.md").read_text(encoding="utf-8")
+    paragraph = next(part for part in text.split("\n\n") if "Review overflow" in part)
+    for words in ("until a complete pass finds nothing new", "2 to 6 passes",
+                  "Review passes: 3 (4, 2, 0 new objections)", "answered with a reason", "only once",
+                  "fixes a problem it judges correct rather than leaving it out because of cost",
+                  "A request reopens only answers given before it",
+                  "an answer given after the request can be contested at most once",
+                  "When the implementer refuses a requested fix, a comment on the card gives the reason",
+                  "a requested problem judged correct but left unfixed is raised again while it is still present"):
+        assert words in paragraph, words
+
+
 def test_teamreview_outcome_format():
     implementation = skill_text("kankan-implementation")
-    assert "`Review outcome: review_<n>.md by <type>: <total> objections, <invalid> not valid`" in implementation
+    assert "`Review outcome: review_<n>.md by <type>: <total> objections, <invalid> not valid, <skipped> skipped`" in implementation
     assert "`reviews[].type`" in implementation and "`unknown`" in implementation
     team = skill_text("kankan-teamreview")
     assert "`Team review outcome:`" in team
     assert "`<type>: <total> objections, <invalid> not valid`" in team
     assert "`<type>: no answer`" in team
     assert team.index("Team review outcome:") < team.index("findings applied, rejected")
+
+
+def test_implementation_skill_skips_low_value_objections_before_judging():
+    """Review-skip F§8 test 4: compare with the rules before judging, and report what was skipped."""
+    text = skill_text("kankan-implementation")
+    assert "first compare every numbered objection with the rules in `workflow.skip_objections`" in text
+    assert text.index("first compare every numbered objection") < text.index("Then judge the other objections")
+    assert "Skip an objection that meets a rule: neither judge it nor fix it, and never change its ratings." in text
+    assert "a board member (`role` `user`) asked in `comments` to fix" in text
+    assert "For a skipped objection of an earlier report that a board member asked to fix, judge it" in text
+    assert "also when no report is left to judge" in text
+    assert "In any case, with or without a report to judge, look in `comments` for requests to fix skipped" in text
+    assert "on task cards and merge requests alike" in text
+    assert ("When you fixed objections on request, precede the file list with one line for each, with its number "
+            "and report, as step 8 says.") in text
+    assert "`- <n>. <title>: likelihood <rating>, effects <rating>, fix effort <rating>; rule <rule>`" in text
+    assert "`0 skipped`" in text and "`Skipped (reviewers: do not raise these again):`" in text
+    assert "A skipped objection counts in the total and never as invalid." in text
+    assert "`skip_objections`" in skill_text("kankan-workflow")
+
+
+def test_reviewer_skill_does_not_raise_skipped_problems_again():
+    """Review-skip F§8 test 5: the rule and its two exceptions."""
+    text = skill_text("kankan-review")
+    assert ("Never raise again a problem that a `Review outcome:` comment lists as skipped, not even in other words "
+            "or with other ratings") in text
+    step = text.split("\n2. ", 1)[1].split("\n3. ", 1)[0]
+    for sentence in (
+            "There are two exceptions: a board member asked in `comments` to fix it and the implementer has not "
+            "answered that request yet (quote the request in the objection), or changes made after the skip made it "
+            "more likely or its effects worse (say what changed).",
+            "When the implementer answers the request, follow the rules for earlier reports below instead of the "
+            "skip."):
+        assert sentence in step, sentence
+
+
+def test_user_manual_describes_skipped_objections():
+    """Review-skip F§8 test 7: the behaviour, the request for a fix and the syntax of the setting."""
+    text = (Path(__file__).resolve().parents[1] / "docs/user-manual.md").read_text(encoding="utf-8")
+    assert "leaves out the review objections" in text and "fix objection 4 of review_2.md" in text
+    assert "an objection answered as not valid or as correct but left unfixed" in text
+    assert "changing the rules later does not reopen it" in text
+    syntax = text.split("**Skip rules (`skip_objections_when`).**", 1)[1]
+    for words in ("`very unlikely`, `unlikely`, `possible`, `likely`, `certain`",
+                  "`minor`, `moderate`, `serious`, `critical`", "`trivial`, `small`, `medium`, `large`",
+                  "joined by `and`", "separated by `;`", "effects = minor and fix effort >= medium"):
+        assert words in syntax, words
 
 
 def test_workflow_skill_keeps_the_turn_while_processes_run():
@@ -211,6 +390,29 @@ def test_skills_say_a_resume_prompt_is_never_an_answer():
         assert "(a new conversation or the task prompt, not a resume prompt), run `kankan wait --json`" in text, skill
 
 
+def test_partner_skill_judges_load_on_evidence():
+    """partner-tests F§4.2, F§7.14-15: load is judged from the error kind, never from an isolated pass."""
+    section = skill_text("kankan-partners").split("## Test runs\n", 1)[1].split("\n## ", 1)[0].strip()
+    report, outcome = section.split("\n\n")[:2]
+    assert "each failing test with its error and likely cause" in report
+    assert "whether the error is about time or about unexpected state, or that the output does not tell" in report
+    assert "quoting the values that show it" in report
+    assert "A failing test whose isolated rerun passed still makes the run fail." in outcome
+    assert "If you judge from the report that a failure comes from load" not in outcome
+    for sentence in (
+        "A pass in isolation alone is not evidence of load: a test that depends on what ran before it also passes alone.",
+        "Judge load only when the error is about time: an expired wait or timeout, a passed deadline, or an event that had not happened yet when the test checked.",
+        "When every failing test has such an error, you may give the same run on the same state to a partner once more as a new run, whose verdict replaces the older one.",
+        "A run is repeated for load only once.",
+        "An error showing unexpected state (an extra or missing process, file, record or value that waiting would not change) is not load, and the run is not repeated just to see whether it fails again.",
+        "When the output does not show whether waiting would have changed what the test found, the error does not tell.",
+        "A test that fails in the same way in the repeated run is not load, whatever its error says.",
+        "For a failure that is not load, or whose error does not tell, the implementer finds the cause before the next full run; when the report is not enough, it asks a partner for a run that records what earlier tests leave behind (processes, files, environment), on the smallest group of tests that reproduces the failure, or on the full suite when no smaller group does.",
+        "A reviewer or integrator reports the failure as usual and includes the evidence from the partner's report.",
+    ):
+        assert sentence in outcome
+
+
 def test_partner_test_runs_and_outcome_order():
     partners = skill_text("kankan-partners")
     assert "## Test runs" in partners and "## In review and integration" in partners
@@ -227,3 +429,17 @@ def test_partner_test_runs_and_outcome_order():
     assert "git rev-parse HEAD" in partners and "git diff --cached" in partners  # review 2: commit and index too
     assert "git ls-files --stage -z" in partners and "literal,exclude" in partners and "joined by `&&`" in partners  # review 3: literal paths, symlinks, failures
     assert "the report's commit is the one recorded" in partners
+
+
+def test_user_manual_says_card_choices_are_temporary():
+    """harness-enable F§5.1, F§11 test 16: what resets the choices of a setting card, what does not, and how to keep
+    them."""
+    manual = (Path(__file__).resolve().parents[1] / "docs/user-manual.md").read_text(encoding="utf-8")
+    section = manual[manual.index("### 4.2"):]
+    section = section[:section.index("\n### ", 1)]
+    for text in ("**Choices on the cards are temporary.**", "does not write it back into the saved `kankan up` configuration",
+                 "`kankan up claude-opus55-medium` (a shared list)", "`kankan up review=claude-opus55-high`",
+                 "`kankan up teamreview=`", "A harness that stops offering the type", "`kankan destroy`",
+                 "These do not reset them: `kankan up` without arguments, `kankan stop` followed by `kankan start`",
+                 "To make the choices of a card permanent"):
+        assert text in section, text

@@ -2,10 +2,9 @@
 workflow technical §4.4): it evaluates immutable Trello reads without
 I/O or local time and returns the new state with the feedback to post.
 
-A setting card has one checklist per harness: a phase card one per harness configured for the phase, ``Team Review
-Agents`` and ``Partner Agents`` one per harness with an adapter. The items are agent type names. The **value in
-force** of a card is, per harness, the type of its last valid judgement (``None`` on an optional card: not a teammate,
-not a partner); a harness without one uses its seed (agents T§3.5).
+A setting card has one checklist per harness with an adapter, starting with the harness's switch (harness-enable T§2).
+The **value in force** of a card is, per harness, the type of its last valid judgement, ``None`` for a harness without
+one there: disabled, or enabled with no type chosen yet. A harness never judged uses its seed (agents T§3.5).
 
 Each checklist is a choice tree (setting-tree T§2, ``kankan.settingtree``): a complete path names the type, an
 incomplete or empty one is a choice in progress that keeps the value in force (``none`` for an empty checklist on an
@@ -25,7 +24,7 @@ from datetime import datetime, timezone
 from typing import Any, Collection, Mapping, NamedTuple, Optional, Sequence
 
 from kankan import clock
-from kankan.trello import Card, SettingsRead
+from kankan.trello import Card, CheckItem, SettingsRead
 from kankan import messages, settingtree
 
 PHASES: tuple[str, ...] = ("analysis", "impl", "review", "integration")
@@ -58,20 +57,22 @@ class UserTick(NamedTuple):
 # read failed; a card that was not asked for is absent
 Evidence = Mapping[str, Optional[Sequence[UserTick]]]
 
-Values = dict[str, Optional[str]]  # harness -> type name; None on an optional card: not a teammate or partner
+Values = dict[str, Optional[str]]  # harness -> type name; None: it serves the card's phase, team review or partners not
 
 
 @dataclass(frozen=True)
 class CardSpec:
     """What a setting card must hold. ``harnesses`` maps each harness that needs a checklist to the type names its
     adapter offers, in checklist order; ``optional`` (``Team Review Agents``, ``Partner Agents``) allows a checklist without a tick;
-    ``retiring`` are harnesses removed from the phase whose checklist stays until their holders finish (agents T§3.5):
-    it is neither required nor judged. ``seeds`` is what a harness uses before the card was ever valid."""
+    ``seeds`` is what a harness uses before the card was ever valid. ``absent`` are the known harnesses whose adapter is
+    not loaded (Devin not installed): judged by their switch alone. ``leaving`` are the harnesses ``kankan up`` does not
+    name for a phase whose card was not converted yet (harness-enable T§7): not judged, no value in force."""
     key: str
     harnesses: Mapping[str, tuple[str, ...]]
     seeds: Mapping[str, Optional[str]]
     optional: bool = False
-    retiring: tuple[str, ...] = ()
+    absent: tuple[str, ...] = ()
+    leaving: tuple[str, ...] = ()
     # devin-harness T§6: for a harness whose adapter names its models, each offered type's raw value at each of its
     # ``levels``; a harness absent from both is a tree of the four levels of ``settingtree.LEVELS``
     parts: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
@@ -103,9 +104,10 @@ class SettingsAction:
 class SettingsState:
     """``board-settings.json``. ``settings``: per key, the judged card (``card_id``, ``fingerprint``, ``revision``,
     ``invalid``) and the value in force (``value``). ``cards``: per card, its judgement (``key``, ``structural``
-    problems, ``probes``: rejected model checks per harness, ``invalid``), who set its ``Error`` and ``confirm``, the
-    cursor of the members' ticks already answered (setting-confirmation T§2). ``retiring``: per
-    phase, the harnesses whose checklist is deleted once no holder of theirs remains. ``limit_episodes``: per harness,
+    problems, ``probes``: rejected model checks per harness, ``costs``, ``missing``: harness -> type whose program is
+    not installed, ``invalid``), who set its ``Error`` and ``confirm``, the cursor of the members' ticks already
+    answered (setting-confirmation T§2). ``switched``: the phases whose card was converted to the switches
+    (harness-enable T§7). ``limit_episodes``: per harness,
 the active usage-limit episode of the model checks (claude-model-checks T§3: ``id``, ``contributors``, ``cause``,
 ``reset``, ``alert``), numbered by ``limit_counter``. ``trees``: per card, the activity left by kankan's own tree
 writes (setting-tree T§3: ``user_activity``, ``own_activity``, ``own_fp``), so they never delay the judgement."""
@@ -117,7 +119,7 @@ writes (setting-tree T§3: ``user_activity``, ``own_activity``, ``own_fp``), so 
     construction: dict[str, dict[str, Any]] = field(default_factory=dict)
     list_available: bool = True
     members_done: list[str] = field(default_factory=list)  # workflow T§20.1: kankan-list cards given members
-    retiring: dict[str, list[str]] = field(default_factory=dict)
+    switched: list[str] = field(default_factory=list)
     limit_episodes: dict[str, Any] = field(default_factory=dict)
     limit_counter: int = 0
     trees: dict[str, Any] = field(default_factory=dict)
@@ -150,7 +152,7 @@ writes (setting-tree T§3: ``user_activity``, ``own_activity``, ``own_fp``), so 
         state.trees = {card_id: entry for card_id, entry in state.trees.items()
                        if isinstance(entry, dict) and all(isinstance(entry.get(k), str) for k in TREE_FIELDS)
                        and activity(entry["user_activity"]) is not None and activity(entry["own_activity"]) is not None}
-        for name in ("settings", "cards", "construction", "retiring", "models", "chosen_free", "paths"):
+        for name in ("settings", "cards", "construction", "models", "chosen_free", "paths"):
             if not isinstance(getattr(state, name), dict):
                 raise ValueError(f"invalid {name}")
         if not isinstance(state.pending, list) or not isinstance(state.members_done, list):
@@ -166,13 +168,13 @@ writes (setting-tree T§3: ``user_activity``, ``own_activity``, ``own_fp``), so 
                 raise ValueError("invalid revision")
         for record in state.cards.values():
             if not isinstance(record, dict) or not isinstance(record.get("probes", {}), dict) \
-                    or not isinstance(record.get("structural", []), list):
+                    or not isinstance(record.get("structural", []), list) \
+                    or not isinstance(record.get("missing", {}), dict):
                 raise ValueError("invalid card record")
             if "confirm" in record and not _valid_confirm(record["confirm"]):
                 del record["confirm"]  # only dropped: the next read starts a new baseline
-        for harnesses in state.retiring.values():
-            if not isinstance(harnesses, list) or not all(isinstance(h, str) for h in harnesses):
-                raise ValueError("invalid retiring harnesses")
+        if not isinstance(state.switched, list) or not all(isinstance(phase, str) for phase in state.switched):
+            raise ValueError("invalid converted phases")
         for intent in state.construction.values():
             if not isinstance(intent, dict) or (intent.get("card_id") is not None and not isinstance(intent["card_id"], str)):
                 raise ValueError("invalid construction intent")
@@ -255,16 +257,33 @@ def item_name(value: str) -> str:
     return re.sub(r"\s+", "", value)
 
 
-def display(values: Mapping[str, Optional[str]]) -> str:
-    """The value of a card as comments quote it: ```claude-opus55-medium```, ```codex-gpt61sol-high```."""
+def display(values: Mapping[str, Optional[str]], key: str) -> str:
+    """The values of card ``key`` as comments quote them: ```claude-opus55-medium```, ```codex-gpt61sol-high```.
+    Harnesses without a type are left out."""
     shown = [f"`{name}`" for name in values.values() if name]
-    return ", ".join(shown) or messages.SETTINGS_NONE
+    return ", ".join(shown) or (messages.SETTINGS_NONE if key in OPTIONAL_KEYS else messages.SETTINGS_NO_TYPE)
+
+
+def display_one(name: Optional[str], key: str) -> str:
+    """The value of one harness of card ``key`` as comments quote it."""
+    if name is None and key not in OPTIONAL_KEYS:
+        return messages.SETTINGS_DISABLED_VALUE
+    return display({"": name}, key)
 
 
 def in_force(state: SettingsState, spec: CardSpec) -> Values:
-    """The value in force of each harness of ``spec``: the card's last valid value, otherwise the seed."""
+    """The value in force of each harness of ``spec``: the card's last valid value, otherwise the seed; None for one
+    that is ``leaving``. An ``absent`` harness is there only while it has a type."""
     stored = state.settings.get(spec.key, {}).get("value", {})
-    return {harness: stored[harness] if harness in stored else spec.seeds.get(harness) for harness in spec.harnesses}
+    values = {harness: stored[harness] if harness in stored else spec.seeds.get(harness)
+              for harness in (*spec.harnesses, *spec.absent)}
+    values.update({harness: None for harness in spec.leaving})
+    return {harness: name for harness, name in values.items() if name or harness in spec.harnesses}
+
+
+def card_invalid(record: Mapping[str, Any]) -> bool:
+    """Whether a card's record (``SettingsState.cards``) holds a cause of ``Error``."""
+    return any(record.get(cause) for cause in ("structural", "probes", "costs", "missing"))
 
 
 def _inputs(card: Card, effective_name: Optional[str] = None) -> list[Any]:
@@ -313,12 +332,17 @@ def _recent(ticks: Sequence[UserTick], date: datetime) -> bool:
 
 
 def _schema(spec: CardSpec) -> list[Any]:
-    return [spec.optional, sorted(spec.retiring), [[name, list(types)] for name, types in sorted(spec.harnesses.items())]]
+    return [spec.optional, sorted(spec.absent), sorted(spec.leaving), [[name, list(types)] for name, types in sorted(spec.harnesses.items())]]
 
 
-def _validate(card: Card, spec: CardSpec) -> tuple[Values, list[str], list[str]]:
-    """Agents F§4.2 with setting-tree T§3: the chosen type per harness, the problems, and the harnesses whose
-    checklist is a choice in progress (no entry in the chosen values: the value in force stays)."""
+def _entries(items: Sequence[CheckItem]) -> list[settingtree.Entry]:
+    return [(item.name, item.state == "complete", item.pos) for item in items]
+
+
+def _validate(card: Card, spec: CardSpec, values: Values) -> tuple[Values, list[str], list[str]]:
+    """Agents F§4.2 with setting-tree T§3 and harness-enable T§4: the chosen type per harness (None: disabled), the
+    problems, and the harnesses whose checklist is a choice in progress (no entry in the chosen values: the value in
+    force stays). ``values`` are the values in force."""
     problems: list[str] = []
     chosen: Values = {}
     progress: list[str] = []
@@ -326,18 +350,28 @@ def _validate(card: Card, spec: CardSpec) -> tuple[Values, list[str], list[str]]
     for checklist in card.checklists:
         groups.setdefault(checklist.name, []).append(checklist)
     for name in groups:
-        if name not in spec.harnesses and name not in spec.retiring:
+        if name not in spec.harnesses and name not in spec.absent:
             problems.append(messages.SETTINGS_UNKNOWN_CHECKLIST.format(name=name))
-    for harness, offered in spec.harnesses.items():
+    for harness in spec.absent:
         matches = groups.get(harness, [])
+        if harness not in spec.leaving and len(matches) == 1 \
+                and not settingtree.enabled(_entries(matches[0].items), harness, bool(values.get(harness))):
+            chosen[harness] = None
+    for harness, offered in spec.harnesses.items():
+        if harness in spec.leaving:
+            continue
+        matches = groups.get(harness, [])
+        if not matches and not spec.optional and not values.get(harness):
+            continue  # a harness that does not serve the phase: `up` or `doctor` adds its checklist
         if len(matches) != 1:
             template = messages.SETTINGS_MISSING_CHECKLIST if not matches else messages.SETTINGS_DUPLICATE_CHECKLIST
             problems.append(template.format(harness=harness))
             continue
         items = matches[0].items
-        tree = settingtree.read(spec.tree(harness),
-                                [(item.name, item.state == "complete", item.pos) for item in items], harness)
-        if tree.kind == "flat":
+        tree = settingtree.read(spec.tree(harness), _entries(items), harness, bool(values.get(harness)))
+        if tree.kind == "disabled":
+            chosen[harness] = None
+        elif tree.kind == "flat":
             _validate_flat(harness, [item for item in items if "-" in item_name(item.name)], spec, offered, chosen,
                            problems)
         elif tree.kind == "invalid":
@@ -368,11 +402,16 @@ def _validate_flat(harness: str, items: list[Any], spec: CardSpec, offered: tupl
         chosen[harness] = item_name(ticked[0].name)
 
 
-def applied_text(old: Mapping[str, Optional[str]], new: Mapping[str, Optional[str]]) -> Optional[str]:
-    """``applied: `<old>` → `<new>`, from the next task`` for the harnesses whose value changed, or None."""
-    changes = [messages.SETTINGS_CHANGE.format(old=display({h: old.get(h)}), new=display({h: new[h]}))
+def applied_text(old: Mapping[str, Optional[str]], new: Mapping[str, Optional[str]], key: str) -> Optional[str]:
+    """``applied: `<old>` → `<new>`, from the next task`` for the harnesses whose value changed, or None. ``old`` are
+    all the values of card ``key``: a phase left without any type is told so."""
+    changes = [messages.SETTINGS_CHANGE.format(old=display_one(old.get(h), key), new=display_one(new[h], key))
                for h in new if old.get(h) != new[h]]
-    return messages.SETTINGS_APPLIED.format(changes=", ".join(changes)) if changes else None
+    if not changes:
+        return None
+    text = messages.SETTINGS_APPLIED.format(changes=", ".join(changes))
+    empty = key in PHASES and not any({**old, **new}.values())
+    return f"{text}; {messages.SETTINGS_PHASE_EMPTY}" if empty else text
 
 
 def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardSpec],
@@ -448,7 +487,7 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
         was_invalid = record.get("invalid", False)
         old_fp = record.get("fingerprint")
         record.update(key=key, structural=problems, fingerprint=fp, revision=revision)
-        invalid = bool(problems or record.get("probes") or record.get("costs"))
+        invalid = card_invalid(record)
         record["invalid"] = invalid
         # Supersede label actions while preserving ordered, deduplicated feedback.
         state.pending = [a for a in state.pending
@@ -484,7 +523,7 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
             if due and not commented:
                 current = in_force(state, spec)
                 names = [c.name for c in sorted(card.checklists, key=lambda c: c.pos) if c.name in current]
-                text = messages.SETTINGS_UNCHANGED.format(current=display({name: current[name] for name in names}))
+                text = messages.SETTINGS_UNCHANGED.format(current=display({name: current[name] for name in names}, spec.key))
                 action("comment", card.id, state.cards[card.id], text,
                        fingerprint([card.id, "unchanged", sorted(tick.id for tick in due)]), mention=False)
             _answered(entry, ticks)
@@ -515,12 +554,12 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
             confirm(matches, spec, True, False)
             continue
         card = matches[0]
-        new, problems, progress = _validate(card, spec)
+        new, problems, progress = _validate(card, spec, old)
         record["invalid"] = bool(problems)
         if progress and not problems:
             record["progress"] = progress
         if problems:
-            feedback: Optional[str] = messages.SETTINGS_INVALID.format(problem="; ".join(problems), current=display(old))
+            feedback: Optional[str] = messages.SETTINGS_INVALID.format(problem="; ".join(problems), current=display(old, key))
         else:
             value = dict(record.get("value", {}))
             value.update(new)
@@ -530,9 +569,9 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
             for harness, name in new.items():
                 if chosen.get(harness, {}).get("type") != name:
                     chosen.pop(harness, None)
-            feedback = applied_text(old, new)
+            feedback = applied_text(old, new, key)
             if feedback is None and was_invalid:
-                feedback = messages.SETTINGS_FIXED.format(current=display(new))
+                feedback = messages.SETTINGS_FIXED.format(current=display({**old, **new}, key))
             # A rejected model check belongs to the type it rejected: another type in force clears it, a choice in
             # progress does not.
             current = {**old, **new}
@@ -555,7 +594,7 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
             revision = record.get("revision", 0) + 1
             record.update(fingerprint=group_fp, revision=revision, invalid=len(cards) > 1)
             for card in cards:
-                state.cards.setdefault(card.id, {})["probes"] = {}
+                state.cards.setdefault(card.id, {}).update(probes={}, missing={})
                 problems = [title] if len(cards) > 1 else []
                 card_error(card, reserved_key, problems, group_fp, revision,
                            messages.SETTINGS_DUPLICATE.format(name=title) if problems else None,
@@ -577,6 +616,7 @@ def evaluate(read: SettingsRead, state: SettingsState, specs: Mapping[str, CardS
         if ident not in present and record.get("key") not in unsettled:
             record["structural"] = []
             record["probes"] = {}
+            record["missing"] = {}
             record["invalid"] = False
             if record.get("owned_error"):
                 action("remove_error", ident, record)

@@ -14,9 +14,9 @@ from kankan.errors import KankanError, Status
 from kankan import cli, destroy, messages, teamreview, tune
 from tests.conftest import git
 from tests.fixtures.v1_board import build_v1_board
-from tests.destroy_helpers import (DESC, IMPL, KANKAN_LISTS, NAME, OWNED, RESUME, RESUME_OUTSIDE, REVIEW, SHORT,
-                                      SLUG, Script, agent_refs, board_phrase, branches, disk, full_project, only_locks,
-                                      run, target_lists, writes)  # noqa: F401 - the fixture
+from tests.destroy_helpers import (AGENT_LABELS, DESC, IMPL, KANKAN_LISTS, NAME, OWNED, RESUME, RESUME_OUTSIDE, REVIEW,
+                                   SHORT, SLUG, Script, add_agent_labels, agent_refs, board_phrase, branches, disk,
+                                   full_project, only_locks, run, target_lists, writes)  # noqa: F401 - the fixture
 
 
 def held_lock(path):
@@ -148,6 +148,27 @@ def test_destroy_empties_lists_and_removes_local_state_keeps_branches_tune_crede
     assert NAME not in text and NAME not in "\n".join(said + script.prompts)
     assert run(full.repo, Script()) == {"nothing_to_destroy": True}
     assert destroy.report_text({"cancelled": True}) == "cancelled: nothing changed"
+
+
+def test_destroy_deletes_every_agent_type_label(full_project):
+    """Phase labels F§7 check 12: named in the inventory, deleted whoever carries them and named in the report; the
+    user's card stays without the label, the user's labels and an outside card's `Resume` label stay."""
+    full = full_project
+    ids = add_agent_labels(full)
+    said = []
+    report = run(full.repo, Script(board_phrase()), said=said)
+    inventory = next(line for line in "\n".join(said).splitlines() if line.startswith("  delete 5 labels: "))
+    assert all(name in inventory for name in (RESUME, *AGENT_LABELS))
+    labels = {label["name"] for label in full.fake.state["labels"].values()}
+    assert not set(AGENT_LABELS) & labels
+    assert {"review: needs-more-work", "Review overflow", "integration:cms-rework", RESUME_OUTSIDE,
+            "Resume hiring"} <= labels
+    card = full.fake.state["cards"][full.ideas_card]
+    assert ids[AGENT_LABELS[2]] not in card["idLabels"] and full.resume_outside in card["idLabels"]
+    assert sorted(report["board"]["labels_deleted"]) == sorted((RESUME, *AGENT_LABELS))
+    assert report["board"]["labels_kept"] == []
+    text = destroy.report_text(report)
+    assert all(name in text for name in AGENT_LABELS)
 
 
 def test_destroy_interrupted_run_is_finished_by_the_next(full_project, monkeypatch):

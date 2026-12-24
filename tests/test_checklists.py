@@ -106,23 +106,17 @@ def test_only_use_items_order_and_implementation_phase_name():
         "only use codex-gpt6-high for review",
         # then one per harness configured for each phase
         "only use claude for analysis", "only use claude for implementation", "only use codex for implementation",
-        "only use codex for review",
-        # then the fixed claude and codex shortcuts for the three phases, when not listed yet
-        "only use codex for analysis", "only use claude for review"]
+        "only use codex for review"]
+    # harness-enable F§7: no fixed shortcuts name a harness that does not serve the phase
     assert all("for impl " not in item and not item.endswith(" for impl") for item in items)
 
 
-def test_only_use_items_fixed_shortcuts_without_phase_settings_and_no_duplicates():
-    assert checklists.only_use_items({}, {}) == [
-        "only use claude for analysis", "only use codex for analysis",
-        "only use claude for implementation", "only use codex for implementation",
-        "only use claude for review", "only use codex for review"]
+def test_only_use_items_without_serving_harnesses_and_no_duplicates():
+    """harness-enable T§5: only the harnesses serving a phase are named."""
+    assert checklists.only_use_items({}, {}) == []
     # a type named like a harness, and a harness repeated, are listed once
     assert checklists.only_use_items({"review": ["claude"], "analysis": []}, {"review": ["claude", "claude"]}) == [
-        "only use claude for review",
-        "only use claude for analysis", "only use codex for analysis",
-        "only use claude for implementation", "only use codex for implementation",
-        "only use codex for review"]
+        "only use claude for review"]
 
 
 @pytest.fixture

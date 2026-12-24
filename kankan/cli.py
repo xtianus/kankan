@@ -675,6 +675,10 @@ AGENT_COMMANDS = frozenset({"task", "note", "ask", "fail", "block", "yield", "qu
                             "partner", "wait"})
 
 
+# kankan-path T§2: the other commands an agent's call hands to the launcher's kankan
+LAUNCHER_COMMANDS = frozenset({("skill", "show"), ("card", "add")})
+
+
 def _project_of(args: argparse.Namespace) -> Project | None:
     """The project the version check opened (operations technical §1), reused by the command."""
     found = getattr(args, "project", None)
@@ -944,7 +948,10 @@ def main(argv: list[str] | None = None) -> int:
             attempt = partners.partner_of_this_process()  # strong-weak T§9: before anything that could act
             if attempt is not None:
                 raise partners.refuse(attempt, args.command)
-            agentcmds.check_code_first()
+            agentcmds.check_code_first(unavailable=agentcmds.run_as_launcher(command, argv))
+        elif (command, getattr(args, "action", None)) in LAUNCHER_COMMANDS:
+            from kankan import agentcmds
+            agentcmds.run_as_launcher(command, argv)
         if command == "up":
             _say(messages.UP_PROGRESS_START)
         if not is_exempt(args):
