@@ -17,6 +17,7 @@ Implements the [functional specification](../aispecs/harness-items_spec_function
 ## Affected files
 
 - `aiknowledge/workflow.md`
+- `aispecs/devin-harness_spec_functional.md`
 - `aispecs/harness-enable_spec_functional.md`
 - `aispecs/harness-items_spec_functional.md`
 - `aispecs/harness-items_spec_technical.md`

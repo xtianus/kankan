@@ -1,4 +1,4 @@
-# Harness items in the `Workflow` checklist — functional specification (not implemented)
+# Harness items in the `Workflow` checklist — functional specification
 
 This feature changes the `only use` items that kankan adds to the `Workflow` checklist ([workflow F§4.3](workflow_spec_functional.md#43-card-checklists), [harness-enable F§7](harness-enable_spec_functional.md#7-where-the-enabled-harnesses-show)). The technical side is in the [technical specification](harness-items_spec_technical.md).
 

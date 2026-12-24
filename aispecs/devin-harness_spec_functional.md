@@ -116,7 +116,7 @@ Devin can run the models Claude Code and Codex run. kankan's rules that compare 
 
 The help text of a card with a `devin` checklist explains the first two levels in one line.
 
-**`kankan up` and the `Workflow` checklist.** `kankan up` accepts Devin types like the others, for example `kankan up analysis=claude-opus55-medium:2,devin-swe21-high:1`, and writes their complete paths ([setting-tree F§7](setting-tree_spec_functional.md#7-paths-written-by-kankan)). A phase served by `devin` adds `only use devin for <phase>` and `only use <devin type> for <phase>` to the `Workflow` checklist of newly normalized cards, like the other harnesses' items ([workflow F§4.3](workflow_spec_functional.md#43-card-checklists)).
+**`kankan up` and the `Workflow` checklist.** `kankan up` accepts Devin types like the others, for example `kankan up analysis=claude-opus55-medium:2,devin-swe21-high:1`, and writes their complete paths ([setting-tree F§7](setting-tree_spec_functional.md#7-paths-written-by-kankan)). A phase served by `devin` adds `only use devin for <phase>` to the `Workflow` checklist of newly normalized cards, like the other harnesses' items ([workflow F§4.3](workflow_spec_functional.md#43-card-checklists)).
 
 ## 9. Model checks
 

@@ -1,4 +1,4 @@
-# Harness items in the `Workflow` checklist — technical specification (not implemented)
+# Harness items in the `Workflow` checklist — technical specification
 
 Implements [harness-items F§1–§5](harness-items_spec_functional.md). It changes [workflow T§4.3](workflow_spec_technical.md#43-checklists) and builds on [harness-enable T§5](harness-enable_spec_technical.md#5-values-in-force).
 
@@ -18,7 +18,7 @@ The reading code cannot tell an item kankan added from one added by hand, so a h
 
 ## 3. Documents
 
-The implementation updates the texts that describe the items naming a type as offered: [workflow F§4.3](workflow_spec_functional.md#43-card-checklists) (its table, and the paragraph after it) and test 44 of [workflow F§15](workflow_spec_functional.md#15-acceptance-tests), [workflow T§4.3](workflow_spec_technical.md#43-checklists), [harness-enable F§7](harness-enable_spec_functional.md#7-where-the-enabled-harnesses-show), the user manual's section on the card options and the knowledge base's [workflow notes](../aiknowledge/workflow.md). [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) describes the reading and stays.
+The implementation updates the texts that describe the items naming a type as offered: [workflow F§4.3](workflow_spec_functional.md#43-card-checklists) (its table, and the paragraph after it) and test 44 of [workflow F§15](workflow_spec_functional.md#15-acceptance-tests), [workflow T§4.3](workflow_spec_technical.md#43-checklists), [harness-enable F§7](harness-enable_spec_functional.md#7-where-the-enabled-harnesses-show), [devin-harness F](devin-harness_spec_functional.md) (the items of a phase Devin serves), the user manual's section on the card options and the knowledge base's [workflow notes](../aiknowledge/workflow.md). [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) describes the reading and stays.
 
 [The board requirements](kanban_requirements.md) stay as they are: creating checklist items (C8) is used as before, with fewer items for each card.
 
