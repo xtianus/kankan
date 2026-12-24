@@ -14,7 +14,7 @@ A window can open on:
 - the **setting cards** of the `kankan` list: `Analysis Agents`, `Implementation Agents`, `Review Agents`, `Integration Agents`, `Team Review Agents` ([agents F§4.1](workflowagents_spec_functional.md#41-the-cards)) and `Partner Agents` ([strong-weak F§2](strong-weak_spec_functional.md#2-choosing-the-partners));
 - the **control cards** `Integration <branch>` of the `integration:` branches, while they are in the `kankan` list ([workflow F§9.8.5](workflow_spec_functional.md#985-the-control-card)).
 
-Each card has its own window. Windows on several cards may be open at the same time. No other card has a window: task cards, question cards, merge requests and the `Alerts`, `Instructions` and `Login` cards keep their usual pace.
+Each card has its own window. Windows on several cards may be open at the same time. No other card has a window: task cards, question cards, merge requests and the `Alerts`, `Global Commands`, `Instructions` and `Login` cards keep their usual pace.
 
 ## 3. Opening and keeping the window open
 

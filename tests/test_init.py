@@ -117,7 +117,7 @@ def test_init_creates_eight_lists_in_order_and_tune_folder(git_repo, env):
         "HOLD", "question", "Answer needed", "Error"}
     assert {fake.state["labels"][cfg.labels["question"]]["color"],
             fake.state["labels"][cfg.labels["answer_needed"]]["color"]} == {"sky", "blue"}
-    assert kankan_cards(fake, cfg) == ["Alerts", "Instructions"]
+    assert kankan_cards(fake, cfg) == ["Alerts", "Global Commands", "Instructions"]
     assert "Populating board..." in said
     desc = fake.state["boards"][board["id"]]["desc"]
     block = registry_block(desc)
@@ -144,6 +144,7 @@ def test_init_creates_eight_lists_in_order_and_tune_folder(git_repo, env):
     project = Project.open(git_repo)
     assert settings_setup.ensure_instructions_card(project, write=False) is None  # doctor finds it up to date
     assert settings_setup.ensure_alerts_card(project, write=False) is None
+    assert settings_setup.ensure_global_card(project, write=False) is None
 
     # the user reorders two lists and writes a comment line in the file
     lists = {lst["name"]: lst for lst in open_lists(fake, board)}
@@ -635,3 +636,17 @@ def test_init_without_terminal_asks_nothing_about_the_suite_warden(git_repo, env
     _, _, prompt = run(git_repo, board, interactive=False)
     assert prompt.asked == []
     assert "\nsuite_warden=" not in props(git_repo) and "\nsuite_turn_folder=" not in props(git_repo)
+
+
+def test_init_updates_outdated_global_commands(git_repo, env):
+    from kankan import messages
+
+    fake, board = env
+    cfg, _, _ = run(git_repo, board)
+    [card] = [c for c in fake.state["cards"].values() if c["idList"] == cfg.lists["kankan"]
+              and c["name"] == "Global Commands"]
+    card["desc"] = "old instructions"
+    said = []
+    run(git_repo, board, said=said)
+    assert card["desc"] == messages.GLOBAL_DESC
+    assert messages.GLOBAL_CARD_UPDATED in said

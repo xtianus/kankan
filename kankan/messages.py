@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Sequence
+from datetime import datetime
+from typing import TYPE_CHECKING, Optional, Sequence
 
 if TYPE_CHECKING:
     from kankan.deps import Target
@@ -586,6 +587,35 @@ ALERTS_CARD_CREATED = "Alerts card created"
 ALERTS_CARD_UPDATED = "Alerts card updated"
 ALERTS_CARD_MISSING = "Alerts card missing"
 ALERTS_CARD_OUTDATED = "Alerts card outdated"
+
+# ---------------------------------------------------------------------- the `Global Commands` card (global-pause F§2)
+
+GLOBAL_DESC = ("Tick an item of the `Commands` checklist to give a command to kankan. It takes effect within about half "
+               "a minute, while kankan is running.\n\n"
+               "`pause <harness>`: the harness takes no new card and is not used for team reviews, partners or "
+               "inspections, until you remove the tick. Work already started goes on to its end.\n\n"
+               "`pause <harness> until … reset`: the same, but kankan removes the tick at the time shown, when that "
+               "usage allowance resets. The time follows what the harness reports. The item is missing while the reset "
+               "time is not known.\n\n"
+               "If you tick more than one item of a harness, the longest pause counts.")
+GLOBAL_CARD_CREATED = "Global Commands card created"
+GLOBAL_CARD_UPDATED = "Global Commands card updated"
+GLOBAL_CARD_MISSING = "Global Commands card missing"
+GLOBAL_CARD_OUTDATED = "Global Commands card outdated"
+PAUSED = "{harness} paused"
+PAUSED_UNTIL = "{harness} paused until {until}"
+STATUS_PAUSED = "Paused: {harnesses}"
+STATUS_PAUSED_UNTIL = "{harness} until {until}"
+PARTNER_PAUSED = "paused"
+
+
+def paused_reason(harness: str, end: Optional[float]) -> str:
+    """Why a card waits, or no Inspector runs, for a harness paused on the `Global Commands` card (local time)."""
+    if end is None:
+        return PAUSED.format(harness=harness)
+    return PAUSED_UNTIL.format(harness=harness, until=datetime.fromtimestamp(end).strftime("%Y-%m-%d %H:%M"))
+
+
 ALERT_FIRST_LINE = "kankan alert: {title}"
 ALERT_INSTANCE = " ({instance})"
 ALERT_REPEAT = " +{count} since {since} UTC"
@@ -1143,6 +1173,7 @@ TEAMREVIEW_NO_COMMAND = "{harness}: no team review command configured"
 TEAMREVIEW_NOT_INSTALLED = "{harness}: not installed"
 TEAMREVIEW_MODEL_REJECTED = "{harness}: model rejected"
 TEAMREVIEW_LIMITED = "{harness}: {reason}"
+TEAMREVIEW_PAUSED = "{harness}: paused on the Global Commands card"
 TEAMREVIEW_LOGGED_OUT = "{harness}: logged out"
 TEAMREVIEW_OCCUPIED = "cannot replace the worktree at {path}; move it out of the way or unlock it before retrying"
 TEAMREVIEW_REGISTRATION = "cannot verify the team review worktree registration at {path}"

@@ -291,7 +291,7 @@ class Availability:
 
 def availability(project: Project, instance: str, task_id: str, lead_harness: str) -> Availability:
     """The partner types in force on `Partner Agents` that this task may use, and the others with their reason."""
-    from kankan import boardsettings, instances, login
+    from kankan import boardsettings, globalcommands, instances, login
     from kankan.adapters import load_adapter
     excluded = {str(record.get("type")): FAILURES_EXCLUDING[str(record.get("failure"))]
                 for _, record in attempts(project.paths, instance, task_id)
@@ -300,6 +300,7 @@ def availability(project: Project, instance: str, task_id: str, lead_harness: st
     result = Availability(path=path)
     limits = boardsettings.limit_blocks(project)
     logged_out = set(login.out(project.paths))
+    paused = globalcommands.paused(project)
     for agent_type in boardsettings.partners(project):
         reason: Optional[str] = None
         try:
@@ -319,6 +320,8 @@ def availability(project: Project, instance: str, task_id: str, lead_harness: st
                 reason = "usage limit"
             else:
                 reason = "model rejected" if status == "rejected" else None if status == "ok" else "model not verified"
+        if agent_type.harness in paused:
+            reason = messages.PARTNER_PAUSED  # global-pause T§5: `partner start` and `partner continue` refuse it
         if reason is None and agent_type.name in excluded:
             reason = excluded[agent_type.name]
         if reason is None and boardsettings.cost_refused(project, boardsettings.PARTNERS, agent_type):

@@ -230,6 +230,8 @@ class Context:
     free: Callable[[str], bool] = lambda name: False
     limit_types: dict[str, list[str]] = field(default_factory=dict)
     usage: UsageView = field(default_factory=UsageView)
+    # global-pause T§5: the harnesses paused on the `Global Commands` card -> when the pause ends, None without an end
+    paused: dict[str, Optional[float]] = field(default_factory=dict)
     own_worktree: Optional[Path] = None  # an activation recheck: the activating instance's worktree (rule 8)
     _deps: dict[str, deps.DepStatus] = field(default_factory=dict)
     _dep_evaluator: Optional[deps.Evaluator] = field(default=None, init=False, repr=False)

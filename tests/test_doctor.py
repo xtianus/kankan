@@ -1360,3 +1360,30 @@ def test_doctor_run_includes_the_suite_warden_after_the_properties(project):
     names = [check.name for check in doctor.run(project.main_checkout, fix=False, online=False)]
     assert names.index("suite-warden") > names.index(f"properties:{tune.LOCAL_FILE}")
     assert "suite-folder" not in names
+
+
+def test_doctor_global_commands_missing_and_outdated(project, fake_trello):
+    checks = doctor.run(project.paths.repo, fix=False, online=True)
+    [check] = by_name(checks, "global-commands-card")
+    assert check.status == doctor.WARN and check.detail == messages.GLOBAL_CARD_MISSING
+    assert not board_cards(fake_trello, project, "Global Commands")
+    checks = doctor.run(project.paths.repo, fix=True, online=True)
+    [check] = by_name(checks, "global-commands-card")
+    assert check.status == doctor.FIXED and check.detail == messages.GLOBAL_CARD_CREATED
+    [card] = board_cards(fake_trello, project, "Global Commands")
+    card["desc"] = "old instructions"
+    checks = doctor.run(project.paths.repo, fix=False, online=True)
+    [check] = by_name(checks, "global-commands-card")
+    assert check.status == doctor.WARN and check.detail == messages.GLOBAL_CARD_OUTDATED
+    assert card["desc"] == "old instructions"
+    checks = doctor.run(project.paths.repo, fix=True, online=True)
+    [check] = by_name(checks, "global-commands-card")
+    assert check.status == doctor.FIXED and check.detail == messages.GLOBAL_CARD_UPDATED
+    assert card["desc"] == messages.GLOBAL_DESC
+
+
+def test_doctor_reports_malformed_global_commands_state(project):
+    path = project.paths.kankan_dir / "global-commands.json"
+    path.write_text("{")
+    checks = doctor.run(project.paths.repo, fix=False, online=False)
+    assert any("global-commands.json" in check.detail for check in checks)
