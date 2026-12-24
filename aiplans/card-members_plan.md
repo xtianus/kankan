@@ -2,6 +2,8 @@
 
 Implements [card-members F](../aispecs/card-members_spec_functional.md) and [card-members T](../aispecs/card-members_spec_technical.md). Each step starts with its tests. Commit once at the end, with the version incremented.
 
+Checked against `kankan-agents` at version 0.3.1, merged into the card branch. The [global pause](../aispecs/global-pause_spec_technical.md) integrated meanwhile adds the `Global Commands` card to the `kankan` list and relies on `ensure_list_members` for its card members: it is one of "the other cards of the `kankan` list", so it gets none, and no code of its own changes.
+
 ## Step 1: the setting
 
 - `kankan/tune.py`: the row `add_card_members` in `Board` after `list_prefix` (T§1). `kankan/messages.py`: its text in `TUNE_DESCRIPTIONS`, saying that it concerns the cards in the workflow lists and that without it only comments that need the user mention someone.
@@ -15,7 +17,7 @@ Implements [card-members F](../aispecs/card-members_spec_functional.md) and [car
 - `kankan/boardsettings.py`: `ensure_list_members` becomes `ensure_alerts_members`; its call in `_judge` and the comment there; the loop of `drain_actions` removed. `kankan/settings_setup.py`: the renamed call, and `always=True` in `ensure_alerts_card`.
 - `kankan/login.py`, `kankan/controlcards.py`: the calls removed, with the docstring of `ensure_card` and any import left unused. `kankan/boardconfig.py`: the comment on `members_done`.
 - Tests with `add_card_members=True` where they expect card members: `tests/test_notify.py` (its fixture), `tests/test_normalize.py`, `tests/test_launcher_activation.py`, `tests/test_dispatcher_cycle.py`. New cases in the same files with the setting off: nobody added, and the claim comment still posted. In `tests/test_launcher_activation.py`, the change from off to on to off on one open project (T§5, F§4 test 10).
-- New tests on the `kankan` list with both values: `tests/test_init.py` (`Alerts` against the setting cards and `Instructions`), `tests/test_phase_settings.py` (a settings poll gives card members to `Alerts` only, retries after a failure and drops old `members_done` IDs), `tests/test_login.py`, `tests/test_controlcards.py`. `tests/test_alerts.py` must pass unchanged.
+- New tests on the `kankan` list with both values: `tests/test_init.py` (`Alerts` against the setting cards, `Global Commands` and `Instructions`), `tests/test_phase_settings.py` (a settings poll gives card members to `Alerts` only, retries after a failure and drops old `members_done` IDs), `tests/test_login.py`, `tests/test_controlcards.py`. `tests/test_alerts.py` must pass unchanged.
 
 ## Step 3: mentions
 
@@ -29,6 +31,7 @@ Implements [card-members F](../aispecs/card-members_spec_functional.md) and [car
 
 - Drop "(not implemented)" from both `card-members` titles.
 - `aispecs/workflow_spec_functional.md`: §14.1 (the setting, the exception of `Alerts`, the notifying comments added), §9.8.5 (the control card has no card members), test 23 of §15, and the normalization row of the decisions. §5.1 refers to §14.1 and stays.
+- `aispecs/card-members_spec_functional.md` §2: `Global Commands` among the other cards of the `kankan` list. `aispecs/global-pause_spec_technical.md`, the paragraph on the card's creation: the card gets no card members.
 - `aispecs/workflow_spec_technical.md`: §20.1 and the control card's **Existence** paragraph in §15.6.
 - `aispecs/workflowagents_spec_functional.md`: §8, and the comments on an invalid setting card (§4) and on an unrecognized screen (§5), which say they notify "the card's members": they notify as workflow F§14.1 says. Also `aispecs/workflowagents_spec_technical.md` §8 (the `Login` card is not given card members).
 - `aispecs/workflowops_spec_technical.md` §2.5: the row. `aispecs/kanban_requirements.md`: B6, M3, M8, M9 (T§4).
@@ -38,7 +41,7 @@ Implements [card-members F](../aispecs/card-members_spec_functional.md) and [car
 
 ## Step 5: checks
 
-- Increment `kankan/VERSION`.
+- Increment `kankan/VERSION` (0.3.2).
 - In the worktree's own `.venv`: `.venv/bin/mypy` exits 0, and the full suite passes as the task's `workflow.tests` and `workflow.suite_warden` say.
 - `rg -n 'ensure_list_members|_with_mention' kankan tests aispecs aiknowledge` finds nothing outside `aispecs/card-members_spec_technical.md`.
 
@@ -79,6 +82,7 @@ Implements [card-members F](../aispecs/card-members_spec_functional.md) and [car
 - `tests/test_acceptance_index.py`
 - `aispecs/card-members_spec_functional.md`
 - `aispecs/card-members_spec_technical.md`
+- `aispecs/global-pause_spec_technical.md`
 - `aispecs/workflow_spec_functional.md`
 - `aispecs/workflow_spec_technical.md`
 - `aispecs/workflowagents_spec_functional.md`
