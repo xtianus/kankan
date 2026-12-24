@@ -240,6 +240,9 @@ def test_exclusions_refuse_then_allow_a_reassignment(project, fake, launchers):
     run_steps(launcher, 8)
     record = record_of(project, card["id"])
     assert record.holder is None and record.limit_reassign is None
+    dispatcher.cycle(project, start=lambda *args: True)
+    record = record_of(project, card["id"])
+    assert (record.holder_type, record.held) == (CODEX, "assigned")
 
 
 def test_conflicting_restrictions_permit_no_type(project, fake, launchers):

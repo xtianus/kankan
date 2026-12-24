@@ -346,13 +346,21 @@ def test_normalizing_again_keeps_the_items_naming_a_type(project, fake):
                      if c["idCard"] == raw["id"] and c["name"] == checklists.WORKFLOW)
     for phase, ticked in (("analysis", True), ("review", False)):
         project.trello.create_check_item(checklist["id"], f"only use {CLAUDE} for {phase}", ticked, card_id=raw["id"])
-    project.trello.create_check_item(checklist["id"], "only use claude for analysis", True, card_id=raw["id"])
     card_of(fake, raw["id"])["name"] = "Task"
     run(project)
     assert card_of(fake, raw["id"])["name"] == NORMALIZED + "Task"
-    found = agent_items(fake, raw["id"])
-    assert ("only use claude for analysis", True) in found  # excluded-agents F§8 test 8
-    assert [item for item in found if item[0].startswith("do not use ")] == [
-        (f"do not use claude for {phase}", False) for phase in ("analysis", "implementation", "review")]
-    typed = [(name, ticked) for name, ticked in found if CLAUDE in name]
+    typed = [(name, ticked) for name, ticked in agent_items(fake, raw["id"]) if CLAUDE in name]
     assert typed == [(f"only use {CLAUDE} for analysis", True), (f"only use {CLAUDE} for review", False)]
+
+
+def test_normalizing_adds_exclusions_beside_the_only_use_items(project, fake):
+    """excluded-agents F§8 test 8: a card carrying only the `only use` items of an earlier version."""
+    raw = fake.add_card(project.cfg.lists["normalization"], "Task", desc="")
+    checklist = project.trello.create_checklist(raw["id"], checklists.WORKFLOW)
+    earlier = [("only use claude for analysis", True), ("only use claude for review", False)]
+    for name, ticked in earlier:
+        project.trello.create_check_item(checklist.id, name, ticked, card_id=raw["id"])
+    run(project)
+    assert card_of(fake, raw["id"])["name"] == NORMALIZED + "Task"
+    assert agent_items(fake, raw["id"]) == earlier + [
+        (f"do not use claude for {phase}", False) for phase in ("analysis", "implementation", "review")]

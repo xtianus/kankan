@@ -55,6 +55,10 @@ def configure(project, **harnesses):
     write_card_values(project, "impl", harnesses)
 
 
+def configure_review(project, **harnesses):
+    write_card_values(project, "review", harnesses)
+
+
 def stuck_of(project, types, card_id, phase_types, phase="impl", **kwargs):
     ctx = ctx_for(project, types, phase_types, **kwargs)
     return agentreports.stuck(ctx.snapshot.cards[card_id], phase, ctx)
@@ -216,6 +220,32 @@ def test_label_against_an_excluding_item_goes_on_when_unticked(project, fake):
     run(project)
     assert not error_on(project, fake, card_id)
     assert record_of(project, card_id).holder_type == CODEX
+
+
+def test_label_against_an_excluding_item_goes_on_when_the_label_is_removed(project, fake):
+    """excluded-agents F§8 test 6: the item stays ticked, so the other harness takes the card."""
+    configure(project, claude=CLAUDE, codex=CODEX)
+    card_id = add(project, fake, ticks=["do not use codex for implementation"], labels=[f"impl: {CODEX}"])
+    run(project)
+    assert error_on(project, fake, card_id)
+    label = next(found["id"] for found in fake.state["labels"].values() if found["name"] == f"impl: {CODEX}")
+    fake.user_label(card_id, label, add=False)
+    run(project)
+    assert not error_on(project, fake, card_id) and entries(project) == {}
+    assert record_of(project, card_id).holder_type == CLAUDE
+
+
+def test_excluded_review_waits_for_the_busy_agent_without_a_report(project, fake):
+    """excluded-agents F§8 test 3."""
+    configure_review(project, claude=CLAUDE, codex=CODEX)
+    first = add(project, fake, "review", ticks=["do not use codex for review"])
+    run(project)
+    assert record_of(project, first).holder_type == CLAUDE
+    second = add(project, fake, "review", ticks=["do not use codex for review"])
+    report = run(project)
+    assert report.reasons[second] == dispatcher.UNAVAILABLE
+    assert record_of(project, second) is None
+    assert not error_on(project, fake, second) and comments(fake, second) == []
 
 
 def test_both_forms_of_one_label(project, fake, types):

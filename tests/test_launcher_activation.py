@@ -762,3 +762,20 @@ def test_activation_releases_reservation_when_skip_affected_files_check_unticked
     assert released[-1]["reason"] == f"overlaps {a['shortLink']}"
     record = record_of(project, b["id"])
     assert record.holder is None and record.claim_order is None
+
+
+def test_a_card_given_back_for_an_exclusion_goes_to_the_other_type(project, fake, leases):
+    """excluded-agents F§8 test 11: assigned, not begun, excluded: the next dispatcher cycle picks the other type."""
+    codex = "codex-gpt61sol-high"
+    project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 1}, {"type": codex, "max": 1}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+    lease = leases("impl-codex-1", codex)
+    raw = fake.add_card(project.cfg.lists["impl"], "Not codex")
+    reserve(project, raw, "impl", lease.instance, "3" * 16, holder_type=codex)
+    tick_only_use(project, raw["id"], "do not use codex for implementation")
+    assert activation.activate(project, lease, raw["id"], "3" * 16) is None
+    assert record_of(project, raw["id"]).holder is None
+    dispatcher.cycle(project, start=lambda *args: True)
+    record = record_of(project, raw["id"])
+    assert (record.holder_type, record.held) == (CLAUDE, "assigned")
