@@ -148,9 +148,11 @@ def test_two_agents_asking_at_once_run_one_after_the_other(
         shutil.copytree(_git_repo_template, repo, symlinks=True)
         second = suite_helpers.make_project(repo, fake_trello, monkeypatch)
     two = suite_helpers.implementer(second, fake_trello, agents_of(second, fake_trello), name="impl-claude-2")
-    a = suite_helpers.submit(one, interval_command(log, "a", 1.5))
+    hold, release = suite_helpers.blocker(tmp_path)
+    a = suite_helpers.submit(one, f"{hold}; {interval_command(log, 'a', 1.5)}")
     b = suite_helpers.submit(two, interval_command(log, "b"))
     assert not a["reused"] and not b["reused"] and b["position"] == 2
+    release()  # only now: the first run cannot end before the second agent has asked
     assert suite_helpers.finished(first, a["ticket"])["state"] == "passed"
     assert suite_helpers.finished(second, b["ticket"])["state"] == "passed"
     assert log.read_text().split("\n")[:4] == ["a start", "a end", "b start", "b end"]
