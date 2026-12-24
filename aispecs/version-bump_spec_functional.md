@@ -1,4 +1,4 @@
-# Version 0.3 — functional specification (not implemented)
+# Version 0.3 — functional specification
 
 Applies [operations F§9.2](workflowops_spec_functional.md#92-version) to a new minor version and corrects the texts that still name version 0.2.
 

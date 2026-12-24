@@ -264,6 +264,14 @@ def test_version_runs_on_v1_board(v1_board, recorder, capsys):
     assert recorder.calls == []
 
 
+def test_help_describes_the_installed_version(v1_board, recorder, capsys):
+    with pytest.raises(SystemExit) as stop:
+        v2_cli.main(["--help"])
+    assert stop.value.code == 0
+    assert f"kankan {__version__}, the phase workflow." in capsys.readouterr().out
+    assert recorder.calls == []
+
+
 def test_a_command_without_a_handler_says_so(v2_project, monkeypatch, capsys):
     monkeypatch.setattr(v2_cli, "COMMANDS", {})
     code, _, err = run(capsys, ["start"])

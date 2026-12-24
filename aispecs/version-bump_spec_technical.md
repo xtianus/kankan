@@ -1,4 +1,4 @@
-# Version 0.3 — technical specification (not implemented)
+# Version 0.3 — technical specification
 
 Implements [version-bump F](version-bump_spec_functional.md). Refines [operations T§9.2](workflowops_spec_technical.md#92-version).
 
