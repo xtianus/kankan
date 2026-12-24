@@ -7,7 +7,7 @@ from typing import Any, Iterator
 
 import pytest
 
-from kankan import messages, suitewarden
+from kankan import integrate, messages, suitewarden
 from kankan.config import atomic_write_json
 from tests import suite_helpers
 from tests.agent_helpers import Agents, record_of
@@ -131,6 +131,27 @@ def test_pass_needs_the_preconditions_again(project, fake, agents):
     (agent.worktree / "src" / "app.py").write_text("changed\n")
     code, envelope = agent.run("verify", "--tested", tested)
     assert code != 0 and envelope["status"] == "needs_action" and verifications(agent) == {}
+
+
+def test_a_refusal_after_the_run_keeps_the_pass_for_the_next_verify(project, fake, agents, monkeypatch):
+    """T§9: the ticket is used up with its outcome, not by a check that fails before the outcome is recorded."""
+    _, agent = card_agent(project, fake, agents)
+    tested = head(agent)
+    fabricate(project, agent, tested, "passed")
+    checks = iter([[], ["changed meanwhile"]])
+    with monkeypatch.context() as patch:
+        patch.setattr(integrate, "_preconditions", lambda ctx, commit: next(checks))
+        assert agent.run("verify", "--tested", tested)[1]["status"] == "needs_action"
+    assert verifications(agent) == {}
+    assert agent.ok("verify", "--tested", tested)["ok"] is True and count(project) == 1
+
+
+def test_a_failure_that_left_changes_is_still_a_failure(project, fake, agents):
+    """T§9: only a pass is discarded for the files that changed during the run."""
+    _, agent = card_agent(project, fake, agents)
+    tested = head(agent)
+    fabricate(project, agent, tested, "failed", exit_code=1, changed_files=["report.xml"])
+    assert agent.run("verify", "--tested", tested)[1]["data"]["test_failed"] is True
 
 
 def test_integration_branch_moved_asks_for_a_sync(project, fake, agents):

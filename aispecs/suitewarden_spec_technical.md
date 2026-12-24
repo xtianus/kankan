@@ -214,7 +214,7 @@ A failed call is logged and left for the next `wait_poll_seconds`; it never dela
 | `failed`, `timeout` | today's failure path: `verifications`, `_return_card`, `needs_action` with `test_failed: true` |
 
 - `kankan verify --tested <hash> [--timeout <seconds>]`: the option is that of `suite wait`.
-- A pass whose worktree changed during the run is discarded with `VERIFY_CHANGED`, as today. A ticket is used for one outcome only (`notified` does not matter here; `used: true` is set with the outcome).
+- A pass whose worktree changed during the run is discarded with `VERIFY_CHANGED`, as today. A ticket is used for one outcome only (`notified` does not matter here; `used: true` is set with the outcome, or when the pass is discarded). When `_preconditions` refuse after the run, the ticket is kept for the next `verify`.
 - `not_run` because the integration branch moved needs no path of its own: the prompt says so, and `_preconditions` of the next `verify` asks for `kankan sync`.
 - `output_tail` comes from the last `OUTPUT_TAIL` characters of `output.log`.
 - `integrate` is unchanged. It refuses a required tip without a passing `verifications` entry, so a project's override of the integration skill that ignores `waiting: true` cannot merge an untested tip.

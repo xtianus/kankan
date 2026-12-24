@@ -355,9 +355,10 @@ def _run_tests(command: str, worktree: Path, timeout: float) -> tuple[bool, bool
 
 
 def _verify_in_turn(ctx: AgentContext, tested: str, command: str, wait_seconds: Optional[int]
-                    ) -> dict[str, Any] | tuple[bool, bool, int, str, int]:
+                    ) -> dict[str, Any] | tuple[Path, bool, bool, int, str, int]:
     """Suite warden T§9: the verification as a full test run of its own ticket. The answer of
-    ``kankan suite wait`` while the agent has to wait for it (the signal is sent), otherwise what ``_run_tests`` gives, and the time limit the run had."""
+    ``kankan suite wait`` while the agent has to wait for it (the signal is sent), otherwise the ticket's folder,
+    what ``_run_tests`` gives, and the time limit the run had."""
     found = suitewarden.verification(ctx, tested, command)
     if found is None or found[1]["state"] in ("not_run", "stopped", "cancelled", "crashed"):
         partners.require_none_active(ctx.project, ctx.instance, str(ctx.task["id"]))
@@ -375,14 +376,14 @@ def _verify_in_turn(ctx: AgentContext, tested: str, command: str, wait_seconds: 
     if record["state"] not in ("passed", "failed", "timeout"):
         raise KankanError(Status.NEEDS_ACTION, suitewarden.result_text(directory, record), {"ticket": record["id"]})
     tail = suitewarden.output_tail(directory, OUTPUT_TAIL)
-    suitewarden.mark_used(directory)
-    if record.get("changed_files"):
+    if record["state"] == "passed" and record.get("changed_files"):
+        suitewarden.mark_used(directory)  # it tested another state: the next verification runs the tests again
         problem = messages.SUITE_CHANGED_DURING.format(files=suitewarden.files_text(record["changed_files"]))
         raise KankanError(Status.NEEDS_ACTION, messages.VERIFY_CHANGED.format(problems=problem),
                           {"problems": [problem], "output_tail": tail})
     code = record.get("exit_code")
-    return record["state"] == "passed", record["state"] == "timeout", int(code) if code is not None else -1, tail, \
-        int(record["limit"])
+    return directory, record["state"] == "passed", record["state"] == "timeout", int(code) if code is not None else -1, \
+        tail, int(record["limit"])
 
 
 def verify(ctx: AgentContext, tested: str, wait_seconds: Optional[int] = None) -> dict[str, Any]:
@@ -406,11 +407,12 @@ def verify(ctx: AgentContext, tested: str, wait_seconds: Optional[int] = None) -
     if not required:
         return {"tested": tested, "ok": True, "skipped": True, "policy": found}
     timeout = float(project.settings.get("test_timeout"))
+    ticket_dir: Optional[Path] = None
     if suitewarden.enabled(project) or suitewarden.verification(ctx, tested, command) is not None:
         outcome_of_run = _verify_in_turn(ctx, tested, command, wait_seconds)
         if isinstance(outcome_of_run, dict):
             return {"tested": tested, "policy": found, **outcome_of_run}
-        ok, timed_out, code, tail, limit = outcome_of_run
+        ticket_dir, ok, timed_out, code, tail, limit = outcome_of_run
         timeout = float(limit)
     else:
         ok, timed_out, code, tail = _run_tests(command, ctx.worktree, timeout)
@@ -418,6 +420,8 @@ def verify(ctx: AgentContext, tested: str, wait_seconds: Optional[int] = None) -
     if problems:
         raise KankanError(Status.NEEDS_ACTION, messages.VERIFY_CHANGED.format(problems="; ".join(problems)),
                           {"problems": problems, "output_tail": tail})
+    if ticket_dir is not None:  # only now: a refusal above keeps the run's result for the next `kankan verify`
+        suitewarden.mark_used(ticket_dir)
     outcome = {"ok": ok, "at": clock.iso(clock.now()), "output_tail": tail}
     _for_task(ctx, lambda state: state.verifications.__setitem__(tested, outcome))
     ctx.log("verify", tested=tested, ok=ok, timed_out=timed_out)
