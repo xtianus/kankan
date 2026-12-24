@@ -12,7 +12,7 @@ Implements [harness-items F§1–§5](harness-items_spec_functional.md). It chan
 
 ## 2. Reading the items
 
-**Implements F§2.** Nothing changes. `workflow.only_use` still returns the ticked names, types and harnesses alike, and `dispatcher.static_types` ([agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type)), `activation.type_match` ([agents T§6.4](workflowagents_spec_technical.md#64-assignment)) and `limit_reassign.other_types` ([limit-reassign T§2](limit-reassign_spec_technical.md)) still tell a type from a harness by its `-`. `ensure_items` adds only the items a card lacks and never changes or deletes one, so normalizing a card again keeps its items naming a type.
+**Implements F§2.** Nothing changes. `workflow.only_use` still returns the ticked names, types and harnesses alike, and `dispatcher.static_types` ([agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type)), `activation.type_match` ([agents T§6.4](workflowagents_spec_technical.md#64-assignment)) and `limit_reassign.other_types` ([limit-reassign T§2](limit-reassign_spec_technical.md)) still tell a type from a harness by its `-`. `agentreports` ([unavailable-agents T§1](unavailable-agents_spec_technical.md)) reads the same ticks, so a ticked item naming a type that is not configured is reported as before. `ensure_items` adds only the items a card lacks and never changes or deletes one, so normalizing a card again keeps its items naming a type.
 
 The reading code cannot tell an item kankan added from one added by hand, so a hand-written item naming a type keeps working too. The documents do not present it as an option.
 
@@ -26,5 +26,5 @@ The implementation updates the texts that describe the items naming a type as of
 
 - `tests/test_checklists.py`: the order of the harness items, the name `implementation`, and no item for a phase without harnesses.
 - `tests/test_normalize.py`, on the fake board: the exact list of `only use` items of a new card with two harnesses in every phase (F§5 test 1) and with one harness serving a single phase (test 2), and a card with items naming a type normalized again (test 3).
-- `tests/test_choose_type.py`: an item naming a type against the type in force and against a later one, beside a harness item (test 4). The existing cases on items naming a type stay, here and in `tests/test_limit_reassign.py`, as the regression tests of §2.
+- `tests/test_choose_type.py`: an item naming a type against the type in force and against a later one, beside a harness item (test 4); the report of the stuck card is covered by the existing `tests/test_agent_reports.py`. The existing cases on items naming a type stay, here, there and in `tests/test_limit_reassign.py`, as the regression tests of §2.
 - `tests/test_acceptance_index.py`: the entries of F§5.
