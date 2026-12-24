@@ -16,11 +16,13 @@ Check that the fake board can put an open card in an archived list and answer a 
 
 - `kankan/cli.py`: the `read` and `edit` parsers, the dispatch on the action in `_cmd_card`, the plain output of `read` (T§1), the two pairs in `LAUNCHER_COMMANDS`, and the comment above `SELF_CHECKING_COMMANDS`.
 - `tests/test_board_version.py`: both commands in the self-checking cases.
+- `tests/test_agentcmds.py`: `card read` and `card edit` in the parameters of the hand-over tests, beside `card add`.
 - `tests/test_build.py`: extend the `card add` tests for a called copy to `card read` and `card edit`: handed over by default, run in the copy with `KANKAN_OWN_CODE=1` or when the launcher's kankan cannot start.
 
 ## 3. Instructions and documents
 
-- `kankan/skills/kankan-workflow/SKILL.md`: the new section and the rule in "Processes you start" (T§5). `tests/test_skill_texts.py`: update the assertion on that rule and add one test for the new section (the explicit-request rule, reading before editing, the quoting advice, no workaround after a refusal).
+- `kankan/skills/kankan-workflow/SKILL.md`: the new section and the rule in "Processes you start" (T§5). `tests/test_skill_texts.py`: update the assertion on that rule and add one test for the new section (the explicit-request rule, reading before editing, the quoting advice, no workaround after a refusal, one repetition only when the message says it is safe, never `fail` or `block` for it).
+- `aispecs/background-work_spec_technical.md`: the quoted rule, with the wording of the skill.
 - `AGENTS.md`: the line of T§5.
 - `docs/user-manual.md`: extend the paragraph on asking an agent to add a card with a request to change one, the lists and held cards where it is refused, and the warning that the last write wins. Add both commands to the command table.
 - `docs/developer-manual.md` §1, `aispecs/kankan-path_spec_functional.md` §§2–3 and `aispecs/kankan-path_spec_technical.md` §§1–2 and §6: name the two commands where `card add` is named as handed over.
@@ -31,7 +33,7 @@ Check that the fake board can put an open card in an archived list and answer a 
 ## 4. Version and verification
 
 - Increment `kankan/VERSION` from the integration branch's value (0.3.6 when this plan was written).
-- Create the worktree's `.venv` when it is missing (developer manual §1). While working, run `tests/test_card_edit.py`, `tests/test_card_add.py`, `tests/test_board_version.py`, `tests/test_build.py`, `tests/test_skill_texts.py` and the Inspector publication tests.
+- Create the worktree's `.venv` when it is missing (developer manual §1). While working, run `tests/test_card_edit.py`, `tests/test_card_add.py`, `tests/test_agentcmds.py`, `tests/test_board_version.py`, `tests/test_build.py`, `tests/test_skill_texts.py` and the Inspector publication tests.
 - Run `.venv/bin/mypy`, which must exit 0.
 - Run the full suite once at the end, as the card's test policy asks: `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`.
 - Check the acceptance list F§5 against the tests.
@@ -41,6 +43,7 @@ Check that the fake board can put an open card in an archived list and answer a 
 - AGENTS.md
 - aiknowledge/architecture.md
 - aiknowledge/trello.md
+- aispecs/background-work_spec_technical.md
 - aispecs/card-edit_spec_functional.md
 - aispecs/card-edit_spec_technical.md
 - aispecs/kanban_requirements.md
@@ -55,6 +58,7 @@ Check that the fake board can put an open card in an archived list and answer a 
 - kankan/messages.py
 - kankan/skills/kankan-workflow/SKILL.md
 - tests/fakes/fake_trello.py
+- tests/test_agentcmds.py
 - tests/test_board_version.py
 - tests/test_build.py
 - tests/test_card_edit.py
