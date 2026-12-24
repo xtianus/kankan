@@ -1,8 +1,8 @@
 # Global pause by harness — implementation plan
 
-Implements [global-pause F](../aispecs/global-pause_spec_functional.md) and [T](../aispecs/global-pause_spec_technical.md). Checked against `kankan-agents` at `e0ebe09` (version 0.2.153) and against the specification of card `u6XemDxr` on `26kankan-u6XemDxr` at `387b7dd`, which is not implemented yet.
+Implements [global-pause F](../aispecs/global-pause_spec_functional.md) and [T](../aispecs/global-pause_spec_technical.md). Checked against `kankan-agents` at `ad0f4cc` (version 0.2.164), which has card `u6XemDxr`, merged into the card branch.
 
-**Prerequisite.** `kankan/usage.py` must be in `kankan-agents`: the card depends on `u6XemDxr`. When revising this plan, compare [harness-usage T §4–§6](../aispecs/harness-usage_spec_technical.md#4-cache-and-scheduling) with what was integrated: the names `usage.view`, `usage.allowance`, `usage.refresh_due` and `Context.usage`, and the place where `choose_type` asks for a reading.
+**What the integrated `kankan/usage.py` gives.** `usage.allowance`, `usage.view`, `usage.refresh_due`, `Context.usage` and `_window` are as the technical specification expects. `resets` reads the cache like `status_entries` (`_load`, `_entry`, `cache_key`), and the window names come from the cache entry. The short window of Codex can have a name other than `5h`. The choice of a type is split into `_takers` (rules 1 to 3) and `choose_type`; `stale_for` and `roomy_types` share `_takers`, so the paused types are removed there and a paused harness is never read for a card.
 
 Before step 1, create the worktree's own `.venv` when it is missing ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). In each step, write the tests first and end with them passing.
 
@@ -28,7 +28,7 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 
 ## 4. The consumers (T§5)
 
-- `kankan/workflow.py`: `Context.paused`. `kankan/dispatcher.py`: `context`, `choose_type`, `_implementer_labels` and their docstrings. `kankan/inspector_dispatch.py`, `kankan/teamreview.py`, `kankan/partners.py`. `kankan/messages.py`: the reasons and the note.
+- `kankan/workflow.py`: `Context.paused`. `kankan/dispatcher.py`: `context`, `_takers`, `_implementer_labels` and their docstrings. `kankan/inspector_dispatch.py`, `kankan/teamreview.py`, `kankan/partners.py`. `kankan/messages.py`: the reasons and the note.
 - Tests: `tests/test_choose_type.py`, `tests/test_dispatcher_cycle.py`, `tests/test_inspector_dispatch.py`, `tests/test_teamreview.py`, `tests/test_partners.py`.
 
 ## 5. Background readings and `kankan status` (T§6, T§7)
@@ -49,7 +49,7 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 ## 7. Final checks
 
 - `.venv/bin/mypy` exits 0.
-- The full suite: `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`.
+- The full suite, through the suite warden (`kankan suite submit`).
 - The reading of an unused Codex window (T§9, "By hand").
 
 ## Affected files

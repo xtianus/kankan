@@ -9,13 +9,13 @@ Implements [global-pause F](global-pause_spec_functional.md). It builds on [harn
 
 `<gcd>/kankan/global-commands.json`, written atomically and only by the dispatcher; a missing or malformed file is empty, and `doctor._state_files` lists it:
 
-- `pauses`: harness → window → `{"until", "name"}`, with an entry for each ticked item only. The window is `always` (both null), `short` or `week`; `until` is in epoch seconds and `name` is the window's name in the item (`5h`, `day` or `week`), needed to create the item again while the usage is unknown.
+- `pauses`: harness → window → `{"until", "name"}`, with an entry for each ticked item only. The window is `always` (both null), `short` or `week`; `until` is in epoch seconds and `name` is the window's name in the item (such as `5h`, `day` or `week`), needed to create the item again while the usage is unknown.
 
 `globalcommands.paused(project, now=None)` returns harness → end: null when `always` is present, otherwise the latest `until` that is after `now`. A harness whose `until` values have all passed is left out, so a pause ends on time also when the untick cannot be written. It reads only this file, so the agent commands use it without a board read. Every reader of a pause goes through this function.
 
 ## 2. The items
 
-**Implements F§2.** An item is recognized by its trimmed name: `pause <harness>`, optionally followed by ` until <5h|day|week> reset` and a parenthesis with `YYYY-MM-DD hh:mm`. `5h` and `day` are both the `short` window. Only names of a known harness (`boardsettings.adapters_for`, in its order) count; every other item is left alone. The items are read with `checklists.items(card, "Commands")`. When several items stand for one window, the window is ticked if any of them is, and an untick applies to all of them.
+**Implements F§2.** An item is recognized by its trimmed name: `pause <harness>`, optionally followed by ` until <window> reset` and a parenthesis with `YYYY-MM-DD hh:mm`. `week` is the `week` window; `day` and any number of hours (`5h`, and the other names `usage.parse_codex` gives a shorter window) are the `short` one. An `until` item without a readable time, which only a user can write, takes the reset of `usage.resets` and counts once that is known. Only names of a known harness (`boardsettings.adapters_for`, in its order) count; every other item is left alone. The items are read with `checklists.items(card, "Commands")`. When several items stand for one window, the window is ticked if any of them is, and an untick applies to all of them.
 
 When ticked items of one window show different times, the latest counts. A renamed checklist is no longer `Commands`: it is left alone and its items are missing.
 
@@ -56,7 +56,7 @@ When `global-commands.json` is lost, step 2 rebuilds the pauses from the names.
 | Place | Change |
 |---|---|
 | `workflow.Context` | `paused`: harness → end, from `globalcommands.paused`; `_fresh_context` keeps the cycle's value |
-| `dispatcher.choose_type` | after rule 1, the types of paused harnesses are removed from `allowed`. When none is left, the answer is the paused reason: the harness whose pause ends first, one without an end last, then the order of the types. Otherwise rules 2 to 4 and the usage rules see only the others, whose reasons are unchanged and whose usage alone is read before handing over a card |
+| `dispatcher._takers` | after rule 1, thus for `choose_type`, `roomy_types` and `stale_for` alike, the types of paused harnesses are removed from `allowed`. When none is left, the answer is the paused reason: the harness whose pause ends first, one without an end last, then the order of the types. Otherwise rules 2 to 4 and the usage rules see only the others, whose reasons are unchanged and whose usage alone is read before handing over a card |
 | `dispatcher._implementer_labels` | the label also goes when the harness of its type is in `ctx.paused`; the rest of the procedure is unchanged ([workflow T§8.1](workflow_spec_technical.md#81-the-implementer-label)) |
 | `inspector_dispatch.choose`, `light_context` | a paused harness is skipped with its reason |
 | `teamreview.teammates` | a paused harness is left out with the note `<harness>: paused on the Global Commands card`, checked after the caller's own harness |
