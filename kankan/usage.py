@@ -102,6 +102,7 @@ _CODEX_LINES = [
 _CLAUDE_LINES = {"short": ("Current session:", "5h"), "week": ("Current week (all models):", "week")}
 _DEVIN_ROWS = {"Daily": ("short", "day"), "Weekly": ("week", "week")}
 _DEVIN_REPORT = re.compile(r"(?m)^[ \t]*Usage[ \t]*$((?:\n[ \t]*)*?(?:\n[ \t]*(?:Daily|Weekly)\b[^\n]*)*)")
+_DEVIN_RESET = re.compile(r"resets in(?: [0-9]+[wdhms])+")
 _DEVIN_COMPOSER = re.compile(r"(?m)^❭[ \t]+/usage[ \t]*$")
 
 
@@ -120,8 +121,13 @@ def _window_value(name: str, used: object, resets_at: Optional[float]) -> dict[s
 
 
 def _reset(text: Optional[str], now: datetime) -> Optional[float]:
-    found = parse_resume(text, now) if text else None
-    return found.timestamp() if found is not None else None
+    """The moment of a reset text, None without one; a text that cannot be read fails the reading."""
+    if not text:
+        return None
+    found = parse_resume(text, now)
+    if found is None:
+        raise UsageError("unexpected reset")
+    return found.timestamp()
 
 
 def parse_claude(answer: str, now: datetime) -> dict[str, Any]:
@@ -180,8 +186,9 @@ def parse_devin(screen: str, now: datetime) -> dict[str, Any]:
     windows: dict[str, Any] = {"short": None, "week": None}
     rows = [line for line in reports[-1].split("\n") if line.strip()]
     for line in rows:
-        found = re.match(DEVIN_USAGE_ROW, line)
-        if found is None:
+        # the shared pattern also serves the limit detection, which searches a whole screen: here the row must be complete
+        found = re.fullmatch(DEVIN_USAGE_ROW, line.rstrip())
+        if found is None or (found.group(3) and not _DEVIN_RESET.fullmatch(found.group(3))):
             raise UsageError("unexpected screen")
         key, name = _DEVIN_ROWS[found.group(1)]
         windows[key] = _window_value(name, float(found.group(2)), _reset(found.group(3), now))

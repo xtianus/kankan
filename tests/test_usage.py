@@ -50,6 +50,7 @@ def test_claude_missing_lines_other_models_high_values_and_resets_of_the_next_ye
 
 
 @pytest.mark.parametrize("answer", ["not json", "[]", claude_answer("Current session: lots"),
+                                    claude_answer("Current session: 100% used · resets soon"),
                                     claude_answer(num_turns=1), claude_answer(is_error=True)])
 def test_claude_changed_text_is_a_failure(answer):
     with pytest.raises(usage.UsageError) as raised:
@@ -102,6 +103,14 @@ def test_devin_missing_row_no_reset_and_changed_text():
     for screen in ((FIXTURES / "devin_ready.txt").read_text(), " Usage\n Daily  ■■ half used"):
         with pytest.raises(usage.UsageError):
             usage.parse_devin(screen, NOW)
+
+
+@pytest.mark.parametrize("row", ["Daily  ■■ 0% used trailing-garbage", "Daily  ■■ 100% used · resets in nonsense",
+                                 "Daily  ■■ 100% used · resets in 9h 48m or later", "Daily  ■■ 100% used · resets in",
+                                 "Daily  ■■ 100% used · resets tomorrow"])
+def test_devin_malformed_row_is_a_failure(row):
+    with pytest.raises(usage.UsageError):
+        usage.parse_devin(f" Usage\n {row}\n Weekly  ■■  51% used · resets in 2d 21h", NOW)
 
 
 # ---------------------------------------------------------------------- the pipe protocols
