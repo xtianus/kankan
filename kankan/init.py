@@ -3,8 +3,8 @@
 Under the project lock, in the order of §2.1: the credentials, the binding (registry block with ``board-version: 2``,
 read back after a settle wait), the normalization question and the eight lists of the default order, the four labels,
 kankan's account, the test command and documentation globs, the default integration branch, ``config.json``, the
-``pre-push`` hook, ``info/exclude``, the ``kankan.tune`` structure, the workflow defaults and the `Instructions` and
-`Alerts` cards. Each step finds what exists before creating anything, so ``init`` is idempotent. Without a terminal
+``pre-push`` hook, ``info/exclude``, the ``kankan.tune`` structure, the workflow defaults and the `Instructions`,
+`Alerts` and `Global Commands` cards. Each step finds what exists before creating anything, so ``init`` is idempotent. Without a terminal
 (``interactive`` false) nothing is asked: the saved answers, or the defaults, are used."""
 
 from __future__ import annotations
@@ -672,7 +672,8 @@ def init(cwd: Union[str, Path], url: Optional[str], credentials: Optional[Path] 
     from kankan.project import Project
     project = Project.open(paths.repo)
     for done in (settings_setup.ensure_instructions_card(project, write=True),
-                 settings_setup.ensure_alerts_card(project, write=True)):
+                 settings_setup.ensure_alerts_card(project, write=True),
+                 settings_setup.ensure_global_card(project, write=True)):
         if done:
             say(done)
     return cfg, warnings

@@ -30,7 +30,7 @@ from kankan.refstore import (INSTANCE_PREFIX, Create, Delete, Op, RefValue, Upda
 from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
 from kankan import (alerts, boardsettings, cards, fastpoll, fastpoll_titles, cardsections, cardsections_feedback,
-                       config, controlcards, deps, dirtyworktree, dispatcherstate, ibranches, inspector, instances, instancestate, labels,
+                       config, controlcards, deps, dirtyworktree, dispatcherstate, globalcommands, ibranches, inspector, instances, instancestate, labels,
                        limit_reassign, login, messages, model_catalog, normalize, notify, overlap, prefix, teamreview,
                        tmux_names, trello, unheld, usage, workflow, worktrees)
 from kankan.adapters import Adapter, adapter_types, load_adapter, maker, named_catalog
@@ -141,12 +141,26 @@ def _counted(ctx: Context, phase: str, harness: str) -> list[InstanceView]:
     return [view for view in _in_phase(ctx, phase, harness) if not (view.stop_requested and not view.holds)]
 
 
+def _paused(types: Sequence[AgentType], ctx: Context) -> str:
+    """The reason when the harness of every type is paused: the one whose pause ends first, one without an end last."""
+    def end(agent_type: AgentType) -> tuple[bool, float]:
+        until = ctx.paused[agent_type.harness]
+        return until is None, until or 0.0
+    first = min(types, key=end).harness
+    return messages.paused_reason(first, ctx.paused[first])
+
+
 def _takers(card: Card, phase: str, ctx: Context) -> Union[list[AgentType], str]:
     """Rules 1 to 3 of agents T§6.3: the types that can take ``card`` and have room for it, or the reason none does.
+    The types of a harness paused on the `Global Commands` card are left out right after rule 1 (global-pause T§5).
     A free type (harness-usage F§4) is stopped by a usage limit only when a free type of its harness met it."""
     allowed = _allowed(card, phase, ctx)
     if isinstance(allowed, str):
         return allowed
+    working = [agent_type for agent_type in allowed if agent_type.harness not in ctx.paused]
+    if not working:
+        return _paused(allowed, ctx)
+    allowed = working  # global-pause T§5: as if a paused harness did not serve the phase
     takers = []
     logged_out = unverified = refused = False
     limited: Optional[str] = None  # claude-model-checks T§2: the usage limit that paused a harness's new work
@@ -267,7 +281,7 @@ def _used_up(types: Sequence[AgentType], ctx: Context) -> str:
 
 def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
     """The type that takes ``card`` in ``phase`` (agents T§6.3, harness-usage T§6), or the reason none does: rule 1
-    (allowed), rule 2 (can take: no `working` instance of its harness in the phase, none `limited`, none of the type not
+    (allowed, without the paused harnesses), rule 2 (can take: no `working` instance of its harness in the phase, none `limited`, none of the type not
     starting, harness logged in and not paused by a model check's usage limit, check `ok`; a free type is stopped only
     by a usage limit of a free type), rule 3 (room: an idle unblocked instance of the type, or fewer instances of its
     harness in the phase than its maximum). Then a free type that no paid one beats as a reviewer takes the card at
@@ -467,6 +481,7 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
         free=free,
         limit_types={harness: list(episode.get("contributors", [])) for harness, episode in limit_blocks.items()},
         label_type=label_type, maker=lambda agent_type: _maker(adapters, agent_type), usage=usage.view(project),
+        paused=globalcommands.paused(project),
         cost_refused=lambda phase, agent_type: boardsettings.cost_refused(project, phase, agent_type))
 
 
@@ -1270,9 +1285,13 @@ def _control_cards(cycle: Cycle) -> None:
     cycle.report.control = controlcards.run(cycle.project, cycle.snapshot, cycle.actor)
 
 
+def _global_commands(cycle: Cycle) -> None:
+    globalcommands.run(cycle.project, cycle.snapshot)
+
+
 def _implementer_labels(cycle: Cycle) -> None:
     """Workflow T§8.1: an unheld task card in `Implementation` whose one agent type label names a type that no longer
-    serves the phase (not the effective type of its harness in `impl`) loses the label and ``implementer_type``,
+    serves the phase (not the effective type of its harness in `impl`), or whose harness is paused (global-pause T§5), loses the label and ``implementer_type``,
     under the project lock from a live read, before it is considered; after the settings, so that it and
     ``agent_reports`` use the same values in force."""
     project = cycle.project
@@ -1284,7 +1303,7 @@ def _implementer_labels(cycle: Cycle) -> None:
         if (record is not None and record.holder) or ctx.kind(card, record) != "task":
             continue
         labelled = label_types(card, ctx)
-        if len(labelled) != 1 or labelled[0].name in serving:
+        if len(labelled) != 1 or (labelled[0].name in serving and labelled[0].harness not in ctx.paused):
             continue
         with project_lock(project.paths):
             fresh = project.board.card(card.id, LIVE)
@@ -1795,6 +1814,7 @@ STEPS: list[tuple[str, Step]] = [
     ("normalization", _normalization),
     ("unheld", _unheld),  # question routing, analysis completions waiting, approvals
     ("control_cards", _control_cards),
+    ("global_commands", _global_commands),  # before everything that gives work to a harness
     ("label_reports", _label_reports),
     ("branch_reports", _branch_reports),
     ("heading_reports", _heading_reports),

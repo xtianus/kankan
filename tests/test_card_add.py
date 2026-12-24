@@ -137,7 +137,7 @@ def test_reserved_titles(project, fake, git_repo):
     for title in ("✅ Fix login", "\U0001F477 Busy"):
         code, envelope = run(project.cfg.lists["analysis"], title, "d")
         assert envelope["status"] == "needs_action" and "prefix" in envelope["message"]
-    for title in ("Alerts", "Instructions", "Login", "Analysis Agents", "Team Review Agents", "Integration 26-cms"):
+    for title in ("Alerts", "Global Commands", "Instructions", "Login", "Analysis Agents", "Team Review Agents", "Integration 26-cms"):
         code, envelope = run(kankan_list, title, "d")
         assert envelope["status"] == "needs_action" and "reserved" in envelope["message"], title
     assert creates(fake) == []

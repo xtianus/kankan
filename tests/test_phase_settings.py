@@ -1107,3 +1107,17 @@ def test_model_checks_cached_under_v2_dir_and_isolated_from_v1(project, fake_tre
     scenario(tmp_path, monkeypatch, version="fake-v2")
     boardsettings._observe_version(boardsettings.adapters_for(project)["claude"])
     assert boardsettings.check_status(project, opus) == "needed"
+
+
+def test_global_commands_card_is_reserved_and_duplicates_get_error(project, fake_trello):
+    up(project)
+    list_id = project.cfg.lists["kankan"]
+    first = fake_trello.add_card(list_id, "Global Commands")
+    judge(project, fake_trello)
+    assert not has_error(project, fake_trello, first["id"])
+    assert not fake_trello.card_comments(first["id"])
+    second = fake_trello.add_card(list_id, "Global Commands")
+    judge(project, fake_trello)
+    for duplicate in (first, second):
+        assert has_error(project, fake_trello, duplicate["id"])
+        assert any("duplicate" in text for text in fake_trello.card_comments(duplicate["id"]))

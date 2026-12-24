@@ -1064,6 +1064,11 @@ class TrelloClient:
         self._ok("PUT", f"/1/cards/{card_id}/checkItem/{item_id}",
                  body={"state": "complete" if ticked else "incomplete"})
 
+    @_reports("card", card="card_id")
+    def rename_check_item(self, card_id: str, item_id: str, name: str) -> None:
+        """C8: rename a check item, which keeps its state and position."""
+        self._ok("PUT", f"/1/cards/{card_id}/checkItem/{item_id}", body={"name": name})
+
     @_reports("card_or_board", card="card_id")
     def delete_check_item(self, checklist_id: str, item_id: str, *, card_id: Optional[str] = None) -> None:
         status, _ = self._request("DELETE", f"/1/checklists/{checklist_id}/checkItems/{item_id}")

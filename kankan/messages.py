@@ -2,14 +2,15 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Sequence
+from datetime import datetime
+from typing import TYPE_CHECKING, Optional, Sequence
 
 if TYPE_CHECKING:
     from kankan.deps import Target
 
 # ---------------------------------------------------------------------- the command line
 
-V2_DESCRIPTION = "kankan v0.2, the phase workflow."
+V2_DESCRIPTION = "kankan {version}, the phase workflow."
 V2_NO_COMMAND = "no command given; run `kankan --help`"
 
 # Trello board limits.
@@ -586,6 +587,35 @@ ALERTS_CARD_CREATED = "Alerts card created"
 ALERTS_CARD_UPDATED = "Alerts card updated"
 ALERTS_CARD_MISSING = "Alerts card missing"
 ALERTS_CARD_OUTDATED = "Alerts card outdated"
+
+# ---------------------------------------------------------------------- the `Global Commands` card (global-pause F§2)
+
+GLOBAL_DESC = ("Tick an item of the `Commands` checklist to give a command to kankan. It takes effect within about half "
+               "a minute, while kankan is running.\n\n"
+               "`pause <harness>`: the harness takes no new card and is not used for team reviews, partners or "
+               "inspections, until you remove the tick. Work already started goes on to its end.\n\n"
+               "`pause <harness> until … reset`: the same, but kankan removes the tick at the time shown, when that "
+               "usage allowance resets. The time follows what the harness reports. The item is missing while the reset "
+               "time is not known.\n\n"
+               "If you tick more than one item of a harness, the longest pause counts.")
+GLOBAL_CARD_CREATED = "Global Commands card created"
+GLOBAL_CARD_UPDATED = "Global Commands card updated"
+GLOBAL_CARD_MISSING = "Global Commands card missing"
+GLOBAL_CARD_OUTDATED = "Global Commands card outdated"
+PAUSED = "{harness} paused"
+PAUSED_UNTIL = "{harness} paused until {until}"
+STATUS_PAUSED = "Paused: {harnesses}"
+STATUS_PAUSED_UNTIL = "{harness} until {until}"
+PARTNER_PAUSED = "paused"
+
+
+def paused_reason(harness: str, end: Optional[float]) -> str:
+    """Why a card waits, or no Inspector runs, for a harness paused on the `Global Commands` card (local time)."""
+    if end is None:
+        return PAUSED.format(harness=harness)
+    return PAUSED_UNTIL.format(harness=harness, until=datetime.fromtimestamp(end).strftime("%Y-%m-%d %H:%M"))
+
+
 ALERT_FIRST_LINE = "kankan alert: {title}"
 ALERT_INSTANCE = " ({instance})"
 ALERT_REPEAT = " +{count} since {since} UTC"
@@ -1143,6 +1173,7 @@ TEAMREVIEW_NO_COMMAND = "{harness}: no team review command configured"
 TEAMREVIEW_NOT_INSTALLED = "{harness}: not installed"
 TEAMREVIEW_MODEL_REJECTED = "{harness}: model rejected"
 TEAMREVIEW_LIMITED = "{harness}: {reason}"
+TEAMREVIEW_PAUSED = "{harness}: paused on the Global Commands card"
 TEAMREVIEW_LOGGED_OUT = "{harness}: logged out"
 TEAMREVIEW_OCCUPIED = "cannot replace the worktree at {path}; move it out of the way or unlock it before retrying"
 TEAMREVIEW_REGISTRATION = "cannot verify the team review worktree registration at {path}"
@@ -1376,7 +1407,7 @@ STOP_SESSIONS_CLOSED = "tmux sessions closed: {sessions}"
 STOP_AUTOSTART = "autostart: {autostart}"
 STOP_REMAINING = "not stopped: {what} → {remedy}"
 STOP_RESTART = "run `kankan start` to start the agents again"
-STOP_V1_RESTART = "the board is of version 1: run `kankan migrate`, then `kankan up` to start the agents of version 0.2"
+STOP_V1_RESTART = "the board is of version 1: run `kankan migrate`, then `kankan up` to start the agents"
 START_NO_RECORD = "no stop record: `kankan start` restores only what `kankan stop` stopped. To start the agents:"
 START_DONE = "started: {command}"
 
@@ -1562,7 +1593,7 @@ DOCTOR_KANKAN_INSTALL = ("install kankan so that it is on your login PATH: pipx 
                          "ensurepath`), or link an existing kankan command into ~/.local/bin")
 DOCTOR_ADAPTER_INVALID = "{error} (from {files})"
 DOCTOR_ADAPTER_SHIPPED = "the shipped adapters"
-DOCTOR_FIX_ADAPTER = "fix {files} (version 0.2 keys models by slug: see kankan/adapters_default.json)"
+DOCTOR_FIX_ADAPTER = "fix {files} (kankan keys models by slug: see kankan/adapters_default.json)"
 DOCTOR_HARNESS_MISSING = "{harness}: `{command}` is not on the PATH"
 DOCTOR_HARNESS_INSTALL = "install {harness} (or ignore this if you do not use it)"
 DOCTOR_LOGIN_UNCHECKED = "cannot verify the login"

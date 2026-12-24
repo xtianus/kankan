@@ -61,7 +61,7 @@ Not observed: the Claude Code text when no session window is open, a plan withou
 | `BACKGROUND_SECONDS` | 900 | age of `tried_at` beyond which the background reading repeats it |
 | `KEEP_SECONDS` | 1800 | age of `at` beyond which the allowance is unknown |
 
-- **Background.** The dispatcher's `_settings` step calls `usage.refresh_due`. A harness is due when `tried_at` is missing or older than `BACKGROUND_SECONDS`, or when a window reset after `tried_at`. It considers the harnesses that serve a phase (`boardsettings.serving`), are installed and are not logged out.
+- **Background.** The dispatcher's `_settings` step calls `usage.refresh_due`. A harness is due when `tried_at` is missing or older than `BACKGROUND_SECONDS`, or when a window reset after `tried_at`. It considers every harness of `boardsettings.adapters_for` whose adapter supports usage readings, is installed and is not logged out, including one that serves no phase, so `Global Commands` can show its resets ([global-pause T§6](global-pause_spec_technical.md#6-background-readings)).
 - **Tests.** With `KANKAN_SKIP_PREFLIGHT=1` nothing is read and nothing is stale, as for `record_installed`. The existing tests therefore keep today's choice.
 
 ## 5. The facts of a cycle

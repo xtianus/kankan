@@ -471,3 +471,22 @@ def test_live_card_rename_activity_and_archived(live_board, run_prefix):
     archived_after = client.card(card.id)
     assert cleaned.closed is True and cleaned.name == before.name
     assert archived_after is not None and archived_after.closed is True and archived_after.name == before.name
+
+
+def test_live_rename_check_item_preserves_state_and_position(live_board, run_prefix):
+    """Global-pause T§8: renaming an item preserves its tick and its position."""
+    client, board, created = live_board
+    lst = client.create_list(board["id"], f"{run_prefix} rename item")
+    created["lists"].append(lst.id)
+    card = client.create_card(lst.id, f"{run_prefix} rename item")
+    created["cards"].append(card.id)
+    checklist = client.create_checklist(card.id, "Commands")
+    first = client.create_check_item(checklist.id, "first", False, 1024)
+    target = client.create_check_item(checklist.id, "old", True, 2048)
+    last = client.create_check_item(checklist.id, "last", False, 3072)
+    client.rename_check_item(card.id, target.id, "new")
+    read = client.card(card.id)
+    [found] = [c for c in read.checklists if c.id == checklist.id]
+    assert [i.id for i in found.items] == [first.id, target.id, last.id]
+    renamed = found.items[1]
+    assert renamed.name == "new" and renamed.state == "complete" and renamed.pos == target.pos
