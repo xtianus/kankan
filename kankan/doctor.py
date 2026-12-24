@@ -25,7 +25,7 @@ from kankan.boardreader import LIVE
 from kankan.config import Paths, project_lock
 from kankan.errors import KankanError, Status
 from kankan import adapters, config, listnames, messages, tune
-from kankan.trello import BOARD_TOO_MANY_LISTS, TOO_MANY_ARCHIVED
+from kankan.trello import BOARD_TOO_MANY_LISTS
 
 if TYPE_CHECKING:
     from kankan.project import Project
@@ -783,18 +783,11 @@ def online_checks(project: Project, fix: bool, found: Found) -> None:
 
 
 def _obsolete_labels(project: Project, fix: bool, found: Found) -> None:
-    """Delete (with ``fix``) or list the dynamic labels on no card (obsolete-labels T§3). Runs last, so that a failure
-    hides no other finding; the labels deleted before one are reported."""
+    """Delete (with ``fix``) or list the dynamic labels no unarchived card carries (obsolete-labels T§3, phase-labels
+    T§4). Runs last, so that a failure hides no other finding; the labels deleted before one are reported."""
     from kankan import labels
     name = "obsolete-labels"
-    try:
-        obsolete = labels.obsolete_labels(project)
-    except KankanError as err:
-        if err.status != Status.NEEDS_ACTION or not err.data or err.data.get("reason") != TOO_MANY_ARCHIVED:
-            raise
-        found(Check(name, WARN, messages.DOCTOR_OBSOLETE_LABELS_UNKNOWN,
-                    messages.DOCTOR_OBSOLETE_LABELS_UNKNOWN_STEP))
-        return
+    obsolete = labels.obsolete_labels(project)
 
     def names(of: List[str]) -> str:
         return ", ".join(f"`{label}`" for label in of)

@@ -17,6 +17,7 @@ from tests.helpers import bind_project
 CLAUDE = "claude-opus55-medium"
 CLAUDE_OLD = "claude-opus48-medium"
 CODEX = "codex-gpt61sol-high"
+CLAUDE_GONE = "claude-opus1-max"  # a type no adapter offers any more
 
 
 @pytest.fixture
@@ -183,6 +184,22 @@ def test_review_prefers_another_harness_unless_capped(project, fake, types):
                   views=[view("review-codex-1", CODEX, "waitinguser")]) == CLAUDE
     assert choose(project, types, labelled, "review", phase_types=review, maxima=room,
                   views=[view("review-codex-1", CODEX)]) == CLAUDE  # the Codex reviewer works
+
+
+@pytest.mark.parametrize("names, expected", [
+    ([f"analysis: {CODEX}", f"impl: {CLAUDE_GONE}"], CODEX),
+    ([f"impl: {CLAUDE_GONE}"], CODEX),
+    (["claude-related", f"impl: {CLAUDE_GONE}"], CODEX),
+    (["codex-related", f"impl: {CLAUDE_GONE}"], CODEX),
+    (["claude-related"], CLAUDE),  # not an implementer label: no preference
+    ([f"analysis: {CLAUDE}"], CLAUDE),
+])
+def test_review_preference_reads_only_implementer_labels(project, fake, types, names, expected):
+    """phase-labels F§3 and F§7 check 7 (T§3): the harness of an implementer label whose type is no longer offered."""
+    review = {"review": [CLAUDE, CODEX]}
+    room = {("review", "claude"): 2, ("review", "codex"): 2}
+    labelled = card(project, fake, "review", labels=names)
+    assert choose(project, types, labelled, "review", phase_types=review, maxima=room) == expected
 
 
 # ---------------------------------------------------------------------- a type paused by an instance not starting

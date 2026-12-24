@@ -1610,10 +1610,8 @@ DOCTOR_RECONCILE_STEP = "kankan reconcile, then kankan reconcile --fix if approp
 DOCTOR_RECONCILE_START_STEP = "start kankan with {start}, then run kankan reconcile to see what remains"
 DOCTOR_CONSISTENT = "consistent"
 DOCTOR_OBSOLETE_LABELS_NONE = "none"
-DOCTOR_OBSOLETE_LABELS_FOUND = "on no card: {names}"
+DOCTOR_OBSOLETE_LABELS_FOUND = "on no unarchived card: {names}"
 DOCTOR_OBSOLETE_LABELS_DELETED = "deleted: {names}"
-DOCTOR_OBSOLETE_LABELS_UNKNOWN = "the unused labels cannot be determined: the board has too many archived cards"
-DOCTOR_OBSOLETE_LABELS_UNKNOWN_STEP = "delete archived cards that are no longer needed"
 DOCTOR_NOT_A_CLONE = "{cwd} is not inside a Git clone: machine checks only"
 DOCTOR_NOT_BOUND = "{repo} is not bound to a board"
 DOCTOR_CONFIG_STEP = "fix the project configuration (kankan init)"
@@ -1707,7 +1705,7 @@ DESTROY_BOARD_LINE = "Board {url}"
 DESTROY_BOARD_CARDS = "  delete {count} cards ({lists}), archived cards included"
 DESTROY_BOARD_NO_CARDS = "  delete no card (kankan's lists are already empty)"
 DESTROY_BOARD_SEAT_LISTS = "  archive {count} version-1 seat lists: {names}"
-DESTROY_BOARD_LABELS = "  delete {count} Resume labels: {names}"
+DESTROY_BOARD_LABELS = "  delete {count} labels: {names}"
 DESTROY_BOARD_REGISTRY = "  remove the kankan-registry block of the board description (the rest is kept)"
 DESTROY_BOARD_NO_REGISTRY = "  the kankan-registry block is already gone"
 DESTROY_BOARD_KEEPS = "  keep, empty: the lists {names} and the labels HOLD, Question, Error"
@@ -1715,9 +1713,11 @@ DESTROY_BOARD_KEEPS_LABEL = "  keep the label {name}: a card outside kankan's li
 DESTROY_SKIP_NO_CONFIG = "Board: none known (no kankan configuration); only the local state is removed"
 DESTROY_SKIP_OTHER_CLONE = "Board: left alone, another clone uses it; only the local state is removed"
 DESTROY_SKIP_UNREADABLE = ("Board: cannot be read ({status}); only the local state is removed. If the board still "
-                           "exists, clean it by hand: kankan's cards, only the labels named exactly "
-                           "`Resume YYYY-MM-DD hh:mm` that no card outside kankan's lists carries (archived cards "
-                           "included), and the kankan-registry block in the board description")
+                           "exists, clean it by hand: kankan's cards, the agent type labels (`analysis:`, `impl:`, "
+                           "`review:` or `integ:` followed by an agent type, and the unprefixed Claude or Codex implementer "
+                           "labels of earlier versions, such as `claude-opus55-medium`) whoever carries them, only the "
+                           "other labels named exactly `Resume YYYY-MM-DD hh:mm` that no card outside kankan's lists "
+                           "carries (archived cards included), and the kankan-registry block in the board description")
 DESTROY_WORKTREE = "  remove the worktree {path} ({head}){ignored}"
 DESTROY_WORKTREE_MISSING = "  unregister the worktree {path} (its directory is already gone)"
 DESTROY_WORKTREE_IGNORED = "; {count} ignored files deleted with it, e.g. {examples}"
@@ -1752,7 +1752,7 @@ DESTROY_RISK_BLOCK_LAUNCH = ("  complete it: kankan up (the launcher of {seat} r
 DESTROY_RISK_BLOCK_V1 = ("  only version 1's launcher of seat {seat} completes it: inspect the snapshot and keep what you need "
                          "before discarding it")
 DESTROY_PROGRESS_CARDS = "deleted {done} of {total} cards"
-DESTROY_STEP_BOARD = ("board: {cards} cards deleted, {lists} version-1 seat lists archived, {labels} Resume labels deleted, "
+DESTROY_STEP_BOARD = ("board: {cards} cards deleted, {lists} version-1 seat lists archived, {labels} labels deleted, "
                       "registry block {registry}")
 DESTROY_STEP_WORKTREES = "worktrees removed: {count}"
 DESTROY_STEP_REFS = "agent refs deleted: {count}"
@@ -1760,7 +1760,7 @@ DESTROY_STEP_GIT = "pre-push hook: {hook}; git config entry removed: {config}; e
 DESTROY_STEP_STATE = "project state removed: {path}"
 DESTROY_REPORT_CANCELLED = "cancelled: nothing changed"
 DESTROY_REPORT_NOTHING = "nothing to destroy: kankan has no state, worktree, ref, hook or board item left here"
-DESTROY_REPORT_BOARD = "Board {url}: {cards} cards deleted{per_list}; version-1 seat lists archived: {lists}; Resume labels deleted: {labels}; registry block {registry}"
+DESTROY_REPORT_BOARD = "Board {url}: {cards} cards deleted{per_list}; version-1 seat lists archived: {lists}; labels deleted: {labels}; registry block {registry}"
 DESTROY_REPORT_WORKTREES = "Worktrees removed: {paths}"
 DESTROY_REPORT_REFS = "Agent refs deleted: {count}"
 DESTROY_REPORT_HOOK = "pre-push hook: {hook}"
@@ -1781,9 +1781,11 @@ DESTROY_REPORT_KEPT_USER = ("every git branch, the kankan.tune folder, the crede
 DESTROY_REPORT_OTHER_CLONE = "The board was left alone: another clone uses it."
 DESTROY_REPORT_NO_CONFIG = "No board is known (no kankan configuration): only the local state was removed."
 DESTROY_REPORT_MANUAL = ("The board could not be read ({status}) and was not touched. If it still exists, clean it by "
-                         "hand: kankan's cards, only the labels named exactly `Resume YYYY-MM-DD hh:mm` "
-                         "that no card outside kankan's lists carries (archived cards included), and the "
-                         "kankan-registry block in the board description.")
+                         "hand: kankan's cards, the agent type labels (`analysis:`, `impl:`, `review:` or `integ:` "
+                         "followed by an agent type, and the unprefixed Claude or Codex implementer labels of earlier "
+                         "versions, such as `claude-opus55-medium`) whoever carries them, only the other labels named "
+                         "exactly `Resume YYYY-MM-DD hh:mm` that no card outside kankan's lists carries (archived cards "
+                         "included), and the kankan-registry block in the board description.")
 DESTROY_REPORT_NEXT = "Next: {command}"
 DESTROY_INTEGRATION_KEPT = ("The integration branch `{name}` is kept ({where}). The next `kankan init` will reuse it, "
                             "with all the work merged so far.")
@@ -1803,7 +1805,7 @@ DESTROY_WHERE_UNKNOWN = "on `origin`: unknown"
 DESTROY_CLONE_LINE = "In this clone ({path}):"
 DESTROY_LEFT_CARDS = "{count} cards to delete"
 DESTROY_LEFT_LISTS = "version-1 seat lists to archive: {names}"
-DESTROY_LEFT_LABELS = "Resume labels to delete: {names}"
+DESTROY_LEFT_LABELS = "labels to delete: {names}"
 DESTROY_LEFT_REGISTRY = "the kankan-registry block of the board description"
 DESTROY_LEFT_WORKTREES = "worktrees to remove: {paths}"
 DESTROY_LEFT_REFS = "{count} agent refs to delete"
@@ -1871,8 +1873,8 @@ DESTROY_BOARD_CARDS_REMAIN = ("{count} cards are in kankan's lists again (added 
 DESTROY_LEFT_CARDS_REMAIN = "{count} cards that arrived in kankan's lists during the run"
 DESTROY_REPORT_SKIPPED = ("{count} card(s) left kankan's lists during the run and were not deleted (they are where the "
                           "user moved them)")
-DESTROY_REPORT_LABELS_KEPT = ("Resume labels kept because a card outside kankan's lists carries them now (or they are "
-                              "gone): {names}")
+DESTROY_REPORT_LABELS_KEPT = ("Labels kept because a card outside kankan's lists carries them now (`Resume` labels), "
+                              "or because they are gone or renamed: {names}")
 DESTROY_HOOK_KEEP_SHARED = ("  keep kankan's pre-push hook {path}: it is in a hooks directory shared with other "
                             "repositories (core.hooksPath outside this repository's own configuration)")
 DESTROY_REPORT_KEPT_HOOK_SHARED = ("kankan's pre-push hook {path} (a shared hooks directory: other repositories may use "
