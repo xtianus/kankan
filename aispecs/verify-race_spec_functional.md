@@ -30,7 +30,7 @@ Both answers are correct. This feature changes neither.
 ## 4. Acceptance tests
 
 1. The tests of kankan's verification pass every time when they are run repeatedly, alone and while the machine is busy with other tests.
-2. When kankan is made to pause for a few seconds between starting a run and beginning to wait for it, so that a short run is over by then, the suite warden tests still pass: the runs they need are still going after the pause. Today nine of them fail.
+2. When kankan is made to pause for a few seconds between starting a run and beginning to wait for it, so that a short run is over by then, the suite warden tests still pass: the runs they need are still going after the pause. Without the held runs, nine of them fail.
 3. A run that ends before kankan begins to wait for it: one `kankan verify` records the pass and does not ask the agent to wait. The pass counts once: another `kankan verify` would run the tests again.
 4. A first verification asks the agent to wait. After its run has passed, the next one records the pass, and a further one starts a new run and asks to wait again.
 5. A verification whose earlier run was not executed, was stopped, was cancelled or crashed starts a new run and asks to wait.
