@@ -8,13 +8,13 @@ The launcher puts `<gcd>/kankan/bin` first in the agent's `PATH`. Its `kankan` w
 
 The Devin session of `review-devin-1` shows it on 2026-12-23: three `.venv/bin/kankan skill show`, then `.venv/bin/kankan task --json` at 15:02:06 UTC. The audit log has `alert_posted` at 15:02:12, `inspector_occurrence` at 15:02:13 and `code_mismatch_reported` at 15:02:14. At 15:02:25 the agent ran `kankan task` by name and went on. The refusal of `impl-devin-1` at 13:50 names the package directory of its worktree too. The Codex sessions of 2026-12-19 and 2026-12-22 contain the same kind of call right before their alerts.
 
-`agentcmds.check_code` compares the code hash of the command with the launcher's and treats every difference as an upgrade. The package directory, which both identities already hold, tells the two cases apart: an upgrade or an edit in place keeps the directory, another copy has another one. `kankan skill show` and `kankan card add` have no check.
+`agentcmds.check_code` compares the code hash of the command with the launcher's and treats every difference as an upgrade. The package directory, which both identities already hold, tells the two cases apart: an upgrade or an edit in place keeps the directory, another copy has another one. `kankan skill show`, `kankan card add`, `kankan card read` and `kankan card edit` have no check.
 
 ## 2. Handing the command to the launcher's kankan
 
 An agent's `kankan suite` is handed over too ([suite warden T§6](suitewarden_spec_technical.md#6-the-kankan-suite-command)).
 
-A new function of `agentcmds` runs in `cli.main` after parsing and before the command does anything. It applies to the commands of `AGENT_COMMANDS`, to `skill show` and to `card add`. For `AGENT_COMMANDS` it comes after the refusal of partners (`partners.partner_of_this_process`) and before `check_code_first`.
+A new function of `agentcmds` runs in `cli.main` after parsing and before the command does anything. It applies to the commands of `AGENT_COMMANDS`, to `skill show`, to `card add`, to `card read` and to `card edit`. For `AGENT_COMMANDS` it comes after the refusal of partners (`partners.partner_of_this_process`) and before `check_code_first`.
 
 `build.identity()` gains `python`, the interpreter of the installation (`sys.executable`). The launcher's process record and `kankan-agent.json` therefore hold it, and `_launcher_identity` returns it from both. Code comparisons keep using `code` alone.
 
@@ -26,7 +26,7 @@ The started process writes the audit record `command_redirected` with the instan
 
 The interpreter is used rather than the wrapper in `<gcd>/kankan/bin`: when the installation is gone the wrapper is still there and would end with the shell's exit code 127, and the last launcher or dispatcher started may have written it from another installation.
 
-Any failure of these steps (a launcher started before this field existed, an interpreter that is absent or not executable, a recorded package directory without `__init__.py`, an `OSError` of the replacement) leaves the command in this copy, and the function says so to its caller. `check_code` then refuses and reports an agent command even when the two code hashes are equal, as they are for a copy that differs only in skill texts; the comment then names the same version and code twice. `skill show` and `card add` run in this copy, as today.
+Any failure of these steps (a launcher started before this field existed, an interpreter that is absent or not executable, a recorded package directory without `__init__.py`, an `OSError` of the replacement) leaves the command in this copy, and the function says so to its caller. `check_code` then refuses and reports an agent command even when the two code hashes are equal, as they are for a copy that differs only in skill texts; the comment then names the same version and code twice. `skill show`, `card add`, `card read` and `card edit` run in this copy.
 
 After the replacement, the launcher's installation runs its own `check_code`. If it was upgraded since the launcher started, `codecheck.report` receives the launcher's identity and the installed one, so the comment and the alert name the right versions ([F§3](kankan-path_spec_functional.md#3-real-upgrades)). `codecheck` and the messages do not change.
 
@@ -55,6 +55,6 @@ The `.venv` item of [AGENTS.md](../AGENTS.md) gains one sentence: the `.venv` is
 
 The board contract does not change, so [Kanban requirements](kanban_requirements.md) stay as they are.
 
-- **Real processes** (`tests/test_build.py`): a copy of the package in a temporary directory, with another version and another skill text, is run by a small bootstrap that puts the copy's parent directory first in `sys.path`, as an editable install does. The working directory is the agent's worktree, which `card add` needs to find the project. The process record holds the identity of the checkout, whose interpreter runs the tests. These tests remove `KANKAN_OWN_CODE` and cover F§6 checks 2, 5, 6 and 7.
+- **Real processes** (`tests/test_build.py`): a copy of the package in a temporary directory, with another version and another skill text, is run by a small bootstrap that puts the copy's parent directory first in `sys.path`, as an editable install does. The working directory is the agent's worktree, which the `card` commands need to find the project. The process record holds the identity of the checkout, whose interpreter runs the tests. These tests remove `KANKAN_OWN_CODE` and cover F§6 checks 2, 5, 6 and 7.
 - **Fake board**: checks 1, 3 and 4 run the same copy as a subprocess against the fake Trello server, and compare comments, labels, cards and audit records. The audit record of each command must name the checkout's package directory.
 - **In process** (`tests/test_agentcmds.py`): the function with `os.execve` replaced by a recorder covers each reason not to redirect, the order after the partner refusal, the interpreter, arguments and environment passed, and the removal of the mark.

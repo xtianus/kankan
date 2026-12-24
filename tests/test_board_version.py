@@ -40,8 +40,10 @@ EXEMPT = [
     # the hidden processes check the board themselves (agents technical §6.1)
     ["dispatcher"], ["supervisor", "--dispatcher"], ["supervisor", "--instance=impl-claude-1"],
     ["launcher", "--instance=impl-claude-1"],
-    # `card add` checks the binding on the read that chooses its list (card creation T§2)
+    # `card add` checks the binding on the read that chooses its list (card creation T§2), `card read` and `card edit`
+    # on the read that finds their card (card reading and editing T§2)
     ["card", "add", "Analysis", "A title", "A description"], ["card", "add", "L", "T", "D", "--pos=-1e3"],
+    ["card", "read", "Ab12Cd34"], ["card", "edit", "Ab12Cd34", "A description"],
 ]
 # every other command is refused, `adapter check` of an instance among them
 REFUSED = [

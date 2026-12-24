@@ -42,7 +42,8 @@ EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "
 # The hidden ``dispatcher`` and ``supervisor`` check the board themselves at every cycle and stop with ``FATAL_EXIT``
 # and alert A1 on a board of another version (operations technical §3, agents technical §6.1): a refusal by the
 # frame would only make the supervisor restart them.
-# ``card`` checks the binding on the same live read that chooses its list (card creation T§2).
+# ``card`` checks the binding on the same live read that chooses its list (card creation T§2) or finds its card (card
+# reading and editing T§2).
 SELF_CHECKING_COMMANDS = frozenset({"init", "dispatcher", "supervisor", "launcher", "card"})
 
 
@@ -129,6 +130,11 @@ def build_parser() -> argparse.ArgumentParser:
     card_add.add_argument("title", metavar="<title>", help=messages.CARD_ADD_TITLE_HELP)
     card_add.add_argument("description", metavar="<description>", help=messages.CARD_ADD_DESCRIPTION_HELP)
     card_add.add_argument("--pos", default="top", metavar="<top|bottom|number>", help=messages.CARD_ADD_POS_HELP)
+    card_read = card_actions.add_parser("read", parents=[_common()], help=messages.CARD_READ_HELP)
+    card_read.add_argument("card", metavar="<card>", help=messages.CARD_REF_HELP)
+    card_edit = card_actions.add_parser("edit", parents=[_common()], help=messages.CARD_EDIT_HELP)
+    card_edit.add_argument("card", metavar="<card>", help=messages.CARD_REF_HELP)
+    card_edit.add_argument("description", metavar="<description>", help=messages.CARD_EDIT_DESCRIPTION_HELP)
     resolve = sub.add_parser("resolve", parents=[_common()], help=messages.RESOLVE_COMMAND_HELP)
     resolve.add_argument("short", metavar="<shortLink>")
     resolve.add_argument("--done", action="store_true", help=messages.RESOLVE_DONE_HELP)
@@ -640,14 +646,38 @@ COMMANDS["merge-request"] = _cmd_merge_request
 
 
 def _cmd_card(args: argparse.Namespace) -> CommandResult:
-    """``kankan card add <list> <title> <description> [--pos ...]`` (card creation T§1): any worktree of the bound
+    """``kankan card add|read|edit`` (card creation T§1, card reading and editing T§1): any worktree of the bound
     repository, no task needed. The arguments are checked before the board is read."""
+    if args.action == "read":
+        return _card_read(args)
+    if args.action == "edit":
+        return _card_edit(args)
     from kankan import cardadd
     pos = cardadd.parse_position(args.pos)
     cardadd.check_content(args.title, args.description)
     data = cardadd.add(Project.open(os.getcwd()), args.list, args.title, args.description, pos)
     text = messages.CARD_ADDED.format(short=data["short"], list_name=data["list_name"], url=data["url"])
     return data, text + (f"; {data['cache_warning']}" if "cache_warning" in data else "")
+
+
+def _card_read(args: argparse.Namespace) -> CommandResult:
+    """Without ``--json``, the description alone on standard output, ending with a line break unless empty."""
+    from kankan import cardedit
+    wanted = cardedit.parse_card(args.card)
+    data = cardedit.read(Project.open(os.getcwd()), wanted)
+    if args.json:
+        return data, messages.CARD_READ.format(**data)
+    desc = data["desc"]
+    sys.stdout.write(desc if not desc or desc.endswith("\n") else desc + "\n")
+    return data, None
+
+
+def _card_edit(args: argparse.Namespace) -> CommandResult:
+    from kankan import cardadd, cardedit
+    wanted = cardedit.parse_card(args.card)
+    cardadd.check_description(args.description)
+    data = cardedit.edit(Project.open(os.getcwd()), wanted, args.description)
+    return data, messages.CARD_EDITED.format(**data)
 
 
 COMMANDS["card"] = _cmd_card
@@ -695,7 +725,7 @@ AGENT_COMMANDS = frozenset({"task", "note", "ask", "fail", "block", "yield", "qu
 
 
 # kankan-path T§2: the other commands an agent's call hands to the launcher's kankan
-LAUNCHER_COMMANDS = frozenset({("skill", "show"), ("card", "add")})
+LAUNCHER_COMMANDS = frozenset({("skill", "show"), ("card", "add"), ("card", "read"), ("card", "edit")})
 
 
 def _project_of(args: argparse.Namespace) -> Project | None:
