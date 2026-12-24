@@ -71,7 +71,7 @@ def stuck(card: Card, phase: str, ctx: Context) -> Union[Stuck, Literal["unknown
     alone = dispatcher.static_types(card, phase, types, None)
     if alone == dispatcher.CONFLICT:
         case = "items_conflict"
-    elif alone == dispatcher.UNAVAILABLE:
+    elif alone == dispatcher.UNAVAILABLE and ticks:  # without items it only means that no type was resolved
         case = "items_unavailable"
     elif len(labelled) > 1:
         case = "labels_conflict"

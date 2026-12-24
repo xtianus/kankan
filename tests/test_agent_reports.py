@@ -164,6 +164,16 @@ def test_unresolved_type_is_unknown(project, fake, types):
     assert "`codex` (no usable type)" in agentreports.comment_text(found)
     none = add(project, fake, labels=[f"impl: {LOW}"])
     assert stuck_of(project, types, none, {"impl": []}) == agentreports.UNKNOWN
+    unparsed = add(project, fake, labels=["impl: other-model1-high"])  # restricts nothing: any harness may resolve
+    assert stuck_of(project, types, unparsed, {"impl": []}) == agentreports.UNKNOWN
+
+
+def test_label_of_a_harness_not_serving_while_no_type_resolves(project, fake, types):
+    """Without ticked items the comment never speaks of them, also when no type of the phase is resolved."""
+    configure(project, claude=CLAUDE)
+    card_id = add(project, fake, labels=[f"impl: {CODEX}"])
+    found = stuck_of(project, types, card_id, {"impl": []})
+    assert (found.case, found.items) == ("label_unavailable", ())
 
 
 def test_key_ignores_order_and_follows_types(project, fake, types):

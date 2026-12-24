@@ -18,7 +18,7 @@ A new module `kankan/agentreports.py` holds the decision, the texts and the step
 | `case` | Condition |
 |---|---|
 | `items_conflict` | `alone == CONFLICT` |
-| `items_unavailable` | `alone == UNAVAILABLE` |
+| `items_unavailable` | `alone == UNAVAILABLE` and the card has ticked items (without them it only means that no type of the phase was resolved) |
 | `labels_conflict` | more than one label type |
 | `label_items` | `_allowed` gives `CONFLICT` |
 | `label_unavailable` | `_allowed` gives `UNAVAILABLE` |
