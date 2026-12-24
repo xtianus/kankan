@@ -149,7 +149,7 @@ The runner:
 
 **Implements F§3, F§5, F§7.3.** `kankan suite submit [--again] [-- <command>]`, `wait [<ticket>] [--timeout <seconds>]`, `status [<ticket>]`, `cancel [<ticket>]`, each with `--json`. Without `<ticket>`, an agent means its task's open or latest ticket.
 
-- **Agents.** `Command("suite", PARTNER_PHASES, TASK_KINDS)` in `agentcmds.COMMANDS`; `suite` is not in `cli.AGENT_COMMANDS` as a whole, because the user runs two of its actions. `_cmd_suite` takes the agent's path (partner refusal, code identity, `context`) when `KANKAN_INSTANCE` is set or a partner's runner is an ancestor, else the user's path.
+- **Agents.** `Command("suite", PARTNER_PHASES, TASK_KINDS)` in `agentcmds.COMMANDS`; `suite` is not in `cli.AGENT_COMMANDS` as a whole, because the user runs two of its actions. `_cmd_suite` takes the agent's path when `KANKAN_INSTANCE` is set or a partner's runner is an ancestor, else the user's path. On the agent's path `cli.main` treats it like the commands of `AGENT_COMMANDS`: the refusal of partners, the hand-over to the launcher's kankan ([kankan-path T§2](kankan-path_spec_technical.md#2-handing-the-command-to-the-launchers-kankan)) and the code check come first, then `context`.
 - **User.** Only `status` and `cancel <ticket>`; `submit` and `wait` are `usage_error`. `cancel` writes the same stop request as the tick, with `by: user`.
 - **`submit`** uses `test_command`. A command after `--` is accepted only when `test_command` is empty (`usage_error` otherwise, and when both are missing). It refuses with `needs_action` while a partner attempt is active, and while a ticket of the same worktree is `running` or `stopping`. A `waiting` one is ended first, as `cancelled` with the reason "replaced by `<id>`".
 - **`wait`** answers the result at once when the ticket is final, and sets `notified`. Otherwise it stores `wait.until` (1 s to 24 h from now; the suggested time by default) and writes the signal `waitingtests` with the ticket. It refuses while a partner attempt is active or a suspension is pending, like the approval `wait`.
@@ -282,5 +282,6 @@ Every passage names the condition, so that the same skills serve a project with 
 - **[workflow T§3.1, T§4.3, T§4.6, T§10.3, T§19](workflow_spec_technical.md):** the state folder, the item, the prefix, `verify`, `HOLD` and moves.
 - **[skills T§4–T§6](workflowskills_spec_technical.md):** skill texts, the command, the task fields.
 - **[ops T§2.1, T§2.5, T§4](workflowops_spec_technical.md):** `init`, the four settings and `Settings.source`, `doctor`.
+- **[kankan-path T§2](kankan-path_spec_technical.md#2-handing-the-command-to-the-launchers-kankan):** an agent's `kankan suite` is handed over too.
 - **[limit-reassign T§2](limit-reassign_spec_technical.md):** tickets end before the stop barrier.
 - **[kanban requirements](kanban_requirements.md):** the comment edit and the new item.

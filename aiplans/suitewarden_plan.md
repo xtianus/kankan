@@ -2,7 +2,12 @@
 
 **Specification:** [functional](../aispecs/suitewarden_spec_functional.md) (approved) and [technical](../aispecs/suitewarden_spec_technical.md). References `F§n` and `T§n` point to them.
 
-**Checked against `kankan-agents` bcb5e31** (0.2.147), 7 versions ahead of this branch. Merge it before you start. Its changes to `tune.py` (`skip_objections_when`, a new setting kind), `doctor.py`, `messages.py` and the skills do not conflict with this design. The rule of `kankan-partners` on repeating a run once for load is carried over in step 9.
+**Checked against `kankan-agents` e24358f** (0.2.155), which is merged into this branch. The first version of the plan was checked against bcb5e31 (0.2.147). What changed since, and its effect:
+
+- **Agent commands are handed to the launcher's kankan** ([kankan-path T§2](../aispecs/kankan-path_spec_technical.md#2-handing-the-command-to-the-launchers-kankan)), for the commands of `cli.AGENT_COMMANDS`. `suite` is not one of them, because the user runs it too, so `cli.main` must treat an agent's `kankan suite` like them: partner refusal, `run_as_launcher`, code check (step 6). Otherwise an agent that calls `.venv/bin/kankan suite submit` would start a runner of the worktree's own code.
+- **Harness switches, phase labels and the version check of `doctor`** changed `dispatcher.py`, `doctor.py`, `workflow.py`, `checklists.py` and `trello.py`. They do not touch `InstanceView.working`, the item functions or the project checks this plan extends.
+- **Review passes and skip rules** changed the implementation and review skills. The passages on test runs are unchanged. The rule of `kankan-partners` on repeating a run once for load is carried over in step 9.
+- **The local suite** marks slow tests and keeps its files in `/dev/shm`. New tests that take more than about 20 seconds get the marker `slow`.
 
 Work in this order. The suite warden stays off by default until step 10, so each step leaves the program working as before. Each step keeps mypy at exit 0 (`.venv/bin/mypy`) and the tests green, and increments `kankan/VERSION` in its commit. Use 4-space indentation, the standard library only, and the annotation rules of [developer manual §7](../docs/developer-manual.md#7-type-annotations). Create the worktree's own `.venv` first ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)).
 
@@ -54,10 +59,10 @@ Tests: `tests/test_suitewait.py`, `tests/test_launcher_stop.py`, `tests/test_lau
 After the launcher, which must know the signal `waitingtests` before a command can write it.
 
 - `kankan/agentcmds.py`: `Command("suite", …)`, the check of releasing commands with an open ticket next to `_partners_checked`.
-- `kankan/cli.py`: the parser with its four actions, and `_cmd_suite` with the agent's and the user's path.
+- `kankan/cli.py`: the parser with its four actions, `_cmd_suite` with the agent's and the user's path, and in `main` the refusal of partners, the hand-over to the launcher's kankan and the code check for the agent's path.
 - `kankan/messages.py`: help, answers and refusals.
 
-Tests: `tests/test_suitewarden.py` (both paths, every refusal, replacement, `--again`), `tests/test_agentcmds.py` (releasing commands), `tests/test_cli_entry.py`, `tests/test_partners.py` (a partner's `kankan suite` is refused).
+Tests: `tests/test_suitewarden.py` (both paths, every refusal, replacement, `--again`), `tests/test_agentcmds.py` (releasing commands, the hand-over of an agent's `suite` and none for the user's), `tests/test_cli_entry.py`, `tests/test_partners.py` (a partner's `kankan suite` is refused).
 
 ## 7. The dispatcher and the status (T§7, T§8)
 
@@ -100,6 +105,7 @@ Tests: `tests/test_init.py`, `tests/test_doctor.py`.
 
 - `docs/user-manual.md`: tickets and `waitingtests`, `Stop test suite`, the two settings and how to prepare a shared folder (F§7.2), `kankan suite status` and `cancel`, the two questions of `init`, the lines of `doctor`.
 - `docs/developer-manual.md`: the three modules, running a suite by hand next to the suite warden.
+- `AGENTS.md`: how an agent asks for a full run of this repository when the suite warden is on.
 - `aiknowledge/architecture.md` and `aiknowledge/testing.md`: the runner, the locks and their contract between versions.
 - The current specifications listed in F§13 and T§14: a link to the new files where a rule changes, as earlier features did.
 - Remove "(not implemented)" from the titles of both specification files.
@@ -135,6 +141,7 @@ Then run `.venv/bin/mypy` and the full test suite in parallel.
 - `kankan/VERSION`
 - `kankan/skills/*/SKILL.md`
 - `kankan.tune/config.properties`
+- `AGENTS.md`
 - `docs/user-manual.md`
 - `docs/developer-manual.md`
 - `aiknowledge/*.md`
@@ -147,6 +154,7 @@ Then run `.venv/bin/mypy` and the full test suite in parallel.
 - `aispecs/partner-tests_spec_technical.md`
 - `aispecs/background-work_spec_functional.md`
 - `aispecs/limit-reassign_spec_technical.md`
+- `aispecs/kankan-path_spec_technical.md`
 - `aispecs/workflow*_spec_functional.md`
 - `aispecs/workflow*_spec_technical.md`
 - `aiplans/suitewarden_plan.md`
