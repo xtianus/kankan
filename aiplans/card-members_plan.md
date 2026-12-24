@@ -79,6 +79,7 @@ Checked against `kankan-agents` at version 0.3.1, merged into the card branch. T
 - `tests/test_limits.py`
 - `tests/test_start_fallback.py`
 - `tests/test_agent_reports.py`
+- `tests/test_qa_answer.py`
 - `tests/test_acceptance_index.py`
 - `aispecs/card-members_spec_functional.md`
 - `aispecs/card-members_spec_technical.md`

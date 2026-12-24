@@ -155,7 +155,7 @@ def test_answer_posts_records_coverage_and_signals_waiting(conv):
     result = answer(conv, "It works like this.")
     comments = marked(conv)
     assert len(comments) == 1 and comments[0].startswith("It works like this.\n\n")
-    assert "Prompt cache" in comments[0] and "\n\n@" not in comments[0]  # the card has members: no mention
+    assert comments[0].count("\n\n@boardowner\n") == 1  # the card never had members: its creator is mentioned
     assert comments[0].endswith(f"`kankan:qa-{conv.conversation}-{conv.token}-1`")
     assert result["comments"] and result["card"] == conv.card["id"]
     assert turn_file(conv)["covered"] == {"comment": conv.question, "attachments": []}
