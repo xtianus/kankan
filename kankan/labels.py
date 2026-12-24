@@ -78,7 +78,7 @@ def set_label(project: Project, card_id: str, label_id: str, cause: str, store: 
         store.record_cause(card_id, label_id, cause, details)
     if comment:
         if mention:
-            comment = notify.with_mention(project, card_id, comment)
+            comment = notify.with_mention(project, card_id, comment, notify.COMMENT_ROOM)
         project.trello.comment_once(card_id, comment, op_id or f"label-{label_id}-{cause}-{clock.iso(clock.now())}")
     project.log("label_set", card=card_id, label=label_id, cause=cause)
 

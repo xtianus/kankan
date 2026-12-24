@@ -170,3 +170,10 @@ def test_a_labels_comment_gets_the_mention_once_unless_told_not_to(project, fake
     assert len(comments) == 1
     assert comments[0].startswith(expected)
     assert comments[0].count("@boardowner") == (1 if mention else 0)
+
+
+def test_a_long_label_comment_is_cut_and_keeps_its_mention(project, fake_trello):
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Task")
+    labels.set_label(project, card["id"], project.cfg.labels["error"], "startup", None, comment="x" * 20000, op_id="op-1")
+    [text] = fake_trello.card_comments(card["id"])
+    assert len(text) <= 16384 and "… (truncated)\n\n@boardowner" in text

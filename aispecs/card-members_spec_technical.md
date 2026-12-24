@@ -41,7 +41,7 @@ Kind `bool`, description in `messages.TUNE_DESCRIPTIONS`. Reading, invalid value
 
 | Comment | Where |
 |---|---|
-| every comment that goes with a label (`startup`, `inactivity`, `delivery`, uncertain forward, resume refusals, `main_moved`, `convergence`, `qa_commit`) | `labels.set_label`: with a `comment`, it applies `with_mention`, unless called with the new keyword `mention=False` |
+| every comment that goes with a label (`startup`, `inactivity`, `delivery`, uncertain forward, resume refusals, `main_moved`, `convergence`, `qa_commit`) | `labels.set_label`: with a `comment`, it applies `with_mention` with the room, unless called with the new keyword `mention=False` |
 | `TESTS_FAILED` when the card goes to `Blocked` | `integrate._return_card`, with the room; not for the returns to `Implementation` |
 | `PUSH_FAILED` | `integrate.publish` |
 | `LOGIN_OUT`, `LOGIN_REFUSED_AGAIN`, `LOGIN_EXPIRING`, `LOGIN_ATTEMPT_FAILED`, `LOGIN_ATTEMPT_EXPIRED` | `login.Coordinator.post(text, op_id, mention=False)` with `mention=True`; `end_attempt` passes it for the operations `failed` and `expired` |
