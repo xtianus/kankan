@@ -19,7 +19,7 @@ Requirement levels:
 |---|---|---|
 | G1 | MUST | HTTP/JSON API usable from a headless server with a long-lived, per-user credential (API key + token, personal access token or equivalent). No interactive OAuth on every run. |
 | G2 | MUST | Credentials can be scoped to read and write boards, lists, cards, labels and comments. |
-| G3 | MUST | Every object (board, list, card, label, comment, member) has a stable, immutable ID that survives renames and moves. |
+| G3 | MUST | Every object (board, list, card, label, checklist, checklist item, comment, member) has a stable, immutable ID that survives renames and moves. A checklist renamed by a user is still returned with its card, with the same IDs of the checklist and of its items: kankan finds its `Stop test suite` item that way. |
 | G4 | MUST | Successful writes return the updated object, and a subsequent read returns the written state (read-your-writes consistency for the same credential). |
 | G5 | MUST | Distinguishable error classes: authentication, not found, validation, rate limiting (with a retry hint such as HTTP 429 and `Retry-After`) and server errors. HTTP 429 throttles a whole list purge, and it accepts delay-seconds and HTTP dates as retry hints. |
 | G6 | MUST | A documented rate limit sufficient for the dispatcher and launchers to poll the board and make bursts of writes. List purges share the client’s process-wide sliding window of 90 HTTP attempts per 10 seconds across workers, including retries. The dispatcher and launchers’ board reader shares snapshots, card reads and the board comment log across processes. [Operations §6](workflowops_spec_technical.md#6-board-reader) |
