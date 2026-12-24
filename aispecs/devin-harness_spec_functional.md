@@ -77,13 +77,13 @@ Devin can run the models Claude Code and Codex run. kankan's rules that compare 
 | One type per harness in a phase ([agents F§3](workflowagents_spec_functional.md#3-agent-types)) | unchanged: it says which program runs a card. A phase may have `claude-opus55-high` and `devin-opus55fast-medium` together |
 | One working instance per type, fewest instances first ([agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch)) | unchanged |
 | Review prefers another harness than the implementer's ([workflow F§6.6](workflow_spec_functional.md#66-review)) | first prefers a reviewer whose model has **another maker** than the implementer's, then one of another harness, then the usual order |
-| Team review never asks the caller's harness ([skills F§4](workflowskills_spec_functional.md#4-team-review)) | unchanged, and a teammate running the **same model** as the caller is skipped with the note "`<type>`: same model as the caller" |
+| Team review asks every ticked harness, the caller's own included ([skills F§4](workflowskills_spec_functional.md#4-team-review)) | unchanged: a teammate running the **same model** as the caller is asked too ([own-harness F§2](own-harness_spec_functional.md#2-who-is-asked)) |
 | Partners include the lead's own harness, at most one partner type per harness ([strong-weak F§2](strong-weak_spec_functional.md#2-choosing-the-partners)) | unchanged |
 | A partner of the lead's harness starts from a copy of the lead's conversation | not for Devin ([§5](#5-fusion-models-and-kankan-partners)) |
 
 **Maker.** kankan knows a model's maker from its family: Claude Code's models and Devin's `claude`, `opus`, `sonnet`, `haiku` and `fable` families are Anthropic's; Codex's models and Devin's `gpt` family are OpenAI's; `gemini` is Google's; `swe` is Cognition's; `kimi`, `glm`, `grok`, `deepseek` and `nemotron` are those of their makers. A Devin list entry may state the maker. For a model of unknown maker, its family stands for the maker. A fusion model's maker is its lead's. A card whose implementer label names a type no longer offered falls back to the harness rule.
 
-**Same model.** Two types run the same model when their models have the same maker, family and version, whatever their effort and speed. A fusion model counts as its lead. For example, `claude-opus55-high` and `devin-fopus55swe21medium-medium` run the same model, while `claude-opus55-high` and `devin-opus5-high` do not.
+**Same model.** Two types run the same model when their models have the same maker, family and version, whatever their effort and speed. A fusion model counts as its lead. For example, `claude-opus55-high` and `devin-fopus55swe21medium-medium` run the same model, while `claude-opus55-high` and `devin-opus5-high` do not. No rule skips an agent for running the same model: team review asks such a teammate ([own-harness F§2](own-harness_spec_functional.md#2-who-is-asked)).
 
 ## 7. Free models
 
@@ -139,7 +139,7 @@ kankan checks each Devin combination before its first use, as for the other harn
 - [agents F§4.5](workflowagents_spec_functional.md#45-model-checks), [F§4.6](workflowagents_spec_functional.md#46-withdrawn-combinations): Devin checks and their cost; the daily catalog reading.
 - [agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch) and [workflow F§6.6](workflow_spec_functional.md#66-review): the reviewer preference looks at the maker first.
 - [agents F§8](workflowagents_spec_functional.md#8-logged-out-agents-the-login-card): no board login for Devin.
-- [skills F§4](workflowskills_spec_functional.md#4-team-review): a teammate running the caller's model is skipped.
+- [skills F§4](workflowskills_spec_functional.md#4-team-review): a Devin type is a teammate like the others, whichever model the caller runs ([own-harness F§2](own-harness_spec_functional.md#2-who-is-asked)).
 - [strong-weak F§2](strong-weak_spec_functional.md#2-choosing-the-partners), [F§5](strong-weak_spec_functional.md#5-the-hand-off): Devin partners always receive a brief.
 
 ## 12. Acceptance tests
@@ -151,7 +151,7 @@ kankan checks each Devin combination before its first use, as for the other harn
 5. `kankan adapter models devin --free` prints only the free models, each with its type name. With the catalog never read (Devin logged out on the first start), `kankan up review=devin-swe21-high:1` is refused with "devin's catalog has not been read yet".
 6. Under `paid`, `single`, `swe`, `21`, the speed level shows `lightning` and `priority`, and never `standard`, whose models are free. When the catalog reading finds SWE-2.1 Medium no longer free, a checklist with `devin-swe21-medium` in force is rewritten to `paid`, `single`, `swe`, `21`, `standard` (its only effort, not shown), besides the refusal of test 10. A model new in the catalog appears in its open level, and a model gone from it is withdrawn as in setting-tree F§7.
 7. A card implemented by `claude-opus55-medium` waits in `Review`, and both `devin-gpt63astra-high` and `codex-gpt62sol-medium` can take it: the reviewer is chosen by the usual order between them, and `devin-opus55fast-high` is chosen only when neither can take it.
-8. With `Team Review Agents` ticking `devin-fopus55swe21medium-medium` and `codex-gpt62sol-medium`, an analyst of type `claude-opus55-medium` asks only Codex, and the outcome comment lists "devin-fopus55swe21medium-medium: same model as the caller".
+8. With `Team Review Agents` ticking `devin-fopus55swe21medium-medium` and `codex-gpt62sol-medium`, an analyst of type `claude-opus55-medium` asks both teammates, and the outcome comment has a line for each ([own-harness F§2](own-harness_spec_functional.md#2-who-is-asked)).
 9. A Claude implementer with the partner `devin-swe21-medium` hands it a subtask; the partner receives the brief and the context file, and a Devin lead's Devin partner does too.
 10. `devin-swe21-medium` is ticked on `Implementation Agents` while free. The daily reading finds it no longer free: the card gets `Error` and the "no longer free" comment, the Devin instance holding a card finishes it, and no new card goes to Devin in implementation. `kankan up impl=devin-swe21-medium:1` ends the refusal with the "cost accepted" comment and removes the `Error`.
 11. A catalog reading that fails leaves every Devin type as it was. After two days without a successful reading, `kankan doctor` warns.

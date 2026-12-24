@@ -15,7 +15,7 @@ kankan decides **what** an agent does: which card, which phase, which step. The 
 | `kankan-implementation` | implementers | implementation, fixes from reviews and test failures, questions ([§3.3](#33-kankan-implementation)) |
 | `kankan-review` | reviewers | the review and its report ([§3.4](#34-kankan-review)) |
 | `kankan-integration` | integrators | synchronization, tests, merge ([§3.5](#35-kankan-integration)) |
-| `kankan-teamreview` | analysts and implementers | asking the other harnesses for a review ([§4](#4-team-review)) |
+| `kankan-teamreview` | analysts and implementers | asking the teammates selected on the board for a review ([§4](#4-team-review), [own-harness F§2](own-harness_spec_functional.md#2-who-is-asked)) |
 
 **Delivery.** Each task's prompt names the phase skill (`Run the current kankan task (kankan-review skill).`), and the agent reads `kankan-workflow` and its phase skill at the start of every task. The skills an agent reads are the **effective skills** of the project: the default skill shipped with kankan, or the repository's override, followed by the repository's extension ([§7](#7-kankantune-overriding-and-extending-skills)). Since harnesses keep their skills per user, not per repository, kankan makes the effective skills available to each instance for its own project, so two projects with different `kankan.tune` folders never see each other's skills.
 
@@ -77,11 +77,11 @@ The integration skill tells the integrator to:
 
 ## 4. Team review
 
-Analysts and implementers ask the **other harnesses** for a review of what they just produced, within their own session, through the `kankan-teamreview` skill:
+Analysts and implementers ask the **teammates selected on the board** ([own-harness F§2](own-harness_spec_functional.md#2-who-is-asked)) for a review of what they just produced, within their own session, through the `kankan-teamreview` skill:
 - the analyst on the files produced, unless the card ticks `skip teamreview in analysis`. It reviews the technical specification and plan together when neither needs a separate handover;
 - the implementer on its changes (the diff against the integration branch), before declaring the card done, except when the card ticks `skip teamreview in implementation` or is a plain merge ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)).
 
-**Teammates.** The teammates are the harnesses with a tick on the `Team Review Agents` card ([agents §4](workflowagents_spec_functional.md#4-phase-setting-cards)), each with the model version and effort named by its ticked agent type, whether or not the harness serves a phase. The calling agent **never asks its own harness**, even when it is ticked. A teammate whose harness is not installed, whose model check failed, or whose harness is paused on the `Global Commands` card is skipped with a note; a review already running finishes ([global-pause F§3](global-pause_spec_functional.md#3-pausing-a-harness)). When no teammate remains, the step is skipped and the agent says so in a comment.
+**Teammates.** The teammates are the harnesses with a tick on the `Team Review Agents` card ([agents §4](workflowagents_spec_functional.md#4-phase-setting-cards)), each with the model version and effort named by its ticked agent type, whether or not the harness serves a phase. Every ticked harness is asked, **the calling agent's own included**, also when the teammate runs the caller's model or has the caller's type ([own-harness F§2](own-harness_spec_functional.md#2-who-is-asked)). A teammate whose harness is not installed, whose model check failed, or whose harness is paused on the `Global Commands` card is skipped with a note; a review already running finishes ([global-pause F§3](global-pause_spec_functional.md#3-pausing-a-harness)). When no teammate remains, the step is skipped and the agent says so in a comment.
 
 **Review requests.** Each teammate reviews the work using the model and effort selected on the board. Team reviewers follow the card's test policy and leave the working files as they were. A teammate that fails or does not answer within a configurable time (15 minutes by default, [ops §2.5](workflowops_spec_functional.md#25-workflow-customization)) is skipped with a note. One round per document.
 
@@ -183,7 +183,7 @@ The user manual gains an advanced section "Customising the agents' skills" that 
 3. A `skills-extend/kankan-implementation/SKILL.md` is appended to the default implementation skill; with an override too, it is appended to the override.
 4. `kankan init` creates `kankan.tune` with the two folders, six skill folders each, and every `readme.md`; `doctor` recreates a deleted readme and leaves the user's files alone; an unknown folder is reported.
 5. Two projects on the same machine with different overrides of `kankan-review`: each project's reviewers get their own.
-6. With `Team Review Agents` ticking `codex-gpt61sol-high` and `claude-opus55-max`, a Claude analyst gets a review from Codex at the selected model and effort. The review leaves the working files as they were, and the analyst's comment lists the findings applied, rejected and logged. A teammate timing out is skipped with a note.
+6. With `Team Review Agents` ticking `codex-gpt61sol-high` and `claude-opus55-max`, a Claude analyst gets a review from both teammates at the selected models and efforts ([own-harness F§2](own-harness_spec_functional.md#2-who-is-asked)). The review leaves the working files as they were, and the analyst's comment lists the findings applied, rejected and logged. A teammate timing out is skipped with a note.
 7. A security finding the agent cannot settle makes it ask the user; the user's answer is followed.
 8. An analyst handing over a functional specification it did not commit is told to commit it, and the card does not change.
 9. Agents in each phase can use the card's files. A file over the limit or an attachment from a non-member is unavailable to the agents.

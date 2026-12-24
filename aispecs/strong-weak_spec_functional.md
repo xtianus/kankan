@@ -10,7 +10,7 @@
 
 In the implementation phase, the implementer works as the **lead** and hands parts of its work to cheaper models, its **partners**, as the task unfolds. The lead decides during the task which parts to hand off and to whom, so nothing has to be predicted from the card alone, and a single task can be split between the lead and its partners. The lead stays responsible for the result: it checks what each partner did, completes it, commits and declares the card done as today.
 
-The feature resembles team review ([skills F§4](workflowskills_spec_functional.md#4-team-review)), with three differences: partners change files instead of returning an opinion, they work in the lead's own worktree, and the lead may hand work to a partner of its own harness.
+The feature resembles team review ([skills F§4](workflowskills_spec_functional.md#4-team-review)), with two differences: partners change files instead of returning an opinion, and they work in the lead's own worktree.
 
 **Terms.** A **subtask** is one piece of work the lead hands off. An **attempt** is one hand-off of a subtask to one partner. The **brief** is the lead's written description of a subtask. The **report** is the partner's short written reply when it finishes.
 
@@ -20,7 +20,7 @@ The feature resembles team review ([skills F§4](workflowskills_spec_functional.
 
 **Seeding at `kankan up`.** `kankan up` takes a new assignment `partners=<type>[,<type>…]`, which seeds the `Partner Agents` card exactly as `teamreview=` seeds `Team Review Agents` ([agents F§4.4](workflowagents_spec_functional.md#44-seeds-and-kankan-up), [up-short-syntax F](up-short-syntax_spec_functional.md)): the same validation and refusals (no maximum, at most one type per harness, a refused command changes nothing), a non-empty list ticks its types and clears the other checklists, and an empty `partners=` clears every tick. The shared list of `kankan up` does **not** seed partners, since partners are meant to be cheaper than the phase agents: a project without a `partners=` assignment starts with no partner ticked, and a later `up` without it keeps the card as it is. The JSON output of `up` reports the saved partner list.
 
-**Which partners the lead may use.** Every type ticked on `Partner Agents`, **including the type of the lead's own harness** (unlike team review, which never asks the caller's harness). A partner whose harness is not installed, whose model check failed, or whose harness is paused on the `Global Commands` card is left out. A paused harness cannot start or continue a partner; an attempt already running finishes ([global-pause F§3](global-pause_spec_functional.md#3-pausing-a-harness)).
+**Which partners the lead may use.** Every type ticked on `Partner Agents`, **including the type of the lead's own harness** (as for the teammates of team review, [own-harness F§2](own-harness_spec_functional.md#2-who-is-asked)). A partner whose harness is not installed, whose model check failed, or whose harness is paused on the `Global Commands` card is left out. A paused harness cannot start or continue a partner; an attempt already running finishes ([global-pause F§3](global-pause_spec_functional.md#3-pausing-a-harness)).
 
 ## 3. The `Workflow` item
 

@@ -152,8 +152,8 @@ def test_incident_limit_clears_the_false_rejection_alerts_once_and_recovers_on_t
     data = diag.status(project)
     assert data["model_check_limits"]["claude"]["reason"] == "Claude Code monthly spend limit"
     assert "Usage limit: Claude Code monthly spend limit" in diag.status_text(data)
-    review_round = teamreview.teammates(project, "codex")
-    assert review_round.teammates == []
+    review_round = teamreview.teammates(project)
+    assert [mate for mate in review_round.teammates if mate.harness == "claude"] == []
     assert any("monthly spend limit" in note for note in review_round.notes)
     assert boardsettings.check_status(project, parse_type(CODEX, boardsettings.adapters_for(project))) == "ok"
     # retries on the same version: not before the interval, then one probe each; still one alert, also for a fresh

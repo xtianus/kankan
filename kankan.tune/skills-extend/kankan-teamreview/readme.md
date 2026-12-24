@@ -1,6 +1,6 @@
 # kankan.tune/skills-extend/kankan-teamreview
 
-The skill `kankan-teamreview` covers team review (the second opinions of the other harnesses on a specification, a plan or an implementation).
+The skill `kankan-teamreview` covers team review (the second opinions of the teammates selected on the board on a specification, a plan or an implementation).
 
 Create `SKILL.md` in this folder to append its text to the `kankan-teamreview` skill (the default, or the override when both exist), after a line naming its origin. Its front matter, if any, is dropped.
 

@@ -1,4 +1,4 @@
-# Team review by the caller's own harness — functional specification (not implemented)
+# Team review by the caller's own harness — functional specification
 
 Every harness ticked on `Team Review Agents` is asked for a review, including the harness and the model of the agent that asks. In this file the **caller** is the analyst or implementer that asks for the team review.
 

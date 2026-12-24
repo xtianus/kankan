@@ -9,10 +9,10 @@ import types
 
 import pytest
 
-from kankan import boardconfig, boardsettings, fastpoll, fastpoll_titles, messages, prefix, settings_setup, settingtree
+from kankan import boardconfig, boardsettings, fastpoll, fastpoll_titles, messages, prefix, settings_setup, settingtree, teamreview
 from kankan.boardreader import LIVE
 from kankan.config import save_config
-from tests.helpers import bind_project, dispatcher_actor
+from tests.helpers import bind_project, dispatcher_actor, enable_devin
 from tests.test_fastpoll import renames, title_of
 from tests.test_phase_settings import (AGENTS, IMPL, TEAM, card, choose, override_models, tree_read, checklists, effective_name,
                                        has_error, judge, kankan_comments, switch, tree_of, up)
@@ -796,3 +796,28 @@ def test_missing_titles_during_removal(project, fake_trello, clock, monkeypatch)
         return old
     monkeypatch.setattr(project.board, "settings_cards", read_then_remove)
     assert IMPL not in settings_setup.missing_titles(project)
+
+
+def test_an_existing_team_review_card_gains_teammates_and_the_new_description(project, fake_trello, agent_path):
+    """own-harness F§6 tests 7 and 8: the ticks of a board in use give three teammates, and the repair rewrites the
+    description without a comment."""
+    enable_devin(agent_path)
+    ticks = ["claude-opus55-high", "codex-gpt61sol-high", "devin-opus55fast-high"]
+    up(project, teamreview=ticks)
+    judge(project, fake_trello)
+    team = card(project, fake_trello, TEAM)["id"]
+    new = "The types are the teammates team review asks, also when the agent asking runs on the same harness."
+    current = fake_trello.state["cards"][team]["desc"]
+    assert new in current
+    project.trello.set_card_desc(team, current.replace(new, "The types are the teammates team review asks."))
+    assert new not in fake_trello.state["cards"][team]["desc"]
+    before = {harness: raw(fake_trello, team, harness) for harness in ("claude", "codex", "devin")}
+    comments = fake_trello.card_comments(team)
+
+    result = teamreview.teammates(project, project.paths.repo / "prompt")
+    assert [mate.type for mate in result.teammates] == ticks and result.notes == []
+
+    settings_setup.ensure(project)
+    assert new in fake_trello.state["cards"][team]["desc"]
+    assert {harness: raw(fake_trello, team, harness) for harness in ("claude", "codex", "devin")} == before
+    assert fake_trello.card_comments(team) == comments

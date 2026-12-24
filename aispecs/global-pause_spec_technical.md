@@ -59,7 +59,7 @@ When `global-commands.json` is lost, step 2 rebuilds the pauses from the names.
 | `dispatcher._takers` | after rule 1, thus for `choose_type`, `roomy_types` and `stale_for` alike, the types of paused harnesses are removed from `allowed`. When none is left, the answer is the paused reason: the harness whose pause ends first, one without an end last, then the order of the types. Otherwise rules 2 to 4 and the usage rules see only the others, whose reasons are unchanged and whose usage alone is read before handing over a card |
 | `dispatcher._implementer_labels` | the label also goes when the harness of its type is in `ctx.paused`; the rest of the procedure is unchanged ([workflow T§8.1](workflow_spec_technical.md#81-the-implementer-label)) |
 | `inspector_dispatch.choose`, `light_context` | a paused harness is skipped with its reason |
-| `teamreview.teammates` | a paused harness is left out with the note `<harness>: paused on the Global Commands card`, checked after the caller's own harness |
+| `teamreview.teammates` | a paused harness is left out with the note `<harness>: paused on the Global Commands card`, also for the caller's own harness ([own-harness T§1](own-harness_spec_technical.md#1-selecting-the-teammates)) |
 | `partners.availability` | the type is left out with the reason `paused`, so `partner start` and `partner continue` refuse it |
 
 `activation` does not check the pause: an assignment already made counts as started (F§3). `fall_back`, `limit_reassign` and `static_types` do not check it either: a card they release goes through `choose_type`.

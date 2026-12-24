@@ -460,8 +460,9 @@ SETTINGS_HELP = (_TREE_HELP + "It is the model version and effort that harness r
                  "complete the harness keeps the value in force. A change applies from the next card an agent of this "
                  "phase takes; an invalid card keeps the last valid value with `Error` until it is fixed. `kankan up` "
                  "ticks the types it is given.")
-SETTINGS_TEAMREVIEW_HELP = (_TREE_HELP + "The types are the teammates team review asks. An unticked `<harness> "
-                            "enabled`, or a ticked one without a choice: that harness is not a teammate. A change applies from the next team review; an invalid card "
+SETTINGS_TEAMREVIEW_HELP = (_TREE_HELP + "The types are the teammates team review asks, also when the agent asking "
+                            "runs on the same harness. An unticked `<harness> enabled`, or a ticked one without a choice: "
+                            "that harness is not a teammate. A change applies from the next team review; an invalid card "
                             "keeps the last valid value with `Error` until it is fixed.")
 SETTINGS_PARTNERS_HELP = (_TREE_HELP + "The types are the partners an agent of implementation, review or integration may hand subtasks "
                           "to, its own harness included. An unticked `<harness> enabled`, or a ticked one without a choice: that "
@@ -1171,7 +1172,6 @@ TEAMREVIEW_PROMPT_UNREADABLE = "cannot read team review prompt {path}: {error}"
 TEAMREVIEW_NEEDS_PROMPT = "`{type}`: full-access team review command needs `--file`"
 TEAMREVIEW_READY = "team review in {cwd}, with {seconds} seconds per teammate"
 TEAMREVIEW_NO_TEAMMATE = "no teammate available for team review"
-TEAMREVIEW_OWN_HARNESS = "{harness}: own harness"
 TEAMREVIEW_NO_COMMAND = "{harness}: no team review command configured"
 TEAMREVIEW_NOT_INSTALLED = "{harness}: not installed"
 TEAMREVIEW_MODEL_REJECTED = "{harness}: model rejected"
@@ -2011,7 +2011,6 @@ SETTINGS_HELP_SWITCH = ("Untick `<harness> enabled` to stop using that harness h
                         "tick it to choose its type again.")
 SETTINGS_HELP_CONFIRM = "kankan answers every completed choice with a comment naming the full types, also when nothing changed."
 SETTINGS_HELP_DEVIN = "devin: choose free or paid models first, then a single model or a fusion of a lead and a sidekick."
-TEAMREVIEW_SAME_MODEL = "`{type}`: same model as the caller"
 TEAMREVIEW_NOT_FREE = "`{type}`: no longer free"
 LOGIN_DESC_TERMINAL_ONLY = ("- in a terminal of `{host}`: run `{login}`; add `--force-manual-token-flow` on a machine "
                             "without a browser. kankan offers no login from the board for {harness}, since its token "

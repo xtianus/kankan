@@ -16,8 +16,7 @@ from kankan.config import FileLockTimeout, Paths, file_lock, project_lock
 from kankan.errors import KankanError, Status
 from kankan.trello import Card
 from kankan import boardsettings, checklists, globalcommands, instances, login, messages, worktrees
-from kankan.adapters import Adapter, expand, has_full_access, has_shipped_full_access, load_adapter, model_identity
-from kankan.model_catalog import parse_type
+from kankan.adapters import expand, has_full_access, has_shipped_full_access, load_adapter
 
 if TYPE_CHECKING:
     from kankan.agentcmds import AgentContext
@@ -173,47 +172,21 @@ def _snapshot(project: Project, instance: str, path: Path) -> Path:
     return path
 
 
-def _caller_identity(project: Project, caller_type: str | None) -> tuple[str, str, str] | None:
-    """devin-harness T§7: the model identity of the caller's type, or None when it is unknown or no longer offered."""
-    if not caller_type:
-        return None
-    try:
-        harness = caller_type.split("-", 1)[0]
-        adapter = load_adapter(project.main_checkout, harness)
-        return model_identity(adapter, parse_type(caller_type, {harness: adapter}).model)
-    except KankanError:
-        return None
-
-
-def _same_model(adapter: Adapter, model: str, caller: tuple[str, str, str] | None) -> bool:
-    return caller is not None and model_identity(adapter, model) == caller
-
-
-def teammates(project: Project, caller_harness: str, prompt_file: Path | None = None, *,
-              cwd: Path | None = None, skip_reason: str | None = None, caller_type: str | None = None,
-              timeout_minutes: int | None = None) -> TeamReview:
-    """Resolve effective settings and local commands, without starting a harness or running a model check. With the
-    caller's ``caller_type``, a teammate running the caller's model (another harness, same maker, family and version)
-    is skipped with its note (devin-harness T§7)."""
+def teammates(project: Project, prompt_file: Path | None = None, *, cwd: Path | None = None,
+              skip_reason: str | None = None, timeout_minutes: int | None = None) -> TeamReview:
+    """Resolve effective settings and local commands, without starting a harness or running a model check."""
     notes: list[str] = []
     available: list[Teammate] = []
     if skip_reason is None:
-        caller = _caller_identity(project, caller_type)
         limits = boardsettings.limit_blocks(project)
         logged_out = set(login.out(project.paths))
         paused = globalcommands.paused(project)
         for agent_type in boardsettings.teammates(project):
             harness = agent_type.harness
-            if harness == caller_harness:
-                notes.append(messages.TEAMREVIEW_OWN_HARNESS.format(harness=harness))
-                continue
             if harness in paused:
                 notes.append(messages.TEAMREVIEW_PAUSED.format(harness=harness))
                 continue
             adapter = load_adapter(project.main_checkout, harness)
-            if _same_model(adapter, agent_type.model, caller):
-                notes.append(messages.TEAMREVIEW_SAME_MODEL.format(type=agent_type.name))
-                continue
             if boardsettings.cost_refused(project, boardsettings.TEAMREVIEW, agent_type):
                 notes.append(messages.TEAMREVIEW_NOT_FREE.format(type=agent_type.name))  # devin-harness T§8
                 continue
@@ -308,8 +281,7 @@ def prepare(ctx: AgentContext, prompt_file: Path | None = None) -> TeamReview:
             card = _bound_card(ctx)
             item = messages.TEAMREVIEW_SKIP_OPTION.format(phase=messages.PHASE_NAMES[ctx.phase])
             skip_reason = item if checklists.option(card, item, project.settings) else None
-            return teammates(project, ctx.lease.harness, combined, cwd=path, skip_reason=skip_reason,
-                             caller_type=ctx.lease.type, timeout_minutes=timeout_minutes)
+            return teammates(project, combined, cwd=path, skip_reason=skip_reason, timeout_minutes=timeout_minutes)
         except BaseException:
             try:
                 _remove_snapshot(project, path)

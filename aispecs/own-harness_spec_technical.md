@@ -1,4 +1,4 @@
-# Team review by the caller's own harness — technical specification (not implemented)
+# Team review by the caller's own harness — technical specification
 
 Implements [own-harness F§1–§6](own-harness_spec_functional.md). It changes [skills T§9.1](workflowskills_spec_technical.md#91-kankan-teamreview), [devin-harness T§7](devin-harness_spec_technical.md#7-makers-and-the-same-model) and the order of checks in [devin-teamreview T](devin-teamreview_spec_technical.md) ("Without `--file`").
 
@@ -22,7 +22,7 @@ The caller runs the teammates' commands itself ([skills T§9.2](workflowskills_s
 
 - Claude Code: the shipped template, run by a tool call of a Claude Code session with `CLAUDECODE` and `CLAUDE_CODE_SESSION_ID` set, read a file, ran `git status --short` and exited 0.
 - Codex: the shipped template, run by a tool call of a `codex exec` session with full access and `CODEX_THREAD_ID` set, did the same and exited 0.
-- Devin: **not verified**, since the account's weekly quota was exhausted. The implementer repeats the same small request from inside Devin when the quota allows, and otherwise says in the final note that it is still open for the live check of [§4](#4-tests). A Devin lead already starts Devin partners with a similar one-shot command ([strong-weak T](strong-weak_spec_technical.md)).
+- Devin: the shipped template with `swe-2-1-low`, run by a tool call of a one-shot Devin session with full access, did the same and exited 0.
 
 The shipped Claude Code and Codex templates keep no session (`--no-session-persistence`, `--ephemeral`) and none resumes the caller's, so the teammate knows only the request, the rules of the round and what the harness reads by itself, such as the project's instruction files.
 
