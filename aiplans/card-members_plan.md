@@ -33,7 +33,7 @@ Checked against `kankan-agents` at version 0.3.1, merged into the card branch. T
 - `aispecs/workflow_spec_functional.md`: §14.1 (the setting, the exception of `Alerts`, the notifying comments added), §9.8.5 (the control card has no card members), test 23 of §15, and the normalization row of the decisions. §5.1 refers to §14.1 and stays.
 - `aispecs/card-members_spec_functional.md` §2: `Global Commands` among the other cards of the `kankan` list. `aispecs/global-pause_spec_technical.md`, the paragraph on the card's creation: the card gets no card members.
 - `aispecs/workflow_spec_technical.md`: §20.1 and the control card's **Existence** paragraph in §15.6.
-- `aispecs/workflowagents_spec_functional.md`: §8, and the comments on an invalid setting card (§4) and on an unrecognized screen (§5), which say they notify "the card's members": they notify as workflow F§14.1 says. Also `aispecs/workflowagents_spec_technical.md` §8 (the `Login` card is not given card members).
+- `aispecs/workflowagents_spec_functional.md`: §8, and the comments on an invalid setting card (§4) and on an unrecognized screen (§5), which say they notify "the card's members": they notify as workflow F§14.1 says. The refusal of a type that is no longer free, in `aispecs/devin-harness_spec_functional.md`, likewise. Also `aispecs/workflowagents_spec_technical.md` §8 (the `Login` card is not given card members).
 - `aispecs/workflowops_spec_technical.md` §2.5: the row. `aispecs/kanban_requirements.md`: B6, M3, M8, M9 (T§4).
 - `docs/user-manual.md` §5.3: who is notified, the setting, and how to follow a card without it. `docs/developer-manual.md`, the passages on the test board's notifications: in the live run the board's admin is mentioned, since the bot creates the cards, and is not added to them.
 - `aiknowledge/trello.md` (the paragraph on notifications) and `aiknowledge/boardsettings.md` (`members_done`).
@@ -82,6 +82,7 @@ Checked against `kankan-agents` at version 0.3.1, merged into the card branch. T
 - `tests/test_acceptance_index.py`
 - `aispecs/card-members_spec_functional.md`
 - `aispecs/card-members_spec_technical.md`
+- `aispecs/devin-harness_spec_functional.md`
 - `aispecs/global-pause_spec_technical.md`
 - `aispecs/workflow_spec_functional.md`
 - `aispecs/workflow_spec_technical.md`

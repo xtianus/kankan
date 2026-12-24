@@ -497,6 +497,7 @@ def test_change_applies_from_next_card_comment(project, fake_trello):
     assert has_error(project, fake_trello, impl)
     [invalid] = kankan_comments(fake_trello, impl, "two items ticked")
     assert invalid.startswith("kankan: claude: two items ticked among version options; still using `claude-opus5-medium`, `codex-gpt61sol-high`")
+    assert invalid.count("@boardowner") == 1  # a setting card has no card members: the admins are mentioned
     assert effective_name(project, "impl", "claude") == ("claude-opus5-medium", "card")
     tick(fake_trello, impl, "claude", "claude-opus55-medium", False)
     judge(project, fake_trello)

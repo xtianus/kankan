@@ -1200,6 +1200,8 @@ def test_wait_returns_to_each_analysis_approval_and_changes_nothing(project, fak
     fake.user_comment(card["id"], "Why this approach?")
     analyst.ok("note", "Because it keeps the API stable.")
     record = project.refs.read(f"refs/agent-cards/{card['id']}").oid
+    [request] = comments_with(fake, card["id"], f"Tick `{item}`")
+    assert request.count("@boardowner") == 1
     comments, attachments = list(fake.card_comments(card["id"])), list(fake.state["cards"][card["id"]]["attachments"])
     cursors = (analyst.state().comment_cursor, analyst.state().attachment_cursor)
     instancestate.update_state(project.paths, analyst.instance, lambda s: setattr(s, "signal", None))
