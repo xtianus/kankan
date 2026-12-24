@@ -55,6 +55,7 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 ## Affected files
 
 - `aiplans/global-pause_plan.md`
+- `aispecs/fast-poll_spec_functional.md`
 - `aispecs/global-pause_spec_functional.md`
 - `aispecs/global-pause_spec_technical.md`
 - `aispecs/harness-usage_spec_functional.md`
@@ -72,6 +73,7 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 - `aispecs/workflowops_spec_technical.md`
 - `aispecs/workflowskills_spec_functional.md`
 - `aispecs/workflowskills_spec_technical.md`
+- `aiknowledge/cardinstructions.md`
 - `aiknowledge/globalcommands.md`
 - `aiknowledge/index.md`
 - `aiknowledge/workflow.md`
