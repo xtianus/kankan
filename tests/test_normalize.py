@@ -54,7 +54,7 @@ def items(fake, card_id, checklist):
 
 @pytest.mark.parametrize("add", [False, True])
 def test_normalization_steps_and_stays(project, fake, add):
-    """HOLD, the Workflow items (defaults ticked, `only use` unticked), members, prefix and one comment per stay; the
+    """HOLD, the Workflow items (defaults ticked, `do not use` unticked), members, prefix and one comment per stay; the
     prefix removed by hand normalizes again without a second comment; a later stay comments again."""
     write_settings(project.paths.repo, {"add_card_members": add, "workflow.skip-review-phase": True,
                                         "workflow.skip-partner-in-implementation": True})
@@ -72,7 +72,7 @@ def test_normalization_steps_and_stays(project, fake, add):
     assert workflow["skip review phase"] and not workflow["skip analysis phase"]
     assert workflow["skip partner in implementation"]  # strong-weak F§3: its workflow default
     assert not workflow["skip partner in review"] and not workflow["skip partner in integration"]  # partner-tests F§3.1
-    assert "only use claude for analysis" in workflow and not any("codex" in item for item in workflow)
+    assert "do not use claude for analysis" in workflow and not any("codex" in item for item in workflow)
     assert (member["id"] in card["idMembers"]) is add
     normalized = [c for c in fake.card_comments(raw["id"]) if "this card is normalized" in c]
     assert len(normalized) == 1
@@ -301,15 +301,15 @@ def test_skip_affected_files_default_and_preserved_selection(project, fake, sele
     assert items(fake, second["id"], checklists.WORKFLOW)[option] is selected
 
 
-def only_use_items(fake, card_id):
-    """The `only use` items of the card's `Workflow` checklist in board order, with their ticks."""
+def agent_items(fake, card_id):
+    """The `only use` and `do not use` items of the card's `Workflow` checklist in board order, with their ticks."""
     found = [item for c in fake.state["checklists"].values()
              if c["idCard"] == card_id and c["name"] == checklists.WORKFLOW for item in c["checkItems"]]
     return [(item["name"], item["state"] == "complete") for item in sorted(found, key=lambda item: item["pos"])
-            if item["name"].startswith("only use ")]
+            if item["name"].startswith(("only use ", "do not use "))]
 
 
-def test_only_use_items_follow_the_serving_harnesses(project, fake):
+def test_agent_items_follow_the_serving_harnesses(project, fake):
     """harness-items F§5 tests 1 and 2, harness-enable F§7 and F§11 test 15: a newly normalized card is offered one
     item per harness serving each phase at that moment, and none of a disabled harness."""
     from tests.test_choose_type import write_card_values
@@ -321,10 +321,10 @@ def test_only_use_items_follow_the_serving_harnesses(project, fake):
             write_card_values(project, phase, values[phase])
         raw = fake.add_card(norm, "Task", desc="")
         run(project)
-        return only_use_items(fake, raw["id"])
+        return agent_items(fake, raw["id"])
 
     def unticked(*pairs):
-        return [(f"only use {who} for {phase}", False) for who, phase in pairs]
+        return [(f"do not use {who} for {phase}", False) for who, phase in pairs]
 
     both = {"claude": CLAUDE, "codex": codex}
     assert normalized({phase: both for phase in ("analysis", "impl", "review")}) == unticked(
@@ -346,8 +346,13 @@ def test_normalizing_again_keeps_the_items_naming_a_type(project, fake):
                      if c["idCard"] == raw["id"] and c["name"] == checklists.WORKFLOW)
     for phase, ticked in (("analysis", True), ("review", False)):
         project.trello.create_check_item(checklist["id"], f"only use {CLAUDE} for {phase}", ticked, card_id=raw["id"])
+    project.trello.create_check_item(checklist["id"], "only use claude for analysis", True, card_id=raw["id"])
     card_of(fake, raw["id"])["name"] = "Task"
     run(project)
     assert card_of(fake, raw["id"])["name"] == NORMALIZED + "Task"
-    typed = [(name, ticked) for name, ticked in only_use_items(fake, raw["id"]) if CLAUDE in name]
+    found = agent_items(fake, raw["id"])
+    assert ("only use claude for analysis", True) in found  # excluded-agents F§8 test 8
+    assert [item for item in found if item[0].startswith("do not use ")] == [
+        (f"do not use claude for {phase}", False) for phase in ("analysis", "implementation", "review")]
+    typed = [(name, ticked) for name, ticked in found if CLAUDE in name]
     assert typed == [(f"only use {CLAUDE} for analysis", True), (f"only use {CLAUDE} for review", False)]

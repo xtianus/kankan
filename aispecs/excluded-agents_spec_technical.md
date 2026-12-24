@@ -1,4 +1,4 @@
-# Excluded agents in the `Workflow` checklist — technical specification (not implemented)
+# Excluded agents in the `Workflow` checklist — technical specification
 
 Implements [excluded-agents F§2–§6](excluded-agents_spec_functional.md). Changes [harness-items T§1–§2](harness-items_spec_technical.md#1-offering-the-items), [workflow T§4.3](workflow_spec_technical.md#43-checklists), rule 1 of [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type), the activation match of [agents T§6.4](workflowagents_spec_technical.md#64-assignment) and [unavailable-agents T§1](unavailable-agents_spec_technical.md#1-deciding-that-a-card-is-stuck). "Agent items" has the meaning given there: both wordings.
 

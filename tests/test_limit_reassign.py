@@ -222,6 +222,26 @@ def test_no_other_permitted_type_unticks_and_explains(project, fake, launchers):
     assert len(comments_with(fake, card["id"], "reassigning it needs an agent type other than")) == 1
 
 
+def test_exclusions_refuse_then_allow_a_reassignment(project, fake, launchers):
+    """excluded-agents F§8 test 10."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    exclusion = only_use(project, card["id"], "do not use codex for implementation")
+    stall(launcher)
+    item = tick(fake, card["id"])
+    run_steps(launcher, 12)
+    [current] = offer_items(fake, card["id"])
+    assert current["state"] == "incomplete"
+    refusal, = comments_with(fake, card["id"], "reassigning it needs an agent type other than")
+    assert "the agent items of the card's `Workflow` checklist" in refusal
+    assert record_of(project, card["id"]).holder == launcher.instance
+    project.trello.set_check_item(card["id"], exclusion.id, False)
+    fake.user_tick_check_item(card["id"], item["id"])
+    run_steps(launcher, 8)
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.limit_reassign is None
+
+
 def test_conflicting_restrictions_permit_no_type(project, fake, launchers):
     """F§5 test 4: restrictions that permit no type at all keep the holder, like a single permitted type."""
     launcher = launchers()

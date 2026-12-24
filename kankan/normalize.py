@@ -55,14 +55,14 @@ def merge_request(card: Card, record: Optional[Record]) -> bool:
 
 
 def offered_items(project: Project) -> list[str]:
-    """The `only use` items offered now (workflow T§4.3): one per harness serving each phase."""
-    return checklists.only_use_items({phase: boardsettings.serving(project, phase)
-                                      for phase in ("analysis", "impl", "review")})
+    """The `do not use` items offered now (workflow T§4.3): one per harness serving each phase."""
+    return checklists.do_not_use_items({phase: boardsettings.serving(project, phase)
+                                        for phase in ("analysis", "impl", "review")})
 
 
 def wanted_items(project: Project, card: Card, record: Optional[Record], offered: list[str]) -> list[tuple[str, bool]]:
     """The `Workflow` items normalization adds when missing, each ticked as the workflow defaults say, except the two
-    phase skips of a merge request, ticked; the `only use` items unticked (they have no default)."""
+    phase skips of a merge request, ticked; the `do not use` items unticked (they have no default)."""
     settings = project.settings
     mr = merge_request(card, record)
     fixed = [(item, True if mr and item in MERGE_REQUEST_TICKED else settings.workflow_default(item))

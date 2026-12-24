@@ -99,6 +99,12 @@ def test_activation_rechecks_rules_2_to_9_and_releases_unsent(project, fake, lea
     assert activation.activate(project, lease, other_harness["id"], "d" * 16) is None
     assert record_of(project, other_harness["id"]).holder is None
 
+    excluded = fake.add_card(cfg.lists["impl"], "Not claude")
+    reserve(project, excluded, "impl", lease.instance, "2" * 16)
+    tick_only_use(project, excluded["id"], "do not use claude for implementation")
+    assert activation.activate(project, lease, excluded["id"], "2" * 16) is None
+    assert record_of(project, excluded["id"]).holder is None
+
     labelled = fake.add_card(cfg.lists["impl"], "Labelled for another type")
     label = fake.add_label(cfg.board_id, OTHER, "blue")
     fake.user_label(labelled["id"], label["id"])

@@ -31,9 +31,9 @@ UNKNOWN: Literal["unknown"] = "unknown"
 
 @dataclass(frozen=True)
 class Stuck:
-    """Why no configured agent may ever take a card (unavailable-agents T§1). ``items`` are the ticked `only use`
-    items, ``labels`` the card's implementer label names, ``configured`` the phase's types in the order of the
-    harnesses, a harness without a usable type appearing as its name (a type always has a `-`)."""
+    """Why no configured agent may ever take a card (unavailable-agents T§1). ``items`` are the names of the agent
+    items the comment speaks of, ``labels`` the card's implementer label names, ``configured`` the phase's types in the
+    order of the harnesses, a harness without a usable type appearing as its name (a type always has a `-`)."""
 
     case: str
     phase: str
@@ -60,8 +60,8 @@ def stuck(card: Card, phase: str, ctx: Context) -> Union[Stuck, Literal["unknown
     resolved = {agent_type.harness: agent_type.name for agent_type in types}
     configured = tuple(resolved.get(harness, harness) for harness in boardsettings.serving(ctx.project, phase))
 
-    ticks = workflow.only_use(card, phase)
-    items = tuple(f"only use {who} for {messages.PHASE_NAMES[phase]}" for who in ticks)
+    ticks = workflow.agent_items(card, phase)
+    required = [item for item in ticks if not item.excludes]
     label_names: tuple[str, ...] = ()
     labelled = []
     if phase == "impl" and ctx.kind(card, ctx.records.get(card.id)) != "question":
@@ -69,20 +69,32 @@ def stuck(card: Card, phase: str, ctx: Context) -> Union[Stuck, Literal["unknown
         label_names = tuple(name for name in ctx.label_names(card) if ctx.label_type(name) is not None)
 
     alone = dispatcher.static_types(card, phase, types, None)
+    named_items = ticks
     if alone == dispatcher.CONFLICT:
-        case = "items_conflict"
+        case, named_items = "items_conflict", required
+    elif alone == dispatcher.UNAVAILABLE and required and not any(
+            all(item.accepts(agent_type.name) for item in required) for agent_type in types):
+        case, named_items = "items_unavailable", required
     elif alone == dispatcher.UNAVAILABLE and ticks:  # without items it only means that no type was resolved
-        case = "items_unavailable"
+        case = "items_excluded"
     elif len(labelled) > 1:
         case = "labels_conflict"
     elif allowed == dispatcher.CONFLICT:
         case = "label_items"
+        named_items = [item for item in ticks if not item.accepts(labelled[0].name)]
     else:
         case = "label_unavailable"
+    items = tuple(item.name for item in named_items)
 
+    unresolved = [entry for entry in configured if "-" not in entry]
+    wanted = {item.who.split("-", 1)[0] for item in required}
     if case in ("items_unavailable", "label_unavailable"):
-        named = {who.split("-", 1)[0] for who in ticks} | {agent_type.harness for agent_type in labelled}
-        if any("-" not in entry and (not named or entry in named) for entry in configured):
+        named = wanted | {agent_type.harness for agent_type in labelled}
+        if any(not named or entry in named for entry in unresolved):
+            return UNKNOWN
+    elif case == "items_excluded":  # an excluded harness is excluded whatever its type
+        excluded = {item.who for item in ticks if item.excludes}
+        if any(entry not in excluded and (not required or entry in wanted) for entry in unresolved):
             return UNKNOWN
     return Stuck(case, phase, items, label_names, tuple(agent_type.name for agent_type in labelled), configured)
 
@@ -92,6 +104,7 @@ def why_text(found: Stuck) -> str:
     both = len(found.labels) > 1  # both forms of one type's label
     template = {"items_conflict": messages.AGENTS_WHY_ITEMS_CONFLICT,
                 "items_unavailable": messages.AGENTS_WHY_ITEMS_UNAVAILABLE,
+                "items_excluded": messages.AGENTS_WHY_ITEMS_EXCLUDED,
                 "labels_conflict": messages.AGENTS_WHY_LABELS_CONFLICT,
                 "label_items": messages.AGENTS_WHY_LABELS_ITEMS if both else messages.AGENTS_WHY_LABEL_ITEMS,
                 "label_unavailable": messages.AGENTS_WHY_LABELS_UNAVAILABLE if both
@@ -112,6 +125,8 @@ def fix_text(found: Stuck) -> str:
     template = {"items_conflict": messages.AGENTS_FIX_ITEMS_CONFLICT,
                 "items_unavailable": messages.AGENTS_FIX_ITEMS_UNAVAILABLE_MANY if several
                 else messages.AGENTS_FIX_ITEMS_UNAVAILABLE,
+                "items_excluded": messages.AGENTS_FIX_ITEMS_EXCLUDED_MANY if several
+                else messages.AGENTS_FIX_ITEMS_EXCLUDED,
                 "labels_conflict": messages.AGENTS_FIX_LABELS_CONFLICT,
                 "label_items": label_items,
                 "label_unavailable": label_unavailable}[found.case]
@@ -132,7 +147,7 @@ def _quoted(values: Sequence[str]) -> str:
 
 def _restricted(card: Card, phase: str, snapshot: Snapshot) -> bool:
     """Whether ``card`` has anything that could restrict it in ``phase``, read without a context."""
-    if workflow.only_use(card, phase):
+    if workflow.agent_items(card, phase):
         return True
     if phase != "impl":
         return False

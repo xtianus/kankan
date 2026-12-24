@@ -188,9 +188,9 @@ kankan recognizes lists by ID only (`config.json` `lists`: `normalization` when 
 
 - A card's checklists are read with the card (board reads include `checklists=all`). A checklist is recognized by exact name (`Workflow`, `User Commands`, `kankan`); when a card has two checklists of the same name, their items are merged in board order. An item is recognized by its exact name after trimming spaces; matching is case-sensitive, since the names are kankan's own.
 - **Writing.** kankan adds a checklist (`POST /1/cards/{id}/checklists`) only when none of that name exists, and adds items (`POST /1/checklists/{id}/checkItems`, `checked=true|false`) only when no item of that name exists in it; ticks and unticks with `PUT /1/cards/{id}/checkItem/{itemId}` (`state=complete|incomplete`). Each write is idempotent by name; a retry re-reads the card first.
-- **The `only use` items.** `only use <type> for <phase>` and `only use <harness> for <phase>`, `<phase>` being `analysis`, `implementation` or `review`. The item list offered by normalization is computed from the harnesses serving each phase (`boardsettings.serving`, [harness-enable T§5](harness-enable_spec_technical.md#5-values-in-force)): one item per harness, in the phase order analysis, implementation, review, with no adapter needed ([harness-items T§1](harness-items_spec_technical.md#1-offering-the-items)). Names of types are still read ([harness-items T§2](harness-items_spec_technical.md#2-reading-the-items)).
+- **The agent items** ([excluded-agents T§1–§2](excluded-agents_spec_technical.md#1-offering-the-items)). `do not use <harness> for <phase>` excludes a harness or type; `only use <type or harness> for <phase>`, on cards normalized by an earlier version, requires it; `<phase>` is `analysis`, `implementation` or `review`. The item list offered by normalization holds `do not use` items and is computed from the harnesses serving each phase (`boardsettings.serving`, [harness-enable T§5](harness-enable_spec_technical.md#5-values-in-force)): one item per harness, in the phase order analysis, implementation, review, with no adapter needed ([harness-items T§1](harness-items_spec_technical.md#1-offering-the-items)). `workflow.agent_items` reads both wordings, and names of types are read too ([excluded-agents T§2](excluded-agents_spec_technical.md#2-reading-the-items)).
 
-**Reading an option.** `checklists.option(card, item, defaults)`: the tick of the item when the card's `Workflow` checklist has it, otherwise the workflow default `workflow.<item>` read from the settings at that moment ([ops T§2.5](workflowops_spec_technical.md#25-settings); spaces of the item as `-`; absent, invalid or absent file: `no`). Workflow defaults exist only for the fixed-name items: `only use` items have no default.
+**Reading an option.** `checklists.option(card, item, defaults)`: the tick of the item when the card's `Workflow` checklist has it, otherwise the workflow default `workflow.<item>` read from the settings at that moment ([ops T§2.5](workflowops_spec_technical.md#25-settings); spaces of the item as `-`; absent, invalid or absent file: `no`). Workflow defaults exist only for the fixed-name items: [agent items](excluded-agents_spec_functional.md#3-what-a-tick-means) have no default.
 
 **When an option is read.**
 
@@ -203,7 +203,7 @@ kankan recognizes lists by ID only (`config.json` `lists`: `normalization` when 
 | `automatically approve implementation plan in implementation` | `done --plan` in implementation | at the hand-over |
 | `skip teamreview in …` | `kankan task`, `kankan teamreview` | at each call |
 | `skip all tests`, `skip full test suite and kankan verify` | `kankan task`, `verify`, `integrate` | at each call ([§10.2](#102-verification-policy)) |
-| `only use …` | dispatcher | at each assignment ([agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type)) |
+| `do not use …`, `only use …` | dispatcher | at each assignment ([agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type)) |
 
 A choice stored in the record is never re-read for that step, so a later edit does not undo a completed step.
 
@@ -304,7 +304,7 @@ Cards are considered from the top of each phase list; a card with a reason is sk
 
 **Implements F§5.1, F§13.** New: `normalize.py`, run by the dispatcher at every poll when `config.json` `normalization` is true and the `Normalization` list is open.
 
-**Normalized.** A card in `Normalization` is normalized when its name starts with `✅ `; the `HOLD` label and offered item list matter only while that prefix is being produced. Once prefixed, later changes to the offered `only use` items or manual checklist edits never re-add `HOLD`.
+**Normalized.** A card in `Normalization` is normalized when its name starts with `✅ `; the `HOLD` label and offered item list matter only while that prefix is being produced. Once prefixed, later changes to the offered `do not use` items or manual checklist edits never re-add `HOLD`.
 
 **Each poll.** For every open card of the `Normalization` list, from a max-age snapshot (`poll_seconds`):
 1. **Held by an instance:** the user moved it there; convergence handles the release ([§19](#19-hold-and-user-moves)); skip until released.

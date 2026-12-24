@@ -514,16 +514,31 @@ def parse_records(raw: Mapping[str, Union[RefValue, KankanError]]) -> tuple[dict
     return records, oids
 
 
-def only_use(card: Card, phase: str) -> list[str]:
-    """The ticked `only use <who> for <phase>` items of the card's `Workflow` checklist (workflow T§4.3): ``who`` of
-    each, a type name or a harness. Integration has no items."""
+@dataclass(frozen=True)
+class AgentItem:
+    """A ticked agent item of the `Workflow` checklist (excluded-agents T§2): ``who`` is a harness or a type name (it
+    has a `-`), and ``excludes`` tells `do not use` from the `only use` of earlier versions."""
+
+    name: str
+    who: str
+    excludes: bool
+
+    def accepts(self, type_name: str) -> bool:
+        """Whether an agent of ``type_name`` satisfies the item."""
+        named = self.who in (type_name, type_name.split("-", 1)[0])
+        return named != self.excludes
+
+
+def agent_items(card: Card, phase: str) -> list[AgentItem]:
+    """The ticked `do not use <who> for <phase>` and `only use <who> for <phase>` items of the card's `Workflow`
+    checklist, in board order (excluded-agents T§2). Integration has no items."""
     name = {"analysis": "analysis", "impl": "implementation", "review": "review"}.get(phase)
     if name is None:
         return []
-    pattern = re.compile(rf"^only use (\S+) for {name}$")
+    pattern = re.compile(rf"^(do not|only) use (\S+) for {name}$")
     result = []
     for item in checklists.items(card, checklists.WORKFLOW):
         match = pattern.match(item.name.strip())
         if match and item.state == "complete":
-            result.append(match.group(1))
+            result.append(AgentItem(item.name.strip(), match.group(2), match.group(1) == "do not"))
     return result

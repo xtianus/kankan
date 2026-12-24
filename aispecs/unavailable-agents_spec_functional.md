@@ -2,17 +2,17 @@
 
 A card that no configured agent may ever take, because of its own agent restrictions, gets `Error` and a comment that says why it is stuck and how to fix it.
 
-Changes [workflow F§4.2](workflow_spec_functional.md#42-labels) (causes of `Error`), [workflow F§4.3](workflow_spec_functional.md#43-card-checklists) (the `only use` items), [workflow F§14.2](workflow_spec_functional.md#142-what-kankan-comments) and [agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch).
+Changes [workflow F§4.2](workflow_spec_functional.md#42-labels) (causes of `Error`), [workflow F§4.3](workflow_spec_functional.md#43-card-checklists) (the [agent items](excluded-agents_spec_functional.md#3-what-a-tick-means)), [workflow F§14.2](workflow_spec_functional.md#142-what-kankan-comments) and [agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch).
 
 ## 1. Problem
 
-The `only use <type> for <phase>` and `only use <harness> for <phase>` items of the `Workflow` checklist restrict who may take a card. The items stay on the card as they were when it was normalized, while the agents of a phase change: the user chooses another model or effort, or disables a harness. A ticked item can then name an agent that no longer serves the phase, and two ticked items can contradict each other. The card waits forever at its place in the list and shows nothing. Only `kankan status` gives a reason, and it words it like the reason of a card whose agent is merely busy.
+The [agent items](excluded-agents_spec_functional.md#3-what-a-tick-means) of the `Workflow` checklist, `do not use <harness> for <phase>` and, from earlier versions, `only use <type> for <phase>` and `only use <harness> for <phase>`, restrict who may take a card. The items stay on the card as they were when it was normalized, while the agents of a phase change: the user chooses another model or effort, or disables a harness. A ticked `only use` item can then name an agent that no longer serves the phase, two ticked `only use` items can contradict each other, and the ticked items together can exclude every agent of the phase. The card waits forever at its place in the list and shows nothing. Only `kankan status` gives a reason, and it words it like the reason of a card whose agent is merely busy.
 
 ## 2. When a card is stuck
 
 A card waiting in `Analysis`, `Implementation` or `Review` is **stuck** when none of the agents configured for that phase satisfies the card's restrictions. The agents configured for a phase are the types in force on its setting card, for example `Implementation Agents`. The restrictions are:
 
-- the ticked `only use` items for that phase;
+- the ticked [agent items](excluded-agents_spec_functional.md#3-what-a-tick-means) for that phase;
 - in `Implementation`, except on question cards, also the implementer label `impl: <type>`.
 
 A card is **not** stuck, and only waits as today, when:
@@ -36,13 +36,14 @@ The reason and the fix depend on the case. When several apply, the comment gives
 
 | Case | Why | How |
 |---|---|---|
-| ticked items contradict each other | "Its `Workflow` checklist has `only use claude for implementation`, `only use codex for implementation` ticked, and no agent can match them all." | "leave ticked only items that match one of the configured agents" |
-| no configured agent matches the ticked items | "Its `Workflow` checklist has `only use claude-opus56-low for implementation` ticked, and no configured agent matches." | "untick it to accept any configured agent, tick an item that names a configured agent instead (add it by hand if it is missing), or, if the agent it names is still offered, choose it on the `Implementation Agents` card in the `kankan` list" |
+| ticked `only use` items contradict each other | "Its `Workflow` checklist has `only use claude for implementation`, `only use codex for implementation` ticked, and no agent can match them all." | "leave ticked only items that match one of the configured agents" |
+| no configured agent matches the ticked `only use` items | "Its `Workflow` checklist has `only use claude-opus56-low for implementation` ticked, and no configured agent matches." | "untick it to accept any configured agent, tick an item that names a configured agent instead (add it by hand if it is missing), or, if the agent it names is still offered, choose it on the `Implementation Agents` card in the `kankan` list" |
+| the `do not use` items exclude every configured agent, or every one that the `only use` items accept ([excluded-agents F§4](excluded-agents_spec_functional.md#4-when-the-items-leave-no-agent)) | "Its `Workflow` checklist has `do not use claude for implementation`, `do not use codex for implementation` ticked, which rules out every configured agent." | "untick one or more of them, or enable an agent they do not exclude on the `Implementation Agents` card in the `kankan` list" |
 | several implementer labels | "Its labels `impl: claude-opus56-high`, `impl: devin-swe21-high` name different agents." | "keep at most one of these labels" |
-| the implementer label contradicts the ticked items | "Its label `impl: devin-swe21-high` reserves it for that agent, but its `Workflow` checklist has `only use claude for implementation` ticked." | "remove the label or untick the item" |
+| the implementer label contradicts a ticked item | "Its label `impl: devin-swe21-high` reserves it for that agent, but its `Workflow` checklist has `only use claude for implementation` ticked." | "remove the label or untick the item" |
 | the implementer label names an agent that does not serve the phase | "Its label `impl: codex-gpt61sol-high` reserves it for an agent that is not configured." | "remove the label or, if that agent is still offered, choose it on the `Implementation Agents` card in the `kankan` list" |
 
-With several ticked items the second case says "untick them" and "the agent they name", and the fourth "untick the items". When a card carries both forms of the label of one agent, `impl: <type>` and the older `<type>`, the last two cases name both labels and say "remove these labels". The last case concerns merge-request cards: on a task card kankan already removes such a label ([workflow F§6.5](workflow_spec_functional.md#65-implementation-and-the-implementer-label)).
+The first two cases name only the `only use` items, the `do not use` case all the ticked agent items of the phase, and the label case only the items that contradict the label. With several ticked items the second case says "untick them" and "the agent they name", and the label case "untick the items"; with a single ticked item the `do not use` case says "untick it" and "it does not exclude". When a card carries both forms of the label of one agent, `impl: <type>` and the older `<type>`, the last two cases name both labels and say "remove these labels". The last case concerns merge-request cards: on a task card kankan already removes such a label ([workflow F§6.5](workflow_spec_functional.md#65-implementation-and-the-implementer-label)).
 
 **Other reasons come first.** A card on `HOLD`, waiting for a dependency, an overlap, an approval or any other reason that `kankan status` shows before the agents, is not reported until that reason is gone. The user can therefore correct a card on `HOLD` without being interrupted.
 

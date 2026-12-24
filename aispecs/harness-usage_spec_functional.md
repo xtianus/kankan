@@ -38,7 +38,7 @@ Reading the allowance costs no tokens, does not touch the running agents and lea
 
 ## 4. Which type takes a card
 
-The rules on which types are allowed and can take a card stay as they are (the `only use` items, the implementer label, one working instance per type and phase, the login, the model check, a stalled instance, the maximum), except for what follows on free types. This feature adds the rule on used-up harnesses and changes the preference among the types that remain.
+The rules on which types are allowed and can take a card stay as they are (the [agent items](excluded-agents_spec_functional.md#3-what-a-tick-means), the implementer label, one working instance per type and phase, the login, the model check, a stalled instance, the maximum), except for what follows on free types. This feature adds the rule on used-up harnesses and changes the preference among the types that remain.
 
 **Free types.** A type is **free** when its model costs nothing: the types that `kankan status` marks `(free)`. Today only Devin has them. A fusion model with a paid lead and a free sidekick is paid. For a free type:
 - the allowance of its harness does not count: it takes cards also with 0% left in both windows;

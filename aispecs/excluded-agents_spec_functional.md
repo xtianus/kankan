@@ -1,4 +1,4 @@
-# Excluded agents in the `Workflow` checklist — functional specification (not implemented)
+# Excluded agents in the `Workflow` checklist — functional specification
 
 The items of the `Workflow` checklist that choose the agents of a card say which harness must **not** take it, `do not use <harness> for <phase>`, instead of which one must. The technical side is in the [technical specification](excluded-agents_spec_technical.md).
 
@@ -37,7 +37,7 @@ A card whose ticked items exclude every agent configured for the phase is stuck.
 |---|---|---|
 | the `do not use` items exclude every configured agent, or every one that the `only use` items accept | "Its `Workflow` checklist has `do not use claude for implementation`, `do not use codex for implementation` ticked, which rules out every configured agent." | "untick one or more of them, or enable an agent they do not exclude on the `Implementation Agents` card in the `kankan` list" |
 
-With a single ticked item the fix says "untick it" instead of "untick one or more of them". In the table of unavailable-agents F§3 this case comes after "no configured agent matches the ticked items". The two earlier cases concern the `only use` items alone, and their comments name only those. The new case names all the ticked agent items of the phase.
+With a single ticked item the fix says "untick it, or enable an agent it does not exclude" instead of "untick one or more of them, or enable an agent they do not exclude". In the table of unavailable-agents F§3 this case comes after "no configured agent matches the ticked items". The two earlier cases concern the `only use` items alone, and their comments name only those. The new case names all the ticked agent items of the phase.
 
 In `Implementation`, an implementer label naming an agent that a ticked item excludes contradicts that item. The card is reported with the existing reason and fix of that case, "remove the label or untick the item", and the comment names only the items that contradict the label.
 

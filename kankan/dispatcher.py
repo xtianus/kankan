@@ -78,7 +78,7 @@ def label_types(card: Card, ctx: Context) -> list[AgentType]:
 
 
 def _allowed(card: Card, phase: str, ctx: Context) -> Union[list[AgentType], str]:
-    """Rule 1 of agents T§6.3: the types of the phase the card's `only use` items and implementer label allow, or
+    """Rule 1 of agents T§6.3: the types of the phase the card's agent items and implementer label allow, or
     `workflow agents conflict` / `workflow agent unavailable`; `no agent type enabled` when no harness serves it."""
     if phase in ctx.unserved:
         return NO_TYPE
@@ -90,30 +90,27 @@ def _allowed(card: Card, phase: str, ctx: Context) -> Union[list[AgentType], str
 
 def static_types(card: Card, phase: str, types: Sequence[AgentType], labelled: Optional[list[AgentType]] = None
                  ) -> Union[list[AgentType], str]:
-    """The configured ``types`` of ``phase`` the card's `only use` items allow and, when ``labelled`` (the types of
+    """The configured ``types`` of ``phase`` the card's agent items accept and, when ``labelled`` (the types of
     the card's implementer labels) is given, its implementer label, whatever the instances' availability; else
     `workflow agents conflict` / `workflow agent unavailable`. A reassignment (limit-reassign T§2) checks it without
-    the implementer label."""
-    ticks = workflow.only_use(card, phase)
-    tick_types = {tick for tick in ticks if "-" in tick}
-    tick_harnesses = {tick for tick in ticks if "-" not in tick}
+    the implementer label. Only the `only use` items can contradict each other (excluded-agents T§3)."""
+    ticks = workflow.agent_items(card, phase)
+    required = {item.who for item in ticks if not item.excludes}
+    tick_types = {who for who in required if "-" in who}
+    tick_harnesses = {who for who in required if "-" not in who}
     if len(tick_types) > 1 or len(tick_harnesses) > 1:
         return CONFLICT
-    want_type = next(iter(tick_types), None)
-    want_harness = next(iter(tick_harnesses), None)
-    if want_type and want_harness and _harness_of(want_type) != want_harness:
+    if tick_types and tick_harnesses and _harness_of(next(iter(tick_types))) not in tick_harnesses:
         return CONFLICT
     label: Optional[AgentType] = None
     if labelled is not None:
         if len(labelled) > 1:
             return CONFLICT
         label = labelled[0] if labelled else None
-        if label is not None and ((want_type and want_type != label.name)
-                                  or (want_harness and want_harness != label.harness)):
+        if label is not None and not all(item.accepts(label.name) for item in ticks):
             return CONFLICT
     allowed = [agent_type for agent_type in types
-               if (want_type is None or agent_type.name == want_type)
-               and (want_harness is None or agent_type.harness == want_harness)
+               if all(item.accepts(agent_type.name) for item in ticks)
                and (label is None or agent_type.name == label.name)]
     return allowed if allowed else UNAVAILABLE
 
@@ -197,10 +194,10 @@ def _takers(card: Card, phase: str, ctx: Context) -> Union[list[AgentType], str]
         if refused:
             return NO_LONGER_FREE
         if paused is not None:
-            return UNAVAILABLE if workflow.only_use(card, phase) else NOT_STARTING.format(type=paused.name)
+            return UNAVAILABLE if workflow.agent_items(card, phase) else NOT_STARTING.format(type=paused.name)
         if instance_limit is not None:
             return f"{instance_limit.harness} usage limit ({instance_limit.name})"
-        return UNAVAILABLE if workflow.only_use(card, phase) else BUSY.format(type=allowed[0].name)
+        return UNAVAILABLE if workflow.agent_items(card, phase) else BUSY.format(type=allowed[0].name)
     roomy = [agent_type for agent_type in takers if idle_instance(ctx, phase, agent_type) is not None
              or len(_counted(ctx, phase, agent_type.harness)) < ctx.maxima.get((phase, agent_type.harness), 1)]
     return roomy or MAX_REACHED
