@@ -84,7 +84,7 @@ When the user explicitly asks you, in the live conversation or in a request forw
 To protect Markdown from the shell, write the new text to a file outside the worktree and pass it as `kankan card edit --json -- <card> "$(cat <file>)"`. The shell drops the line breaks at the very end of the text, which changes nothing in Markdown.
 
 - On `success`, give the requester the card's `url`, then go on with your task.
-- On `needs_action` or `usage_error`, fix the argument, or tell the requester why the card cannot be edited. Never change the card in another way.
+- On `needs_action` or `usage_error`, fix the argument, or tell the requester why the card cannot be edited. Never change the card in another way. When the message names `kankan reconcile`, never run it yourself: tell the requester.
 - When the message says that repeating the edit is safe, repeat it once, then report the reason. Any other `trello_error` is a refusal of the board: report it without repeating.
 - A failed read or edit is never a reason to `fail` or `block` your own task. This takes the place of the action for `trello_error` in the status table. `config_error` and `internal_error` keep the general rule: stop and report.
 

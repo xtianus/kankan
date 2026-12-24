@@ -12,7 +12,7 @@ from kankan import cli
 from kankan.boardreader import BoardReader
 from kankan.cards import Record
 from kankan.config import registry_block, write_registry_block
-from kankan.refstore import Create, Update, card_ref
+from kankan.refstore import Create, RefStore, Update, card_ref
 from tests.helpers import bind_project
 
 DESC = "Investigate why login expires.\n\n- check the **session**\n\n```\n  indented\n```\n"
@@ -371,8 +371,9 @@ def test_a_card_taken_between_the_snapshot_and_the_lock_is_refused(project, fake
     assert puts(fake) == []
 
 
-def test_the_write_happens_under_the_project_lock(project, fake, card, monkeypatch):
-    """T§3: another file description cannot take the lock during the PUT, and can afterwards."""
+def test_the_checks_and_the_write_happen_under_the_project_lock(project, fake, card, monkeypatch):
+    """T§3: another file description cannot take the lock during the second card read, the read of the record and
+    the PUT, and can afterwards."""
     path = project.paths.kankan_dir / "project.lock"
 
     def locked():
@@ -388,11 +389,18 @@ def test_the_write_happens_under_the_project_lock(project, fake, card, monkeypat
     seen = []
 
     def before(method, path_, p):
-        if is_card_put(method, path_):
-            seen.append(locked())
+        if path_.startswith("/1/cards/"):
+            seen.append((method, locked()))
     wrap_route(fake, monkeypatch, before=before)
+    original = RefStore.read
+
+    def read(self, ref):
+        if ref == card_ref(card["id"]):
+            seen.append(("record", locked()))
+        return original(self, ref)
+    monkeypatch.setattr(RefStore, "read", read)
     assert run("edit", card["id"], NEW)[0] == 0
-    assert seen == [True] and not locked()
+    assert seen == [("GET", True), ("record", True), ("PUT", True)] and not locked()
 
 
 # ---------------------------------------------------------------------- outcomes (F§4.4, T§4)
@@ -427,6 +435,7 @@ def test_a_credential_echoed_in_the_reason_is_redacted(project, fake, card, monk
     code, envelope = run("edit", card["id"], NEW)
     assert envelope["status"] == "trello_error", envelope
     assert "faketoken" not in json.dumps(envelope) and fake.token not in json.dumps(envelope)
+    assert fake.key not in json.dumps(envelope)
 
 
 @pytest.mark.parametrize("fault", ["500", "503", "429"])
