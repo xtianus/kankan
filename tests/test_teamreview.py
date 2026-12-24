@@ -121,7 +121,7 @@ def test_snapshot_has_uncommitted_work_and_author_untouched(agents, tmp_path):
     assert not (snapshot / "extra-review-file").exists()
 
 
-CLAUDE_MATE = (CLAUDE, "claude", "claude-opus-5-5", "medium")
+CLAUDE_MATE = ("claude-opus55-high", "claude", "claude-opus-5-5", "high")
 CODEX_MATE = (CODEX, "codex", "gpt-6.1-sol", "high")
 
 
@@ -129,6 +129,7 @@ CODEX_MATE = (CODEX, "codex", "gpt-6.1-sol", "high")
 def test_every_ticked_harness_is_asked_whoever_asks(agents, tmp_path, monkeypatch, caller):
     """own-harness F§6 tests 1 and 9."""
     fake_harnesses(tmp_path, monkeypatch)
+    select(agents.project, CLAUDE_MATE[0], CODEX)
     card = agents.fake.add_card(agents.project.cfg.lists["impl"], "Team review")
     agent = agents.activate(card, "impl", agent_type=caller)
     result = round_of(agent, tmp_path)
@@ -175,17 +176,17 @@ def test_the_callers_own_harness_is_skipped_for_the_other_reasons(agents, tmp_pa
     assert result["notes"] == [note]
 
 
-@pytest.mark.parametrize("caller, ticked, expected", [
-    ("claude-opus55-high", "claude-opus55-high", ("claude-opus-5-5", "high")),
-    ("claude-opus55-high", "claude-sonnet46-medium", ("claude-sonnet-4-6", "medium")),
+@pytest.mark.parametrize("phase, ticked, expected", [
+    ("analysis", "claude-opus55-high", ("claude-opus-5-5", "high")),
+    ("impl", "claude-sonnet46-medium", ("claude-sonnet-4-6", "medium")),
 ])
-def test_a_teammate_of_the_callers_harness_runs_its_ticked_type(agents, tmp_path, monkeypatch, caller, ticked,
+def test_a_teammate_of_the_callers_harness_runs_its_ticked_type(agents, tmp_path, monkeypatch, phase, ticked,
                                                                expected):
     """own-harness F§6 tests 2, 6 and 9."""
     fake_harnesses(tmp_path, monkeypatch)
     select(agents.project, ticked)
-    card = agents.fake.add_card(agents.project.cfg.lists["analysis"], "Team review")
-    agent = agents.activate(card, "analysis", agent_type=caller)
+    card = agents.fake.add_card(agents.project.cfg.lists[phase], "Team review")
+    agent = agents.activate(card, phase, agent_type="claude-opus55-high")
     result = round_of(agent, tmp_path)
     assert result["skipped"] is None and result["notes"] == []
     assert mates(result) == [(ticked, "claude", *expected)]
