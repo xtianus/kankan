@@ -74,7 +74,7 @@ Implements F§1.
 - `<card>` is the ID, short link or link. Always read the current description just before editing it, and keep the rest of it unchanged;
 - to protect Markdown from the shell, write the new text to a file outside the worktree and pass it as `kankan card edit --json -- <card> "$(cat <file>)"`. The shell drops the line breaks at the very end of the text, which changes nothing in Markdown;
 - on `success`, give the requester the `url` and go on with the task;
-- on `needs_action` or `usage_error`, fix the argument, or tell the requester why the card cannot be edited. Never change the card in another way. When the message names `kankan reconcile`, the agent never runs it and tells the requester;
+- on `needs_action` or `usage_error`, fix the argument, or tell the requester why the card cannot be edited. Never change the card in another way. When the message asks for a reconciliation (`kankan reconcile`), leave it to the user and tell the requester;
 - when the message says that repeating the edit is safe, repeat it once, then report the reason. Any other `trello_error` is a refusal of the board: report it without repeating;
 - a failed read or edit is never a reason to `fail` or `block` the agent's own task. This takes the place of the action for `trello_error` in the status table. `config_error` and `internal_error` keep the general rule: stop and report.
 

@@ -182,7 +182,7 @@ def test_every_card_form_selects_the_card(project, fake, card, action, form):
 
 
 @pytest.mark.parametrize("value", [
-    "", "   ", "abc", "AbCd123", "AbCd12345", "AbCd-234", "A" * 24, "0" * 23,
+    "", "   ", "abc", " abc ", "AbCd123", "AbCd12345", "AbCd-234", "A" * 24, "0" * 23,
     "trello.com/c/AbCd1234", "https://trello.com/b/AbCd1234", "https://example.com/c/AbCd1234",
     "https://trello.com/c/AbCd123", "https://trello.com/c/AbCd12345", "ftp://trello.com/c/AbCd1234",
     "https://trello.com/c/AbCd1234x/1-a",
@@ -193,7 +193,7 @@ def test_a_malformed_card_value_is_a_usage_error(project, fake, action, value):
     fake.requests.clear()
     code, envelope = run(action, value, *([NEW] if action == "edit" else []))
     assert (code, envelope["status"]) == (41, "usage_error"), envelope
-    assert envelope["message"] == f"`{value}` is not a card: give its ID, its short link or its link"
+    assert envelope["message"] == f"`{value.strip()}` is not a card: give its ID, its short link or its link"
     assert fake.requests == []
 
 
@@ -219,11 +219,10 @@ def missing_cards(project, fake):
 def test_a_card_that_is_not_an_open_card_of_the_board_is_not_found(project, fake, action, which):
     """F§2, F§5.7: the text of F§2, nothing changed."""
     value = missing_cards(project, fake)[which]
-    wanted = value.rsplit("/", 1)[-1]
     before = copy.deepcopy(fake.state["cards"])
     code, envelope = run(action, value, *([NEW] if action == "edit" else []))
     assert (code, envelope["status"]) == (14, "needs_action"), envelope
-    assert envelope["message"] == f"no open card of this board has the ID or link `{wanted}`"
+    assert envelope["message"] == f"no open card of this board has the ID or link `{value}`"
     assert writes(fake) == [] and fake.state["cards"] == before
 
 

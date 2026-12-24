@@ -378,7 +378,7 @@ def test_workflow_skill_reads_and_edits_a_card_on_request_only():
     assert "Always read the current description just before editing it" in section
     assert 'kankan card edit --json -- <card> "$(cat <file>)"' in section
     assert "Never change the card in another way" in section
-    assert "names `kankan reconcile`, never run it yourself" in section
+    assert "asks for a reconciliation, leave it to the user" in section
     assert "repeating the edit is safe, repeat it once" in section
     assert "report it without repeating" in section
     assert "never a reason to `fail` or `block`" in section

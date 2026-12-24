@@ -4,7 +4,7 @@ the bound board, printed or replaced at a user's request."""
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, NamedTuple
 
 from kankan import messages
 from kankan.boardreader import LIVE
@@ -23,23 +23,28 @@ _ID_OR_SHORT = re.compile(r"[0-9a-f]{24}|[A-Za-z0-9]{8}")
 _LINK = re.compile(r"https?://trello\.com/c/([A-Za-z0-9]{8})(?:[/?#].*)?")
 
 
-def parse_card(text: str) -> str:
-    """The card ID or short link that ``text`` (an ID, a short link or a card's link) gives; ``usage_error``
-    otherwise."""
+class CardRef(NamedTuple):
+    given: str  # as the user gave it, for the messages
+    key: str  # the card ID or short link in it
+
+
+def parse_card(text: str) -> CardRef:
+    """The card that ``text`` (an ID, a short link or a card's link) names; ``usage_error`` for anything else."""
     value = text.strip()
     if _ID_OR_SHORT.fullmatch(value):
-        return value
+        return CardRef(value, value)
     link = _LINK.fullmatch(value)
     if link is None:
-        raise KankanError(Status.USAGE_ERROR, messages.CARD_REF_INVALID.format(value=text))
-    return link.group(1)
+        raise KankanError(Status.USAGE_ERROR, messages.CARD_REF_INVALID.format(value=value))
+    return CardRef(value, link.group(1))
 
 
-def _not_found(wanted: str) -> KankanError:
-    return KankanError(Status.NEEDS_ACTION, messages.CARD_NOT_FOUND.format(value=wanted), {"card": wanted})
+def _not_found(wanted: CardRef) -> KankanError:
+    return KankanError(Status.NEEDS_ACTION, messages.CARD_NOT_FOUND.format(value=wanted.given),
+                       {"card": wanted.given})
 
 
-def _open_list(snapshot: Snapshot, card: Card, wanted: str) -> TList:
+def _open_list(snapshot: Snapshot, card: Card, wanted: CardRef) -> TList:
     """The card's list; a card in an archived or unknown list counts as not found."""
     lst = snapshot.lists.get(card.list_id)
     if lst is None or lst.closed:
@@ -47,13 +52,13 @@ def _open_list(snapshot: Snapshot, card: Card, wanted: str) -> TList:
     return lst
 
 
-def _find(project: Project, wanted: str) -> tuple[Snapshot, Card, TList]:
+def _find(project: Project, wanted: CardRef) -> tuple[Snapshot, Card, TList]:
     """The card on one live read of the board, which also checks the binding. The read holds only the open cards of
     the bound board, so archived, deleted and foreign cards are not found."""
     snapshot = project.board.snapshot(LIVE)
     check_registry(project.cfg, snapshot.desc)
     for card in snapshot.cards.values():
-        if wanted in (card.id, card.short):
+        if wanted.key in (card.id, card.short):
             return snapshot, card, _open_list(snapshot, card, wanted)
     raise _not_found(wanted)
 
@@ -63,7 +68,7 @@ def _where(card: Card, lst: TList) -> dict[str, Any]:
             "list_name": lst.name}
 
 
-def read(project: Project, wanted: str) -> dict[str, Any]:
+def read(project: Project, wanted: CardRef) -> dict[str, Any]:
     """The card's description as it is on the board, with its title, list and link."""
     _, card, lst = _find(project, wanted)
     return {**_where(card, lst), "desc": card.desc}
@@ -85,7 +90,7 @@ def _check_holder(project: Project, card: Card) -> None:
                           {"card": card.id, "holder": holder})
 
 
-def edit(project: Project, wanted: str, description: str) -> dict[str, Any]:
+def edit(project: Project, wanted: CardRef, description: str) -> dict[str, Any]:
     """Replace the card's description. The card's list and holder are checked under the project lock, which
     assignments and kankan's moves also take, so no instance gets the card between the checks and the write."""
     snapshot, found, _ = _find(project, wanted)
