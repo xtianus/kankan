@@ -4,17 +4,16 @@ Implements the [functional](../aispecs/doctor-width_spec_functional.md) (`F§`) 
 
 Checked against `kankan-agents` c246e0c.
 
-1. **Tests first**, in `tests/test_doctor.py`, as in T§3: F§4 tests 1 to 7, a text with a line break and an empty text. See them fail, except those of F§4 tests 6 and 7, which protect what must not change and pass from the start.
+1. **Tests first**, in `tests/test_doctor.py`, as in T§3: F§4 tests 1 to 7, and the other texts of T§3. See them fail, except those of F§4 tests 6 and 7, which protect what must not change and pass from the start.
 2. **Wrapping** (T§1), in `kankan/doctor.py`: the two constants, the helper for the start of the line, `finding_rows`, and its name in `__all__`.
 3. **Command line** (T§2), in `kankan/cli.py`: the `found` callback of `_cmd_doctor` prints `finding_rows`.
 4. **Documents and version.**
    - Remove "(not implemented)" from both specification titles.
-   - `aispecs/workflowops_spec_functional.md` §4 and `aispecs/workflowops_spec_technical.md` §4: where they say how findings are printed, add that long ones continue on the next row, with a link to the new specification.
-   - `aispecs/doctor-output_spec_functional.md` §2 item 1 and `aispecs/doctor-output_spec_technical.md` §4: one link each to the new specification.
+   - Apply the changes of T§4 to the operations and doctor-output specifications.
    - `tests/test_acceptance_index.py`: map the seven acceptance tests in `ACCEPTANCE` and add `'doctor-width': 4` to `SECTIONS`.
    - Increment `kankan/VERSION` above the version of `kankan-agents`.
    - The user manual shows no output of `doctor` and does not change.
-5. **Verify.** Create the worktree's `.venv` if it is missing. Run `.venv/bin/mypy` and `tests/test_doctor.py` with `tests/test_acceptance_index.py`, then the full suite as in the [developer manual §1](../docs/developer-manual.md#1-setup-and-tests). Run `.venv/bin/kankan doctor --no-fix`, which writes nothing, and check that rows over 120 characters hold a single word after the first two columns.
+5. **Verify.** Create the worktree's `.venv` if it is missing. Run `.venv/bin/mypy` and `tests/test_doctor.py` with `tests/test_acceptance_index.py`, then the full suite as in the [developer manual §1](../docs/developer-manual.md#1-setup-and-tests). Try the change with `.venv/bin/kankan doctor --no-fix`, which writes nothing (the installed `kankan` would run the old code): above "Manual steps:" and "Suggestions:", a row over 120 characters holds a single word after the first two columns. A `running-version` manual step and exit status 14 are expected, because the running kankan is another version.
 
 ## Affected files
 
