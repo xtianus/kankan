@@ -175,6 +175,7 @@ Then run `.venv/bin/mypy` and the full test suite in parallel.
 - `tests/test_limit_reassign.py`
 - `tests/test_limits.py`
 - `tests/test_login.py`
+- `tests/conftest.py`
 - `tests/test_partners.py`
 - `tests/test_prefix.py`
 - `tests/test_reconcile.py`
