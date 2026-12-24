@@ -95,6 +95,8 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 - `tests/test_acceptance_index.py`
 - `tests/test_card_add.py`
 - `tests/test_choose_type.py`
+- `tests/test_destroy.py`
+- `tests/test_destroy_run.py`
 - `tests/test_dispatcher_cycle.py`
 - `tests/test_doctor.py`
 - `tests/test_globalcommands.py`
