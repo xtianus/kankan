@@ -185,19 +185,49 @@ while True:
 '''
 
 
-@pytest.mark.tmux
-@pytest.mark.parametrize("lost", [0, 1])
-def test_devin_screen_protocol(tmp_path, lost):
+def fake_devin(tmp_path, lost):
+    """Devin's adapter with a program that draws the saved screens and ignores the first ``lost`` submit keys."""
     script = tmp_path / "devin.py"
     script.write_text(FAKE_DEVIN)
-    (tmp_path / "bin").mkdir()
+    (tmp_path / "bin").mkdir(exist_ok=True)
     enable_devin(tmp_path / "bin")
     adapter = load_adapter(None, "devin")
     adapter.usage = {"protocol": "devin-screen", "command": [
         sys.executable, str(script), str(FIXTURES / "devin_ready.txt"), str(FIXTURES / "devin_usage.txt"), str(lost)]}
+    return adapter
+
+
+@pytest.mark.tmux
+@pytest.mark.parametrize("lost", [0, 1])
+def test_devin_screen_protocol(tmp_path, lost):
+    adapter = fake_devin(tmp_path, lost)
     windows = usage.read(adapter)
     assert windows["week"]["used"] == 51.0 and windows["short"]["name"] == "day"
-    assert Tmux(usage._devin_socket()).sessions() == []
+    assert Tmux(usage._devin_socket(adapter)).sessions() == []
+
+
+@pytest.mark.tmux
+def test_devin_readings_with_different_commands_do_not_end_each_other(tmp_path):
+    slow, quick = fake_devin(tmp_path, 1), fake_devin(tmp_path, 0)  # the lost key keeps the first one busy for 2 s
+    results = []
+
+    def first():
+        try:
+            results.append(usage.read(slow))
+        except usage.UsageError as err:
+            results.append(err)
+
+    thread = threading.Thread(target=first)
+    thread.start()
+    deadline = time.monotonic() + 20
+    while not Tmux(usage._devin_socket(slow)).sessions():
+        assert thread.is_alive() and time.monotonic() < deadline
+        time.sleep(0.02)
+    second = usage.read(quick)
+    thread.join(40)
+    assert second["week"]["used"] == 51.0
+    assert isinstance(results[0], dict), results[0]
+    assert results[0]["week"]["used"] == 51.0
 
 
 # ---------------------------------------------------------------------- cache and scheduling

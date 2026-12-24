@@ -249,9 +249,9 @@ def _json_object(line: str) -> Optional[dict[str, Any]]:
     return data if isinstance(data, dict) else None
 
 
-def _devin_socket() -> str:
-    from kankan import boardsettings
-    return "kankan-usage-" + hashlib.sha256(str(boardsettings.checks_dir()).encode()).hexdigest()[:12]
+def _devin_socket(adapter: Adapter) -> str:
+    """One socket per cache directory and key, like the lock of a reading: a reading ends the server it finds there."""
+    return "kankan-usage-" + hashlib.sha256(f"{_directory()}\n{cache_key(adapter)}".encode()).hexdigest()[:12]
 
 
 def _read_devin_screen(adapter: Adapter, env: Mapping[str, str], cwd: str, deadline: float) -> str:
@@ -259,7 +259,7 @@ def _read_devin_screen(adapter: Adapter, env: Mapping[str, str], cwd: str, deadl
     from kankan.modelcheck import XDG_ROOTS
     config = Path(cwd) / "tmux.conf"
     config.write_text("")
-    tmux = Tmux(_devin_socket(), config=str(config))
+    tmux = Tmux(_devin_socket(adapter), config=str(config))
     unset = [arg for key in (*XDG_ROOTS, "GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR") for arg in ("-u", key)]
     home = adapter.model_check_home.get("env")
     assigned = [f"{home}={env[home]}"] if home else []
