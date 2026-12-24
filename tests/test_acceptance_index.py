@@ -1278,6 +1278,15 @@ ACCEPTANCE = {
             "teamreview:the_callers_own_harness_is_skipped_for_the_other_reasons",
             "teamreview:a_teammate_running_the_callers_model_is_asked"),
     },
+    "doctor-width": {
+        1: ("doctor:doctor_wraps_the_suite_warden_finding",),
+        2: ("doctor:finding_rows_wraps_after_exactly_120_characters",),
+        3: ("doctor:finding_rows_keeps_a_long_path_whole",),
+        4: ("doctor:finding_rows_never_splits_a_hyphenated_word",),
+        5: ("doctor:finding_rows_with_a_name_longer_than_its_column",),
+        6: ("doctor:doctor_cli_keeps_manual_steps_and_suggestions_on_one_line",),
+        7: ("doctor:doctor_cli_json_keeps_each_finding_on_one_line",),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
@@ -1287,7 +1296,7 @@ SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflow
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
             'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11,
             'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4,
-            'own-harness': 6}
+            'own-harness': 6, 'doctor-width': 4}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

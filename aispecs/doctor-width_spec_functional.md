@@ -1,4 +1,4 @@
-# Long findings of `kankan doctor` continue on the next row — functional specification (not implemented)
+# Long findings of `kankan doctor` continue on the next row — functional specification
 
 `kankan doctor` prints rows of at most 120 characters: the text of a longer finding continues on the next rows, aligned under its column.
 

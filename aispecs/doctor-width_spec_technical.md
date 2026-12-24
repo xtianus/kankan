@@ -1,4 +1,4 @@
-# Long findings of `kankan doctor` continue on the next row — technical specification (not implemented)
+# Long findings of `kankan doctor` continue on the next row — technical specification
 
 Implements the [functional specification](doctor-width_spec_functional.md) (cited `F§`). It changes [doctor-output T§4](doctor-output_spec_technical.md#4-command-line) ([§4](#4-changes-to-the-current-specification)). No Trello call is added, removed or changed: [`kanban_requirements.md`](kanban_requirements.md) is unchanged.
 
@@ -10,7 +10,7 @@ Implements the [functional specification](doctor-width_spec_functional.md) (cite
 - `width=REPORT_WIDTH`, the start of the line as `initial_indent` and `DETAIL_INDENT` spaces as `subsequent_indent`. As the start of the line is an indent and not part of the text, the first word stays beside the name (F§2 item 4);
 - `break_long_words=False` and `break_on_hyphens=False` (F§2 items 3 and 5).
 
-The default `replace_whitespace` turns line breaks into spaces (F§2 item 6). `Check.detail` is optional: `None` counts as an empty text. `textwrap.fill` returns an empty string for a text that is empty or only spaces: when its result is empty, `finding_rows` returns the start of the line without its trailing spaces, so the finding is not lost.
+The default `replace_whitespace` turns line breaks into spaces (F§2 item 6). The spaces and line breaks at the start of the detail are removed first: otherwise `textwrap.fill` keeps them on the first row and can move a long first word to the next one, against F§2 item 4. `Check.detail` is optional: `None` counts as an empty text. `textwrap.fill` returns an empty string for a text that is empty or only spaces: when its result is empty, `finding_rows` returns the start of the line without its trailing spaces, so the finding is not lost.
 
 ## 2. Where it is used
 
@@ -25,7 +25,7 @@ Characters that the output encoding cannot represent are escaped by `_doctor_pri
 In `tests/test_doctor.py`:
 - F§4 tests 1 to 5: `finding_rows` on built `Check` values, compared with the exact expected text. Test 1 builds the detail from `DOCTOR_SUITE_WARDEN_ON` and also runs through `cli.main(["doctor"])` with `install_doctor_findings` and `capsys`, which proves that the command uses the wrapping.
 - F§4 tests 6 and 7: `cli.main` with `install_doctor_findings` and `capsys`. Test 7 expects the message to end with `report_text(findings)`, with the long finding on one line, and `data.checks` to equal `checks_data(findings)`.
-- A text with a line break, an empty text, a text of only spaces, and `None`.
+- A text with a line break, a long word after a line break at the start, an empty text, a text of only spaces, and `None`.
 
 The existing tests that compare the output with `check_line` use short findings and stay as they are.
 

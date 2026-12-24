@@ -562,7 +562,7 @@ def _cmd_doctor(args: argparse.Namespace) -> CommandResult:
                             interactive=interactive)
     else:
         checks = doctor.run(Path(os.getcwd()), fix=not args.no_fix, online=not args.offline, ask=ask,
-                            interactive=interactive, found=lambda check: print_line(doctor.check_line(check)))
+                            interactive=interactive, found=lambda check: print_line(doctor.finding_rows(check)))
         for line in doctor.closing_lines(checks):
             print_line(line)
     data = {"checks": doctor.checks_data(checks)}
