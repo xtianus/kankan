@@ -156,6 +156,17 @@ def test_tick_between_snapshot_and_deletion(env, monkeypatch):
     assert gc.paused(project) == {"claude": env[2][0] + 3600}
 
 
+def test_item_renamed_by_the_user_before_the_deletion_is_kept(env):
+    run(env)
+    project, fake, _, resets = env
+    target = item(env, "pause claude until 5h")
+    snapshot = project.board.snapshot(LIVE)
+    del resets["claude"]["short"]
+    project.trello.rename_check_item(card(env)["id"], target.id, "my reminder")
+    gc.run(project, snapshot)
+    assert any(i.id == target.id and i.name == "my reminder" for i in items(env))
+
+
 @pytest.mark.parametrize("removed", ["item", "checklist", "card", "deleted_card", "renamed"])
 def test_removed_commands_are_recreated_with_tick(env, removed):
     run(env)

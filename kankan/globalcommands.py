@@ -275,7 +275,7 @@ def _write(project: Project, card: Card, harnesses: Collection[str], order: list
     items = commands(card, harnesses)
     names = {entry.key: entry.name for entry in order}
     done: set[Key] = set()
-    unwanted: list[str] = []
+    unwanted = False
     try:
         for key, group in items.items():
             unticked = True
@@ -285,7 +285,7 @@ def _write(project: Project, card: Card, harnesses: Collection[str], order: list
                     unticked = False
                     continue
                 if key not in names:
-                    unwanted.append(item.id)
+                    unwanted = True
                 elif item.name.strip() != names[key]:
                     writer.attempt("rename", partial(client.rename_check_item, card.id, item.id, names[key]))
             if key in due and unticked:
@@ -296,10 +296,11 @@ def _write(project: Project, card: Card, harnesses: Collection[str], order: list
         fresh = project.board.card(card.id, LIVE)
         if fresh is None or fresh.closed:
             return done
-        for checklist in fresh.checklists:
+        for checklist in (checklist for checklist in fresh.checklists if checklist.name == COMMANDS):
             for item in checklist.items:
+                command = parse(item.name, harnesses)
                 # a tick given since the snapshot is mirrored by the next cycle
-                if item.id in unwanted and not _ticked(item):
+                if command is not None and (command.harness, command.window) not in names and not _ticked(item):
                     writer.attempt("delete", partial(client.delete_check_item, checklist.id, item.id, card_id=card.id))
         present = commands(fresh, harnesses)
         missing = [entry for entry in missing if entry.key not in present]

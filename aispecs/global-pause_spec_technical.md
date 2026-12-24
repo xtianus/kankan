@@ -17,7 +17,7 @@ Implements [global-pause F](global-pause_spec_functional.md). It builds on [harn
 
 **Implements F§2.** An item is recognized by its trimmed name: `pause <harness>`, optionally followed by ` until <window> reset` and a parenthesis with `YYYY-MM-DD hh:mm`. `week` is the `week` window; `day` and any number of hours (`5h`, and the other names `usage.parse_codex` gives a shorter window) are the `short` one. An `until` item without a readable time, which only a user can write, takes the reset of `usage.resets` and counts once that is known. Only names of a known harness (`boardsettings.adapters_for`, in its order) count; every other item is left alone. The items are read with `checklists.items(card, "Commands")`. When several items stand for one window, the window is ticked if any of them is, and an untick applies to all of them.
 
-When ticked items of one window show different times, the latest counts. A renamed checklist is no longer `Commands`: it is left alone and its items are missing.
+When a pause starts from ticked items of one window that show different times, the latest counts; once in force it follows the readings only, and every item of the window is renamed to its end. A renamed checklist is no longer `Commands`: it is left alone and its items are missing.
 
 Resets are rounded to the nearest minute as soon as they are read, and the rounded value is both displayed (in local time) and stored in `until`, so a pause ends at the minute shown. Claude Code's resets vary by some seconds between readings, and rounding avoids a rename for each of them. `usage.py` gains `resets(project)`: harness → window → `(name, reset, left)`, with only the windows whose reset is known and ahead under the rules of `usage.allowance`.
 
@@ -41,7 +41,7 @@ A failed write is logged (`global_commands_write_failed`) and tried again by the
 
 When `global-commands.json` is lost, step 2 rebuilds the pauses from the names.
 
-**Accepted limits.** A window that the provider resets early and that is already in use again moves the end of a ticked pause to the next reset, as F§4 asks for every reading. Between two cycles (about 20 seconds), an untick followed by a tick is not noticed, and an untick followed by the deletion of the item or by the archiving of the card is lost: the item comes back ticked, and the user removes the tick again.
+**Accepted limits.** With a second item for one window, which only a user can add, kankan cannot tell the deletion of the ticked item from an untick, so the pause ends; and a second item ticked in the moment its window's pause ends can become a pause until the next reset. A window that the provider resets early and that is already in use again moves the end of a ticked pause to the next reset, as F§4 asks for every reading. Between two cycles (about 20 seconds), an untick followed by a tick is not noticed, and an untick followed by the deletion of the item or by the archiving of the card is lost: the item comes back ticked, and the user removes the tick again.
 
 ## 4. The card
 
