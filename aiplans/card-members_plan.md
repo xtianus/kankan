@@ -50,6 +50,7 @@ Checked against `kankan-agents` at version 0.3.1, merged into the card branch. T
 - `kankan/tune.py`
 - `kankan/messages.py`
 - `kankan/notify.py`
+- `kankan/trello.py`
 - `kankan/boardsettings.py`
 - `kankan/boardconfig.py`
 - `kankan/settings_setup.py`

@@ -77,11 +77,10 @@ def set_label(project: Project, card_id: str, label_id: str, cause: str, store: 
     if store is not None:
         store.record_cause(card_id, label_id, cause, details)
     if comment:
-        op_id = op_id or f"label-{label_id}-{cause}-{clock.iso(clock.now())}"
-        if project.trello.find_comment(card_id, op_id) is None:  # a repeated comment does not pay for its mention
-            if mention:
-                comment = notify.with_mention(project, card_id, comment, notify.COMMENT_ROOM)
-            project.trello.add_comment(card_id, comment, op_id)
+        plain = comment
+        # a function: a comment already posted does not pay for its mention
+        text = (lambda: notify.with_mention(project, card_id, plain, notify.COMMENT_ROOM)) if mention else plain
+        project.trello.comment_once(card_id, text, op_id or f"label-{label_id}-{cause}-{clock.iso(clock.now())}")
     project.log("label_set", card=card_id, label=label_id, cause=cause)
 
 

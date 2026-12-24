@@ -48,7 +48,7 @@ Kind `bool`, description in `messages.TUNE_DESCRIPTIONS`. Reading, invalid value
 
 Doing it in `set_label` makes the mention the rule for any later `Error` with a comment. The callers whose text already has a mention pass `mention=False`: `dispatcher._label_reports`, `dispatcher._branch_reports` and `agentreports` (their text comes from `normalize.notifying`, computed before the project lock and also used by their branch without the label). `codecheck` and `screenwatch` call `set_label` without a comment and add the mention themselves: no change.
 
-**Failures and cost.** `notify.mention` never raises a Trello error: a failed read falls back to the recipients, then to no mention, and the comment is still posted. The op-id marker stays last in the comment, so `comment_once` finds an earlier comment whatever its mention. A mention costs up to three reads (the card, its member history, its creator), once per such comment. `_return_card`, `convergence` and the setting of the label may run them under the project lock, as `blocks` and `normalize` already do.
+**Failures and cost.** `notify.mention` never raises a Trello error: a failed read falls back to the recipients, then to no mention, and the comment is still posted. The op-id marker stays last in the comment, so `comment_once` finds an earlier comment whatever its mention. A mention costs up to three reads (the card, its member history, its creator), once per such comment: `set_label` gives `comment_once` its text as a function, called only when the comment is not there yet. `_return_card`, `convergence` and the setting of the label may run them under the project lock, as `blocks` and `normalize` already do.
 
 ## 4. Board requirements
 
