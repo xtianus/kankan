@@ -29,7 +29,8 @@ def initialize(repo, fake, monkeypatch, tmux, scenarios, scripts):
     board = fake.add_board("journey")
     command(repo, "init", board["url"])
     write_settings(repo, {"poll_seconds": 5, "wait_poll_seconds": 5, "settings_poll_seconds": 5,
-                          "ready_settle_seconds": 0, "write_quiet_seconds": 0, "test_command": "test -f README.md",
+                          "ready_settle_seconds": 0, "write_quiet_seconds": 0,
+                          "suite_warden": False, "test_command": "test -f README.md",
                           **{f"workflow.skip-{artifact}": True for artifact in
                              ("functional-specification", "technical-specification", "implementation-plan")}})
     git(repo, "add", "kankan.tune")

@@ -630,6 +630,53 @@ def test_fake_rejects_long_comment(fake, board, virtual_time):
     assert exc.value.status == Status.TRELLO_ERROR
 
 
+def test_update_comment_edits_the_comment_and_marks_the_card(fake, board, virtual_time):
+    card = board[2]
+    trello = client(fake)
+    comment = trello.add_comment(card["id"], "before", "op-edit")
+    date = fake.state["comments"][comment.id]["date"]
+    effects = []
+    trello.on_write = effects.append
+
+    assert trello.update_comment(card["id"], comment.id, "edited text") is True
+
+    assert fake.state["comments"][comment.id]["data"]["text"] == "edited text"
+    assert fake.state["comments"][comment.id]["date"] == date
+    assert [c.text for c in trello.comments(card["id"])] == ["edited text"]
+    updates = [params for method, path, params in fake.request_params
+               if (method, path) == ("PUT", f"/1/actions/{comment.id}")]
+    assert updates == [{"text": "edited text"}]
+    assert effects[-1].kind == "comment_edit" and effects[-1].card_id == card["id"]
+
+    raw = trello._ok("PUT", f"/1/actions/{comment.id}", body={"text": "edited again"})
+    assert raw["id"] == comment.id and raw["type"] == "commentCard" and raw["data"]["text"] == "edited again"
+
+
+def test_update_comment_false_when_the_comment_is_gone(fake, board, virtual_time):
+    card = board[2]
+    trello = client(fake)
+    assert trello.update_comment(card["id"], "0" * 24, "edited") is False
+    comment = trello.add_comment(card["id"], "before", "op-gone")
+    trello.delete_comment(card["id"], comment.id)
+    assert trello.update_comment(card["id"], comment.id, "edited") is False
+
+
+def test_update_comment_edits_only_kankans_own_comment_actions(fake, board, virtual_time):
+    card = board[2]
+    trello = client(fake)
+    foreign = fake.user_comment(card["id"], "foreign")
+    with pytest.raises(KankanError):
+        trello.update_comment(card["id"], foreign["id"], "edited")
+    assert fake.state["comments"][foreign["id"]]["data"]["text"] == "foreign"
+
+    checklist = trello.create_checklist(card["id"], "Workflow")
+    item = trello.create_check_item(checklist.id, "skip review phase", False, 1)
+    trello.set_check_item(card["id"], item.id, True)
+    action_id = fake.state["card_actions"][card["id"]][-1]["id"]
+    with pytest.raises(KankanError):
+        trello.update_comment(card["id"], action_id, "edited")
+
+
 # ---------------------------------------------------------------- board reader support (board reader Task 2)
 
 def test_read_board_returns_raw_payload_and_send_time(fake, board):

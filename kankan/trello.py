@@ -1071,6 +1071,17 @@ class TrelloClient:
             raise KankanError(Status.TRELLO_ERROR, f"Trello delete checklist item: HTTP {status}")
 
     @_reports("comment_edit", card="card_id")
+    def update_comment(self, card_id: str, comment_id: str, text: str) -> bool:
+        """Edit one of kankan's comments (``PUT /1/actions/{id}`` with ``text``); False when it is gone."""
+        response = self._request("PUT", f"/1/actions/{comment_id}", body={"text": text})
+        if response.status == 404:
+            return False
+        if response.status != 200:
+            raise KankanError(Status.TRELLO_ERROR, f"Trello update comment: HTTP {response.status}: "
+                                                   f"{str(response.payload)[:120]}", {"status": response.status})
+        return True
+
+    @_reports("comment_edit", card="card_id")
     def delete_comment(self, card_id: str, comment_id: str) -> None:
         status, _ = self._request("DELETE", f"/1/cards/{card_id}/actions/{comment_id}/comments")
         if status not in (200, 404):

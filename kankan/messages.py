@@ -134,6 +134,10 @@ TUNE_HEADER_LOCAL = (
 TUNE_DESCRIPTIONS = {
     "test_command": "Shell command that runs the project's tests, run by `bash -c` in the worktree; empty: no tests.",
     "test_timeout": "Seconds after which a test run is stopped.",
+    "suite_warden": "Run full test suites one at a time, among all the projects that use the same turn folder.",
+    "suite_turn_folder": "Folder through which projects take turns at full test runs: a full path or `~/...`.",
+    "suite_longest_turn_minutes": "Minutes after which a participant that keeps its turn is passed over.",
+    "suite_short_wait_minutes": "Minutes: while a waited test run is expected to end sooner, no other agent starts.",
     "doc_globs": "Git pathspec globs of the documentation files: a change that touches only them runs no tests.",
     "spec_dir": "Directory of the specifications, relative to the repository root.",
     "plan_dir": "Directory of the implementation plans, relative to the repository root.",
@@ -1203,6 +1207,16 @@ INIT_TOKEN_IS_ADMIN = ("the Trello token belongs to an admin of this board, the 
                        "`kankan init --reauth`")
 INIT_ASK_TEST_COMMAND = "Test command run by `kankan verify` {current}: "
 INIT_EMPTY_FOR_NONE = "(empty for none)"
+INIT_SUITE_WARDEN_INTRO = ("Full test suites compete for the same cores. The suite warden runs them one at a time, among all "
+                           "the projects that use the same turn folder. Without it, agents and partners run the tests "
+                           "whenever they need them, and suites can overlap.")
+INIT_ASK_SUITE_WARDEN = "Use the suite warden?"
+INIT_SUITE_FOLDER_INTRO = ("The default turn folder is used by all your projects on this machine or container. To take turns "
+                           "also with other system users or containers of this machine, give a folder on a local disk that "
+                           "all of them can write.")
+INIT_ASK_SUITE_FOLDER = "Turn folder [{current}]: "
+INIT_BAD_SUITE_FOLDER = "{folder!r} is neither a full path nor starts with `~/` (and `..` is not allowed)"
+INIT_SUITE_FOLDER_PROBLEM = "the turn folder `{folder}` cannot be used ({reason}). Prepare it with:"
 INIT_ASK_LIST_PREFIX = "Prefix of kankan's lists (- for none) [{current}]: "
 INIT_ASK_DOC_GLOBS = "Documentation files (comma-separated Git pathspec globs) [{current}]: "
 INIT_WORKFLOW_TITLE = "Workflow customization"
@@ -1535,6 +1549,19 @@ DOCTOR_PROPERTIES_OK = "documented"
 DOCTOR_PROPERTIES_WRITTEN = "{count} documentation line(s) added or updated; your lines are unchanged"
 DOCTOR_PROPERTIES_MISSING = "{count} documentation line(s) missing or outdated"
 DOCTOR_SETTINGS_STEP = "fix the value in the kankan.tune properties file named"
+DOCTOR_SUITE_WARDEN_ON = ("suite warden: on ({warden}), turn folder `{folder}` ({source}), longest turn {turn}. It takes "
+                          "turns with the projects that use the same folder.")
+DOCTOR_SUITE_WARDEN_OFF = "suite warden: off ({warden}). Test runs can overlap those of other projects."
+DOCTOR_SUITE_SET_IN = "set in `{file}`"
+DOCTOR_SUITE_DEFAULT = "default"
+DOCTOR_SUITE_FOLDER_OK = "the turn folder `{folder}` can be written and locked"
+DOCTOR_SUITE_FOLDER_CREATED = "the turn folder `{folder}` was created"
+DOCTOR_SUITE_FOLDER_ABSENT = "the default turn folder `{folder}` does not exist yet"
+DOCTOR_SUITE_FOLDER_PROBLEM = "the turn folder `{folder}` cannot be used ({reason})"
+DOCTOR_SUITE_FOLDER_STEP = "make the turn folder `{folder}` a directory that you can write and lock"
+DOCTOR_SUITE_FOLDER_COMMANDS = "create the turn folder: {commands}"
+DOCTOR_SUITE_FOLDER_NETWORK = "the turn folder `{folder}` is on a network filesystem ({kind}): a lock may not hold there"
+DOCTOR_SUITE_FOLDER_NETWORK_STEP = "set `suite_turn_folder` to a folder on a local disk"
 DOCTOR_LOCAL_NOT_IGNORED = "{path} is not ignored by Git"
 DOCTOR_LOCAL_NOT_IGNORED_STEP = "list it in kankan.tune/.gitignore and, if it is committed, `git rm --cached {path}`"
 DOCTOR_LOCAL_IGNORED_FIXED = "config.local.properties added to kankan.tune/.gitignore"
@@ -1918,3 +1945,121 @@ FREE_MARK = " (free)"
 MODELS_FREE_HELP = "list only free models"
 UP_FREE = "free models: {types}"
 UP_COST_ACCEPTED = "cost accepted: {types}"
+
+
+# ---------------------------------------------------------------------- the suite warden (suite warden T§5–§9)
+
+SUITE_HELP = "ask for a full test run, wait for it, show the queue or stop a run"
+SUITE_SUBMIT_HELP = "agents: ask for a full test run of the worktree; answers with a ticket"
+SUITE_AGAIN_HELP = "run again although the same commit already passed"
+SUITE_COMMAND_HELP = "the command that runs the full suite, in a project without `test_command`"
+SUITE_WAIT_HELP = "agents: end the turn until the run is over"
+SUITE_TIMEOUT_HELP = "seconds to wait (default: the suggested time)"
+SUITE_STATUS_HELP = "show the queue of full test runs"
+SUITE_CANCEL_HELP = "stop a run or take it out of the queue"
+SUITE_USER_ACTION = "`kankan suite {action}` is for agents; use `kankan suite status` and `kankan suite cancel <ticket>`"
+SUITE_USER_TICKET = "name the ticket to stop: `kankan suite cancel <ticket>` (see `kankan suite status`)"
+SUITE_OFF = "the suite warden is off"
+SUITE_COMMAND_CONFIGURED = "the project has a test command (`{command}`): run `kankan suite submit` without a command"
+SUITE_COMMAND_MISSING = ("the project has no `test_command`: give the documented command of the full suite, "
+                         "`kankan suite submit -- <command>`")
+SUITE_BUSY = ("full test run `{ticket}` of this worktree is executing: wait for it with `kankan suite wait`, or stop it "
+              "with `kankan suite cancel` first")
+SUITE_OPEN = ("full test run `{ticket}` is not over: wait for it with `kankan suite wait` and end your turn, or cancel it "
+              "with `kankan suite cancel`, then retry")
+SUITE_NO_TICKET = "this task has no full test run: ask for one with `kankan suite submit`"
+SUITE_NOT_YOURS = "ticket `{ticket}` is not of your task"
+SUITE_UNKNOWN = "no ticket `{ticket}` in this project (see `kankan suite status`)"
+SUITE_TIMEOUT_RANGE = "--timeout is a number of seconds from 1 to {maximum}"
+SUITE_NOT_STARTED = "full test run `{ticket}` could not be started (see {log}): try `kankan suite submit` once more"
+SUITE_RUN_REFUSED = "not a ticket waiting for its runner: {path}"
+
+SUITE_WAITING = ("Full test run `{ticket}` is in the queue at position {position}: expected to start in {wait} and to end "
+                 "in {end}.")
+SUITE_RUNNING = "Full test run `{ticket}` is executing: expected to end in {end}."
+SUITE_OPEN_NO_ESTIMATE = "Full test run `{ticket}` is {state}; no estimate yet."
+SUITE_ASSUMED = " No earlier run is known: 30 seconds assumed."
+SUITE_OVERDUE = " It is taking longer than expected."
+SUITE_SUGGESTED = " Suggested time to wait: {seconds} seconds."
+SUITE_REUSED = ("This commit already passed the same command: ticket `{ticket}`, ended {ended}, log {log}. No run was "
+                "started; `kankan suite submit --again` insists on a new one.")
+SUITE_WAIT_STARTED = ("{text}\nkankan waits for the result until {until}: end your turn now and leave the worktree "
+                      "unchanged. kankan writes to you when the run is over.")
+SUITE_RESULTS = {
+    "passed": "Full test run `{ticket}` passed after {seconds}.",
+    "failed": "Full test run `{ticket}` failed with exit code {code} after {seconds}.",
+    "timeout": "Full test run `{ticket}` was stopped by its time limit of {limit}.",
+    "not_run": "Full test run `{ticket}` did not run: {reason}.",
+    "stopped": "The user stopped full test run `{ticket}`.",
+    "cancelled": "Full test run `{ticket}` was cancelled: {reason}.",
+    "crashed": "Full test run `{ticket}` failed to finish: {reason}.",
+}
+SUITE_LOG = "Log: {log}."
+SUITE_CHANGED_DURING = ("The worktree changed during the run ({files}): the result does not count as a test of the state "
+                        "you asked for.")
+SUITE_MORE_FILES = " and {count} more"
+SUITE_STATE_UNKNOWN = "(the worktree's state cannot be read: {error})"
+# the reasons of a ticket that ended before its suite did
+SUITE_WORKTREE_CHANGED = "the worktree changed ({files})"
+SUITE_BRANCH_MOVED = "`{branch}` moved meanwhile: synchronize again with `kankan sync`"
+SUITE_CRASHED = "the run did not run to its end"
+SUITE_REPLACED = "replaced by `{ticket}`"
+SUITE_CANCELLED_BY_AGENT = "the agent cancelled it"
+SUITE_STOPPED_BY_USER = "the user stopped it"
+SUITE_OWNER_LOST = "its agent no longer works on the card"
+SUITE_RUNNER_TERMINATED = "the process that runs it was ended"
+SUITE_INSTANCE_ENDED = "its agent was stopped or restarted"
+SUITE_TASK_ENDED = "its agent gave the card back"
+SUITE_REASSIGNED = "the card was given to another agent"
+SUITE_CARD_ACTION = "the card was put on hold or moved"
+
+SUITE_WARNING_FOLDER = ("kankan: warning: this run did not wait for its turn: the turn folder `{folder}` cannot be used "
+                        "({reason}). Other suites may run at the same time.")
+SUITE_WARNING_OVERRUN = ("kankan: warning: this run did not wait for its turn: another participant kept the turn too "
+                         "long. Other suites may run at the same time.")
+
+# the prompts of the launcher to an agent that waits (T§7)
+SUITE_PROMPT_RESULT = "kankan: {result}\n{next}"
+SUITE_PROMPT_NEXT = "Go on with your task."
+SUITE_PROMPT_NEXT_VERIFICATION = ("This was kankan's verification: run the same `kankan verify` command again for its "
+                                  "outcome.")
+SUITE_PROMPT_NEXT_NOT_RUN = "When your work is ready, ask for a new run with `kankan suite submit`."
+SUITE_PROMPT_NEXT_SYNC = "The verification did not run: run `kankan sync`, then the steps that follow it."
+SUITE_PROMPT_NEXT_STOPPED = (
+    "Do not ask for the same run again on your own. Read the log: when it shows something to fix, fix it and ask for a "
+    "run of the new state. Otherwise ask the user with `kankan ask` whether to run the suite again or to go on without "
+    "it.")
+SUITE_PROMPT_NEXT_STOPPED_INTEGRATION = (
+    "Do not ask for the same run again on your own, and do not merge a tip that needs kankan's verification: report "
+    "with `kankan fail` that the user stopped the run.")
+SUITE_PROMPT_TIME_OVER = ("kankan: the time you chose to wait is over, and the run is not. {text}\nCheck the ticket again: "
+                          "run `{command}` to go on waiting, and end your turn. Never ask for another run: the ticket "
+                          "keeps its place. If you no longer need the run, `kankan suite cancel`.")
+
+# the comment on the card (F§5.2)
+SUITE_COMMENT_RUN = "full test run"
+SUITE_COMMENT_VERIFICATION = "kankan's verification run"
+SUITE_COMMENT_QUEUED = ("kankan: {what} `{ticket}` is in the queue at position {position}, expected to start about {start} "
+                        "and to end about {end}{assumed}. {instance} waits for the result until {until}.")
+SUITE_COMMENT_RUNNING = ("kankan: {what} `{ticket}` is executing, expected to end about {end}{assumed}. {instance} waits "
+                         "for the result until {until}.")
+SUITE_COMMENT_NO_ESTIMATE = "kankan: {what} `{ticket}` was asked for. {instance} waits for the result until {until}."
+SUITE_COMMENT_ASSUMED = " (no earlier run is known: 30 seconds assumed)"
+SUITE_COMMENT_PASSED = "kankan: {what} `{ticket}` passed at {at}, after {seconds}."
+SUITE_COMMENT_FAILED = "kankan: {what} `{ticket}` failed at {at} with exit code {code}, after {seconds}."
+SUITE_COMMENT_TIMEOUT = "kankan: {what} `{ticket}` was stopped at {at} by its time limit of {limit}."
+SUITE_COMMENT_NOT_RUN = "kankan: {what} `{ticket}` did not run: {reason}."
+SUITE_COMMENT_CRASHED = "kankan: {what} `{ticket}` did not run to its end."
+SUITE_COMMENT_STOPPED = "kankan: {what} `{ticket}` was stopped by the user at {at}."
+SUITE_COMMENT_CANCELLED = "kankan: {what} `{ticket}` was cancelled."
+
+SUITE_STATUS_TEXT = "waiting for full test run `{ticket}`, expected to end in {end}"
+SUITE_STATUS_TEXT_NO_ESTIMATE = "waiting for full test run `{ticket}`"
+STATUS_TEST_TICKET = "full test run {ticket}: {state}, position {position}, expected end {end}"
+RECONCILE_SUITE = "the full test runs of an instance that no longer exists were ended"
+VERIFY_WAITING = "kankan's verification is a full test run: {text}"
+SUITE_QUEUE_EMPTY = "no full test run is waiting or executing"
+SUITE_QUEUE_LINE = "{position}. {owner}: {state}, expected to end about {end}"
+SUITE_QUEUE_OWN = "`{ticket}` (card {short}, {instance})"
+SUITE_QUEUE_OTHER = "another participant"
+SUITE_TASK_LINE = "Full test run: {text}"

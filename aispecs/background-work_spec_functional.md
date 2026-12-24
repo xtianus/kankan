@@ -16,6 +16,8 @@ An agent that ends its turn while its own work runs in the background loses trac
 
 ## 2. What the agent does
 
+With the suite warden on, a full test run is not a process of the agent, which ends its turn while it waits ([suite warden F§5](suitewarden_spec_functional.md#5-waiting-for-the-result)).
+
 The general skill tells every agent, in every phase and on every kind of card:
 
 1. **Keep the turn.** While a process the agent started is still running, the agent does not end its turn: it waits for the process within its turn, collects its outcome, and only then goes on with its task. The agent does not rely on its harness to wake it when background work ends, even when the harness offers that, and does not leave a message such as "I'm waiting for …" as the end of its turn.

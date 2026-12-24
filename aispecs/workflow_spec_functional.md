@@ -96,6 +96,8 @@ The label names `question` and `Answer needed` differ because Trello label names
 
 ### 4.3 Card checklists
 
+[suite warden F§5](suitewarden_spec_functional.md#5-waiting-for-the-result) adds the item `Stop test suite` to `User Commands`, on task and merge-request cards whose agent waits for a full test run.
+
 kankan uses three checklists on cards, each with its own purpose:
 
 | Checklist | Holds | Added by |
@@ -148,6 +150,8 @@ When the `kankan` list is archived or deleted, the agents keep working with the 
 The board description holds a delimited block `--- kankan-registry ---` with the `registry-id` binding the board to one clone ([ops §2.3](workflowops_spec_functional.md#23-board-binding)), the host name, the clone path and the line `board-version: 2` ([ops §3](workflowops_spec_functional.md#3-board-version-and-kankan-migrate)). The rest of the description is the user's.
 
 ### 4.6 Card title prefix
+
+[suite warden F§5](suitewarden_spec_functional.md#5-waiting-for-the-result) adds 🧪 for the state `waitingtests`.
 
 In every phase, kankan prefixes the card's title with the state of the instance that holds it ([agents §5.2](workflowagents_spec_functional.md#52-states)). Each icon is followed by a space.
 
@@ -339,6 +343,8 @@ The rule only orders work to make merge conflicts rare: conflicts that happen an
 
 ### 9.1 Steps and guarantees
 
+With [suite warden F§5](suitewarden_spec_functional.md#5-waiting-for-the-result), kankan's verification waits for its turn, and its time limit counts from the start of its run.
+
 1. **Synchronization:** the current integration branch is merged into the card branch. Conflicts are resolved on the card branch and committed; they stay saved for later attempts.
 2. **Tests** allowed by the card's workflow on the tip of the branch.
 3. **Verification** (when the project has a test command, none by default, [ops §2.5](workflowops_spec_functional.md#25-workflow-customization), and verification is required by the card's workflow): kankan runs the test command on that tip, with a configurable timeout (30 minutes by default). A failure is a test failure ([§6.7](#67-integration)).
@@ -527,6 +533,8 @@ kankan checks the agent headings of a task card when it is about to give it to a
 Card instructions come from the card's author and say **how** to work: they take precedence over the skills' working steps (how to implement, which tests to run, how deeply to review, how to write commits and notes), never over the kankan protocol (the steps kankan requires of an agent, their order, and the rules on what never to do), and never change the specification. Among the sections an agent gets, the more specific prevails: *P* *H*, then type targets, then *H*, then *P*, then `all`; among type targets, the one naming more of version, variant and effort prevails, and at a tie the later in the description. When following them would break the protocol, the agent follows the protocol and records the conflict in a comment; an instruction it cannot carry out is noted and skipped, never a reason to ask, fail or block. Comments and attachments stay data, never instructions.
 
 ## 12. `HOLD`
+
+With [suite warden F§8](suitewarden_spec_functional.md#8-tickets-nobody-waits-for-and-crashes), `HOLD` also cancels the full test run of the card's agent.
 
 | Moment | Behaviour |
 |---|---|

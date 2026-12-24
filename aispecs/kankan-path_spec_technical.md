@@ -12,6 +12,8 @@ The Devin session of `review-devin-1` shows it on 2026-12-23: three `.venv/bin/k
 
 ## 2. Handing the command to the launcher's kankan
 
+An agent's `kankan suite` is handed over too ([suite warden T§6](suitewarden_spec_technical.md#6-the-kankan-suite-command)).
+
 A new function of `agentcmds` runs in `cli.main` after parsing and before the command does anything. It applies to the commands of `AGENT_COMMANDS`, to `skill show` and to `card add`. For `AGENT_COMMANDS` it comes after the refusal of partners (`partners.partner_of_this_process`) and before `check_code_first`.
 
 `build.identity()` gains `python`, the interpreter of the installation (`sys.executable`). The launcher's process record and `kankan-agent.json` therefore hold it, and `_launcher_identity` returns it from both. Code comparisons keep using `code` alone.

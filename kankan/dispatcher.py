@@ -262,6 +262,16 @@ def not_starting_instances(project: Project, records: Mapping[str, cards.Record]
                      if name not in holders and not_starting(_state(project, name), threshold))
 
 
+def _short_test_wait(project: Project, name: str, phase: str, state: instancestate.InstanceState) -> bool:
+    """Suite warden T§7: whether an instance waiting for a full test run still counts as working."""
+    from kankan import suitewarden
+    if phase == "integration" or state.task is None:
+        return True
+    found = suitewarden.latest(project.paths, name, str(state.task.get("id")))
+    end = suitewarden.times(found[1])["end_seconds"] if found is not None else None
+    return end is None or end < project.settings.get("suite_short_wait_minutes") * 60
+
+
 def instance_views(project: Project, records: Mapping[str, cards.Record], *,
                    restarted: frozenset[str] = frozenset()) -> list[InstanceView]:
     """Every instance of this project (its ref) with its liveness, state and process record, and the records naming
@@ -291,6 +301,7 @@ def instance_views(project: Project, records: Mapping[str, cards.Record], *,
             or paused, not_starting=paused,
             stop_requested=state.stop_requested, hint=state.assignment_hint is not None, holds=holds,
             assigned=any(records[card_id].held == "assigned" for card_id in holds), restarted=name in restarted,
+            short_test_wait=state.state == "waitingtests" and _short_test_wait(project, name, phase, state),
             ref_oid=oid, idle_since=_wall((state.notes or {}).get("idle_since"))))
     return views
 
@@ -918,6 +929,17 @@ def _convergence(cycle: Cycle) -> None:
 
 def _stale_prefixes(cycle: Cycle) -> None:
     remove_stale_prefixes(cycle.project, cycle.snapshot, cycle.holder_alive)
+
+
+def _suite_tickets(cycle: Cycle) -> None:
+    """Suite warden T§5, T§8: crashed full test runs settled, and the cards of those without a launcher put in order."""
+    from kankan import suitewait
+    alive: dict[str, Optional[str]] = {}
+    for name in _instance_names(cycle.project):
+        if instances.liveness(cycle.project, name) == "alive":
+            task = _state(cycle.project, name).task
+            alive[name] = str(task.get("id")) if task else None
+    suitewait.sync_abandoned(cycle.project, alive)
 
 
 def stale_prefix_lists(project: Project) -> tuple[set[str], set[str]]:
@@ -1633,6 +1655,7 @@ STEPS: list[tuple[str, Step]] = [
     ("limit_reassign", _limit_reassign),
     ("convergence", _convergence),
     ("stale_prefixes", _stale_prefixes),
+    ("suite_tickets", _suite_tickets),
     ("normalization", _normalization),
     ("unheld", _unheld),  # question routing, analysis completions waiting, approvals
     ("control_cards", _control_cards),
