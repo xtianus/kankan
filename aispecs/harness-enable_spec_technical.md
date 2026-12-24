@@ -1,6 +1,6 @@
 # Enabling a harness from the setting cards — technical specification
 
-Implements [harness-enable F§2–§8](harness-enable_spec_functional.md). It changes [agents T§3.1–§3.6](workflowagents_spec_technical.md#3-phase-setting-cards), [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type), [agents T§6.6](workflowagents_spec_technical.md#66-idle-instances), [agents T§7.1](workflowagents_spec_technical.md#71-kankan-up), [agents T§7.2](workflowagents_spec_technical.md#72-kankan-autostart), [setting-tree T§2–§7](setting-tree_spec_technical.md#2-reading-a-checklist) and the `only use` items of [workflow T§4.3](workflow_spec_technical.md).
+Implements [harness-enable F§2–§8](harness-enable_spec_functional.md). It changes [agents T§3.1–§3.6](workflowagents_spec_technical.md#3-phase-setting-cards), [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type), [agents T§6.6](workflowagents_spec_technical.md#66-idle-instances), [agents T§7.1](workflowagents_spec_technical.md#71-kankan-up), [agents T§7.2](workflowagents_spec_technical.md#72-kankan-autostart), [setting-tree T§2–§7](setting-tree_spec_technical.md#2-reading-a-checklist) and the [agent items](excluded-agents_spec_technical.md#2-reading-the-items) of [workflow T§4.3](workflow_spec_technical.md).
 
 - Changed: `settingtree.py`, `boardconfig.py`, `boardsettings.py`, `settings_setup.py`, `dispatcher.py`, `workflow.py`, `agents_up.py`, `normalize.py`, `checklists.py`, `cardsections_feedback.py`, `diag.py`, `doctor.py`, `messages.py`, `trello.py`.
 - No new module, setting or Trello endpoint. `DELETE /1/checklists/{id}` is no longer used.
@@ -80,7 +80,7 @@ The consumers that read `configured` directly change as follows:
 
 `DEFAULT_MAX` moves from `agents_up.py` to `boardsettings.py`, which the dispatcher already imports. After the upgrade, `doctor` may rewrite a generated autostart unit once, to add the directories of the other harnesses.
 
-**Fixed shortcuts.** `checklists.only_use_items` drops the `claude` and `codex` shortcuts it adds for every phase today (`_SHORTCUT_HARNESSES`). They would name harnesses that do not serve the phase, against F§7 and F§11 test 15.
+**Fixed shortcuts.** `checklists.do_not_use_items` ([excluded-agents T§1](excluded-agents_spec_technical.md#1-offering-the-items)) adds no `claude` or `codex` shortcut for every phase. Such items would name harnesses that do not serve the phase, against F§7 and F§11 test 15.
 
 **Dispatch reason.** `Context` gains `unserved`, the phases for which `serving` is empty. `dispatcher._allowed` answers `no agent type enabled` (`NO_TYPE`) for them before any other rule. When a harness serves the phase but its type cannot be used, the reasons stay as they are.
 

@@ -138,7 +138,7 @@ def test_init_creates_eight_lists_in_order_and_tune_folder(git_repo, env):
     assert "\nworkflow.skip-analysis-phase=" not in text and "\ndoc_globs=" not in text  # defaults stay commented
     assert any("Use the Normalization list? [Y/n]" in q for q in asked.asked)
     assert any("skip review phase [y/N]" in q for q in asked.asked)
-    assert not any("only use" in q for q in asked.asked)
+    assert not any("only use" in q or "do not use" in q for q in asked.asked)
     assert load_config(discover(git_repo)) == cfg
     from kankan import settings_setup
     project = Project.open(git_repo)

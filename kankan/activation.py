@@ -5,7 +5,7 @@ The dispatcher reserves a card for an instance (record ``held=assigned``, ``hold
 ``assignment``); the instance's launcher finds it through its ``assignment_hint`` or by listing the records
 (``assigned_to``), then ``activate`` does the rest: before the project lock the reads that need Trello beyond the card
 (the cycle's context, the card's dependencies) and the worktree; under the lock one live read of the card, the
-eligibility rules 2 to 10 (workflow technical §5.4) with the reservation itself discounted, the ``only use`` items and
+eligibility rules 2 to 10 (workflow technical §5.4) with the reservation itself discounted, the agent items and
 the implementer label against ``holder_type``, the card's preparation (branch, review head, conversation) and the
 transaction ``Verify`` own instance ref + ``Update`` record ``held=active`` with the lease's session, the instance state
 naming the task written just before it; after the lock the members, the agent type label and the claim comment. A
@@ -116,13 +116,11 @@ def _read(project: Project, card_id: str) -> tuple[Any, Optional[Record]]:
 
 
 def type_match(card: Card, record: Record, phase: str, ctx: workflow.Context) -> Optional[str]:
-    """The `only use` items and the implementer label against the record's ``holder_type`` (agents T§6.4): None when
+    """The agent items and the implementer label against the record's ``holder_type`` (agents T§6.4): None when
     they allow it, else the waiting reason (``workflow agents conflict``)."""
     holder_type = record.holder_type or ""
-    harness = holder_type.split("-", 1)[0]
-    for tick in workflow.only_use(card, phase):
-        if ("-" in tick and tick != holder_type) or ("-" not in tick and tick != harness):
-            return dispatcher.CONFLICT
+    if not all(item.accepts(holder_type) for item in workflow.agent_items(card, phase)):
+        return dispatcher.CONFLICT
     if phase == "impl" and ctx.kind(card, record) != "question":
         labelled = dispatcher.label_types(card, ctx)
         if len(labelled) > 1 or (labelled and labelled[0].name != holder_type):

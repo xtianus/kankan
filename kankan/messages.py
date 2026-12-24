@@ -711,14 +711,19 @@ AGENTS_STUCK = ("kankan: this card is stuck: no agent can take it for {phase}. {
                 "`Error` it set.")
 AGENTS_NO_TYPE = "`{harness}` (no usable type)"
 AGENTS_WHY_ITEMS_CONFLICT = "Its `Workflow` checklist has {items} ticked, and no agent can match them all."
-AGENTS_FIX_ITEMS_CONFLICT = "leave ticked only items that match one of the configured agents"
+AGENTS_FIX_ITEMS_CONFLICT = "of these items, leave ticked only those that name the same configured agent"
 AGENTS_WHY_ITEMS_UNAVAILABLE = "Its `Workflow` checklist has {items} ticked, and no configured agent matches."
-AGENTS_FIX_ITEMS_UNAVAILABLE = ("untick it to accept any configured agent, tick an item that names a configured agent "
-                                "instead (add it by hand if it is missing), or, if the agent it names is still "
+AGENTS_FIX_ITEMS_UNAVAILABLE = ("untick it and, to choose another agent, tick an `only use` item that names a "
+                                "configured one (add it by hand if it is missing), or, if the agent it names is still "
                                 "offered, choose it on the `{card}` card in the `kankan` list")
-AGENTS_FIX_ITEMS_UNAVAILABLE_MANY = ("untick them to accept any configured agent, tick an item that names a configured "
-                                     "agent instead (add it by hand if it is missing), or, if the agent they name is "
+AGENTS_FIX_ITEMS_UNAVAILABLE_MANY = ("untick them and, to choose another agent, tick an `only use` item that names a "
+                                     "configured one (add it by hand if it is missing), or, if the agent they name is "
                                      "still offered, choose it on the `{card}` card in the `kankan` list")
+AGENTS_WHY_ITEMS_EXCLUDED = "Its `Workflow` checklist has {items} ticked, which rules out every configured agent."
+AGENTS_FIX_ITEMS_EXCLUDED = ("untick it, or enable an agent it does not exclude on the `{card}` card in the `kankan` "
+                             "list")
+AGENTS_FIX_ITEMS_EXCLUDED_MANY = ("untick one or more of them, or enable an agent they do not exclude on the `{card}` "
+                                  "card in the `kankan` list")
 AGENTS_WHY_LABELS_CONFLICT = "Its labels {labels} name different agents."
 AGENTS_FIX_LABELS_CONFLICT = "keep at most one of these labels"
 AGENTS_WHY_LABEL_ITEMS = ("Its label {labels} reserves it for that agent, but its `Workflow` checklist has {items} "
@@ -825,7 +830,8 @@ LIMIT_REASSIGN_QUESTION = ("Its question checkout was discarded; the next agent 
 LIMIT_REASSIGN_NOTHING = "Its worktree had no uncommitted work."
 LIMIT_REASSIGN_NO_OTHER_TYPE = ("kankan: the card stays with {instance}: reassigning it needs an agent type other than "
                                 "`{type}` permitted in {phase}, and there is none. Change the agents of the phase or the "
-                                "card's `only use` items, then tick `{item}` again.")
+                                "`do not use` and `only use` items of the card's `Workflow` checklist, then tick "
+                                "`{item}` again.")
 LIMIT_REASSIGN_OBSTACLE = ("kankan: the card cannot be reassigned yet: {reason}. kankan keeps the request and tries "
                            "again while {instance} stays stalled.")
 LIMIT_REASSIGN_PENDING = "{short}: a reassignment of a usage-limited holder is in progress (`{state}`); try again later"
@@ -1018,6 +1024,23 @@ CARD_UNCERTAIN = ("the creation of the card `{title}` in `{list_name}` ({list}) 
 CARD_CACHE_MARK_FAILED = ("the local board cache could not record the new card ({reason}): other kankan commands "
                           "may not see it until they read the board again")
 CARD_ANSWER_INCOMPLETE = "the board's answer lacks the card's id, shortLink or url, or one is blank"
+# card reading and editing F§§2-4, T§§1-4: ``kankan card read`` and ``kankan card edit``
+CARD_READ_HELP = "print the description of an open card of the board"
+CARD_EDIT_HELP = "replace the whole description of an open card of the board"
+CARD_REF_HELP = "the card's ID, short link or link"
+CARD_EDIT_DESCRIPTION_HELP = "the new description (Markdown), which replaces the whole old one; for a value starting with a dash, give the options first, then `--` and the two values"
+CARD_READ = "description of card `{short}` read (`{title}` in `{list_name}`)"
+CARD_EDITED = "description of card `{short}` replaced (`{title}` in `{list_name}`): {url}"
+CARD_REF_INVALID = "`{value}` is not a card: give its ID, its short link or its link"
+CARD_NOT_FOUND = "no open card of this board has the ID or link `{value}`"
+CARD_EDIT_LIST = "card `{short}` is in `{list_name}`: the description of a card in that list cannot be edited"
+CARD_EDIT_HELD = ("card `{short}` is held by `{holder}`: its description cannot be edited until the instance gives it "
+                  "back")
+CARD_EDIT_RECORD_UNREADABLE = ("the kankan record of card `{short}` cannot be read, so its description cannot be "
+                               "edited: run `kankan reconcile` ({reason})")
+CARD_EDIT_REJECTED = "the board refused to edit the description of card `{short}`: {reason}"
+CARD_EDIT_UNCERTAIN = "{reason}: the description may or may not have been replaced; repeating the same edit is safe"
+CARD_EDIT_ANSWER_INVALID = "the board's answer is not the edited card"
 RESOLVE_HELP = ("Card {short} is blocked in {path}.\nFiles still in conflict:\n{files}\n"
                 "Steps: edit the files, `git add` them, `git commit`, then run `kankan resolve {short} --done` in the "
                 "project clone.")

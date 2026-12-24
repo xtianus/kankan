@@ -389,7 +389,7 @@ def _offer(launcher: Launcher, card: Card, record: Record, current: dict[str, An
 # ---------------------------------------------------------------------- a request (limit-reassign T§2)
 
 def other_types(project: Project, card: Card, record: Record) -> list[str]:
-    """The configured types other than the holder's that the phase and the card's `only use` items permit, without
+    """The configured types other than the holder's that the phase and the card's agent items permit, without
     the implementer label and whatever their availability (Integration: the phase configuration alone)."""
     from kankan import boardsettings, dispatcher
     allowed = dispatcher.static_types(card, record.stage, boardsettings.phase_types(project, record.stage))

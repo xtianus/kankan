@@ -314,7 +314,7 @@ class Settings:
 
     def workflow_default(self, item: str) -> bool:
         """Whether new cards get the ``Workflow`` item ticked: ``workflow.<item>`` with spaces as ``-``; ``no`` for an
-        item without a default (the ``only use`` items) and for an invalid value."""
+        item without a default (the agent items) and for an invalid value."""
         return bool(self._values.get("workflow." + item.replace(" ", "-"), False))
 
     def require_valid(self) -> None:
