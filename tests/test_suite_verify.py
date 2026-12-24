@@ -84,6 +84,31 @@ def test_first_verify_submits_waits_and_a_later_one_records_the_pass(project, fa
     assert again["waiting"] and again["ticket"] != data["ticket"]
 
 
+def test_a_run_that_ends_before_the_wait_is_recorded_by_the_same_verify(project, fake, agents, go, monkeypatch):
+    """T§9: the run ends between the submission and the wait, so the same `verify` records its result."""
+    card, agent = card_agent(project, fake, agents)
+    tested = head(agent)
+    create = suitewarden.create
+    created: list[dict[str, Any]] = []
+    ended: list[dict[str, Any]] = []
+
+    def end_before_the_wait(*args: Any, **kwargs: Any):
+        directory, record = create(*args, **kwargs)
+        created.append(record)
+        go.touch()
+        ended.append(suite_helpers.finished(project, record["id"]))
+        return directory, record  # the open record, so that `verify` still goes through its wait
+
+    monkeypatch.setattr(suitewarden, "create", end_before_the_wait)
+    code, envelope = agent.run("verify", "--tested", tested)
+    assert suitewarden.is_open(created[0]) and ended[0]["state"] == "passed"
+    assert code == 0 and envelope["ok"] is True, envelope
+    data = envelope["data"]
+    assert data["ok"] is True and data["skipped"] is False and "waiting" not in data
+    assert verifications(agent)[tested]["ok"] and suite_helpers.read(project, created[0]["id"])["used"]
+    assert count(project) == 1 and agent.signal() != "waitingtests"
+
+
 def test_open_ticket_renews_the_wait_with_the_given_timeout(project, fake, agents):
     card, agent = card_agent(project, fake, agents)
     tested = head(agent)
