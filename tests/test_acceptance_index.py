@@ -963,11 +963,28 @@ ACCEPTANCE = {
     "obsolete-labels": {
         1: ("doctor:doctor_deletes_the_obsolete_labels",),
         2: ("labels:is_dynamic", "doctor:doctor_deletes_labels_of_withdrawn_models_and_absent_harnesses"),
-        3: ("labels:obsolete_labels_are_those_no_card_carries", "doctor:doctor_keeps_labels_that_any_card_carries"),
+        3: ("labels:obsolete_labels_are_those_no_unarchived_card_carries",
+            "doctor:doctor_keeps_labels_that_unarchived_cards_carry"),
         4: ("labels:is_dynamic", "doctor:doctor_keeps_labels_that_are_not_dynamic"),
         5: ("doctor:doctor_no_fix_and_offline_delete_no_label",),
-        6: ("doctor:doctor_deletes_no_label_without_all_archived_cards",),
+        6: ("doctor:doctor_deletes_labels_on_a_board_with_many_archived_cards",),
         7: ("doctor:doctor_reports_the_labels_deleted_before_the_board_stops_answering",),
+    },
+    "phase-labels": {
+        1: ("launcher_activation:every_phase_adds_its_label_in_its_harness_colour",),
+        2: ("launcher_activation:a_later_type_of_a_phase_replaces_its_label",),
+        3: ("launcher_activation:labels_of_the_user_stay_beside_the_phase_label",),
+        4: ("launcher_activation:every_phase_adds_its_label_in_its_harness_colour", "labels:is_dynamic"),
+        5: ("launcher_activation:a_question_card_gets_no_agent_type_label",),
+        6: ("launcher_activation:a_removed_label_is_not_restored_by_a_later_phase_or_a_finish",),
+        7: ("choose_type:review_preference_reads_only_implementer_labels",
+            "devin_catalog_refresh:phase_labels_and_user_labels_do_not_hide_the_implementers_harness"),
+        8: ("launcher_activation:a_refused_label_write_is_retried_by_finish",),
+        9: ("doctor:doctor_names_the_obsolete_agent_type_labels",),
+        10: ("doctor:doctor_deletes_labels_of_archived_cards_and_lists",
+             "doctor:doctor_keeps_labels_that_unarchived_cards_carry"),
+        11: ("doctor:doctor_deletes_labels_on_a_board_with_many_archived_cards",),
+        12: ("destroy:destroy_deletes_every_agent_type_label", "destroy_board:board_plan_agent_type_labels"),
     },
     "review-skip": {
         1: ("skiprules:default_value_gives_the_two_rules",
@@ -1033,6 +1050,157 @@ ACCEPTANCE = {
             "codecheck:running_identities_leaves_out_what_is_not_running"),
         6: ("doctor:running_version_groups_the_different_kankan",),
     },
+    "suitewarden": {
+        1: (
+            "suite_e2e:two_agents_asking_at_once_run_one_after_the_other",
+            "suite_runner:a_run_waits_for_the_turn_of_another_worktree",
+        ),
+        2: ("suite_e2e:two_agents_asking_at_once_run_one_after_the_other",),
+        3: (
+            "suiteturns:participants_run_one_at_a_time_in_the_order_of_their_tickets",
+            "suiteturns:two_pid_namespaces_share_the_queue",
+            "suiteturns:estimate_counts_the_running_and_the_earlier_waiting",
+            "suitewarden:the_queue_shows_the_other_participants",
+        ),
+        4: (
+            "suiteturns:a_killed_holder_frees_its_ticket_and_turn_while_its_child_lives",
+            "suiteturns:a_paused_container_with_a_running_and_a_waiting_ticket",
+        ),
+        5: (
+            "suite_runner:without_a_usable_turn_folder_the_suite_starts_at_once_with_a_warning",
+            "suite_runner:a_folder_lost_while_the_ticket_waits_lets_it_run_after_the_limit",
+            "suiteturns:a_folder_that_cannot_be_written",
+            "suite_e2e:the_comment_and_the_queue_carry_a_warning",
+        ),
+        6: (
+            "suiteturns:a_running_ticket_blocks_until_it_expires",
+            "suiteturns:a_free_turn_not_taken_passes_over_the_stale_tickets_at_once",
+            "suiteturns:without_a_stale_ticket_one_is_passed_over_per_minute",
+        ),
+        7: (
+            "suite_e2e:an_implementer_waits_for_its_run_and_is_told_the_result",
+            "suitewait:waiting_shows_prefix_item_and_comment",
+            "suitewait:result_prompt",
+        ),
+        8: (
+            "suitewait:time_over",
+            "suitewait:two_waits_recreate_the_item_and_keep_one_comment_per_ticket",
+        ),
+        9: (
+            "suitewarden:wait_status_and_cancel_of_the_agent",
+            "suite_runner:stop_while_waiting_never_starts_the_suite",
+            "suite_runner:stop_while_running_ends_the_processes_that_detach",
+            "suitewait:sync_abandoned_updates_the_card",
+        ),
+        10: (
+            "suitewait:forgotten_wait",
+            "suitewait:no_forgotten_wait",
+        ),
+        11: (
+            "suite_runner:a_change_while_the_ticket_waits_means_not_run",
+            "suite_runner:a_change_during_the_run_is_named_and_the_pass_is_not_recorded",
+        ),
+        12: (
+            "suitewarden:a_waiting_ticket_is_replaced_and_a_running_one_is_not",
+            "suite_runner:a_second_request_replaces_the_waiting_ticket_and_is_refused_while_running",
+        ),
+        13: (
+            "suite_e2e:another_card_starts_only_beside_a_long_wait",
+            "suitewait:capacity",
+        ),
+        14: ("suite_e2e:a_user_comment_does_not_end_the_wait_and_reaches_the_agent_later",),
+        15: (
+            "suitewait:user_action_while_waiting_releases_a_clean_worktree",
+            "suitewait:hold_with_dirty_worktree_suspends",
+            "suitewait:shutdown_recovery_and_reconcile_end_tickets",
+            "suitewait:reassignment_ends_the_ticket_before_the_barrier",
+            "suitewait:limit_and_logout_while_waiting",
+            "suitewait:graceful_stop_waits_for_the_result",
+            "suite_runner:a_lost_owner_ends_the_run",
+        ),
+        16: (
+            "suite_e2e:a_long_queue_time_leaves_the_whole_time_limit_to_the_run",
+            "suite_e2e:waiting_longer_than_the_inactivity_time_sets_no_error",
+        ),
+        17: (
+            "suite_verify:first_verify_submits_waits_and_a_later_one_records_the_pass",
+            "suite_verify:failed_or_timed_out_returns_the_card",
+            "suite_verify:integrate_refuses_without_a_passing_verification",
+            "suite_verify:integration_branch_moved_asks_for_a_sync",
+            "suite_runner:a_verification_does_not_run_when_the_integration_branch_moved",
+        ),
+        18: (
+            "suiteturns:estimate_assumes_30_seconds_without_history_and_for_foreign_tickets",
+            "suiteturns:suggested",
+            "suitewarden:the_estimate_is_the_median_of_the_latest_runs",
+        ),
+        19: (
+            "suitewarden:a_clean_commit_that_passed_is_not_run_again",
+            "suitewarden:a_failed_run_is_never_reused",
+        ),
+        20: (
+            "suiteturns:foreign_ticket_keeps_its_place",
+            "suiteturns:contents_are_clamped_and_unknown_formats_are_foreign",
+        ),
+        21: (
+            "suiteturns:links_fifos_and_directories_are_not_tickets_and_not_locks",
+            "suiteturns:an_oversized_file_is_read_only_in_part",
+            "suiteturns:only_the_lowest_thousand_names_are_read",
+            "suiteturns:contents_are_clamped_and_unknown_formats_are_foreign",
+        ),
+        22: (
+            "doctor:doctor_reports_the_suite_warden_off",
+            "doctor:doctor_reports_the_suite_warden_on_with_the_default_folder",
+            "doctor:doctor_never_creates_a_named_turn_folder",
+            "doctor:doctor_warns_about_a_turn_folder_on_a_network_filesystem",
+        ),
+        23: (
+            "suite_runner:a_killed_runner_is_settled_as_crashed_with_its_leftovers",
+            "suiteturns:a_killed_holder_frees_its_ticket_and_turn_while_its_child_lives",
+        ),
+        24: (
+            "suiteturns:estimate_of_an_overdue_run",
+            "suiteturns:suggested",
+            "suitewait:time_over",
+        ),
+        25: (
+            "suite_e2e:the_user_stops_the_run_from_the_card",
+            "suitewait:tick_stops_and_deleted_item_stops_nothing",
+            "suite_runner:stop_while_waiting_never_starts_the_suite",
+        ),
+        26: ("suite_e2e:a_stopped_verification_leaves_the_card_and_its_count",),
+        27: (
+            "suitewait:two_waits_recreate_the_item_and_keep_one_comment_per_ticket",
+            "suite_e2e:a_ticked_item_of_an_earlier_wait_does_not_stop_a_new_run",
+        ),
+        28: (
+            "init:init_asks_the_suite_warden_after_the_test_command",
+            "init:init_suite_warden_keeps_the_values_in_force_and_skips_the_folder_when_off",
+            "init:init_without_terminal_asks_nothing_about_the_suite_warden",
+        ),
+        29: (
+            "suitewarden:with_the_suite_warden_off_no_ticket_is_given",
+            "suite_e2e:turning_the_suite_warden_on_applies_to_the_next_run",
+            "suite_verify:setting_off_runs_as_before",
+            "task_json:workflow_suite_warden_by_setting_phase_and_kind",
+            "skill_texts:suite_warden_passages_name_their_condition",
+        ),
+        30: ("suite_e2e:a_local_turn_folder_applies_to_its_clone_only",),
+    },
+    "unavailable-agents": {
+        1: ("agent_reports:codex_disabled_on_review_reports_and_takes_next",),
+        2: ("agent_reports:tick_names_an_old_type",),
+        3: ("agent_reports:one_comment_per_problem",),
+        4: ("agent_reports:fixed_card_loses_error_and_is_taken",),
+        5: ("agent_reports:two_harnesses_ticked",),
+        6: ("agent_reports:implementer_label_cases",),
+        7: ("agent_reports:temporarily_unavailable_agent_is_not_reported",),
+        8: ("agent_reports:other_reasons_come_first",),
+        9: ("agent_reports:every_harness_disabled_is_not_reported",),
+        10: ("agent_reports:users_error_stays",),
+        11: ("agent_reports:fixed_then_stuck_again",),
+        12: ("agent_reports:moved_card_loses_error",),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
@@ -1040,8 +1208,9 @@ SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflow
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
             'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
-            'obsolete-labels': 6, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5}
-SECTION_TITLES = {'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
+            'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11,
+            'unavailable-agents': 5}
+SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
                ("thorough-review", 3): "Thorough review report",

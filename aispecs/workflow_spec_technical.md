@@ -70,6 +70,8 @@ Git refs hold everything that must change atomically with a branch (a merge, a b
 
 ### 3.1 State directory
 
+[suite warden T§4](suitewarden_spec_technical.md#4-private-tickets-logs-and-history) adds the folder `suite/`: the tickets, logs and durations of full test runs.
+
 **Implements F§2 (one project per clone), ops F§2.4.** Changed from the seat layout; every JSON file is written by `config.atomic_write_json` (temporary file, `fsync`, `rename`) and read tolerantly (a missing file is its empty value; a malformed one is reported by `doctor` and `reconcile`, never silently replaced, except caches).
 
 | Path under `<gcd>/kankan/` | Content | Section |
@@ -168,15 +170,18 @@ kankan recognizes lists by ID only (`config.json` `lists`: `normalization` when 
 
 **Implements F§4.2.** Changed: `labels.py` (one-at-a-time changes, label causes): `label_answer_needed` replaces `label_question`.
 
-- kankan's own labels (`HOLD`, `question`, `Answer needed`, `Error`) are recognized by the IDs in `config.json`; implementer labels, `Resume` labels and `Review overflow` by exact name; `integration:` labels by name ([§15.3](#153-labels)). An implementer label is recognized by its name `impl: <type>` or, for a card labelled by an earlier version, by the bare type name (`labels.implementer_label_type`).
+- kankan's own labels (`HOLD`, `question`, `Answer needed`, `Error`) are recognized by the IDs in `config.json`; agent type labels, `Resume` labels and `Review overflow` by exact name; `integration:` labels by name ([§15.3](#153-labels)). An implementer label is recognized by its name `impl: <type>` or, for a card labelled by an earlier version, by the bare type name (`labels.implementer_label_type`).
 - kankan adds and removes one label per request (`add_label`, `remove_label`) and never writes a card's label list, so a `HOLD` the user just set is never lost.
 - **Causes.** Every `Answer needed` or `Error` kankan sets is recorded with its cause and card in the setter's state (`label_causes`: instance state for instances, `dispatcher.state.json` for the dispatcher). A user's answer removes the label only when a recorded cause of the same card for that label is the one being answered (`labels.clear_label`); an `Error` the user set has no cause and is never removed by kankan.
-- **Implementer labels** are named `impl: <type>` (`labels.IMPL_LABEL_PREFIX`, `labels.implementer_label_name`), created on demand with the harness's colour (adapter `label_color`: `orange` for `claude`, `green` for `codex`, `sky` otherwise) and deleted only by `kankan doctor`, when no card carries them ([obsolete labels T§2](obsolete-labels_spec_technical.md#2-finding-the-obsolete-labels)).
+- **Implementer labels** are named `impl: <type>` (`labels.IMPL_LABEL_PREFIX`, `labels.implementer_label_name`), created on demand with the harness's colour (adapter `label_color`: `orange` for `claude`, `green` for `codex`, `sky` otherwise) and deleted only by `kankan doctor`, when no unarchived card of an unarchived list carries them ([obsolete labels T§2](obsolete-labels_spec_technical.md#2-finding-the-obsolete-labels)), and by `kankan destroy` ([phase labels T§5](phase-labels_spec_technical.md#5-kankan-destroy)).
+- **Phase labels** `analysis: <type>`, `review: <type>` and `integ: <type>` are named and coloured like implementer labels, recognized with them by `labels.is_agent_label`, and never read back ([phase labels T§1–§2](phase-labels_spec_technical.md#1-names-and-recognition)). They are deleted under the same rules.
 - **`Review overflow`** (`labels.REVIEW_OVERFLOW`) is found on the board by exact name, whatever its colour, or created `red` on demand (`labels.add_review_overflow`); it is not one of the labels of `config.json`, so `init`, `doctor` and `migrate` do not handle it. [review-loops T§1](review-loops_spec_technical.md#1-review-transition) says when it is added.
-- **`Resume` labels.** Named `Resume YYYY-MM-DD hh:mm` (local time); created when needed and found by exact name. The dispatcher deletes, every 10 minutes, `Resume` labels carried by no card or whose time is more than an hour past (`labels.gc_resume_labels`), unless a card outside kankan's lists carries it. `kankan doctor` also deletes those on no card ([obsolete labels T§3](obsolete-labels_spec_technical.md#3-the-doctor-check)).
-- **Closing.** When a card reaches `Done`, the transition removes only `Answer needed`, `Error` and `Resume` labels from it (`labels.clear_kankan_labels`); `HOLD`, `question`, `integration:` labels, the implementer label and `Review overflow` stay.
+- **`Resume` labels.** Named `Resume YYYY-MM-DD hh:mm` (local time); created when needed and found by exact name. The dispatcher deletes, every 10 minutes, `Resume` labels carried by no card or whose time is more than an hour past (`labels.gc_resume_labels`), unless a card outside kankan's lists carries it. `kankan doctor` also deletes those on no unarchived card of an unarchived list ([obsolete labels T§3](obsolete-labels_spec_technical.md#3-the-doctor-check)).
+- **Closing.** When a card reaches `Done`, the transition removes only `Answer needed`, `Error` and `Resume` labels from it (`labels.clear_kankan_labels`); `HOLD`, `question`, `integration:` labels, the agent type labels and `Review overflow` stay.
 
 ### 4.3 Checklists
+
+[suite warden T§8](suitewarden_spec_technical.md#8-the-comment-and-the-item) adds the item `Stop test suite` of `User Commands`.
 
 **Implements F§4.3.** New: `checklists.py`.
 
@@ -223,6 +228,8 @@ board-version: 2
 Every board snapshot includes the description. `check_registry` compares the `registry-id` with `config.json` and the board version with 2 ([ops T§3](workflowops_spec_technical.md#3-board-version-and-kankan-migrate)). Lines are found by key; the rest of the description is preserved byte for byte when the block is rewritten. The dispatcher checks a live snapshot each cycle. The launcher checks one periodically while idle or holding a card, accepts no new work after a mismatch and lets a running agent turn finish before a binding-loss exit.
 
 ### 4.6 Title prefixes
+
+[suite warden T§7](suitewarden_spec_technical.md#7-the-launcher) adds the prefix `🧪 ` (waitingtests).
 
 **Implements F§4.6, F§14.4, agents F§5.5.** New: `prefix.py` (absorbing `qapool.plain_title`).
 
@@ -366,7 +373,7 @@ When the step reaches `complete` (or bare `done`), under the project lock: kanka
 
 ### 8.1 The implementer label
 
-**Implements F§6.5 (the implementer label).** At the activation of an implementation task on a task card without `implementer_type`, kankan adds the instance's label `impl: <type>` (`labels.implementer_label_name`, created on demand, [§4.2](#42-labels)) and records `implementer_type`, which is always the bare type. When an unheld card comes back to `Implementation` and the dispatcher finds that the label's type no longer serves the phase (not the effective type of its harness in `impl`, [agents T§3.5](workflowagents_spec_technical.md#35-effective-values)), it removes the labels bound to that type, in both forms (`impl: <type>` and the bare name), and clears `implementer_type` before considering the card, never while an instance on the old type still holds the card (under the project lock, live read). The label on the board is authoritative: a label removed by the user frees the card; the dispatcher reads the implementer labels present on the card (any label whose name, through `labels.implementer_label_type`, parses as an agent type of a known harness: `impl: <type>` or the bare type of a card labelled by an earlier version) and requires that type when exactly one type is present, so a card carrying both forms of one type has one implementer type; two different types on a card make it wait with `workflow agents conflict`. Existing bare labels are neither renamed nor deleted.
+**Implements F§6.5 (the implementer label).** At the activation of an implementation task on a task card without `implementer_type`, kankan adds the instance's label `impl: <type>` (`labels.implementer_label_name`, created on demand, [§4.2](#42-labels)) and records `implementer_type`, which is always the bare type. When an unheld card comes back to `Implementation` and the dispatcher finds that the label's type no longer serves the phase (not the effective type of its harness in `impl`, [agents T§3.5](workflowagents_spec_technical.md#35-effective-values)), it removes the labels bound to that type, in both forms (`impl: <type>` and the bare name), and clears `implementer_type` before considering the card, never while an instance on the old type still holds the card (under the project lock, live read). The label on the board is authoritative: a label removed by the user frees the card; the dispatcher reads the implementer labels present on the card (any label whose name, through `labels.implementer_label_type`, parses as an agent type of a known harness: `impl: <type>` or the bare type of a card labelled by an earlier version) and requires that type when exactly one type is present, so a card carrying both forms of one type has one implementer type; two different types on a card make it wait with `workflow agents conflict`. Existing bare labels are not renamed, and are deleted only as any agent type label is ([§4.2](#42-labels)). The labels of the other phases are added by the same after-lock step ([phase labels T§2](phase-labels_spec_technical.md#2-adding-and-replacing-a-label)).
 
 ### 8.2 Revised plan
 
@@ -410,6 +417,8 @@ When the step reaches `complete` (or bare `done`), under the project lock: kanka
 `kankan task` returns the policy; `verify` and `integrate` recompute it, and when it differs from the one the task last returned (`policy_seen` in the instance state), answer `needs_action` asking the agent to read the task again and repeat the applicable steps.
 
 ### 10.3 Verify
+
+[suite warden T§9](suitewarden_spec_technical.md#9-verification) runs the verification as a ticket when the suite warden is on.
 
 **Implements F§9.1 step 3.** Reused: `integrate.verify`. `kankan verify --tested <hash>`: checks ownership, that `<hash>` is the branch tip, clean worktree, no merge in progress, and that `<hash>` contains the integration branch tip; a non-`full` policy or an empty `test_command` returns success with `skipped: true` without running anything. Otherwise it runs `bash -c "<test_command>"` in the worktree, in its own process group, stdin from `/dev/null`, output to a temporary file (never a pipe), with the `test_timeout` timeout; kills the group at the end; re-checks the preconditions (a changed worktree discards the result); records `{ok, at, output_tail}` (last 4000 characters) under `verifications[<hash>]` in the instance state. A failure (non-zero exit or timeout), as opposed to a precondition failure, is a test failure: under the project lock it runs the same transition as `tests-failed` ([§10.6](#106-test-failures)) with the output tail as summary, signals `done`, and answers `needs_action` with `test_failed: true`, telling the integrator that the card was returned and to stop. `verify` holds no lock while the tests run.
 
@@ -619,6 +628,8 @@ The dispatcher parses the description of every task card before assigning it (an
 **Implements F§11.5.** The description is generated by `cardsections.help_text(harnesses, types)` (with `cardsections.normalize_help` for comparisons) from every loaded harness and the effective types ([harness-enable T§5](harness-enable_spec_technical.md#5-values-in-force)), with the sections listed in F§11.5; `init` creates the card, `doctor` rewrites the description when it differs after normalizing line endings and trailing whitespace, and with `--no-fix` only reports it.
 
 ## 19. HOLD and user moves
+
+[suite warden T§5](suitewarden_spec_technical.md#5-the-runner) ends the agent's full test run before any of these actions.
 
 ### 19.1 HOLD
 

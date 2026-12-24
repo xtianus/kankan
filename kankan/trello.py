@@ -33,7 +33,6 @@ from kankan.errors import KankanError, Status
 
 MARKER_PREFIX = "kankan:"
 BOARD_TOO_MANY_LISTS = "BOARD_TOO_MANY_LISTS"
-TOO_MANY_ARCHIVED = "TOO_MANY_ARCHIVED"
 
 
 def _too_many_lists(status: int, payload: Any) -> bool:
@@ -969,8 +968,7 @@ class TrelloClient:
         if not isinstance(rows, list) or not all(_valid_closed_row(row) for row in rows):
             raise KankanError(Status.TRELLO_ERROR, "Trello archived cards: a malformed page")
         if len(rows) >= limit:
-            raise KankanError(Status.NEEDS_ACTION, messages.TOO_MANY_ARCHIVED_CARDS.format(limit=limit),
-                              {"reason": TOO_MANY_ARCHIVED})
+            raise KankanError(Status.NEEDS_ACTION, messages.TOO_MANY_ARCHIVED_CARDS.format(limit=limit))
         seen: dict[Any, Any] = {}
         for row in rows:
             # compared before deduplicating: two different rows under one ID make the card's place unknown
@@ -1071,6 +1069,17 @@ class TrelloClient:
         status, _ = self._request("DELETE", f"/1/checklists/{checklist_id}/checkItems/{item_id}")
         if status not in (200, 404):
             raise KankanError(Status.TRELLO_ERROR, f"Trello delete checklist item: HTTP {status}")
+
+    @_reports("comment_edit", card="card_id")
+    def update_comment(self, card_id: str, comment_id: str, text: str) -> bool:
+        """Edit one of kankan's comments (``PUT /1/actions/{id}`` with ``text``); False when it is gone."""
+        response = self._request("PUT", f"/1/actions/{comment_id}", body={"text": text})
+        if response.status == 404:
+            return False
+        if response.status != 200:
+            raise KankanError(Status.TRELLO_ERROR, f"Trello update comment: HTTP {response.status}: "
+                                                   f"{str(response.payload)[:120]}", {"status": response.status})
+        return True
 
     @_reports("comment_edit", card="card_id")
     def delete_comment(self, card_id: str, comment_id: str) -> None:

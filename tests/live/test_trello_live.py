@@ -197,7 +197,7 @@ def test_live_board_comment_actions(live_board, run_prefix):
     assert ids[1] not in after_delete and {ids[2], ids[3]} <= set(after_delete)
     before_deleted = [a["id"] for a in _actions(client, board["id"], before=ids[1], since=ids[0])]
     assert ids[2] not in before_deleted and ids[3] not in before_deleted
-    client._ok("PUT", f"/1/actions/{ids[2]}/text", body={"value": "m7 edited"})
+    assert client.update_comment(card.id, ids[2], "m7 edited") is True
     again = {a["id"]: a for a in _actions(client, board["id"], since=ids[0])}
     assert set(again) == {ids[2], ids[3]} and again[ids[2]]["data"]["text"] == "m7 edited"  # no new action
     assert again[ids[2]]["date"] == dates[ids[2]]  # an edit keeps the date

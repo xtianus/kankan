@@ -762,6 +762,23 @@ class FakeTrello:
                     if parts[1] in card["idLabels"]:
                         card["idLabels"].remove(parts[1])
                 return 200, {}
+        if parts[0] == "actions":
+            if len(parts) == 2 and method == "PUT":
+                action = st["comments"].get(parts[1])
+                if action is None:
+                    other = next((row for rows in st.get("card_actions", {}).values() for row in rows
+                                  if row["id"] == parts[1]), None)
+                    if other is not None:
+                        return 400, "only comment actions can be updated"
+                    return 404, "action not found"
+                if action.get("type") != "commentCard":
+                    return 400, "only comment actions can be updated"
+                if action["idMemberCreator"] != self.me["id"]:
+                    return 403, "unauthorized permission requested"
+                if "text" not in p or len(p["text"]) > 16384:
+                    return 400, "invalid value for text"
+                action["data"]["text"] = p["text"]
+                return 200, copy.deepcopy(action)
         if parts[0] == "checklists":
             checklist = st["checklists"].get(parts[1])
             if not checklist:

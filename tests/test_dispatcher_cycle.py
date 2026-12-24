@@ -324,9 +324,9 @@ def test_legacy_bare_label_still_binds_the_implementer_type(project, fake):
 
 def test_cycle_runs_the_steps_in_order(project):
     report = run(project)
-    assert report.steps == ["read", "recovery", "limit_reassign", "convergence", "stale_prefixes", "normalization", "unheld",
-                            "control_cards", "label_reports", "branch_reports", "heading_reports",
-                            "implementer_labels", "repairs", "resume_gc", "settings", "inspector", "obsolete_instances", "dispatch",
+    assert report.steps == ["read", "recovery", "limit_reassign", "convergence", "stale_prefixes", "suite_tickets",
+                            "normalization", "unheld", "control_cards", "label_reports", "branch_reports", "heading_reports",
+                            "repairs", "resume_gc", "settings", "implementer_labels", "agent_reports", "inspector", "obsolete_instances", "dispatch",
                             "overlap_reports", "dependency_reports", "idle"]
     assert report.errors == {}
     assert dispatcherstate.load(project.paths).cycle == 1

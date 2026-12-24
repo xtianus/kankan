@@ -255,6 +255,7 @@ def test_an_integrator_follows_a_policy_changed_after_a_reread(project, fake_tre
     recorded = tmp_path / "verified-head"
     command = f"git rev-parse HEAD > {shlex.quote(str(recorded))}"
     tune.write_value(project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE, "test_command", command)
+    tune.write_value(project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE, "suite_warden", "no")
     refusal = integrator.run("verify", "--tested", tested)[1]
     assert refusal["status"] == "needs_action"
     assert "test command was set or cleared" in refusal["message"]

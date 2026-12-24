@@ -164,6 +164,8 @@ Every `SCREEN_POLL` (1 second) the launcher runs one step, in this order (reused
 
 ### 5.3 Signals and states
 
+[suite warden T§7](suitewarden_spec_technical.md#7-the-launcher) adds the launcher state `waiting_tests`, shown as `waitingtests`, and the signal of the same name. `waiting_tests` is also one of the turn states of [§5.7](#57-prompt-cache).
+
 Agent commands record their outcome as a **signal** in the instance state (`write_signal`, matched by task ID: a signal of another task is ignored):
 
 | Signal | Sent by | Launcher action |
@@ -217,6 +219,8 @@ The instance state is derived: `working` for `starting` with a task, `working`, 
 
 ### 5.10 Inactivity
 
+[suite warden T§7](suitewarden_spec_technical.md#7-the-launcher) runs before this rule: an agent that is ready while its full test run is open waits for it, or gets its result.
+
 **Implements F§5.6 (inactivity), F§9.** A `working` instance whose screen has been ready without a signal for `idle_ready_minutes` (×3 while `suspending`; time while logged out excluded) sets `Error` with "agent stopped without a signal" (cause `inactivity`); on a question card the conversation goes on. After a harness prompt ([§9](#9-harness-prompts)), a ready screen held for `harness_ready_seconds` without a signal is treated as a question instead.
 
 ## 6. The dispatcher
@@ -229,6 +233,10 @@ The instance state is derived: `working` for `starting` with a task, `working`, 
 
 ### 6.2 The dispatch cycle
 
+[suite warden T§8](suitewarden_spec_technical.md#8-the-comment-and-the-item) adds the step `suite_tickets` after `stale_prefixes`.
+
+[unavailable-agents T§2](unavailable-agents_spec_technical.md#2-the-step) adds the step `agent_reports`; the step order is `settings`, `implementer_labels`, `agent_reports`, `inspector`.
+
 Every `wait_poll_seconds` (new cards are seen with `poll_seconds` freshness; held cards with `wait_poll_seconds`), one cycle:
 1. read the configuration, settings, live board snapshot, card records, instance refs and instance liveness. Check the registry, board version and workflow lists before recovery or assignment;
 2. **recovery first:** each record held by an instance that is `dead` or `free` gets that instance restarted (same name, same worktree; [§6.5](#65-starting-an-instance)), except an instance whose process record says `gave_up` (its supervisor gave up: it stays stopped with its card until `kankan up` or `kankan start` clears `gave_up`); `unavailable` instances are reported, not restarted;
@@ -238,7 +246,11 @@ Every `wait_poll_seconds` (new cards are seen with `poll_seconds` freshness; hel
 
 ### 6.3 Choosing a type
 
+[suite warden T§7](suitewarden_spec_technical.md#7-the-launcher) adds `InstanceView.short_test_wait` to rule 2.
+
 [false-usage-limits T§2](false-usage-limits_spec_technical.md#2-separate-cardless-recovery-from-held-card-and-retirement-tracking) clears a false cardless stall so the existing cross-phase dispatch check can permit the harness again.
+
+[unavailable-agents T§1](unavailable-agents_spec_technical.md#1-deciding-that-a-card-is-stuck) decides that a card is stuck from rule 1 alone, before availability is considered, because `workflow agent unavailable` also covers matching types that are merely busy or not starting.
 
 For a card in phase *P* that is not waiting with `awaiting approval`, a phase that no harness serves answers `no agent type enabled` first ([harness-enable T§5](harness-enable_spec_technical.md#5-values-in-force)); otherwise the type rules are, from the types of *P* ([§3.5](#35-effective-values)):
 1. **allowed:** the card's `only use` items for *P* (read live in the assignment) restrict the set: every ticked `only use <type> for <p>` must equal the type, every ticked `only use <harness> for <p>` must name its harness; ticks that no single type satisfies → `workflow agents conflict`; integration has no items; an implementer label (implementation, task cards) restricts to that type; a conflict between the label and the items is `workflow agents conflict`;
@@ -260,7 +272,7 @@ The assignment counts against capacity from step 3. **Activation** is the launch
 3. the eligibility rules 2 to 10 of [workflow T§5.4](workflow_spec_technical.md#54-eligibility) with its own reservation discounted (rule 8, the card branch, does not count its own worktree as elsewhere), then the `only use` and implementer-label match against `holder_type`; a failure releases the assignment (`release_unsent`), with nothing on the card: rule 8's conditions are reported by the dispatcher;
 4. the card's preparation ([workflow T](workflow_spec_technical.md)): for a card other than a question card, the leftovers of a question checkout discarded; the card branch created or checked out, the integration branch, the review head; for a question card, its checkout ([workflow T§11.2](workflow_spec_technical.md#112-checkout)) and its conversation. A preparation that cannot be done also releases the assignment with `release_unsent`, with nothing on the card;
 5. the instance state naming the task, then the transaction `Verify` own instance ref + `Update` record `held=active`, `session`;
-6. after the lock, the after-lock steps (the card's members, then the implementer label only when this activation set `implementer_type`, then the claim comment, op-id `claim-<assignment>`), and the task start. A Trello failure in an after-lock step never undoes the activation: the task starts, the step stays in the task's `after_lock` list, and the launcher retries it at its card checks and after a restart (a restart with no such list repeats the idempotent members and claim comment, never the label).
+6. after the lock, the after-lock steps (the card's members, then the agent type label: the implementer label only when this activation set `implementer_type`, the phase's label for every other activation of a card that is not a question card ([phase labels T§2](phase-labels_spec_technical.md#2-adding-and-replacing-a-label)), then the claim comment, op-id `claim-<assignment>`), and the task start. A Trello failure in an after-lock step never undoes the activation: the task starts, the step stays in the task's `after_lock` list, and the launcher retries it at its card checks and after a restart (a restart with no such list repeats the idempotent members and claim comment, never a label).
 
 A record `assigned` to an instance that is not alive is recovered at the next cycle ([§6.2](#62-the-dispatch-cycle)).
 
@@ -304,6 +316,8 @@ kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61s
 **Implements F§7.2.** `kankan autostart enable` writes `~/.config/systemd/user/kankan-up@<project>.service` from `kankan/systemd/kankan-up@.service` (reused: `ExecStart` = `build.command("up")` in the clone directory, `Environment=PATH=` with the directories of `kankan` and of every loaded harness whose command is found, [harness-enable T§5](harness-enable_spec_technical.md#5-values-in-force)) and enables it; `disable` disables and deletes it. A generated unit missing `kankan` or a harness on its `PATH` is rewritten by `doctor`, keeping its enabled state.
 
 ### 7.3 `kankan stop`
+
+[suite warden T§5](suitewarden_spec_technical.md#5-the-runner) ends the full test runs of the stopped instances; a graceful stop waits for them.
 
 **Implements F§7.3.** `kankan stop [--graceful] [--yes]`. Reused: `stopall.py`, adapted. It is exempt from board-version refusal, so version-1 agents can be stopped before `migrate`.
 1. **Inventory:** sessions with this clone's `@kankan_repo`, instances with their states, the dispatcher, the autostart unit. Nothing: say so, exit 0.

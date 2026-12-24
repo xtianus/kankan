@@ -73,7 +73,8 @@ def isolated_home(tmp_path, monkeypatch, request):
     monkeypatch.setenv("HOME", str(home))
     for var in ("KANKAN_FAULT", "KANKAN_TRELLO_KEY", "KANKAN_TRELLO_TOKEN", "KANKAN_SEAT", "KANKAN_INSTANCE",
                 "KANKAN_SESSION", "KANKAN_PROJECT", "KANKAN_SEAT_EXISTING_ONLY",
-                "CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+                "CODEX_HOME", "CLAUDE_CONFIG_DIR",
+                "KANKAN_PARTNER"):  # a partner may run the suite; KANKAN_PARTNER_DIR stays: it marks its processes
         monkeypatch.delenv(var, raising=False)
     # kankan-path T§3: a command with an instance's identity runs this checkout, never the kankan of a launcher
     monkeypatch.setenv("KANKAN_OWN_CODE", "1")

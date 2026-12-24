@@ -6,7 +6,7 @@ from kankan import prefix
 
 def test_prefixes_are_an_emoji_and_one_space():
     assert prefix.PREFIXES == {"working": "\U0001F477 ", "stalled": "\U0001F634 ", "waitinguser_warm": "\U0001F7E2 ",
-                               "waitinguser_cold": "⚪ ", "normalized": "✅ "}
+                               "waitinguser_cold": "⚪ ", "waitingtests": "🧪 ", "normalized": "✅ "}
     for text in prefix.PREFIXES.values():
         assert text[-1] == " " and text[-2] != " " and len(text.rstrip(" ")) == len(text) - 1
 
@@ -18,6 +18,8 @@ def test_prefixes_are_an_emoji_and_one_space():
     ("\U0001F477 ✅ \U0001F7E2 Add login", "Add login"),  # repeated prefixes
     ("\U0001F7E2Add login", "Add login"),  # without the space
     ("⚪️ Add login", "Add login"),  # emoji variation selector
+    ("🧪 Add login", "Add login"),
+    ("🧪️Add login", "Add login"),
     ("✅️Add login", "Add login"),
     ("\U0001F634  Add login", " Add login"),  # one space belongs to the prefix, the rest to the title
     ("✅ ", ""),
@@ -54,6 +56,8 @@ def test_wanted_prefix_by_state_and_cache():
     assert prefix.wanted("stalled", True) == "\U0001F634 "
     assert prefix.wanted("waitinguser", True) == "\U0001F7E2 "
     assert prefix.wanted("waitinguser", False) == "⚪ "
+    assert prefix.wanted("waitingtests", True) == "🧪 "
+    assert prefix.wanted("waitingtests", False) == "🧪 "
     assert prefix.wanted("normalized", False) == "✅ "
     assert prefix.wanted("idle", True) == ""
     assert prefix.wanted("", True) == ""

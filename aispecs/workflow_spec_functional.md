@@ -74,6 +74,8 @@ There are no per-agent lists: a card moves only between phase lists, and agents 
 
 ### 4.2 Labels
 
+[unavailable-agents F§3](unavailable-agents_spec_functional.md#3-what-the-user-sees) adds a card whose agent restrictions rule out every configured agent of its phase to the causes of `Error`; kankan removes the `Error` it set for this once the card stops being stuck ([unavailable-agents F§4](unavailable-agents_spec_functional.md#4-how-it-ends)).
+
 | Label | Set by | Meaning |
 |---|---|---|
 | `HOLD` | user, or kankan when it normalizes a card | Do not take the card; if an agent holds it, suspend the work ([§12](#12-hold)). On a normalized card, removing it sends the card to analysis ([§5.1](#51-normalization)). |
@@ -83,17 +85,22 @@ There are no per-agent lists: a card moves only between phase lists, and agents 
 | `Resume YYYY-MM-DD hh:mm` | kankan | The instance holding the card is stopped by a usage limit until that time ([agents §5.4](workflowagents_spec_functional.md#54-stalled-instances)). Created and deleted by kankan. |
 | `integration:<branch>`, e.g. `integration:cms-rework` | user, or kankan for the merge requests it creates | The card integrates into `<branch>` instead of the default integration branch ([§9.8](#98-integration-branches-per-card)). |
 | `impl: <type>`, e.g. `impl: claude-opus55-medium` | kankan | The agent type that implemented the card; later fixes go to the same type ([§6.5](#65-implementation-and-the-implementer-label)). One colour per harness. A label carrying the bare type (`claude-opus55-medium`), set by an earlier version, is still honoured as the same binding. |
+| `analysis: <type>`, `review: <type>`, `integ: <type>` | kankan | The agent type that last started Analysis, Review or Integration on the card. Only informative: kankan never reads them to decide anything ([phase labels F§1–§3](phase-labels_spec_functional.md#1-the-labels)). One colour per harness. |
 | `Review overflow` (red) | kankan | The review cycle reached its maximum of reports and the card went to `Integration` with the last report not applied ([review-loops F§1](review-loops_spec_functional.md#1-review-routing)). The user removes it once they have dealt with that report. |
 
-kankan never removes a label the user just set, such as `HOLD`, while changing its own. An answer of the user removes only the label that the question or failure it answers set on that card. kankan removes its own `Answer needed`, `Error` and `Resume` labels when their cause ends and when the card reaches `Done`; the implementer label and `Review overflow` stay. `Resume` labels unused by any card, or whose time passed more than an hour ago, are deleted from the board.
+kankan never removes a label the user just set, such as `HOLD`, while changing its own. An answer of the user removes only the label that the question or failure it answers set on that card. kankan removes its own `Answer needed`, `Error` and `Resume` labels when their cause ends and when the card reaches `Done`; the agent type labels and `Review overflow` stay. `Resume` labels unused by any card, or whose time passed more than an hour ago, are deleted from the board.
 
-`kankan doctor` deletes the implementer and `Resume` labels that no card carries, archived cards included ([obsolete labels F§2](obsolete-labels_spec_functional.md#2-which-labels-are-deleted)); kankan creates them again when a card needs them.
+`kankan doctor` deletes the agent type and `Resume` labels that no unarchived card of an unarchived list carries ([obsolete labels F§2](obsolete-labels_spec_functional.md#2-which-labels-are-deleted)); kankan creates them again when a card needs them. `kankan destroy` deletes every agent type label ([phase labels F§5](phase-labels_spec_functional.md#5-deletion-by-kankan-destroy)).
 
 **`integration:` labels.** A label is an `integration:` label when its name starts with `integration:` (the prefix compared without case, spaces around the name ignored); the rest of the name is the branch name, compared exactly. kankan reads these labels by name, so renaming one changes the branch of every card that carries it, and the cards whose card branch already exists then get `Error` as for a changed label ([§9.8.1](#981-the-label)). kankan creates an `integration:` label when a merge request needs one and none exists, all in one colour, and never deletes one.
 
 The label names `question` and `Answer needed` differ because Trello label names are compared without case by users: the old `Question` label of agents' questions is renamed by `kankan migrate` ([ops §3](workflowops_spec_functional.md#3-board-version-and-kankan-migrate)).
 
 ### 4.3 Card checklists
+
+[suite warden F§5](suitewarden_spec_functional.md#5-waiting-for-the-result) adds the item `Stop test suite` to `User Commands`, on task and merge-request cards whose agent waits for a full test run.
+
+[unavailable-agents F§2](unavailable-agents_spec_functional.md#2-when-a-card-is-stuck) defines when ticked `only use` items leave a card stuck because they rule out every configured agent of the phase, rather than merely waiting for one that is temporarily unavailable.
 
 kankan uses three checklists on cards, each with its own purpose:
 
@@ -147,6 +154,8 @@ When the `kankan` list is archived or deleted, the agents keep working with the 
 The board description holds a delimited block `--- kankan-registry ---` with the `registry-id` binding the board to one clone ([ops §2.3](workflowops_spec_functional.md#23-board-binding)), the host name, the clone path and the line `board-version: 2` ([ops §3](workflowops_spec_functional.md#3-board-version-and-kankan-migrate)). The rest of the description is the user's.
 
 ### 4.6 Card title prefix
+
+[suite warden F§5](suitewarden_spec_functional.md#5-waiting-for-the-result) adds 🧪 for the state `waitingtests`.
 
 In every phase, kankan prefixes the card's title with the state of the instance that holds it ([agents §5.2](workflowagents_spec_functional.md#52-states)). Each icon is followed by a space.
 
@@ -338,6 +347,8 @@ The rule only orders work to make merge conflicts rare: conflicts that happen an
 
 ### 9.1 Steps and guarantees
 
+With [suite warden F§5](suitewarden_spec_functional.md#5-waiting-for-the-result), kankan's verification waits for its turn, and its time limit counts from the start of its run.
+
 1. **Synchronization:** the current integration branch is merged into the card branch. Conflicts are resolved on the card branch and committed; they stay saved for later attempts.
 2. **Tests** allowed by the card's workflow on the tip of the branch.
 3. **Verification** (when the project has a test command, none by default, [ops §2.5](workflowops_spec_functional.md#25-workflow-customization), and verification is required by the card's workflow): kankan runs the test command on that tip, with a configurable timeout (30 minutes by default). A failure is a test failure ([§6.7](#67-integration)).
@@ -527,6 +538,8 @@ Card instructions come from the card's author and say **how** to work: they take
 
 ## 12. `HOLD`
 
+With [suite warden F§8](suitewarden_spec_functional.md#8-tickets-nobody-waits-for-and-crashes), `HOLD` also cancels the full test run of the card's agent.
+
 | Moment | Behaviour |
 |---|---|
 | Choosing a card | A card on `HOLD` is not given to any instance, in any phase list. |
@@ -571,6 +584,8 @@ kankan acts through its **own Trello account** (the token's owner), invited to t
 The notifying comments are: questions of agents, errors, blocks, answers to questions, handoff summaries, specifications waiting for acceptance, the comment that a card is normalized, invalid setting cards and invalid headings, and alerts. kankan's routine comments notify the members too, as Trello does for every comment.
 
 ### 14.2 What kankan comments
+
+[unavailable-agents F§3](unavailable-agents_spec_functional.md#3-what-the-user-sees) adds the notifying comment for a card stuck because of its agent restrictions, with the reason, the configured agents and the fix.
 
 Comments kankan writes start with `kankan:`. Agent notes start with the instance name and [alerts](workflowagents_spec_functional.md#10-alerts) start with `kankan alert:`. A comment never appears twice, even when kankan retries writing it. Comments include the claim of a card by an instance ("kankan: impl-claude-1 started implementing this card on branch `26kankan-Ab12Cd34`, with claude `opus 5.5`/`medium`"), notes of agents, questions, answers, the moves of [§5](#5-phases) with their reason, test failures with their counter, review reports, the outcomes of reviews ([§6.5](#65-implementation-and-the-implementer-label)), the end of the review cycle, blocks, [overlap waits](overlap-wait_spec_functional.md#2-the-comment-on-a-waiting-card) as routine comments, and the expiry note of [§14.4](#144-cards-waiting-for-the-user).
 

@@ -25,6 +25,8 @@ DESC = "Intro text.\n\nMore about the team."
 SHORT = "Ab12Cd34"
 RESUME = "Resume 2026-11-20 10:00"
 RESUME_OUTSIDE = "Resume 2026-11-21 11:00"
+AGENT_LABELS = ("analysis: claude-opus56-high", "impl: claude-opus56-low", "review: devin-swe21-medium",
+                "integ: claude-sonnet56-low")
 IMPL = "impl-claude-1"
 REVIEW = "review-codex-1"
 OWNED = "26-cmsfix"
@@ -114,6 +116,22 @@ def make_full_project(repo, fake, monkeypatch, home):
 @pytest.fixture
 def full_project(git_repo, fake_trello, monkeypatch, isolated_home):
     return make_full_project(git_repo, fake_trello, monkeypatch, isolated_home)
+
+
+def add_agent_labels(full):
+    """Phase labels F§7 check 12: agent type labels on a card of kankan's lists (two), on the card in ``Ideas`` and on
+    no card, and the user's `review: needs-more-work`, `Review overflow` and `integration:cms-rework`. Returns the
+    agent type label IDs by name."""
+    fake, board_id = full.fake, full.cfg.board_id
+    ids = {name: fake.add_label(board_id, name)["id"] for name in AGENT_LABELS}
+    for name in ("review: needs-more-work", "Review overflow", "integration:cms-rework"):
+        fake.add_label(board_id, name)
+    card = next(c for c in fake.state["cards"].values() if c["idList"] == full.cfg.lists["analysis"])["id"]
+    fake.user_label(card, ids[AGENT_LABELS[0]])
+    fake.user_label(card, ids[AGENT_LABELS[1]])
+    fake.user_label(full.ideas_card, ids[AGENT_LABELS[2]])
+    fake.requests.clear()
+    return ids
 
 
 class Script:
