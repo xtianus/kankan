@@ -354,3 +354,22 @@ def test_login_card_gets_no_card_members_and_its_first_comment_mentions_the_admi
     [card] = login_cards(project, fake_trello)
     assert card["idMembers"] == []
     assert fake_trello.card_comments(card["id"])[0].count("@boardowner") == 1
+
+
+def test_a_repeated_login_comment_does_not_look_up_whom_to_mention(project, fake_trello, tmux_server):
+    coordinator = login.Coordinator(project, tmux_server, lambda *a, **k: None)
+    card_id = coordinator.ensure_card()
+
+    def post_again():
+        fake_trello.requests.clear()
+        coordinator.post("kankan: someone must sign in.", "op-1", mention=True)
+        # the member history (who was ever on the card) and the creator are both reads of the card's actions
+        return [path for method, path in fake_trello.requests
+                if method == "GET" and path.endswith(f"/cards/{card_id}/actions")]
+
+    first = post_again()
+    second = post_again()
+    # the second call reads the comments only, to find the one already posted
+    assert len(first) > len(second) == 1
+    [text] = fake_trello.card_comments(card_id)
+    assert text.count("@boardowner") == 1
