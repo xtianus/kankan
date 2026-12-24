@@ -23,6 +23,7 @@ Implements the [functional specification](../aispecs/harness-items_spec_function
 - `aispecs/harness-items_spec_technical.md`
 - `aispecs/workflow_spec_functional.md`
 - `aispecs/workflow_spec_technical.md`
+- `aispecs/workflowops_spec_functional.md`
 - `docs/user-manual.md`
 - `kankan/VERSION`
 - `kankan/checklists.py`
