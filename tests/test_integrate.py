@@ -388,7 +388,18 @@ def test_third_failure_with_a_long_summary_keeps_the_mention(project, fake, agen
 def test_failed_push_comment_mentions_the_creator(git_repo, fake_trello, monkeypatch):
     project = make_project(git_repo, fake_trello, monkeypatch, push_main="yes")
     card = fake_trello.add_card(project.cfg.lists["integration"], "Pushed")
-    integrate.publish(project, card["id"], "kankan-agents", tip(project))  # there is no `origin` remote
+
+    def publish_again():
+        fake_trello.requests.clear()
+        integrate.publish(project, card["id"], "kankan-agents", tip(project))  # there is no `origin` remote
+        # the member history (who was ever on the card) and the creator are both reads of the card's actions
+        return [path for method, path in fake_trello.requests
+                if method == "GET" and path.endswith(f"/cards/{card['id']}/actions")]
+
+    first = publish_again()
+    second = publish_again()
+    # the second call reads the comments only, to find the one already posted
+    assert len(first) > len(second) == 1
     [text] = comments_with(fake_trello, card["id"], "git push origin kankan-agents")
     assert text.count("@boardowner") == 1
 

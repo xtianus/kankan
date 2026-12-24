@@ -682,8 +682,10 @@ def publish(project: Project, card_id: str, branch: str, merge: str) -> None:
         error = str(err)
     project.log("push_failed", card=card_id, branch=branch, merge=merge, error=error[-500:])
     try:
-        project.trello.comment_once(card_id, notify.with_mention(
-            project, card_id, messages.PUSH_FAILED.format(branch=branch, error=error[-300:])), f"pushfail-{merge}")
+        plain = messages.PUSH_FAILED.format(branch=branch, error=error[-300:])
+        # a function: a comment already posted does not pay for its mention
+        project.trello.comment_once(
+            card_id, lambda: notify.with_mention(project, card_id, plain), f"pushfail-{merge}")
     except KankanError as err:
         project.log("comment_failed", card=card_id, error=err.message)
 

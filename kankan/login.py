@@ -772,9 +772,10 @@ class Coordinator:
         if card_id is None:
             self.log("login_comment_skipped", reason="no kankan list", op=op_id)
             return
-        if mention:
-            text = notify.with_mention(self.project, card_id, text)
-        self.project.trello.comment_once(card_id, text, op_id)
+        plain = text
+        # a function: a comment already posted does not pay for its mention
+        self.project.trello.comment_once(
+            card_id, (lambda: notify.with_mention(self.project, card_id, plain)) if mention else plain, op_id)
 
     def archive(self, data: Dict[str, Any]) -> None:
         card_id = (data.get("login_card") or {}).get("id")
