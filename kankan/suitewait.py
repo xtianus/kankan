@@ -22,7 +22,7 @@ if TYPE_CHECKING:
     from kankan.adapters import Classification
     from kankan.launcher import Launcher
     from kankan.project import Project
-    from kankan.trello import Card
+    from kankan.trello import Card, Checklist
 
 FORGOTTEN_SECONDS = 60.0  # a ready screen this long after the agent stopped without telling that it waits
 RESUMED_SECONDS = 15.0  # the same when the wait it had chosen is still running (the user worked in the terminal)
@@ -98,12 +98,16 @@ def _sync_comment(project: Project, record: Mapping[str, Any], board: dict[str, 
 
 # ---------------------------------------------------------------------- the item `Stop test suite` (T§8)
 
-def _delete_items(project: Project, card: Card, only: Optional[str] = None) -> bool:
+def _item_checklists(card: Card, board: Mapping[str, Any]) -> list[Checklist]:
+    """The checklists an item of ours can be in: those named `User Commands`, and the one it was added to."""
+    return [checklist for checklist in card.checklists
+            if checklist.name == checklists.USER_COMMANDS or checklist.id == board.get("checklist_id")]
+
+
+def _delete_items(project: Project, card: Card, board: Mapping[str, Any], only: Optional[str] = None) -> bool:
     """Delete the item ``only``, or every one of that name; True when there was one."""
     found = False
-    for checklist in card.checklists:
-        if checklist.name != checklists.USER_COMMANDS:
-            continue
+    for checklist in _item_checklists(card, board):
         for item in checklist.items:
             if item.name.strip() == checklists.STOP_TEST_SUITE and only in (None, item.id):
                 project.trello.delete_check_item(checklist.id, item.id, card_id=card.id)
@@ -120,15 +124,19 @@ def _sync_item(project: Project, directory: Path, record: Mapping[str, Any], boa
         if card is None:
             return
         # whatever an earlier wait left, ticked or not, goes first: `ensure_items` would keep it with its tick
-        if _delete_items(project, card):
+        if _delete_items(project, card, board):
             card = project.board.card(card_id, LIVE)  # `ensure_items` trusts the card it is given
             if card is None:
                 return
         checklists.ensure_items(project.board, card, checklists.USER_COMMANDS, [(checklists.STOP_TEST_SUITE, False)])
         card = project.board.card(card_id, LIVE)
-        item = checklists.find(card, checklists.USER_COMMANDS, checklists.STOP_TEST_SUITE) if card is not None else None
-        if item is not None:
-            board["item_id"] = item.id
+        for checklist in card.checklists if card is not None else []:
+            if checklist.name != checklists.USER_COMMANDS:
+                continue
+            item = next((i for i in checklist.items if i.name.strip() == checklists.STOP_TEST_SUITE), None)
+            if item is not None:
+                board.update(item_id=item.id, checklist_id=checklist.id)
+                return
         return
     if not board.get("item_wanted"):
         return
@@ -138,8 +146,8 @@ def _sync_item(project: Project, directory: Path, record: Mapping[str, Any], boa
     if board.get("item_id") or not others:
         card = project.board.card(card_id, LIVE)
         if card is not None:
-            _delete_items(project, card, board.get("item_id"))
-    board.update(item_wanted=False, item_id=None, item_gone=False)
+            _delete_items(project, card, board, board.get("item_id"))
+    board.update(item_wanted=False, item_id=None, checklist_id=None, item_gone=False)
 
 
 def sync_board(project: Project, directory: Path, waiting: bool) -> None:
@@ -188,6 +196,7 @@ def _open_wait(directory: Path) -> None:
     def put(record: dict[str, Any]) -> bool:
         board = dict(record.get("board") or {})
         board.update(base=waiting_text(record), item_wanted=True, item_id=None, item_gone=False)
+        board.setdefault("checklist_id", None)  # kept on a renewed wait: an outage may have left its item there
         record["board"] = board
         return True
     suitewarden.change_ticket(directory, put)
@@ -201,9 +210,11 @@ def board_step(launcher: Launcher, card: Card) -> None:
         return
     directory, record = found
     waiting = waits(launcher)
-    item_id = (record.get("board") or {}).get("item_id")
+    shown = record.get("board") or {}
+    item_id = shown.get("item_id")
     if waiting and item_id and suitewarden.is_open(record):
-        item = next((item for item in checklists.items(card, checklists.USER_COMMANDS) if item.id == item_id), None)
+        item = next((item for checklist in _item_checklists(card, shown) for item in checklist.items
+                     if item.id == item_id), None)
         if item is None:
             suitewarden.change_ticket(directory, lambda r: r["board"].update(item_gone=True, item_id=None) is None)
         elif item.state == "complete" and not record.get("stop"):

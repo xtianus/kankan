@@ -203,6 +203,56 @@ def test_tick_stops_and_deleted_item_stops_nothing(project, fake, launcher):
     assert read(directory)["stop"]["by"] == "user"
 
 
+def rename_user_commands(fake, card_id: str) -> str:
+    (checklist,) = [c for c in fake.state["checklists"].values()
+                    if c["idCard"] == card_id and c["name"] == checklists.USER_COMMANDS]
+    checklist["name"] = "Renamed"
+    return str(checklist["id"])
+
+
+def all_stop_items(project, launcher) -> list[Any]:
+    return [i for c in card_of(project, launcher).checklists for i in c.items
+            if i.name == checklists.STOP_TEST_SUITE]
+
+
+def test_a_renamed_checklist_keeps_the_item_usable(project, fake, launcher):
+    directory = ticket(project, launcher)
+    enter(launcher)
+    card_id = launcher.held_task["card"]
+    checklist_id = rename_user_commands(fake, card_id)
+    assert read(directory)["board"]["checklist_id"] == checklist_id
+    run_steps(launcher, 12)
+    assert not read(directory)["board"]["item_gone"] and read(directory)["stop"] is None
+    (item,) = all_stop_items(project, launcher)
+    project.trello.set_check_item(card_id, item.id, True)
+    run_steps(launcher, 8)
+    assert read(directory)["stop"]["by"] == "user"
+    finish(directory, "stopped")
+    pasted(launcher)
+    assert all_stop_items(project, launcher) == []
+    assert read(directory)["board"]["checklist_id"] is None
+
+
+def test_a_renewed_wait_removes_an_item_left_in_a_renamed_checklist(project, fake, launcher, monkeypatch):
+    from kankan.errors import KankanError, Status
+    directory = ticket(project, launcher, wait=0.01)
+    enter(launcher)
+    rename_user_commands(fake, launcher.held_task["card"])
+    real = project.trello.delete_check_item
+
+    def failing(*args, **kwargs):
+        raise KankanError(Status.NETWORK_ERROR, "down")
+    monkeypatch.setattr(project.trello, "delete_check_item", failing)
+    time.sleep(0.02)
+    pasted(launcher)
+    (old,) = all_stop_items(project, launcher)
+    monkeypatch.setattr(project.trello, "delete_check_item", real)
+    suitewarden.begin_wait(directory, 600)
+    enter(launcher)
+    (new,) = all_stop_items(project, launcher)
+    assert new.id != old.id
+
+
 def test_trello_failure_is_retried_without_duplicates(project, fake, launcher, monkeypatch):
     from kankan.errors import KankanError, Status
     directory = ticket(project, launcher)

@@ -689,9 +689,9 @@ def wait(ctx: AgentContext, ticket: Optional[str] = None, timeout: Optional[int]
     check_timeout(timeout)
     agentcmds.record_activity(ctx)
     directory, record = _own_ticket(ctx, ticket)
+    partners.require_none_active(ctx.project, ctx.instance, str(ctx.task["id"]))
+    refuse_suspended(ctx)
     if is_open(record):
-        partners.require_none_active(ctx.project, ctx.instance, str(ctx.task["id"]))
-        refuse_suspended(ctx)
         record = begin_wait(directory, timeout) or record
     if not is_open(record):
         mark_notified(directory)

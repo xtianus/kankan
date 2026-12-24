@@ -12,7 +12,7 @@ from typing import Any
 
 import pytest
 
-from kankan import cli, gitutil, partners, suiteturns, suitewarden
+from kankan import cli, gitutil, instancestate, partners, suiteturns, suitewarden
 from kankan.config_io import atomic_write_json
 from tests.agent_helpers import CODEX, Agents
 from tests.partner_helpers import fake_attempt
@@ -353,6 +353,38 @@ def test_no_run_and_no_wait_while_a_partner_is_active(project, agents, fake_trel
         process.wait()
     release()
     finished(project, ticket)
+
+
+@pytest.mark.parametrize("obstacle", ["partner", "hold"])
+def test_a_finished_ticket_is_not_read_while_refused(project, agents, fake_trello, tmp_path, obstacle):
+    agent = implementer(project, fake_trello, agents)
+    command, release = blocker(tmp_path)
+    ticket = submit(agent, command)["ticket"]
+    release()
+    finished(project, ticket)
+    task_id = str(agent.state().task["id"])
+
+    def suspend(value):
+        instancestate.update_state(project.paths, agent.instance, lambda s: setattr(s, "suspend_requested", value))
+    process = None
+    if obstacle == "partner":
+        process, _ = fake_attempt(project.paths, agent.instance, task_id)
+    else:
+        suspend({"task_id": task_id, "reason": "hold"})
+    try:
+        code, envelope = suite(agent, "wait")
+        expected = "needs_action" if obstacle == "partner" else "on_hold"
+        assert code != 0 and envelope["status"] == expected, envelope
+        assert not read(project, ticket)["notified"]
+    finally:
+        if process is not None:
+            process.kill()
+            process.wait()
+        else:
+            suspend(None)
+    code, envelope = suite(agent, "wait")
+    assert code == 0 and envelope["data"]["waiting"] is False, envelope
+    assert read(project, ticket)["notified"]
 
 
 # ---------------------------------------------------------------------- the user and the queue
