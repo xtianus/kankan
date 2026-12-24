@@ -37,7 +37,7 @@ A card whose ticked items exclude every agent configured for the phase is stuck.
 |---|---|---|
 | the `do not use` items exclude every configured agent, or every one that the `only use` items accept | "Its `Workflow` checklist has `do not use claude for implementation`, `do not use codex for implementation` ticked, which rules out every configured agent." | "untick one or more of them, or enable an agent they do not exclude on the `Implementation Agents` card in the `kankan` list" |
 
-With a single ticked item the fix says "untick it, or enable an agent it does not exclude" instead of "untick one or more of them, or enable an agent they do not exclude". In the table of unavailable-agents F§3 this case comes after "no configured agent matches the ticked items". The two earlier cases concern the `only use` items alone, and their comments name only those. The new case names all the ticked agent items of the phase. The fix of the case "no configured agent matches the ticked items" asks to tick an `only use` item, since a `do not use` item would exclude the agent it names.
+With a single ticked item the fix says "untick it, or enable an agent it does not exclude" instead of "untick one or more of them, or enable an agent they do not exclude". In the table of unavailable-agents F§3 this case comes after "no configured agent matches the ticked `only use` items". The two earlier cases concern the `only use` items alone, and their comments name only those. The new case names all the ticked agent items of the phase. The fix of the case "no configured agent matches the ticked `only use` items" asks to untick the item and, to choose another agent, tick an `only use` item, since a `do not use` item would exclude the agent it names. The fix of contradicting `only use` items asks to leave ticked only those that name the same configured agent.
 
 In `Implementation`, an implementer label naming an agent that a ticked item excludes contradicts that item. The card is reported with the existing reason and fix of that case, "remove the label or untick the item", and the comment names only the items that contradict the label.
 
@@ -78,7 +78,7 @@ The user manual presents `do not use <harness> for <phase>` as the way to choose
 10. An implementer stalled by a usage limit holds a card on which every other harness of the phase is excluded. The user ticks `Reassign to another agent`: the item is unticked, a comment explains why and the card stays. After unticking one exclusion and ticking again, that harness takes the card.
 11. A card has `do not use codex for implementation` ticked and Codex has been assigned the card but has not begun it: the card is given back and Claude takes it. When Codex has begun the card before the tick, it keeps it.
 12. Only Claude and Codex serve implementation. A card with `do not use devin for implementation` ticked is taken as if the item were not there.
-13. A card has `only use claude-opus56-low for implementation` ticked, from an earlier version, and `do not use codex for implementation`, while Claude serves the phase with `claude-opus56-high`: the comment gives the case "no configured agent matches the ticked items" and names only the first item.
+13. A card has `only use claude-opus56-low for implementation` ticked, from an earlier version, and `do not use codex for implementation`, while Claude serves the phase with `claude-opus56-high`: the comment gives the case "no configured agent matches the ticked `only use` items" and names only the first item.
 
 ## 9. Decisions
 

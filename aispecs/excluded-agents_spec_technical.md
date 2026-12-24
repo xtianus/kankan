@@ -52,7 +52,7 @@ The names are matched exactly after trimming, as `only_use` does, and integratio
 
 - `AGENTS_WHY_ITEMS_EXCLUDED`, `AGENTS_FIX_ITEMS_EXCLUDED` (one item) and `AGENTS_FIX_ITEMS_EXCLUDED_MANY`, used by `why_text` and `fix_text`;
 - `LIMIT_REASSIGN_NO_OTHER_TYPE` names the `do not use` and `only use` items of the card's `Workflow` checklist instead of its `only use` items alone;
-- `AGENTS_FIX_ITEMS_UNAVAILABLE` and `AGENTS_FIX_ITEMS_UNAVAILABLE_MANY` ask to tick an `only use` item that names a configured agent.
+- `AGENTS_FIX_ITEMS_UNAVAILABLE` and `AGENTS_FIX_ITEMS_UNAVAILABLE_MANY` ask to untick the items and, to choose another agent, tick an `only use` item that names a configured one; `AGENTS_FIX_ITEMS_CONFLICT` asks to keep only `only use` items that name the same configured agent.
 
 The docstrings that mention the `only use` items (`tune.workflow_default`, `limit_reassign.other_types`, `dispatcher`, `activation`, `agentreports`, `normalize`) say agent items.
 

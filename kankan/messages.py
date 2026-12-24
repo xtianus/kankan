@@ -711,14 +711,14 @@ AGENTS_STUCK = ("kankan: this card is stuck: no agent can take it for {phase}. {
                 "`Error` it set.")
 AGENTS_NO_TYPE = "`{harness}` (no usable type)"
 AGENTS_WHY_ITEMS_CONFLICT = "Its `Workflow` checklist has {items} ticked, and no agent can match them all."
-AGENTS_FIX_ITEMS_CONFLICT = "leave ticked only items that match one of the configured agents"
+AGENTS_FIX_ITEMS_CONFLICT = "of these items, leave ticked only those that name the same configured agent"
 AGENTS_WHY_ITEMS_UNAVAILABLE = "Its `Workflow` checklist has {items} ticked, and no configured agent matches."
-AGENTS_FIX_ITEMS_UNAVAILABLE = ("untick it to accept any configured agent, tick an `only use` item that names a "
-                                "configured agent instead (add it by hand if it is missing), or, if the agent it "
-                                "names is still offered, choose it on the `{card}` card in the `kankan` list")
-AGENTS_FIX_ITEMS_UNAVAILABLE_MANY = ("untick them to accept any configured agent, tick an `only use` item that names a "
-                                     "configured agent instead (add it by hand if it is missing), or, if the agent "
-                                     "they name is still offered, choose it on the `{card}` card in the `kankan` list")
+AGENTS_FIX_ITEMS_UNAVAILABLE = ("untick it and, to choose another agent, tick an `only use` item that names a "
+                                "configured one (add it by hand if it is missing), or, if the agent it names is still "
+                                "offered, choose it on the `{card}` card in the `kankan` list")
+AGENTS_FIX_ITEMS_UNAVAILABLE_MANY = ("untick them and, to choose another agent, tick an `only use` item that names a "
+                                     "configured one (add it by hand if it is missing), or, if the agent they name is "
+                                     "still offered, choose it on the `{card}` card in the `kankan` list")
 AGENTS_WHY_ITEMS_EXCLUDED = "Its `Workflow` checklist has {items} ticked, which rules out every configured agent."
 AGENTS_FIX_ITEMS_EXCLUDED = ("untick it, or enable an agent it does not exclude on the `{card}` card in the `kankan` "
                              "list")

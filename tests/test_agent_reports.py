@@ -105,11 +105,11 @@ def test_stuck_cases(project, fake, types, ticks, labels, case):
 @pytest.mark.parametrize("ticks, labels, why, fix", [
     (["only use claude for implementation", "only use codex for implementation"], [],
      "Its `Workflow` checklist has `only use claude for implementation`, `only use codex for implementation` ticked, "
-     "and no agent can match them all.", "leave ticked only items that match one of the configured agents"),
+     "and no agent can match them all.", "of these items, leave ticked only those that name the same configured agent"),
     ([f"only use {LOW} for implementation"], [],
      f"Its `Workflow` checklist has `only use {LOW} for implementation` ticked, and no configured agent matches.",
-     "untick it to accept any configured agent, tick an `only use` item that names a configured agent instead (add it "
-     "by hand if it is missing), or, if the agent it names is still offered, choose it on the `Implementation Agents` "
+     "untick it and, to choose another agent, tick an `only use` item that names a configured one (add it by hand if "
+     "it is missing), or, if the agent it names is still offered, choose it on the `Implementation Agents` "
      "card in the `kankan` list"),
     ([], [f"impl: {CLAUDE}", f"impl: {LOW}"],
      f"Its labels `impl: {CLAUDE}`, `impl: {LOW}` name different agents.", "keep at most one of these labels"),
@@ -122,7 +122,8 @@ def test_stuck_cases(project, fake, types, ticks, labels, case):
     (["do not use claude for implementation", "do not use codex for implementation"], [],
      "Its `Workflow` checklist has `do not use claude for implementation`, `do not use codex for implementation` "
      "ticked, which rules out every configured agent.", "untick one or more of them, or enable an agent they do not "
-     "exclude on the `Implementation Agents` card in the `kankan` list"),
+     "exclude on the `Implementation Agents` "
+     "card in the `kankan` list"),
     (["do not use codex for implementation"], [f"impl: {CODEX}"],
      f"Its label `impl: {CODEX}` reserves it for that agent, but its `Workflow` checklist has `do not use codex for "
      "implementation` ticked.", "remove the label or untick the item"),
@@ -142,7 +143,7 @@ def test_plural_texts(project, fake, types):
     card_id = add(project, fake, ticks=[f"only use {LOW} for implementation", "only use claude for implementation"])
     found = stuck_of(project, types, card_id, {"impl": [CLAUDE, CODEX]})
     assert found.case == "items_unavailable"
-    assert agentreports.fix_text(found).startswith("untick them to accept any configured agent, ")
+    assert agentreports.fix_text(found).startswith("untick them and, to choose another agent, ")
     assert "if the agent they name is still offered" in agentreports.fix_text(found)
     labelled = add(project, fake, ticks=["only use claude for implementation", f"only use {CLAUDE} for implementation"],
                    labels=[f"impl: {CODEX}"])
