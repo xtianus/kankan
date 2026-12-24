@@ -8,7 +8,7 @@
 
 ## 2. What the user sees
 
-1. **Each finding is a line, printed when its check ends.** The lines, their wording and their columns are today's, for example `  ok       git                    git 2.43`. Each harness, each login, each harness's model list, each setting card created or changed and each model tried gets its line without waiting for the next one. Findings of one quick check may appear together.
+1. **Each finding is a line, printed when its check ends.** The lines, their wording and their columns are today's, for example `  ok       git                    git 2.43`. Each harness, each login, each harness's model list, each setting card created or changed and each model tried gets its line without waiting for the next one. Findings of one quick check may appear together. A long finding takes more than one row ([doctor-width F§2](doctor-width_spec_functional.md#2-what-the-user-sees)).
 2. **The order is today's**, with one exception: when `doctor` may repair, the lines of the models in use come in the order of the phases that use them, the order in which it tries them, not alphabetically. A model that needs no new try has its line at its place in that order.
 3. **The lists come last.** After the last finding `doctor` prints "Manual steps:" and "Suggestions:" as today, each only when it has entries. No finding is printed twice.
 4. **Manual steps remaining:** the last line, after the lists, is `needs_action: manual steps needed`. Today it comes first. The exit status does not change.

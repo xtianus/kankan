@@ -15,6 +15,7 @@ import re
 import shutil
 import subprocess
 import sys
+import textwrap
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -34,6 +35,8 @@ OK, FIXED, MANUAL, WARN, SKIPPED = "ok", "fixed", "manual", "warn", "skipped"
 MIN_GIT, MIN_TMUX = (2, 38), (3, 2)
 LOGIN_TIMEOUT = 15
 STALE_DAYS = 7  # workflow T§16: the oldest integration not yet in the user branch
+REPORT_WIDTH = 120  # the most characters of a row of a finding (doctor-width F§2)
+DETAIL_INDENT = 34  # the width of the first two columns with their spaces
 CACHE_VERSION = 2  # this kankan's folder of ``~/.cache/kankan`` (agents T§3.6: ``v2/``)
 Ask = Callable[[str], bool]
 Found = Callable[["Check"], None]
@@ -965,10 +968,23 @@ def run(cwd: Optional[Path], *, fix: bool = True, online: bool = True, ask: Ask 
     return checks
 
 
+def _line_start(check: Check) -> str:
+    """The first two columns of a finding, up to where its text begins."""
+    label = {OK: "ok", FIXED: "fixed", MANUAL: "MANUAL", WARN: "warn", SKIPPED: "skipped"}
+    return f"  {label[check.status]:<8} {check.name:<22} "
+
+
 def check_line(check: Check) -> str:
     """One finding's line of the report."""
-    label = {OK: "ok", FIXED: "fixed", MANUAL: "MANUAL", WARN: "warn", SKIPPED: "skipped"}
-    return f"  {label[check.status]:<8} {check.name:<22} {check.detail}"
+    return f"{_line_start(check)}{check.detail}"
+
+
+def finding_rows(check: Check) -> str:
+    """One finding as shown to a person: rows of at most ``REPORT_WIDTH`` characters, without cutting words."""
+    start = _line_start(check)
+    rows = textwrap.fill((check.detail or "").lstrip(), width=REPORT_WIDTH, initial_indent=start,
+                         subsequent_indent=" " * DETAIL_INDENT, break_long_words=False, break_on_hyphens=False)
+    return rows or start.rstrip()
 
 
 def closing_lines(checks: List[Check]) -> List[str]:
@@ -993,4 +1009,5 @@ def checks_data(checks: List[Check]) -> List[Dict[str, Any]]:
     return [asdict(check) for check in checks]
 
 
-__all__ = ["Check", "Found", "check_line", "checks_data", "closing_lines", "older_caches", "report_text", "run"]
+__all__ = ["Check", "Found", "check_line", "checks_data", "closing_lines", "finding_rows", "older_caches", "report_text",
+           "run"]
