@@ -185,7 +185,9 @@ def test_committed_checkout_sets_error_and_next_card_discards(project, fake, age
     text = messages.QA_COMMITTED.format(instance=agent.instance)
 
     def reports():
-        return sum(comment.startswith(text) for comment in fake.card_comments(card["id"]))
+        found = [comment for comment in fake.card_comments(card["id"]) if comment.startswith(text)]
+        assert all(comment.count("@boardowner") == 1 for comment in found)
+        return len(found)
 
     def turn_end():
         qa_answer.turn_ended(project, agent.lease, agent.state().task)

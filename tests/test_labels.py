@@ -177,3 +177,21 @@ def test_a_long_label_comment_is_cut_and_keeps_its_mention(project, fake_trello)
     labels.set_label(project, card["id"], project.cfg.labels["error"], "startup", None, comment="x" * 20000, op_id="op-1")
     [text] = fake_trello.card_comments(card["id"])
     assert len(text) <= 16384 and "… (truncated)\n\n@boardowner" in text
+
+
+def test_a_repeated_label_comment_does_not_look_up_whom_to_mention(project, fake_trello):
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Task")
+
+    def set_again():
+        fake_trello.requests.clear()
+        labels.set_label(project, card["id"], project.cfg.labels["error"], "startup", None,
+                         comment="kankan: a problem.", op_id="op-1")
+        # the member history (who was ever on the card) and the creator are both reads of the card's actions
+        return [path for method, path in fake_trello.requests
+                if method == "GET" and path.endswith(f"/cards/{card['id']}/actions")]
+
+    first = set_again()
+    second = set_again()
+    # the second call reads the comments only, to find the one already posted
+    assert len(first) > len(second) == 1
+    assert len(fake_trello.card_comments(card["id"])) == 1

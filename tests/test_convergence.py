@@ -93,7 +93,8 @@ def test_move_failing_three_times_sets_error(project, fake, monkeypatch):
     error = project.cfg.labels["error"]
     assert error in fake.state["cards"][card.id]["idLabels"]
     assert state.cause(card.id, error) == "convergence"
-    assert len(comments_with(fake, card.id, "cannot move this card")) == 1
+    [stuck] = comments_with(fake, card.id, "cannot move this card")
+    assert stuck.count("@boardowner") == 1
     assert fake.card_comments(card.id) == [c for c in fake.card_comments(card.id) if "cannot move" in c]
     events = converge_all(project, state=state)  # Trello works again
     assert Event("moved", card.id) in events

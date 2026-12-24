@@ -80,10 +80,14 @@ Checked against `kankan-agents` at version 0.3.1, merged into the card branch. T
 - `tests/test_start_fallback.py`
 - `tests/test_agent_reports.py`
 - `tests/test_qa_answer.py`
+- `tests/test_convergence.py`
+- `tests/test_launcher_resume.py`
+- `tests/test_question_cards.py`
 - `tests/test_acceptance_index.py`
 - `aispecs/card-members_spec_functional.md`
 - `aispecs/card-members_spec_technical.md`
 - `aispecs/devin-harness_spec_functional.md`
+- `aispecs/devin-harness_spec_technical.md`
 - `aispecs/global-pause_spec_technical.md`
 - `aispecs/workflow_spec_functional.md`
 - `aispecs/workflow_spec_technical.md`

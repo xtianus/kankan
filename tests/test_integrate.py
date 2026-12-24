@@ -521,7 +521,8 @@ def test_two_integrators_one_main_moved(git_repo, fake_trello, monkeypatch):
         code, envelope = second.run("integrate", "--tested", head(second))
         assert envelope["status"] == "main_moved" and envelope["data"]["attempt"] == 2
         assert error in fake_trello.state["cards"][second_card["id"]]["idLabels"]
-        assert len(comments_with(fake_trello, second_card["id"], "kept moving")) == 1
+        [kept] = comments_with(fake_trello, second_card["id"], "kept moving")
+        assert kept.count("@boardowner") == 1
         second.ok("sync")
         second.ok("verify", "--tested", head(second))
         merge = second.ok("integrate", "--tested", head(second))["merge"]

@@ -1162,7 +1162,8 @@ def _record_costs(state: SettingsState, key: str, card_id: str, costs: Mapping[s
 def _record_cause(state: SettingsState, key: str, card_id: str, cause: str, entries: Mapping[str, str],
                   comment: Callable[[str, str], tuple[str, str]]) -> bool:
     """Bring ``cause`` of a setting card's record to ``entries`` (harness -> type): the comment (op-id, text) of each new
-    entry (the card is invalid, so it mentions its members), `Error` with the card's validity. Whether it changed."""
+    entry (a notifying comment, workflow F§14.1: it gets ``notify.mention``), `Error` with the card's validity.
+    Whether it changed."""
     record = state.cards.setdefault(card_id, {})
     before = dict(record.get(cause, {}))
     if before == dict(entries):

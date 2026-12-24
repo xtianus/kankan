@@ -454,7 +454,8 @@ def test_a_commit_with_head_restored_posts_the_answer_and_sets_error_once(conv):
     assert error in conv.fake.state["cards"][conv.card["id"]]["idLabels"]
     assert conv.agent.state().label_causes[conv.card["id"]][error]["cause"] == "qa_commit"
     expected = messages.QA_COMMITTED.format(instance=conv.agent.instance)
-    assert sum(text.startswith(expected) for text in conv.fake.card_comments(conv.card["id"])) == 1
+    [report] = [text for text in conv.fake.card_comments(conv.card["id"]) if text.startswith(expected)]
+    assert report.count("@boardowner") == 1
     token = qa.start_turn(conv.project, conv.agent.lease, conv.agent.state().task, qa.Inputs([conv.question], []))
     answer(conv, "next", token)
     assert sum(text.startswith(expected) for text in conv.fake.card_comments(conv.card["id"])) == 1

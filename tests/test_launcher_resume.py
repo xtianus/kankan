@@ -208,6 +208,7 @@ def test_dirty_worktree_on_another_branch_holds_the_resume_until_the_error_is_re
     assert "Error" in label_names(fake, card["id"])
     comments = [text for text in fake.card_comments(card["id"]) if "is not resumed" in text]
     assert len(comments) == 1 and f"`{branch}`" in comments[0] and "`left.txt`" in comments[0]
+    assert comments[0].count("@boardowner") == 1
     launcher.tmux.on_paste = lambda text: launcher.tmux.show("working") if text == PROMPT else None
     run_steps(launcher, 30)
     assert launcher.tmux.pastes == [] and launcher.state == "waiting_human"
@@ -402,7 +403,7 @@ def test_an_uncertain_forward_after_a_restart_waits_for_manual_delivery(
     assert "recovery_transcript" in pending
     assert "forwarded to the agent" not in " ".join(fake.card_comments(card["id"]))
     recovery = [text for text in fake.card_comments(card["id"]) if "restarted while forwarding" in text]
-    assert len(recovery) == 1 and "c1" in recovery[0]
+    assert len(recovery) == 1 and "c1" in recovery[0] and recovery[0].count("@boardowner") == 1
     assert "Error" in label_names(fake, card["id"])
     assert instancestate.load_state(project.paths, name).comment_cursor.get(card["id"], "") < cursor
 
