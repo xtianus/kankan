@@ -9,7 +9,7 @@ Implements the [functional specification](../aispecs/version-bump_spec_functiona
 2. **Texts** ([T§2](../aispecs/version-bump_spec_technical.md#2-the-texts)). Change the three constants in `kankan/messages.py`, fill in the version in `build_parser` of `kankan/cli.py`, and change the first sentence of `_comment` in `kankan/adapters_default.json`.
 3. **Number** ([T§1](../aispecs/version-bump_spec_technical.md#1-the-number)). Set `kankan/VERSION` to `0.3.0`, also when a synchronization brings a later `0.2.x`.
 4. **Documents.** In the introduction of `aispecs/workflow_spec_functional.md`, "kankan v0.2" becomes "kankan v0.3". Remove "(not implemented)" from both specification titles.
-5. **Check.** Run the three changed test files and `tests/test_packaging.py`, `.venv/bin/mypy`, then the full suite as in the [developer manual §1](../docs/developer-manual.md#1-setup-and-tests). `.venv/bin/kankan --version` prints `kankan 0.3.0`. Search `kankan/` for `0.2` once more: only comments, docstrings and unrelated numbers remain.
+5. **Check.** Run the three changed test files and `tests/test_packaging.py`, `.venv/bin/mypy`, then the full suite as in the [developer manual §1](../docs/developer-manual.md#1-setup-and-tests), or through `kankan suite submit` when `workflow.suite_warden` of the task is true. `.venv/bin/kankan --version` prints `kankan 0.3.0`: this tries the change, while a plain `kankan` is the installed copy that runs the agent and still prints the old version. Search `kankan/` for `0.2` once more: only comments, docstrings and unrelated numbers remain.
 
 ## Affected files
 
