@@ -57,8 +57,8 @@ class Setting:
     default: str
     local: bool
     description: str
-    # bool, int, int_or_empty, float, list, relpath, name, list_prefix, session_prefix, worktree_root, skip_rules
-    # or text
+    # bool, int, int_or_empty, float, list, relpath, name, list_prefix, session_prefix, worktree_root, user_path,
+    # skip_rules or text
     kind: str = "text"
     minimum: float = 0
 
@@ -82,6 +82,11 @@ SETTINGS: list[Setting] = [
     *[_workflow_setting(item) for item in WORKFLOW_ITEMS],
     _setting("Tests", "test_command", "shell command; empty: no tests", ""),
     _setting("Tests", "test_timeout", "seconds, >= 1", "1800", kind="int", minimum=1),
+    _setting("Tests", "suite_warden", "yes, no", "yes", kind="bool"),
+    _setting("Tests", "suite_turn_folder", "path starting with `/` or `~/`, without `..`", "~/.config/kankan/suitewarden",
+             True, kind="user_path"),
+    _setting("Tests", "suite_longest_turn_minutes", "minutes, >= 1", "120", kind="int", minimum=1),
+    _setting("Tests", "suite_short_wait_minutes", "minutes, >= 0", "5", kind="int", minimum=0),
     _setting("Documents", "doc_globs", "comma-separated Git pathspec globs", _DOC_GLOBS, kind="list"),
     _setting("Documents", "spec_dir", _PATH_INSIDE, "aispecs", kind="relpath"),
     _setting("Documents", "plan_dir", _PATH_INSIDE, "aiplans", kind="relpath"),
@@ -181,6 +186,9 @@ def _parse(setting: Setting, raw: str, main_checkout: Path) -> Any:
             private = os.path.normpath(os.path.join(os.path.abspath(main_checkout), ".git", "kankan"))
             if where != private and not where.startswith(private + os.sep):
                 return raw
+    elif kind == "user_path":
+        if raw.startswith(("/", "~/")) and ".." not in PurePosixPath(raw).parts:
+            return raw
     else:
         return raw
     raise ValueError(raw)
@@ -257,12 +265,15 @@ class Settings:
         self.main_checkout: Path = main_checkout
         self._values: dict[str, Any] = {}
         self._refused: dict[str, str] = {}
+        self._sources: dict[str, str] = {}
         self._problems: list[str] = []
         for setting in SETTINGS:
             source = local if setting.key in local.values else committed
             raw = source.values.get(setting.key, setting.default)
             try:
                 self._values[setting.key] = _parse(setting, raw, main_checkout)
+                if setting.key in source.values:
+                    self._sources[setting.key] = source.label
             except ValueError:
                 self._values[setting.key] = _parse(setting, setting.default, main_checkout)
                 if setting.key in STRICT_KEYS:
@@ -294,6 +305,11 @@ class Settings:
         if key in self._refused:
             raise KankanError(Status.CONFIG_ERROR, self._refused[key])
         return self._values[key]
+
+    def source(self, key: str) -> str | None:
+        """The file whose value of ``key`` is in force (the local one first), such as
+        ``kankan.tune/config.local.properties``; None for the default, also when the file's value is invalid."""
+        return self._sources.get(key)
 
     def workflow_default(self, item: str) -> bool:
         """Whether new cards get the ``Workflow`` item ticked: ``workflow.<item>`` with spaces as ``-``; ``no`` for an

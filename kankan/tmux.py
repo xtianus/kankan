@@ -28,13 +28,14 @@ def _pane(pane: Optional[str]) -> str:
 
 
 class Tmux:
-    def __init__(self, socket: str | None = None) -> None:
+    def __init__(self, socket: str | None = None, config: str | None = None) -> None:
         # KANKAN_TMUX_SOCKET selects a private server (tests); inside a pane $TMUX is used.
         import os
         self.socket: str | None = socket or os.environ.get("KANKAN_TMUX_SOCKET") or None
+        self.config: str | None = config  # replaces the user's configuration file for a server started by this object
 
     def _base(self) -> List[str]:
-        return ["tmux"] + (["-L", self.socket] if self.socket else [])
+        return ["tmux"] + (["-L", self.socket] if self.socket else []) + (["-f", self.config] if self.config else [])
 
     def run(self, args: List[str], input: Optional[str] = None, check: bool = True) -> subprocess.CompletedProcess[str]:
         proc = subprocess.run(self._base() + args, input=input, capture_output=True, text=True)

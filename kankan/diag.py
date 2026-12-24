@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 
+from kankan import clock
 from kankan import fastpoll_titles
 from kankan import gitutil
 from kankan.boardreader import LIVE, max_age
@@ -19,10 +20,10 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import INSTANCE_PREFIX, card_ref
 from kankan.trello import Card, Snapshot
 from kankan.adapters import Adapter
-from kankan.model_catalog import AgentType, parse_type
+from kankan.model_catalog import AgentType, cost, parse_type
 from kankan import (adapters, boardconfig, boardsettings, cards, cardsections, config, controlcards, deps,
                     dispatcherstate, ibranches, instances, instancestate, login, messages, notify, prefix, promptcache,
-                    tune, workflow, worktrees)
+                    tune, usage, workflow, worktrees)
 
 if TYPE_CHECKING:
     from kankan.tmux import Tmux
@@ -46,6 +47,30 @@ def _clock(value: Any) -> Optional[str]:
     """``YYYY-MM-DD hh:mm`` local time of a recorded time, or None."""
     when = _wall(value)
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(when)) if when is not None else None
+
+
+def _percent(left: float) -> str:
+    """A whole percentage that never overstates what is left, nor shows 0 while something is."""
+    if 0 < left < 1:
+        return "<1"
+    return str(int(left + 1e-9))
+
+
+def _usage_line(entry: Mapping[str, Any]) -> str:
+    """harness-usage F§5: one harness's allowance, or why it is unknown."""
+    if entry["reason"] is not None:
+        return messages.STATUS_USAGE_UNKNOWN.format(harness=entry["harness"], reason=entry["reason"])
+    windows = []
+    for window in (entry["short"], entry["week"]):
+        if window is None:
+            continue
+        reset = _clock(window["resets_at"])
+        template = messages.STATUS_USAGE_WINDOW if reset is None else messages.STATUS_USAGE_WINDOW_RESET
+        windows.append(template.format(name=window["name"], left=_percent(window["left"]), reset=reset))
+    read_at = _wall(entry["read_at"])
+    minutes = 0 if read_at is None else max(0, int((clock.now().timestamp() - read_at) // 60))
+    line = messages.STATUS_USAGE_LINE_FAILED if entry["failed"] else messages.STATUS_USAGE_LINE
+    return line.format(harness=entry["harness"], windows="; ".join(windows), minutes=minutes)
 
 
 # ---------------------------------------------------------------------- integration branches (workflow T§15.6)
@@ -101,6 +126,16 @@ def _dispatcher(project: Project) -> Dict[str, Any]:
             "stop_requested": state.stop_requested}
 
 
+def _test_ticket(project: Project, name: str) -> Optional[Dict[str, Any]]:
+    """The instance's full test run that is not over: its ticket, state, position and expected end (suite warden T§7)."""
+    from kankan import suitewarden
+    for directory, record in suitewarden.tickets(project.paths):
+        if record.get("instance") == name and suitewarden.is_open(record):
+            found = suitewarden.describe(directory, record)
+            return {key: found[key] for key in ("ticket", "state", "position", "ends_at")}
+    return None
+
+
 def _instance_row(project: Project, name: str, type_name: str, holds: List[str], snap: Snapshot,
                   adapter: Optional[adapters.Adapter]) -> Dict[str, Any]:
     try:
@@ -114,7 +149,8 @@ def _instance_row(project: Project, name: str, type_name: str, holds: List[str],
                            "gave_up": bool(proc.get("gave_up")), "stop_requested": state.stop_requested,
                            "cards": [{"card": card_id, "short": snap.cards[card_id].short if card_id in snap.cards
                                       else None} for card_id in holds],
-                           "cache": None, "status_last": None, "status_silent": False, "blocked": []}
+                           "cache": None, "status_last": None, "status_silent": False, "blocked": [],
+                           "test_ticket": _test_ticket(project, name)}
     if adapter is not None:
         when, exact = promptcache.expiry(project, name, adapter)
         row["cache"] = {"warm": when is not None and when > time.time(), "until": when, "exact": exact}
@@ -204,7 +240,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
             phase_types = []
         for agent_type in phase_types:
             types.append({"type": agent_type.name, "display": agent_type.display, "effort": agent_type.effort,
-                          "max": maxima.get((phase, agent_type.harness), 1), "cost": _cost(loaded, agent_type)})
+                          "max": maxima.get((phase, agent_type.harness), 1), "cost": cost(loaded, agent_type)})
         rows = []
         for name in names:
             try:
@@ -263,6 +299,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
                                          "cause": episode.get("cause"), "reset": episode.get("reset"),
                                          "episode": episode.get("id")}
                                for harness, episode in sorted(boardsettings.limit_blocks(project).items())},
+        "usage": [] if adapter_error else usage.status_entries(project),
         "integration": integration_branches(project),
         "settings_problems": project.settings.problems(),
         "fast_poll": fast_poll_windows(project),
@@ -369,6 +406,10 @@ def _instance_text(row: Dict[str, Any]) -> List[str]:
         last = row["status_last"]
         parts.append(messages.STATUS_CHANNEL_LAST.format(status=last.get("status"),
                                                          age=max(0, int(time.time() - float(last.get("at") or 0)))))
+    ticket = row.get("test_ticket")
+    if ticket is not None:
+        parts.append(messages.STATUS_TEST_TICKET.format(ticket=ticket["ticket"], state=ticket["state"],
+                                                        position=ticket["position"] or "-", end=ticket["ends_at"] or "-"))
     if row["gave_up"]:
         parts.append(messages.STATUS_GAVE_UP)
     if row["stop_requested"]:
@@ -378,13 +419,6 @@ def _instance_text(row: Dict[str, Any]) -> List[str]:
         lines.append(messages.STATUS_BLOCKED.format(kind=blocked["kind"], since=_clock(blocked["since"]) or "?"))
     lines += [f"      | {line}" for line in row.get("screen") or []]
     return lines
-
-
-def _cost(loaded: Mapping[str, Adapter], agent_type: AgentType) -> Optional[str]:
-    """devin-harness T§8: ``free`` or ``paid`` for a model whose catalog states its cost (Devin's), else None."""
-    adapter = loaded.get(agent_type.harness)
-    model = adapter.models.get(agent_type.model) if adapter is not None else None
-    return model.get("cost") if model is not None else None
 
 
 def _phase_line(phase: str, types: List[Dict[str, Any]], default: int) -> str:
@@ -483,6 +517,9 @@ def status_text(data: Dict[str, Any]) -> str:
         lines.append(messages.STATUS_LOGIN_EXPIRES.format(harness=harness, left=warning["left"]))
     for harness, limit in data.get("model_check_limits", {}).items():
         lines.append(messages.STATUS_MODEL_CHECK_LIMIT.format(reason=limit["reason"], harness=harness))
+    if data.get("usage"):
+        lines.append(messages.STATUS_USAGE)
+        lines += [f"  {_usage_line(entry)}" for entry in data["usage"]]
     branch_lines = integration_lines(data["integration"])
     if branch_lines:
         lines.append(messages.STATUS_IBRANCHES)
@@ -1000,6 +1037,9 @@ def _fix(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Mappin
     existing = [ref[len(INSTANCE_PREFIX):] for ref in project.refs.list_raw(INSTANCE_PREFIX)]  # read now, not before
     for name in partners.remove_orphans(project.paths, existing):
         fixed.append(Issue("partner_attempts_removed", name, messages.RECONCILE_PARTNERS, True))
+    from kankan import suitewarden
+    for name in suitewarden.end_orphans(project.paths, existing, messages.SUITE_INSTANCE_ENDED):
+        fixed.append(Issue("full_test_run_ended", name, messages.RECONCILE_SUITE, True))
     project.log("reconcile_fix", fixed=len(fixed))
     return fixed, failures
 

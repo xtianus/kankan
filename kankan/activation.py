@@ -8,7 +8,7 @@ The dispatcher reserves a card for an instance (record ``held=assigned``, ``hold
 eligibility rules 2 to 10 (workflow technical §5.4) with the reservation itself discounted, the ``only use`` items and
 the implementer label against ``holder_type``, the card's preparation (branch, review head, conversation) and the
 transaction ``Verify`` own instance ref + ``Update`` record ``held=active`` with the lease's session, the instance state
-naming the task written just before it; after the lock the members, the implementer label and the claim comment. A
+naming the task written just before it; after the lock the members, the agent type label and the claim comment. A
 failed recheck gives the reservation back with ``dispatcher.release_unsent``, the only release that clears the
 ``claim_order`` it gave.
 
@@ -32,7 +32,7 @@ from kankan import (boardsettings, cards, deps, dirtyworktree, dispatcher, ibran
                     notify, qa, tune, workflow, worktrees)
 from kankan.cards import Record
 from kankan.instances import Lease, parse_name
-from kankan.adapters import named_catalog, optional_harness
+from kankan.adapters import adapter_types, named_catalog, optional_harness
 from kankan.model_catalog import parse_type
 
 if TYPE_CHECKING:
@@ -65,7 +65,8 @@ class Failure:
 class Activated:
     """An activated task: ``task`` as written to the instance state, ``record`` the record written;
     ``set_implementer`` when this activation set the record's ``implementer_type`` (only then is the implementer
-    label added, workflow T§8.1); ``pending`` the after-lock steps a Trello failure left to retry."""
+    label added in Implementation, workflow T§8.1; the other phases' labels are phase-labels T§2); ``pending`` the
+    after-lock steps a Trello failure left to retry."""
     task: dict[str, Any]
     record: Record
     claim: Optional[str] = None
@@ -79,7 +80,7 @@ TASK_FIELDS = "_task"
 
 
 # The steps after the activation's transaction, in this order (the members before the claim comment, notifications
-# F§3); the task's ``after_lock`` lists those still to do.
+# F§3); the task's ``after_lock`` lists those still to do (``label``: the agent type label of the task's phase).
 AFTER_LOCK_STEPS = ("members", "label", "claim")
 
 
@@ -376,7 +377,8 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
             if phase == "review" and new.branch:  # workflow T§9: the card branch tip at activation
                 extra["review_head"] = gitutil.rev(project.paths.repo, f"refs/heads/{new.branch}")
             ident = task_id(assignment, restarts)
-            steps = [step for step in AFTER_LOCK_STEPS if step != "label" or set_implementer]
+            labelled = set_implementer or (phase != "impl" and record.kind != "question")  # phase-labels T§2
+            steps = [step for step in AFTER_LOCK_STEPS if step != "label" or labelled]
             task = {"id": ident, "card": card_id, "short": record.short, "phase": phase,
                     "kind": record.kind, "assignment": assignment, "branch": new.branch,
                     "worktree": str(worktree), "type": record.holder_type, "after_lock": steps,
@@ -473,21 +475,44 @@ def claim_text(project: Project, instance: str, record: Record) -> str:
     return f"{text} {note}" if note else text
 
 
-def implementer_label(project: Project, card_id: str, holder_type: str, *, snapshot: Snapshot | None = None) -> None:
-    """The implementer label (workflow T§8.1): the board label ``impl: <type>``, created on demand with the harness's
-    colour, added to the card. Migration supplies the live snapshot whose binding it checked."""
-    snap = snapshot if snapshot is not None else project.board.snapshot(LIVE)
-    name = labels.implementer_label_name(holder_type)
+def _agent_type_label(project: Project, name: str, holder_type: str, snap: Snapshot) -> str:
+    """The ID of the board label ``name``, created on demand with the colour of ``holder_type``'s harness."""
     color: Optional[str] = None
     if not any(label.name == name for label in snap.labels.values()):
         try:
             color = boardsettings.adapters_for(project)[holder_type.split("-", 1)[0]].label_color or None
         except KeyError:
             pass
-    label_id = labels.find_or_create_label(project, name, color, snap)
+    return labels.find_or_create_label(project, name, color, snap)
+
+
+def implementer_label(project: Project, card_id: str, holder_type: str, *, snapshot: Snapshot | None = None) -> None:
+    """The implementer label (workflow T§8.1): the board label ``impl: <type>``, created on demand with the harness's
+    colour, added to the card. Migration supplies the live snapshot whose binding it checked."""
+    snap = snapshot if snapshot is not None else project.board.snapshot(LIVE)
+    label_id = _agent_type_label(project, labels.implementer_label_name(holder_type), holder_type, snap)
     card = project.board.card(card_id, LIVE)
     if card is not None and label_id not in card.label_ids:
         project.trello.add_label(card_id, label_id)
+
+
+def phase_label(project: Project, card_id: str, phase: str, holder_type: str) -> None:
+    """The agent type label of a phase other than Implementation (phase-labels T§2): the card gets the label of
+    ``holder_type``, then loses the other labels of that phase, so a failure in between leaves two labels, never none.
+    The same type again writes nothing; a card no longer on the board is left alone."""
+    snap = project.board.snapshot(LIVE)
+    card = snap.cards.get(card_id)
+    if card is None:
+        return
+    harnesses = adapter_types(project.main_checkout, installed_only=False)
+    current = [snap.labels[label_id] for label_id in card.label_ids if label_id in snap.labels
+               and labels.is_agent_label(snap.labels[label_id].name, harnesses, phase)]
+    name = labels.agent_label_name(phase, holder_type)
+    if not any(label.name == name for label in current):
+        project.trello.add_label(card_id, _agent_type_label(project, name, holder_type, snap))
+    for label in current:
+        if label.name != name:
+            project.trello.remove_label(card_id, label.id)
 
 
 def after_lock(project: Project, lease: Lease, activated: Activated) -> None:
@@ -501,8 +526,10 @@ def finish(project: Project, lease: Lease, record: Record, task: dict[str, Any],
            activated: Optional[Activated] = None) -> list[str]:
     """Run the after-lock steps still listed in ``task["after_lock"]``, each on its own: ``members`` (the card's
     members, workflow F§14.1, before its first comment, so a failed ``members`` postpones ``claim``), ``label``
-    (the implementer label, listed only when the activation set ``implementer_type``: a label the user removed later
-    is never added again, workflow T§8.1) and ``claim`` (the claim comment, op-id ``claim-<assignment>``, idempotent).
+    (the agent type label of the task's phase: in Implementation the implementer label, listed only when the activation
+    set ``implementer_type``, so that a label the user removed later is never added again, workflow T§8.1; in the other
+    phases ``phase_label``, listed for every task and merge request card, phase-labels T§2) and ``claim`` (the claim
+    comment, op-id ``claim-<assignment>``, idempotent).
     The steps left are written back to the task (here and in the instance state) and returned."""
     pending = [step for step in task.get("after_lock") or [] if step in AFTER_LOCK_STEPS]
     done: list[str] = []
@@ -513,7 +540,10 @@ def finish(project: Project, lease: Lease, record: Record, task: dict[str, Any],
             if step == "members":
                 notify.ensure_members(project, record.card)
             elif step == "label" and record.holder_type:
-                implementer_label(project, record.card, record.holder_type)
+                if task.get("phase") == "impl":
+                    implementer_label(project, record.card, record.holder_type)
+                else:
+                    phase_label(project, record.card, task["phase"], record.holder_type)
             elif step == "claim":
                 text = claim_text(project, lease.instance, record)
                 project.trello.comment_once(record.card, text, f"claim-{record.assignment}")

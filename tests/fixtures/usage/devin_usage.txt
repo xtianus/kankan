@@ -1,0 +1,22 @@
+ ✓ You're all set. Run devin to get started.
+
+⠀⣴⣾⣶⡄⠀⠀⠀⠀
+⠀⠛⠿⠟⠻⣶⣾⣶⡄  Devin CLI
+⠀⣤⣶⣦⣴⠿⢿⠿⠃  v3000.18.2
+⠀⠻⢿⠿⠃⠀⠀⠀⠀
+
+ Pro · 49% remaining (resets in 2d 21h)
+
+┃ /usage                                                                                                                                                  11:35
+
+ Usage
+ Daily   ■■■■■■■■■■■■■■■■■■■■  0% used · resets in 21h 24m
+ Weekly  ■■■■■■■■■■■■■■■■■■■■  51% used · resets in 2d 21h
+
+ No usage yet in this session.
+
+ ● /tmp/kankan-model-check
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❭ Ask Devin to build features, fix bugs, or work on your code
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+SWE-2 High                                                                                                 Press alt+↑/alt+↓ to rate a response (thumbs up/down)

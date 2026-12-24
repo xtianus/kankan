@@ -20,6 +20,7 @@ from kankan.trello import Card, CheckItem, Comment, Label, Snapshot
 from kankan import analysis, cardsections, checklists, deps, ibranches, overlap, worktrees
 from kankan.cards import PHASE_STAGES, Record, list_stage, reassigning
 from kankan.model_catalog import AgentType
+from kankan.usage import UsageView
 
 if TYPE_CHECKING:
     from kankan.project import Project
@@ -159,7 +160,7 @@ class InstanceView:
     harness: str
     type: str  # the type of its ref
     liveness: str
-    state: Optional[str] = None  # working, waitinguser, idle, stalled (its state file)
+    state: Optional[str] = None  # working, waitinguser, waitingtests, idle, stalled (its state file)
     launcher_state: Optional[str] = None
     gave_up: bool = False
     # an unrecognized screen held for `screen_blocked_minutes`, or a dirty worktree without a card (agents T§5.9)
@@ -174,6 +175,8 @@ class InstanceView:
     # its agent failed to start `start_failure_threshold` times in a row: its type takes no card in its phase, the
     # instance is kept (assignment fallback T§4)
     not_starting: bool = False
+    # `waitingtests` that counts as working (suite warden F§6): a short wait, the integrator's, or one without estimate
+    short_test_wait: bool = False
 
     def working(self) -> bool:
         """Counts as `working` for `one-working` (agents T§6.3 rule 2): its state says so, or it holds an `assigned`
@@ -183,6 +186,8 @@ class InstanceView:
             return False
         if self.state == "working":
             return True
+        if self.state == "waitingtests" and not self.restarted:  # restarted: its ticket ended, its agent works
+            return self.short_test_wait
         return (self.assigned or self.restarted) and self.state not in ("waitinguser", "stalled")
 
     def idle(self) -> bool:
@@ -220,6 +225,11 @@ class Context:
     # devin-harness T§7: a type's model maker (its harness when unknown); T§8: whether a type is refused for its cost
     maker: Callable[[AgentType], str] = lambda agent_type: agent_type.harness
     cost_refused: Callable[[str, AgentType], bool] = lambda phase, agent_type: False
+    # harness-usage T§5: whether a type name's model costs nothing, per harness the types of its model-check usage-limit
+    # episode, and the allowances of the harnesses
+    free: Callable[[str], bool] = lambda name: False
+    limit_types: dict[str, list[str]] = field(default_factory=dict)
+    usage: UsageView = field(default_factory=UsageView)
     own_worktree: Optional[Path] = None  # an activation recheck: the activating instance's worktree (rule 8)
     _deps: dict[str, deps.DepStatus] = field(default_factory=dict)
     _dep_evaluator: Optional[deps.Evaluator] = field(default=None, init=False, repr=False)

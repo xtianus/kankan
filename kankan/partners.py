@@ -167,38 +167,14 @@ def summary(record: Mapping[str, Any], eligibility: tuple[bool, Optional[str]] =
 # ---------------------------------------------------------------------- liveness (T§6.4)
 
 def session_members(record: Mapping[str, Any]) -> list[int]:
-    """The processes left in the attempt's session that are not zombies and started no earlier than its runner, so a
-    session id reused since is never taken for the attempt's. A runner of another boot has no process left: its
-    identifiers mean nothing now."""
-    runner = record.get("runner")
-    if not isinstance(runner, Mapping) or not isinstance(runner.get("sid"), int):
-        return []
-    if runner.get("boot_id", procutil.boot_id()) != procutil.boot_id():
-        return []
-    started = runner.get("start")
-    members = []
-    for pid in procutil.pids_in_session(runner["sid"]):
-        begun = procutil.start_time(pid)
-        if begun is not None and (not isinstance(started, int) or begun >= started):
-            members.append(pid)
-    return members
+    """The processes left in the session of the attempt's runner (``procutil.detached_session``)."""
+    return procutil.detached_session(record.get("runner"))
 
 
 def members(record: Mapping[str, Any]) -> list[int]:
     """Every process left of the attempt (T§6.4): its session's, and those carrying its ``KANKAN_PARTNER_DIR`` in their
-    environment, which the harnesses pass to the tool calls they run in sessions of their own. The same pins apply:
-    this boot, started no earlier than the runner."""
-    found = set(session_members(record))
-    runner = record.get("runner")
-    if not isinstance(runner, Mapping) or runner.get("boot_id", procutil.boot_id()) != procutil.boot_id():
-        return sorted(found)
-    marker = _marker(record)
-    started = runner.get("start")
-    for pid in procutil.pids_with_env(marker) if marker else []:
-        begun = procutil.start_time(pid)
-        if begun is not None and (not isinstance(started, int) or begun >= started):
-            found.add(pid)
-    return sorted(found)
+    environment, which the harnesses pass to the tool calls they run in sessions of their own."""
+    return procutil.detached_members(record.get("runner"), _marker(record))
 
 
 def _marker(record: Mapping[str, Any]) -> Optional[str]:
@@ -210,13 +186,7 @@ def _marker(record: Mapping[str, Any]) -> Optional[str]:
 
 def end_members(record: Mapping[str, Any], exclude: Sequence[int] = ()) -> list[int]:
     """End every process of the attempt but ``exclude`` (``SIGTERM``, the grace, ``SIGKILL``); returns survivors."""
-    left: list[int] = []
-    for _ in range(DRAIN_ROUNDS):
-        left = [pid for pid in members(record) if pid not in exclude]
-        if not left:
-            return []
-        procutil.terminate_pids([(pid, procutil.start_time(pid)) for pid in left], grace=KILL_GRACE)
-    return [pid for pid in members(record) if pid not in exclude]
+    return procutil.drain(lambda: [pid for pid in members(record) if pid not in exclude], DRAIN_ROUNDS, KILL_GRACE)
 
 
 def _settled(directory: Path, record: dict[str, Any]) -> dict[str, Any]:
@@ -1053,8 +1023,7 @@ def run(directory_arg: str, cwd: Optional[str] = None) -> int:
     if paths is None or record is None or directory.parent.parent.parent != root(paths).resolve() \
             or not directory.name.isdigit() or record.get("status") != "starting" or record.get("runner") is not None:
         raise KankanError(Status.USAGE_ERROR, messages.PARTNER_RUN_REFUSED.format(path=directory_arg))
-    me = os.getpid()
-    identity = {"pid": me, "start": procutil.start_time(me), "sid": os.getsid(0), "boot_id": procutil.boot_id()}
+    identity = procutil.detached_identity()
     record = change_attempt(directory, lambda r: r.get("status") == "starting" and r.get("runner") is None
                             and r.update(runner=identity, status="running") is None) or record
     if record.get("status") != "running" or record.get("runner") != identity:

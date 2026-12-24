@@ -77,6 +77,8 @@ CATALOG_PROTOCOLS = ("json", "claude-stream-json", "devin-json")
 # devin-harness T§2: a catalog that names its own models; its adapter takes no ``models`` list
 NAMED_CATALOG = "devin-json"
 NAMED_MODELS_REFUSED = "devin models come from its catalog; name them with `names`"
+# harness-usage T§2: how the usage allowance of a harness is read
+USAGE_PROTOCOLS = ("claude-usage", "codex-app-server", "devin-screen")
 
 # strong-weak T§10, devin-harness T§9: ``from`` is the directory the ``files`` are linked from (a path, ``~`` expanded);
 # without it, the home variable's own value
@@ -166,6 +168,8 @@ class Adapter:
     optional: bool = False
     # devin-harness T§10: the login command the user runs in a terminal when the harness has no board login
     login_terminal: str = ""
+    # harness-usage T§2: ``{"protocol", "command"}``; empty: the allowance is unknown and never read
+    usage: dict[str, Any] = field(default_factory=dict)
     # devin-harness T§7: the maker of every model of the harness, else of the models of a family
     maker: str = ""
     makers: dict[str, str] = field(default_factory=dict)
@@ -217,9 +221,9 @@ def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any
 
 
 def _read(path: Path) -> dict[str, Any]:
-    if not path.exists():
-        return {}
     try:
+        if not path.exists():
+            return {}
         data = json.loads(path.read_text())
         if not isinstance(data, dict):
             raise ValueError("expected an object")
@@ -227,7 +231,7 @@ def _read(path: Path) -> dict[str, Any]:
             if not key.startswith("_") and value is not None and not isinstance(value, dict):
                 raise ValueError(f"adapter `{key}` must be an object or null")
         return data
-    except ValueError as err:
+    except (OSError, ValueError) as err:
         raise KankanError(Status.CONFIG_ERROR, f"invalid adapter overrides in {path}: {err}")
 
 
@@ -312,6 +316,12 @@ def adapter_types(main_checkout: Path | None = None, installed_only: bool = True
         raise KankanError(Status.CONFIG_ERROR, RESERVED_MESSAGE)
     return [key for key, entry in data.items()
             if not key.startswith("_") and (not installed_only or _entry_installed(entry))]
+
+
+def shipped_types() -> list[str]:
+    """The harnesses of the shipped adapters, installed or not: for ``destroy``, which works with an unreadable
+    adapter file (phase-labels T§5)."""
+    return [key for key in _shipped() if not key.startswith("_")]
 
 
 def optional_harness(harness: str) -> bool:
@@ -510,6 +520,19 @@ def partner_failure(adapter: Adapter, output: str) -> Optional[str]:
     return None
 
 
+def _check_usage(adapter: Adapter) -> None:
+    """harness-usage T§2: ``usage`` is empty, or a known protocol with a command without placeholders."""
+    usage = adapter.usage
+    if usage == {}:
+        return
+    if not isinstance(usage, dict) or set(usage) != {"protocol", "command"} or usage["protocol"] not in USAGE_PROTOCOLS:
+        raise ValueError(f"usage must hold a command and a protocol, one of {', '.join(USAGE_PROTOCOLS)}")
+    command = usage["command"]
+    if not command or not isinstance(command, list):
+        raise ValueError("usage command must be a nonempty string list")
+    _template(command, set())
+
+
 def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
     """Load the merged configuration and an already prepared catalog; never run discovery here."""
     if harness.lower() == RESERVED_TYPE:
@@ -584,6 +607,7 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         if not _name(adapter.exit_command):
             raise ValueError("invalid exit command")
         _check_login(adapter)
+        _check_usage(adapter)
         if not isinstance(adapter.label_color, str) or not _COLOR.fullmatch(adapter.label_color):
             raise ValueError("label_color must be a Trello label colour such as orange or blue_dark")
         if not isinstance(adapter.skills_dir, str):
@@ -988,6 +1012,9 @@ def last_submitted_prompt(adapter: Adapter, text: str) -> Optional[str]:
 
 
 DEVIN_QUOTA_BANNER = r"▲[^\S\r\n]+quota exhausted[^\S\r\n]*$"
+# one row of Devin's ``/usage`` report: the window, the percentage used and the optional reset text
+DEVIN_USAGE_ROW = (r"(?m)^[ \t]*(Daily|Weekly)[ \t]+[^\n]*?\s([0-9]+(?:\.[0-9]+)?)% used"
+                   r"(?: · (resets in [^\n]+))?")
 
 
 def _devin_usage_reset(lines: list[str], now: datetime) -> Optional[tuple[datetime, str]]:
@@ -1001,8 +1028,9 @@ def _devin_usage_reset(lines: list[str], now: datetime) -> Optional[tuple[dateti
     if not reports:
         return None
     resets = []
-    for window in re.findall(r"(?m)^[ \t]*(?:Daily|Weekly)[ \t]+[^\n]*?\s100% used · (resets in [^\n]+)",
-                             reports[-1]):
+    for _, used, window in re.findall(DEVIN_USAGE_ROW, reports[-1]):
+        if float(used) != 100 or not window:
+            continue
         reset = parse_resume(window, now)
         if reset is not None:
             resets.append((reset, window))
@@ -1171,8 +1199,12 @@ def parse_resume(text: str, now: datetime, tz: Optional[tzinfo] = None) -> Optio
     if date_match:
         year = int(date_match.group(3) or local_now.year)
         try:
-            return local_now.replace(year=year, month=months.index(date_match.group(1).lower()) + 1,
-                                     day=int(date_match.group(2)), hour=hour, minute=minute, second=0, microsecond=0)
+            dated = local_now.replace(year=year, month=months.index(date_match.group(1).lower()) + 1,
+                                      day=int(date_match.group(2)), hour=hour, minute=minute, second=0, microsecond=0)
+            # a date without a year far in the past is of the next year (harness-usage T§3)
+            if not date_match.group(3) and dated < local_now - timedelta(days=180):
+                dated = dated.replace(year=year + 1)
+            return dated
         except ValueError:
             return None
     candidate = local_now.replace(hour=hour, minute=minute, second=0, microsecond=0)

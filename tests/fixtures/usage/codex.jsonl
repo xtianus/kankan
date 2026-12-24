@@ -1,0 +1,2 @@
+{"id": 1, "result": {"userAgent": "kankan/0.180.0", "platformOs": "linux"}}
+{"id": 3, "result": {"rateLimits": {"limitId": "codex", "limitName": null, "normalModelSlug": null, "primary": {"usedPercent": 0, "windowDurationMins": 300, "resetsAt": 1798117271}, "secondary": {"usedPercent": 98, "windowDurationMins": 10080, "resetsAt": 1798326080}, "credits": {"hasCredits": false, "unlimited": false, "balance": "0"}, "individualLimit": null, "spendControlReached": false, "planType": "plus", "rateLimitReachedType": null}}}

@@ -241,6 +241,16 @@ Partner cache check: strong-weak F§10 test 8 and the fork behaviour are checked
 
 The processes of an attempt are those of its runner's Unix session and those whose environment holds the attempt's `KANKAN_PARTNER_DIR=<attempt dir>`. Claude Code and Codex run each tool call in a session of its own and pass the partner's environment on, so the variable is what reaches a partner's long tool call (a test run, a server) after the harness ended. Limitation: a descendant that both creates a session of its own and drops `KANKAN_PARTNER_DIR` from its environment is not reached. The launcher, a child subreaper, adopts it like any orphan of the agent, and the end of the instance's agent tree ends it.
 
+### 6.3 Suite warden tests
+
+The suite warden has four modules: `kankan/suiteturns.py` (the turn folder shared by all participants: queue, turn, estimates), `kankan/suitewarden.py` (the project's tickets, the runner `kankan suite-run`, `kankan suite`), `kankan/suitewait.py` (the launcher's side: waiting, prompts, comment and item) and `integrate.verify` for the verification. The design is in the [technical specification](../aispecs/suitewarden_spec_technical.md).
+
+[`tests/test_suiteturns.py`](../tests/test_suiteturns.py) runs participants against one folder, [`tests/test_suite_runner.py`](../tests/test_suite_runner.py) and [`tests/test_suitewarden.py`](../tests/test_suitewarden.py) real runners with short commands, [`tests/test_suitewait.py`](../tests/test_suitewait.py) the launcher with ticket records written by the test, [`tests/test_suite_verify.py`](../tests/test_suite_verify.py) the verification, and [`tests/test_suite_e2e.py`](../tests/test_suite_e2e.py) the whole path with the fake agent. Every test has its own HOME, so the default turn folder is private to it and never the one of the machine.
+
+The files in the turn folder are a contract between versions: participants with different kankan versions share it. Keep the names of the locks and the order in which they are taken, and only add fields to a ticket.
+
+A suite that you run by hand takes no turn. To see whether another one is running, use `kankan suite status` in a bound project.
+
 ## 7. Type annotations
 
 Conventions for annotating kankan's Python code. They prevail over any skill or general guide about Python typing.

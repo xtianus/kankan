@@ -56,12 +56,18 @@ def test_resume_labels_collected_unless_used_outside_kankans_lists(project, fake
     ("impl: devin-swe21-high", True),
     ("impl: claude-opus-medium", True),  # the prefix says it is kankan's
     ("impl: codex-gpt61sol-nosucheffort", True),
+    ("analysis: claude-opus56-high", True),
+    ("review: devin-swe21-medium", True),
+    ("integ: claude-sonnet56-low", True),
     ("claude-opus55-medium", True),
     ("codex-gpt61sol-high", True),
     ("Resume 2026-12-22 18:30", True),
     ("impl: backend", False),
     ("impl:  claude-opus56-low", False),
     ("impl: nosuch-opus56-low", False),
+    ("review: needs-more-work", False),
+    ("review: nosuch-opus56-low", False),
+    ("integration: claude-opus56-low", False),  # it names a branch
     ("nosuch-opus56-low", False),
     ("claude-code-review", False),
     ("devin-swe21-high", False),  # no version set a bare label for Devin
@@ -83,6 +89,31 @@ def test_is_dynamic(name, dynamic):
     assert labels.is_dynamic(name, ["claude", "codex", "devin"]) is dynamic
 
 
+@pytest.mark.parametrize("name, phases", [
+    ("analysis: claude-opus56-low", ["analysis"]),
+    ("impl: claude-opus56-low", ["impl"]),
+    ("review: claude-opus56-low", ["review"]),
+    ("integ: claude-opus56-low", ["integration"]),
+    ("claude-opus56-low", ["impl"]),  # set by an earlier version as the implementer label
+    ("claude-related", []),
+    ("Resume 2026-12-22 18:30", []),
+])
+def test_is_agent_label_of_a_phase(name, phases):
+    harnesses = ["claude", "codex", "devin"]
+    assert [phase for phase in labels.AGENT_LABEL_PREFIXES if labels.is_agent_label(name, harnesses, phase)] == phases
+    assert labels.is_agent_label(name, harnesses) is bool(phases)
+
+
+@pytest.mark.parametrize("phase, name", [
+    ("analysis", "analysis: claude-opus56-low"),
+    ("impl", "impl: claude-opus56-low"),
+    ("review", "review: claude-opus56-low"),
+    ("integration", "integ: claude-opus56-low"),
+])
+def test_agent_label_name(phase, name):
+    assert labels.agent_label_name(phase, "claude-opus56-low") == name
+
+
 def names(found):
     return [label.name for label in found]
 
@@ -91,59 +122,36 @@ def closed_reads(fake):
     return [path for method, path in fake.requests if path.endswith("/cards/closed")]
 
 
-def test_obsolete_labels_are_those_no_card_carries(project, fake_trello):
+def test_obsolete_labels_are_those_no_unarchived_card_carries(project, fake_trello):
     board = project.cfg.board_id
-    lists = [project.cfg.lists["impl"], fake_trello.add_list(board, "Ideas")["id"],
-             fake_trello.add_list(board, "Old", closed=True)["id"], project.cfg.lists["done"]]
-    for index, list_id in enumerate(lists):
-        label = fake_trello.add_label(board, f"impl: claude-opus5{index}-low")
-        card = fake_trello.add_card(list_id, f"card {index}")
+    ideas, old = (fake_trello.add_list(board, name, closed=name == "Old")["id"] for name in ("Ideas", "Old"))
+    for name, list_id, archived in [
+            ("analysis: claude-opus56-low", project.cfg.lists["impl"], False),
+            ("review: claude-opus56-low", ideas, False),
+            ("impl: claude-opus56-low", project.cfg.lists["done"], True),
+            ("integ: claude-opus56-low", old, False),
+            ("Resume 2026-12-22 18:30", old, True)]:
+        label = fake_trello.add_label(board, name)
+        card = fake_trello.add_card(list_id, name)
         fake_trello.user_label(card["id"], label["id"])
-    fake_trello.state["cards"][card["id"]]["closed"] = True  # the last one is archived
-    fake_trello.add_label(board, "impl: codex-gpt61sol-high", "sky")
-    fake_trello.add_label(board, "claude-opus55-medium")
-    fake_trello.add_label(board, "impl: backend")
-    assert names(labels.obsolete_labels(project)) == ["claude-opus55-medium", "impl: codex-gpt61sol-high"]
-
-
-def test_obsolete_labels_without_candidates_reads_no_archived_cards(project, fake_trello):
-    label = fake_trello.add_label(project.cfg.board_id, "impl: claude-opus56-low")
-    card = fake_trello.add_card(project.cfg.lists["impl"], "Task")
-    fake_trello.user_label(card["id"], label["id"])
-    fake_trello.add_label(project.cfg.board_id, "Resume hiring")
+        fake_trello.state["cards"][card["id"]]["closed"] = archived
+    for name in ("impl: codex-gpt61sol-high", "claude-opus55-medium", "impl: backend", "integration:cms-rework"):
+        fake_trello.add_label(board, name)
     fake_trello.requests.clear()
-    assert labels.obsolete_labels(project) == []
+    assert names(labels.obsolete_labels(project)) == [
+        "Resume 2026-12-22 18:30", "claude-opus55-medium", "impl: claude-opus56-low", "impl: codex-gpt61sol-high",
+        "integ: claude-opus56-low"]
     assert closed_reads(fake_trello) == []
 
 
-@pytest.mark.parametrize("change", ["archived", "restored", "labelled", "renamed"])
-def test_obsolete_labels_sees_a_change_during_the_archived_read(project, fake_trello, monkeypatch, change):
+def test_obsolete_labels_counts_a_card_whose_list_is_unknown(project, fake_trello, monkeypatch):
     label = fake_trello.add_label(project.cfg.board_id, "impl: claude-opus56-low")
     card = fake_trello.add_card(project.cfg.lists["impl"], "Task")
-    state = fake_trello.state["cards"][card["id"]]
-    if change == "restored":
-        fake_trello.user_label(card["id"], label["id"])
-        state["closed"] = True
-    original = project.board.closed_cards
-    reads = []
-
-    def read(**kwargs):
-        if change == "archived":
-            fake_trello.user_label(card["id"], label["id"])
-            state["closed"] = True
-        if change == "restored":
-            state["closed"] = False
-        found = original(**kwargs)
-        reads.append(len(found))
-        if change == "labelled":
-            fake_trello.user_label(card["id"], label["id"])
-        if change == "renamed":
-            fake_trello.state["labels"][label["id"]]["name"] = "Backend"
-        return found
-
-    monkeypatch.setattr(project.board, "closed_cards", read)
+    fake_trello.user_label(card["id"], label["id"])
+    snapshot = project.board.snapshot(LIVE)
+    del snapshot.lists[project.cfg.lists["impl"]]
+    monkeypatch.setattr(project.board, "snapshot", lambda fresh: snapshot)
     assert labels.obsolete_labels(project) == []
-    assert reads == [1 if change == "archived" else 0]
 
 
 def test_obsolete_labels_never_names_a_configured_label(project, fake_trello):

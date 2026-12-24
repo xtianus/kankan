@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 
 from kankan import fastpoll_titles
-from kankan import (checklists, clock, faults, gitutil, instancestate, messages, partners, prefix, procutil,
+from kankan import (checklists, clock, faults, gitutil, instancestate, messages, partners, prefix, procutil, suitewarden,
                     worktrees)
 from kankan.boardreader import LIVE
 from kankan.cards import Record, reassigning
@@ -494,6 +494,8 @@ def accept(launcher: Launcher, cls: Classification, card: Card, record: Record, 
     if cancel is not None:
         launcher.log("limit_reassign_cancelled", card=card.id, op=data["op"], reason=cancel)
         return
+    # suite warden T§5: before the stop barrier, which refuses while the runner, a kankan command, is in the tree
+    suitewarden.end_tickets(project.paths, launcher.instance, messages.SUITE_REASSIGNED)
     if record.kind == "question" and record.conversation:
         from kankan import qa
         try:
@@ -546,6 +548,7 @@ def _complete(launcher: Launcher, data: dict[str, Any], frozen: Optional[list[tu
     if end is None:
         end = _window_end(launcher)
     if frozen is None:
+        suitewarden.end_tickets(launcher.project.paths, launcher.instance, messages.SUITE_REASSIGNED)
         frozen = _freeze(launcher, card_id, data, end)
         if frozen is None:
             return False
@@ -1069,6 +1072,7 @@ def retire(launcher: Launcher) -> None:
     # strong-weak T§6.4: the stalled conversation's partners (none is active once the stop barrier let the
     # acceptance through) end first, and the retired task's attempt directories go
     partners.end_other_tasks(launcher.project.paths, launcher.instance, keep=None)
+    suitewarden.end_tickets(launcher.project.paths, launcher.instance, messages.SUITE_REASSIGNED)
     if agent is not None:
         survivors = procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid),
                                                   grace=launcher.kill_grace(), keep=launcher.adapter.restart_keep,

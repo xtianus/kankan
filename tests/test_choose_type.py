@@ -2,6 +2,7 @@
 workflow technical §8.1; agents technical §5.9)."""
 import json
 from dataclasses import replace
+from datetime import datetime
 
 import pytest
 
@@ -11,12 +12,14 @@ from kankan import boardsettings, checklists, dispatcher, labels
 from kankan.cards import Record
 from kankan.config import save_config
 from kankan.model_catalog import parse_type
+from kankan.usage import Allowance, UsageView
 from kankan.workflow import Context, InstanceView
 from tests.helpers import bind_project
 
 CLAUDE = "claude-opus55-medium"
 CLAUDE_OLD = "claude-opus48-medium"
 CODEX = "codex-gpt61sol-high"
+CLAUDE_GONE = "claude-opus1-max"  # a type no adapter offers any more
 
 
 @pytest.fixture
@@ -185,6 +188,22 @@ def test_review_prefers_another_harness_unless_capped(project, fake, types):
                   views=[view("review-codex-1", CODEX)]) == CLAUDE  # the Codex reviewer works
 
 
+@pytest.mark.parametrize("names, expected", [
+    ([f"analysis: {CODEX}", f"impl: {CLAUDE_GONE}"], CODEX),
+    ([f"impl: {CLAUDE_GONE}"], CODEX),
+    (["claude-related", f"impl: {CLAUDE_GONE}"], CODEX),
+    (["codex-related", f"impl: {CLAUDE_GONE}"], CODEX),
+    (["claude-related"], CLAUDE),  # not an implementer label: no preference
+    ([f"analysis: {CLAUDE}"], CLAUDE),
+])
+def test_review_preference_reads_only_implementer_labels(project, fake, types, names, expected):
+    """phase-labels F§3 and F§7 check 7 (T§3): the harness of an implementer label whose type is no longer offered."""
+    review = {"review": [CLAUDE, CODEX]}
+    room = {("review", "claude"): 2, ("review", "codex"): 2}
+    labelled = card(project, fake, "review", labels=names)
+    assert choose(project, types, labelled, "review", phase_types=review, maxima=room) == expected
+
+
 # ---------------------------------------------------------------------- a type paused by an instance not starting
 
 CODEX_MEDIUM = "codex-gpt61sol-medium"
@@ -219,6 +238,17 @@ def test_card_restricted_by_only_use_waits_unavailable(project, fake, types):
     assert choose(project, types, ticked, phase_types={"impl": [CLAUDE, CODEX]},
                   maxima={("impl", "claude"): 3, ("impl", "codex"): 3},
                   views=[not_starting("impl-codex-1", CODEX)]) == dispatcher.UNAVAILABLE
+
+
+def test_type_item_against_the_type_in_force(project, fake, types):
+    """harness-items F§5 test 4: an item naming a type keeps requiring it; a harness item follows the type in force."""
+    typed = card(project, fake, ticks=[f"only use {CLAUDE} for implementation"])
+    harness = card(project, fake, ticks=["only use claude for implementation"])
+    room = {("impl", "claude"): 3}
+    for ident in (typed, harness):
+        assert choose(project, types, ident, phase_types={"impl": [CLAUDE]}, maxima=room) == CLAUDE
+    assert choose(project, types, typed, phase_types={"impl": [CLAUDE_OLD]}, maxima=room) == dispatcher.UNAVAILABLE
+    assert choose(project, types, harness, phase_types={"impl": [CLAUDE_OLD]}, maxima=room) == CLAUDE_OLD
 
 
 def test_not_starting_reason_wins_over_busy(project, fake, types):
@@ -320,3 +350,203 @@ def test_serving_order_and_default_maximum_of_card_only_harnesses(project, isola
     maxima = dispatcher.maxima(project)
     assert maxima[("impl", "zzz2")] == 7 and maxima[("impl", "zzz1")] == 8
     assert all(maxima[("impl", harness)] == 5 for harness in ("claude", "codex", "devin", "zzz9"))
+
+
+# ------------------------------------------------------------------- usage allowances and free types (harness-usage T§6)
+
+NOW = 1_800_000_000.0
+DEVIN = "devin-paid-high"  # stand-ins: the choice looks only at a type's name, harness, model maker and cost
+FREE = "devin-free-high"
+FREE_TWO = "devin-freetoo-high"
+THREE = [CLAUDE, CODEX, DEVIN]
+
+
+def allow(short, short_hours, week, week_hours=100.0):
+    def reset(hours):
+        return None if hours is None else NOW + hours * 3600
+    return Allowance(short, reset(short_hours), week, reset(week_hours))
+
+
+def usage_choose(project, types, card_id, allowances, serving=THREE, phase="impl", stale=(), views=(),
+                 free=(FREE, FREE_TWO), limits=None, limit_types=None, room=3, **kwargs):
+    fake_types = {name: replace(types(CLAUDE), harness="devin", model_name=name.split("-")[1], effort="high")
+                  for name in (DEVIN, FREE, FREE_TWO)}
+
+    def resolve(name):
+        return fake_types.get(name) or types(name)
+    ctx = ctx_for(project, resolve, {phase: list(serving)}, views=views,
+                  maxima={(phase, name.split("-")[0]): room for name in serving}, **kwargs)
+    ctx = replace(ctx, free=lambda name: name in free, usage=UsageView(NOW, allowances, frozenset(stale)),
+                  check_limits=limits or {}, limit_types=limit_types or {})
+    result = dispatcher.choose_type(ctx.snapshot.cards[card_id], phase, ctx)
+    return result if isinstance(result, str) else result.name
+
+
+@pytest.mark.parametrize("claude, codex, devin, expected", [
+    ((70, 4, 50), (40, 2, 80), None, CLAUDE),
+    ((70, 4, 50), (55, 2, 80), None, CODEX),
+    ((10, 0.5, 60), None, (60, 4, 30), CLAUDE),
+    ((41, 3, 51), (100, 5, 2), None, CLAUDE),
+    ((90, 5, 50), (75, 2, 50), (60, 1.5, 50), CODEX),
+    ((0, 3, 50), (15, 4, 5), None, CODEX),
+])
+def test_usage_examples_with_paid_types(project, fake, types, claude, codex, devin, expected):
+    """harness-usage F§4, the table of paid types."""
+    values = {"claude": claude, "codex": codex, "devin": devin}
+    serving = [name for name in THREE if values[name.split("-")[0]] is not None]
+    allowances = {harness: allow(*value) for harness, value in values.items() if value is not None}
+    assert usage_choose(project, types, card(project, fake), allowances, serving) == expected
+
+
+@pytest.mark.parametrize("phase, implementer, week, devin_busy, expected", [
+    ("impl", None, 80, False, FREE),
+    ("impl", None, 80, True, CLAUDE),
+    ("review", CLAUDE, 80, False, FREE),
+    ("review", FREE, 80, False, CLAUDE),
+    ("review", FREE, 5, False, FREE),
+])
+def test_usage_examples_with_a_free_type(project, fake, types, phase, implementer, week, devin_busy, expected):
+    """harness-usage F§4, the table with a free type: Devin has nothing left in both windows."""
+    ident = card(project, fake, phase, labels=[f"impl: {implementer}"] if implementer else [])
+    allowances = {"claude": allow(90, 4, week), "devin": allow(0, 4, 0)}
+    views = [view(f"{phase}-devin-1", FREE)] if devin_busy else []
+    assert usage_choose(project, types, ident, allowances, [CLAUDE, FREE], phase, views=views) == expected
+
+
+@pytest.mark.parametrize("codex_week, expected", [(40, CODEX), (5, CLAUDE)])
+def test_usage_independence_needs_a_week_left(project, fake, types, codex_week, expected):
+    """harness-usage F§6 test 4."""
+    ident = card(project, fake, "review", labels=[f"impl: {CLAUDE}"])
+    allowances = {"claude": allow(90, 3, 60), "codex": allow(30, 3, codex_week)}
+    assert usage_choose(project, types, ident, allowances, [CLAUDE, CODEX], "review") == expected
+
+
+def test_usage_exact_limits(project, fake, types):
+    both = [CLAUDE, CODEX]
+    ident = card(project, fake)
+
+    def pick(claude, codex):
+        return usage_choose(project, types, ident, {"claude": allow(*claude), "codex": allow(*codex)}, both)
+    # 10% of the week is not nearly finished, less is
+    assert pick((20, 5, 50), (90, 5, 10)) == CODEX
+    assert pick((20, 5, 50), (90, 5, 9.9)) == CLAUDE
+    assert pick((20, 5, 9), (90, 5, 9)) == CODEX  # every type is nearly finished
+    # a difference of 20 points is not alike
+    assert pick((70, 4, 50), (50, 2, 50)) == CLAUDE
+    assert pick((70, 4, 50), (50.1, 2, 50)) == CODEX
+    # a reset in exactly one hour makes the week decide
+    assert pick((10, 1, 90), (80, 5, 40)) == CLAUDE
+    assert pick((10, 1.001, 90), (80, 5, 40)) == CODEX
+    assert pick((10, 0, 90), (80, 5, 40)) == CODEX  # a reset that is now is not ahead
+    # a window without a known reset comes last; equal allowances leave the fewest instances, then the order
+    assert pick((70, None, 50), (60, 4, 50)) == CODEX
+    assert pick((70, 4, 50), (70, 4, 50)) == CLAUDE
+    assert usage_choose(project, types, ident, {"claude": allow(70, 4, 50), "codex": allow(70, 4, 50)}, both,
+                        views=[view("impl-claude-1", CLAUDE, "waitinguser")]) == CODEX
+
+
+def test_usage_unknown_allowances(project, fake, types):
+    ident = card(project, fake)
+    both = [CLAUDE, CODEX]
+    assert usage_choose(project, types, ident, {}, both) == CLAUDE
+    assert usage_choose(project, types, ident, {}, both,
+                        views=[view("impl-claude-1", CLAUDE, "waitinguser")]) == CODEX
+    # a known allowance is preferred to an unknown one, however little is left
+    assert usage_choose(project, types, ident, {"codex": allow(1, 4, 50)}, both) == CODEX
+    assert usage_choose(project, types, ident, {"codex": allow(0, 4, 50)}, both) == CLAUDE
+
+
+def test_usage_used_up_reasons(project, fake, types):
+    ident = card(project, fake)
+    both = [CLAUDE, CODEX]
+
+    def when(hours):
+        return datetime.fromtimestamp(NOW + hours * 3600).strftime("%Y-%m-%d %H:%M")
+    assert usage_choose(project, types, ident, {"claude": allow(0, 3, 50)}, [CLAUDE]) == \
+        f"claude allowance used up, resets {when(3)}"
+    assert usage_choose(project, types, ident, {"claude": allow(50, 3, 0, 100)}, [CLAUDE]) == \
+        f"claude allowance used up, resets {when(100)}"
+    # both windows used up: back when both have reset; the harness that is back first is named
+    assert usage_choose(project, types, ident, {"claude": allow(0, 3, 0, 100), "codex": allow(0, 5, 50)}, both) == \
+        f"codex allowance used up, resets {when(5)}"
+    assert usage_choose(project, types, ident, {"claude": allow(0, None, 50), "codex": allow(0, 5, 50)}, both) == \
+        f"codex allowance used up, resets {when(5)}"
+    assert usage_choose(project, types, ident, {"claude": allow(0, 3, 0, None)}, [CLAUDE]) == "claude allowance used up"
+
+
+def test_usage_stale_harness_comes_before_the_allowance(project, fake, types):
+    ident = card(project, fake)
+    both = [CLAUDE, CODEX]
+    allowances = {"claude": allow(0, 3, 50)}
+    assert usage_choose(project, types, ident, allowances, both, stale=["codex"]) == dispatcher.READING_USAGE
+    assert usage_choose(project, types, ident, allowances, [CLAUDE], stale=["claude"]) == dispatcher.READING_USAGE
+    # a type that cannot take the card is not read
+    assert usage_choose(project, types, ident, {}, both, stale=["codex"],
+                        views=[view("impl-codex-1", CODEX)]) == CLAUDE
+    ctx = replace(ctx_for(project, types, {"impl": both}, views=[view("impl-codex-1", CODEX)],
+                          maxima={("impl", "claude"): 3, ("impl", "codex"): 3}),
+                  usage=UsageView(NOW, {}, frozenset(["claude", "codex"])))
+    assert dispatcher.stale_for(ctx.snapshot.cards[ident], "impl", ctx) == {"claude"}
+    assert [t.name for t in dispatcher.roomy_types(ctx.snapshot.cards[ident], "impl", ctx)] == [CLAUDE]
+
+
+@pytest.mark.parametrize("allowances, stale", [
+    ({}, ["devin", "claude"]), ({}, []), ({"devin": allow(0, 4, 0), "claude": allow(90, 4, 90)}, [])])
+def test_usage_free_type_is_chosen_whatever_the_allowance(project, fake, types, allowances, stale):
+    assert usage_choose(project, types, card(project, fake), allowances, [CLAUDE, FREE], stale=stale) == FREE
+
+
+def test_usage_free_review_waits_only_for_a_more_independent_type(project, fake, types):
+    by_claude = card(project, fake, "review", labels=[f"impl: {CLAUDE}"])
+    by_devin = card(project, fake, "review", labels=[f"impl: {FREE}"])
+    serving = [CLAUDE, FREE]
+    assert usage_choose(project, types, by_claude, {}, serving, "review", stale=["claude"]) == FREE
+    assert usage_choose(project, types, by_devin, {}, serving, "review", stale=["claude"]) == dispatcher.READING_USAGE
+    # among free types the more independent one, then the fewest instances and the order
+    assert usage_choose(project, types, card(project, fake), {}, [FREE, FREE_TWO]) == FREE
+    assert usage_choose(project, types, card(project, fake), {}, [FREE_TWO, FREE]) == FREE_TWO
+
+
+def test_usage_free_types_and_limits(project, fake, types):
+    ident = card(project, fake)
+    serving = [FREE]
+
+    def pick(**kwargs):
+        return usage_choose(project, types, ident, {}, serving, **kwargs)
+    paid_stall = view("analysis-devin-1", DEVIN, "limited")
+    free_stall = view("analysis-devin-2", FREE_TWO, "limited")
+    assert pick(views=[paid_stall]) == FREE
+    assert pick(views=[free_stall]) == "devin usage limit (analysis-devin-2)"
+    assert pick(views=[paid_stall, free_stall]) == "devin usage limit (analysis-devin-2)"
+    limits = {"devin": "devin usage limit"}
+    assert pick(limits=limits, limit_types={"devin": [DEVIN]}) == FREE
+    assert pick(limits=limits, limit_types={"devin": [FREE_TWO]}) == "devin usage limit"
+    assert pick(limits=limits, limit_types={"devin": [DEVIN, FREE]}) == "devin usage limit"
+    # a paid type is stopped by either
+    assert usage_choose(project, types, ident, {}, [DEVIN], views=[free_stall]) == \
+        "devin usage limit (analysis-devin-2)"
+    assert usage_choose(project, types, ident, {}, [DEVIN], limits=limits,
+                        limit_types={"devin": [FREE]}) == "devin usage limit"
+    # the other rules hold for a free type
+    assert pick(logged_out=["devin"]) == dispatcher.LOGGED_OUT
+    assert pick(check=lambda t: "needed") == dispatcher.NOT_VERIFIED
+    assert pick(views=[view("impl-devin-1", FREE_TWO)]) == f"type {FREE} busy"
+    assert pick(views=[view("impl-devin-1", FREE, "waitinguser")], room=1) == dispatcher.MAX_REACHED
+
+
+def test_usage_context_tells_free_types_and_limit_contributors(project, monkeypatch):
+    adapters = boardsettings.adapters_for(project)
+    claude = adapters["claude"]
+    models = dict(claude.models)
+    new, old = (parse_type(name, adapters).model for name in (CLAUDE, CLAUDE_OLD))
+    models[new] = {**models[new], "cost": "free"}
+    models[old] = {**models[old], "cost": "paid"}  # as a fusion with a paid lead and a free sidekick
+    monkeypatch.setattr(boardsettings, "adapters_for",
+                        lambda _: {**adapters, "claude": replace(claude, models=models)})
+    monkeypatch.setattr(boardsettings, "limit_blocks",
+                        lambda _: {"claude": {"id": "claude-1", "contributors": [CLAUDE], "cause": "usage limit"}})
+    ctx = dispatcher.context(project, project.board.snapshot(LIVE))
+    assert ctx.free(CLAUDE)
+    for name in (CLAUDE_OLD, CODEX, CLAUDE_GONE, "nothing-x-high", "claude"):
+        assert not ctx.free(name), name
+    assert ctx.limit_types == {"claude": [CLAUDE]}

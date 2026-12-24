@@ -71,7 +71,7 @@ def test_normalization_steps_and_stays(project, fake):
     assert workflow["skip review phase"] and not workflow["skip analysis phase"]
     assert workflow["skip partner in implementation"]  # strong-weak F§3: its workflow default
     assert not workflow["skip partner in review"] and not workflow["skip partner in integration"]  # partner-tests F§3.1
-    assert f"only use {CLAUDE} for analysis" in workflow and not any("codex" in item for item in workflow)
+    assert "only use claude for analysis" in workflow and not any("codex" in item for item in workflow)
     assert member["id"] in card["idMembers"]
     assert len([c for c in fake.card_comments(raw["id"]) if "this card is normalized" in c]) == 1
     assert read_json(project.paths.kankan_dir / normalize.FILE, {})[raw["id"]] == {"stay": 1, "commented": True}
@@ -298,16 +298,53 @@ def test_skip_affected_files_default_and_preserved_selection(project, fake, sele
     assert items(fake, second["id"], checklists.WORKFLOW)[option] is selected
 
 
+def only_use_items(fake, card_id):
+    """The `only use` items of the card's `Workflow` checklist in board order, with their ticks."""
+    found = [item for c in fake.state["checklists"].values()
+             if c["idCard"] == card_id and c["name"] == checklists.WORKFLOW for item in c["checkItems"]]
+    return [(item["name"], item["state"] == "complete") for item in sorted(found, key=lambda item: item["pos"])
+            if item["name"].startswith("only use ")]
+
+
 def test_only_use_items_follow_the_serving_harnesses(project, fake):
-    """harness-enable F§7 and F§11 test 15: a newly normalized card is offered the types and harnesses serving each
-    phase at that moment — here a Codex type enabled only on the cards — and no item of disabled Claude."""
+    """harness-items F§5 tests 1 and 2, harness-enable F§7 and F§11 test 15: a newly normalized card is offered one
+    item per harness serving each phase at that moment, and none of a disabled harness."""
     from tests.test_choose_type import write_card_values
     codex = "codex-gpt61sol-high"
-    for phase in ("analysis", "impl", "review"):
-        write_card_values(project, phase, {"claude": None, "codex": codex})
+    norm = project.cfg.lists["normalization"]
+
+    def normalized(values):
+        for phase in ("analysis", "impl", "review"):
+            write_card_values(project, phase, values[phase])
+        raw = fake.add_card(norm, "Task", desc="")
+        run(project)
+        return only_use_items(fake, raw["id"])
+
+    def unticked(*pairs):
+        return [(f"only use {who} for {phase}", False) for who, phase in pairs]
+
+    both = {"claude": CLAUDE, "codex": codex}
+    assert normalized({phase: both for phase in ("analysis", "impl", "review")}) == unticked(
+        ("claude", "analysis"), ("codex", "analysis"), ("claude", "implementation"), ("codex", "implementation"),
+        ("claude", "review"), ("codex", "review"))
+    claude = {"claude": CLAUDE}
+    assert normalized({"analysis": claude, "impl": claude, "review": both}) == unticked(
+        ("claude", "analysis"), ("claude", "implementation"), ("claude", "review"), ("codex", "review"))
+    only_codex = {"claude": None, "codex": codex}
+    assert normalized({phase: only_codex for phase in ("analysis", "impl", "review")}) == unticked(
+        ("codex", "analysis"), ("codex", "implementation"), ("codex", "review"))
+
+
+def test_normalizing_again_keeps_the_items_naming_a_type(project, fake):
+    """harness-items F§5 test 3."""
     raw = fake.add_card(project.cfg.lists["normalization"], "Task", desc="")
     run(project)
-    workflow = items(fake, raw["id"], checklists.WORKFLOW)
-    assert f"only use {codex} for analysis" in workflow
-    assert "only use codex for implementation" in workflow
-    assert not any("claude" in item for item in workflow)
+    checklist = next(c for c in fake.state["checklists"].values()
+                     if c["idCard"] == raw["id"] and c["name"] == checklists.WORKFLOW)
+    for phase, ticked in (("analysis", True), ("review", False)):
+        project.trello.create_check_item(checklist["id"], f"only use {CLAUDE} for {phase}", ticked, card_id=raw["id"])
+    card_of(fake, raw["id"])["name"] = "Task"
+    run(project)
+    assert card_of(fake, raw["id"])["name"] == NORMALIZED + "Task"
+    typed = [(name, ticked) for name, ticked in only_use_items(fake, raw["id"]) if CLAUDE in name]
+    assert typed == [(f"only use {CLAUDE} for analysis", True), (f"only use {CLAUDE} for review", False)]

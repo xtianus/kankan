@@ -55,18 +55,9 @@ def merge_request(card: Card, record: Optional[Record]) -> bool:
 
 
 def offered_items(project: Project) -> list[str]:
-    """The `only use` items offered now (workflow T§4.3), from the effective phase settings; with an adapter that
-    cannot be read, the harnesses serving each phase only."""
-    types: dict[str, list[str]] = {}
-    harnesses: dict[str, list[str]] = {}
-    for phase in ("analysis", "impl", "review"):
-        harnesses[phase] = boardsettings.serving(project, phase)
-        try:
-            types[phase] = [agent_type.name for agent_type in boardsettings.phase_types(project, phase)]
-        except KankanError as err:
-            project.log("normalization_types_unknown", phase=phase, error=err.message)
-            types[phase] = []
-    return checklists.only_use_items(types, harnesses)
+    """The `only use` items offered now (workflow T§4.3): one per harness serving each phase."""
+    return checklists.only_use_items({phase: boardsettings.serving(project, phase)
+                                      for phase in ("analysis", "impl", "review")})
 
 
 def wanted_items(project: Project, card: Card, record: Optional[Record], offered: list[str]) -> list[tuple[str, bool]]:

@@ -6,6 +6,8 @@ With the full test policy, the same card can run the project's whole test suite 
 
 ## 2. Tests in each phase
 
+With the suite warden on, every full suite below is executed by it ([suite warden F§2](suitewarden_spec_functional.md#2-which-test-runs-take-a-ticket)); the policies are unchanged.
+
 The card's test options ([workflow F§4.3](v0.2/workflow_spec_functional.md#43-card-checklists)), the rule of merges that change no file and the documentation-only rule ([workflow F§9.1](v0.2/workflow_spec_functional.md#91-steps-and-guarantees)) still decide the card's test policy. The policy tells each phase's agent which tests it runs itself:
 
 | Card's policy | Implementer | Reviewer | Integrator | kankan verification |

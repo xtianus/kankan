@@ -129,6 +129,9 @@ def test_unreadable_override_files_are_config_errors(tmp_path):
     assert "invalid adapter overrides" in refused(checkout=checkout)
     (checkout / "kankan.tune" / "agents.json").write_text(json.dumps({"claude": "x"}))
     assert "must be an object" in refused(checkout=checkout)
+    (checkout / "kankan.tune" / "agents.json").unlink()
+    (checkout / "kankan.tune" / "agents.json").mkdir()  # reading a directory fails, also as root
+    assert "invalid adapter overrides" in refused(checkout=checkout)
 
 
 # ---------------------------------------------------------------------- validation (§2.1)
@@ -1341,3 +1344,32 @@ def test_devin_working_composer_rejects_controls_after_footer():
         screen = working + suffix
         assert not adapters.devin_working_composer(screen)
         assert adapters.devin_composer(screen) == 'empty'
+
+
+# ---------------------------------------------------------------------- the usage key (harness-usage T§2, T§3)
+
+def test_shipped_usage_keys(shipped):
+    assert load_adapter(None, "claude").usage["protocol"] == "claude-usage"
+    assert load_adapter(None, "codex").usage == {"protocol": "codex-app-server", "command": ["codex", "app-server"]}
+
+
+@pytest.mark.parametrize("usage", [
+    "claude", [], {"command": None}, {"protocol": "other", "command": ["x"]},
+    {"protocol": "claude-usage", "command": []}, {"protocol": "claude-usage", "command": "x"},
+    {"protocol": "claude-usage", "command": ["{model}"]},
+    {"protocol": "claude-usage", "command": ["x"], "more": 1}])
+def test_invalid_usage_keys(tmp_path, usage):
+    assert "invalid adapter for claude" in refused(project(tmp_path, {"claude": {"usage": usage}}))
+
+
+def test_usage_null_deletes_the_key(tmp_path):
+    assert load_adapter(project(tmp_path, {"claude": {"usage": None}}), "claude").usage == {}
+
+
+@pytest.mark.parametrize("text, now, year", [
+    ("resets Jan 2, 11am", datetime(2026, 12, 24, tzinfo=timezone.utc), 2027),
+    ("resets Dec 30, 11am", datetime(2026, 12, 24, tzinfo=timezone.utc), 2026),
+    ("resets Dec 24, 11am", datetime(2026, 12, 25, tzinfo=timezone.utc), 2026),
+    ("resets Jan 2, 2026, 11am", datetime(2026, 12, 24, tzinfo=timezone.utc), 2026)])
+def test_resume_date_without_a_year_at_the_end_of_the_year(text, now, year):
+    assert parse_resume(text, now, timezone.utc).year == year

@@ -13,6 +13,11 @@
       "auth",
       "status"
     ],
+    "usage": {
+      "protocol": "claude-usage",
+      "command": ["claude", "-p", "/usage", "--output-format", "json", "--no-session-persistence", "--setting-sources", "",
+                  "--strict-mcp-config", "--tools", ""]
+    },
     "new_conversation": "/clear",
     "prompt_cache": {
       "expiry": "exact",
@@ -225,6 +230,10 @@
       "login",
       "status"
     ],
+    "usage": {
+      "protocol": "codex-app-server",
+      "command": ["codex", "app-server"]
+    },
     "new_conversation": "/new",
     "status": {
       "channel": "osc",
@@ -510,6 +519,11 @@
       "devin auth login",
       "how would you like to log in\\?"
     ],
+    "usage": {
+      "protocol": "devin-screen",
+      "command": ["devin", "--process-model", "in-process", "--respect-workspace-trust", "false", "--permission-mode",
+                  "normal"]
+    },
     "new_conversation": "/clear",
     "prompt_cache": {
       "expiry": "estimated",
