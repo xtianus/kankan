@@ -22,6 +22,16 @@ Observed on 2026-12-23 with Claude Code 2.1.357, codex-cli 0.180.0 and Devin 300
 
 That Devin's free models work with nothing left is the user's statement (card comment of 2026-12-23). If Devin refuses one, its agent stalls and is handled as a limit met by a free type ([§6](#6-choosing-a-type)).
 
+**Readings against the screens.** On 2026-12-24 (Claude Code 2.1.358, codex-cli 0.180.0, Devin 3000.18.2) `usage.read` ran next to each harness's interactive screen: `/usage` in Claude Code and Devin, `/status` in Codex, which shows what is left.
+
+| Harness | Screen | `usage.read` |
+|---|---|---|
+| Claude Code | session 4% used, resets 5:30pm; week 4% used, resets Dec 31, 11am | 4% used, 17:30; 4% used, December 31, 11:00 |
+| Codex | 5h 100% left, resets 14:01; weekly 2% left, resets 00:01 on 27 Dec | 0% used, 14:01:11; 98% used, December 27, 00:01:19 |
+| Devin | daily 0% used, resets in 19h 5m; weekly 51% used, resets in 2d 19h (read at 13:54) | 0% used, December 25, 08:59; 51% used, December 27, 08:54 |
+
+Two seconds before the Claude Code screen, a reading still gave 2% for the session; the next one gave 4%. Devin gives a reset that is more than a day away in days and hours only, so its weekly reset is known to within one hour.
+
 Not observed: the Claude Code text when no session window is open, a plan without one of the windows, and an account paid per request. A line that is missing is a window that is not reported (F§2).
 
 ## 2. The adapter key `usage`

@@ -1209,7 +1209,7 @@ ACCEPTANCE = {
             "agent_reports:tick_names_an_old_type"),
     },
     "harness-usage": {
-        # the real readings were compared by hand with the harnesses' own screens
+        # the comparison of the three real readings with the harnesses' own screens is in harness-usage T§1
         1: ("usage:claude_answer_gives_both_windows", "usage:codex_windows_go_by_their_duration",
             "usage:devin_screen_gives_both_windows", "status:status_shows_the_usage_of_the_serving_harnesses"),
         2: ("dispatcher_cycle:a_card_waits_for_the_usage_and_is_assigned_in_the_next_cycle",

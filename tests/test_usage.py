@@ -1,9 +1,12 @@
 """Harness usage (harness-usage T§2-§5, T§9): the parsers, the two reading protocols, the cache and its scheduling."""
 import json
+import os
+import subprocess
 import sys
 import threading
 import time
 import uuid
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -328,12 +331,109 @@ def test_a_running_reading_stays_stale_and_is_not_started_twice(project, reader,
     assert "claude" not in step(project).stale
 
 
-def test_a_reading_of_another_process_is_used(project, reader, now):
-    step(project, "claude")
-    finish()
-    key = usage.cache_key(load_adapter(project.main_checkout, "claude"))
-    usage._reading(project, load_adapter(project.main_checkout, "claude"), key, now() - 1)
+# A second kankan process running one reading. It stops at ``hold`` ("reading": inside the harness read, under the key's
+# lock; "writing": between loading and replacing the cache, under the cache's lock) until the release file appears.
+CHILD = """
+import sys, time, types
+from datetime import datetime, timezone
+from pathlib import Path
+from kankan import clock, usage
+from kankan.adapters import load_adapter
+
+hold, checkout, harness, moment, work = sys.argv[1:]
+work = Path(work)
+clock.now = lambda: datetime.fromtimestamp(float(moment), timezone.utc)
+
+
+def wait():
+    (work / "held").touch()
+    deadline = time.monotonic() + 20
+    while not (work / "release").exists():
+        if time.monotonic() > deadline:
+            sys.exit("never released")
+        time.sleep(0.01)
+
+
+def read(adapter):
+    if hold == "reading":
+        wait()
+    return {"short": {"name": "5h", "used": 37.0, "resets_at": float(moment) + 3600},
+            "week": {"name": "week", "used": 63.0, "resets_at": float(moment) + 86400}}
+
+
+write = usage.atomic_write_json
+
+
+def held_write(path, data):
+    wait()
+    write(path, data)
+
+
+usage.read = read
+if hold == "writing":
+    usage.atomic_write_json = held_write
+adapter = load_adapter(Path(checkout), harness)
+project = types.SimpleNamespace(log=lambda *args, **fields: None)
+usage._reading(project, adapter, usage.cache_key(adapter), float(moment) - 1)
+"""
+
+
+@contextmanager
+def other_process(project, tmp_path, hold, harness, moment):
+    """Run CHILD until it holds its lock; yields the function that lets it finish and checks that it did."""
+    script, errors = tmp_path / "child.py", tmp_path / "child.err"
+    script.write_text(CHILD)
+    env = {**os.environ, "PYTHONPATH": str(Path(usage.__file__).parents[1])}
+    with errors.open("w") as stderr:
+        child = subprocess.Popen([sys.executable, str(script), hold, str(project.main_checkout), harness, str(moment),
+                                  str(tmp_path)], env=env, stderr=stderr)
+
+    def release():
+        (tmp_path / "release").touch()
+        assert child.wait(20) == 0, errors.read_text()
+
+    try:
+        deadline = time.monotonic() + 20
+        while not (tmp_path / "held").exists():
+            assert child.poll() is None and time.monotonic() < deadline, errors.read_text()
+            time.sleep(0.01)
+        yield release
+    finally:
+        if child.poll() is None:
+            child.kill()
+            child.wait()
+
+
+def still_waiting(harness):
+    """Whether this process's reading of ``harness`` is still blocked after a while."""
+    thread = next(thread for thread in usage._RUNNING.values() if thread.name == f"usage-{harness}")
+    thread.join(0.5)
+    return thread.is_alive()
+
+
+def test_a_reading_of_another_process_is_waited_for_and_used(project, reader, now, tmp_path):
+    with other_process(project, tmp_path, "reading", "claude", now() + 5) as release:
+        step(project, "claude")
+        assert still_waiting("claude") and reader.calls == []
+        release()
+        finish()
+    assert reader.calls == []
+    now(5)
+    found = usage.view(project)
+    assert "claude" not in found.stale
+    assert (found.allowances["claude"].short_left, found.allowances["claude"].week_left) == (63.0, 37.0)
+
+
+def test_two_processes_writing_the_cache_keep_both_entries(project, reader, now, tmp_path):
+    with other_process(project, tmp_path, "writing", "codex", now()) as release:
+        step(project, "claude")
+        # The other process has loaded the cache and not yet replaced it: this one must not write in between.
+        assert still_waiting("claude")
+        release()
+        finish()
     assert reader.calls == ["claude"]
+    found = usage.view(project).allowances
+    assert (found["claude"].short_left, found["codex"].short_left) == (90.0, 63.0)
 
 
 def test_a_disabled_harness_is_neither_stale_nor_due(project, reader, now):
