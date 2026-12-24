@@ -4,7 +4,7 @@ Applies [operations F§9.2](workflowops_spec_functional.md#92-version) to a new 
 
 ## 1. The new version
 
-kankan's version becomes `0.3.0`, in the three-part form of every earlier version (`0.1.106` was followed by `0.2.0`). Later changes continue with `0.3.1`, `0.3.2` and so on. `kankan --version` prints `kankan 0.3.0`, and every other place where kankan shows its own version, such as the footer of the alerts, shows the same number.
+kankan's version becomes `0.3.0`, in the three-part form of every earlier version (`0.1.106` was followed by `0.2.0`). Later changes continue with `0.3.1`, `0.3.2` and so on. `kankan --version` prints `kankan 0.3.0`, and every other place where the updated kankan shows its own version, such as the footer of the alerts, shows the same number. Where kankan names the version of an agent or dispatcher still running from before the update, as `kankan doctor` does, it keeps showing that older version.
 
 The new number marks the state kankan has reached. It brings no new feature and removes none. The board version stays 2: a board used with version 0.2 works unchanged, without `kankan migrate`, and kankan is updated in the usual way.
 
