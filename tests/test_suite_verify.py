@@ -50,7 +50,8 @@ def fabricate(project, agent, tested: str, state: str, name: str = "T-abcd", **f
     directory.mkdir(parents=True)
     atomic_write_json(directory / "ticket.json", {
         "id": name, "kind": "verification", "instance": agent.instance, "task_id": str(agent.state().task["id"]),
-        "card": agent.state().task["card"], "command": project.cfg.test_command, "head": tested, "state": state, "used": False,
+        "card": agent.state().task["card"], "command": project.settings.get("test_command"), "head": tested,
+        "state": state, "used": False,
         "notified": False, "submitted_at": time.time(), "ended_at": time.time(), "exit_code": 0, "seconds": 2,
         "limit": 60, "changed_files": [], "warnings": [], "reason": None, "runner": None, "board": {},
         "stop": None, "wait": None, "estimate": None, **fields})
