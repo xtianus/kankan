@@ -1,4 +1,4 @@
-# Suite warden tests that depend on timing — functional specification (not implemented)
+# Suite warden tests that depend on timing — functional specification
 
 The automated tests of the [suite warden](suitewarden_spec_functional.md) sometimes fail although kankan works as specified. This feature makes their result independent of how fast the machine is. The reader it concerns is whoever runs kankan's own tests: a developer, an agent, or kankan verifying a card of this repository. Users of kankan in other projects see no difference.
 

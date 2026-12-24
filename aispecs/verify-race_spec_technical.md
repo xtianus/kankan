@@ -1,4 +1,4 @@
-# Suite warden tests that depend on timing — technical specification (not implemented)
+# Suite warden tests that depend on timing — technical specification
 
 Implements the [functional specification](verify-race_spec_functional.md). It extends the test strategy of the suite warden ([suite warden T§13](suitewarden_spec_technical.md#13-test-strategy)). No file under `kankan/` changes, so `kankan/VERSION` stays as it is.
 

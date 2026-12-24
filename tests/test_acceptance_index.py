@@ -1124,6 +1124,7 @@ ACCEPTANCE = {
         ),
         17: (
             "suite_verify:first_verify_submits_waits_and_a_later_one_records_the_pass",
+            "suite_verify:a_run_that_ends_before_the_wait_is_recorded_by_the_same_verify",
             "suite_verify:failed_or_timed_out_returns_the_card",
             "suite_verify:integrate_refuses_without_a_passing_verification",
             "suite_verify:integration_branch_moved_asks_for_a_sync",
