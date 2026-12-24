@@ -1150,7 +1150,8 @@ def _control_cards(cycle: Cycle) -> None:
 def _implementer_labels(cycle: Cycle) -> None:
     """Workflow T§8.1: an unheld task card in `Implementation` whose one agent type label names a type that no longer
     serves the phase (not the effective type of its harness in `impl`) loses the label and ``implementer_type``,
-    under the project lock from a live read, before it is considered."""
+    under the project lock from a live read, before it is considered; after the settings, so that it and
+    ``agent_reports`` use the same values in force."""
     project = cycle.project
     ctx = context(project, cycle.snapshot, cycle.raw, restarted=cycle.report.restarted)
     serving = {agent_type.name for agent_type in ctx.phase_types.get("impl", [])}
@@ -1669,10 +1670,10 @@ STEPS: list[tuple[str, Step]] = [
     ("label_reports", _label_reports),
     ("branch_reports", _branch_reports),
     ("heading_reports", _heading_reports),
-    ("implementer_labels", _implementer_labels),
     ("repairs", _repairs),
     ("resume_gc", _resume_gc),
     ("settings", _settings),
+    ("implementer_labels", _implementer_labels),
     ("agent_reports", _agent_reports),
     ("inspector", _inspector),
     ("obsolete_instances", _obsolete),

@@ -42,7 +42,7 @@ The reason and the fix depend on the case. When several apply, the comment gives
 | the implementer label contradicts the ticked items | "Its label `impl: devin-swe21-high` reserves it for that agent, but its `Workflow` checklist has `only use claude for implementation` ticked." | "remove the label or untick the item" |
 | the implementer label names an agent that does not serve the phase | "Its label `impl: codex-gpt61sol-high` reserves it for an agent that is not configured." | "remove the label or, if that agent is still offered, choose it on the `Implementation Agents` card in the `kankan` list" |
 
-With several ticked items the second case says "untick them" and "the agent they name", and the fourth "untick the items". The last case concerns merge-request cards: on a task card kankan already removes such a label ([workflow F§6.5](workflow_spec_functional.md#65-implementation-and-the-implementer-label)).
+With several ticked items the second case says "untick them" and "the agent they name", and the fourth "untick the items". When a card carries both forms of the label of one agent, `impl: <type>` and the older `<type>`, the last two cases name both labels and say "remove these labels". The last case concerns merge-request cards: on a task card kankan already removes such a label ([workflow F§6.5](workflow_spec_functional.md#65-implementation-and-the-implementer-label)).
 
 **Other reasons come first.** A card on `HOLD`, waiting for a dependency, an overlap, an approval or any other reason that `kankan status` shows before the agents, is not reported until that reason is gone. The user can therefore correct a card on `HOLD` without being interrupted.
 

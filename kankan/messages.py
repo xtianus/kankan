@@ -679,11 +679,18 @@ AGENTS_WHY_LABELS_CONFLICT = "Its labels {labels} name different agents."
 AGENTS_FIX_LABELS_CONFLICT = "keep at most one of these labels"
 AGENTS_WHY_LABEL_ITEMS = ("Its label {labels} reserves it for that agent, but its `Workflow` checklist has {items} "
                           "ticked.")
+AGENTS_WHY_LABELS_ITEMS = ("Its labels {labels} reserve it for that agent, but its `Workflow` checklist has {items} "
+                           "ticked.")
 AGENTS_FIX_LABEL_ITEMS = "remove the label or untick the item"
+AGENTS_FIX_LABELS_ITEMS = "remove these labels or untick the item"
+AGENTS_FIX_LABELS_ITEMS_MANY = "remove these labels or untick the items"
 AGENTS_FIX_LABEL_ITEMS_MANY = "remove the label or untick the items"
 AGENTS_WHY_LABEL_UNAVAILABLE = "Its label {labels} reserves it for an agent that is not configured."
 AGENTS_FIX_LABEL_UNAVAILABLE = ("remove the label or, if that agent is still offered, choose it on the `{card}` card "
                                 "in the `kankan` list")
+AGENTS_WHY_LABELS_UNAVAILABLE = "Its labels {labels} reserve it for an agent that is not configured."
+AGENTS_FIX_LABELS_UNAVAILABLE = ("remove these labels or, if that agent is still offered, choose it on the `{card}` card "
+                                 "in the `kankan` list")
 
 # workflow functional §9.8.5: the control card
 CONTROL_COUNTS = "`{branch}` is {ahead} commit(s) ahead of `{default}` and {behind} behind."

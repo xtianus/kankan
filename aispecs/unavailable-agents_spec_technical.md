@@ -29,10 +29,10 @@ A new module `kankan/agentreports.py` holds the decision, the texts and the step
 
 ## 2. The step
 
-**Implements F§3 and F§4.** The step `agent_reports` runs between `settings` and `inspector`:
+**Implements F§3 and F§4.** The step `agent_reports` runs between `implementer_labels` and `inspector`:
 
-- after `implementer_labels`, which removes the label of a type that no longer serves the phase, so such a task card is not reported;
 - after `settings`, so that it uses the values now in force;
+- after `implementer_labels`, which runs right after `settings` and so uses the same values: it removes the label of a type that no longer serves the phase, also one replaced in this very cycle, so such a task card is not reported;
 - before `inspector`, which follows the error reports;
 - before `dispatch`, so that the `Error` of a card just fixed is removed before a launcher can set one of its own.
 
@@ -57,7 +57,7 @@ A `KankanError` of one card is logged (`agent_report_failed` with the card and t
 
 ## 4. Texts
 
-**Implements F§3.** In `messages.py`: `AGENTS_STUCK` (the frame, with `{phase}`, `{why}`, `{configured}`, `{fix}`) and one why/fix pair per case, in singular and plural where F§3 has both. The phase name comes from `messages.PHASE_NAMES`, the setting card's title from `boardconfig.TITLES`. Items, labels and types are quoted in backticks and joined by `, `.
+**Implements F§3.** In `messages.py`: `AGENTS_STUCK` (the frame, with `{phase}`, `{why}`, `{configured}`, `{fix}`) and one why/fix pair per case, in singular and plural where F§3 has both, for several ticked items and for both label forms of one type. The phase name comes from `messages.PHASE_NAMES`, the setting card's title from `boardconfig.TITLES`. Items, labels and types are quoted in backticks and joined by `, `.
 
 ## 5. Known limits
 

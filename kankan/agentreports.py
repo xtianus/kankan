@@ -89,23 +89,32 @@ def stuck(card: Card, phase: str, ctx: Context) -> Union[Stuck, Literal["unknown
 
 def why_text(found: Stuck) -> str:
     """The sentence saying why the card is stuck (unavailable-agents F§3)."""
+    both = len(found.labels) > 1  # both forms of one type's label
     template = {"items_conflict": messages.AGENTS_WHY_ITEMS_CONFLICT,
                 "items_unavailable": messages.AGENTS_WHY_ITEMS_UNAVAILABLE,
                 "labels_conflict": messages.AGENTS_WHY_LABELS_CONFLICT,
-                "label_items": messages.AGENTS_WHY_LABEL_ITEMS,
-                "label_unavailable": messages.AGENTS_WHY_LABEL_UNAVAILABLE}[found.case]
+                "label_items": messages.AGENTS_WHY_LABELS_ITEMS if both else messages.AGENTS_WHY_LABEL_ITEMS,
+                "label_unavailable": messages.AGENTS_WHY_LABELS_UNAVAILABLE if both
+                else messages.AGENTS_WHY_LABEL_UNAVAILABLE}[found.case]
     return template.format(items=_quoted(found.items), labels=_quoted(found.labels))
 
 
 def fix_text(found: Stuck) -> str:
     """The way to fix a stuck card (unavailable-agents F§3), for one ticked item or several."""
     several = len(found.items) > 1
+    both = len(found.labels) > 1  # both forms of one type's label
+    if both:
+        label_items = messages.AGENTS_FIX_LABELS_ITEMS_MANY if several else messages.AGENTS_FIX_LABELS_ITEMS
+        label_unavailable = messages.AGENTS_FIX_LABELS_UNAVAILABLE
+    else:
+        label_items = messages.AGENTS_FIX_LABEL_ITEMS_MANY if several else messages.AGENTS_FIX_LABEL_ITEMS
+        label_unavailable = messages.AGENTS_FIX_LABEL_UNAVAILABLE
     template = {"items_conflict": messages.AGENTS_FIX_ITEMS_CONFLICT,
                 "items_unavailable": messages.AGENTS_FIX_ITEMS_UNAVAILABLE_MANY if several
                 else messages.AGENTS_FIX_ITEMS_UNAVAILABLE,
                 "labels_conflict": messages.AGENTS_FIX_LABELS_CONFLICT,
-                "label_items": messages.AGENTS_FIX_LABEL_ITEMS_MANY if several else messages.AGENTS_FIX_LABEL_ITEMS,
-                "label_unavailable": messages.AGENTS_FIX_LABEL_UNAVAILABLE}[found.case]
+                "label_items": label_items,
+                "label_unavailable": label_unavailable}[found.case]
     return template.format(card=boardconfig.TITLES[found.phase])
 
 

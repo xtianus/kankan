@@ -235,7 +235,7 @@ The instance state is derived: `working` for `starting` with a task, `working`, 
 
 [suite warden T§8](suitewarden_spec_technical.md#8-the-comment-and-the-item) adds the step `suite_tickets` after `stale_prefixes`.
 
-[unavailable-agents T§2](unavailable-agents_spec_technical.md#2-the-step) adds the step `agent_reports` between `settings` and `inspector`.
+[unavailable-agents T§2](unavailable-agents_spec_technical.md#2-the-step) adds the step `agent_reports`; the step order is `settings`, `implementer_labels`, `agent_reports`, `inspector`.
 
 Every `wait_poll_seconds` (new cards are seen with `poll_seconds` freshness; held cards with `wait_poll_seconds`), one cycle:
 1. read the configuration, settings, live board snapshot, card records, instance refs and instance liveness. Check the registry, board version and workflow lists before recovery or assignment;

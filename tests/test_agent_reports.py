@@ -130,6 +130,29 @@ def test_plural_texts(project, fake, types):
     assert agentreports.fix_text(found) == "remove the label or untick the items"
 
 
+def test_both_forms_of_one_label(project, fake, types):
+    configure(project, claude=CLAUDE, codex=CODEX)
+    both = f"`impl: {CODEX}`, `{CODEX}`"
+    for ticks, items, remove in [
+            (["only use claude for implementation"], "`only use claude for implementation`", "the item"),
+            (["only use claude for implementation", f"only use {CLAUDE} for implementation"],
+             f"`only use claude for implementation`, `only use {CLAUDE} for implementation`", "the items")]:
+        card_id = add(project, fake, ticks=ticks, labels=[f"impl: {CODEX}", CODEX])
+        found = stuck_of(project, types, card_id, {"impl": [CLAUDE, CODEX]})
+        assert found.case == "label_items"
+        assert agentreports.why_text(found) == (
+            f"Its labels {both} reserve it for that agent, but its `Workflow` checklist has {items} ticked.")
+        assert agentreports.fix_text(found) == f"remove these labels or untick {remove}"
+    card_id = add(project, fake, labels=[f"impl: {LOW}", LOW])
+    found = stuck_of(project, types, card_id, {"impl": [CLAUDE, CODEX]})
+    assert found.case == "label_unavailable"
+    assert agentreports.why_text(found) == (
+        f"Its labels `impl: {LOW}`, `{LOW}` reserve it for an agent that is not configured.")
+    assert agentreports.fix_text(found) == (
+        "remove these labels or, if that agent is still offered, choose it on the `Implementation Agents` card in the "
+        "`kankan` list")
+
+
 def test_not_stuck_however_unavailable_the_agents_are(project, fake, types):
     configure(project, claude=CLAUDE)
     card_id = add(project, fake, ticks=[f"only use {CLAUDE} for implementation"])
@@ -354,6 +377,24 @@ def test_moved_card_loses_error(project, fake, target):
     fake.user_move(card_id, project.cfg.lists[target])
     run(project)
     assert not error_on(project, fake, card_id) and entries(project) == {}
+
+
+def test_type_replaced_during_the_settings_step(project, fake, monkeypatch):
+    """The label of a type replaced in this very cycle is removed before the report."""
+    from kankan import boardsettings
+    configure(project, claude=CLAUDE)
+    card_id = add(project, fake, labels=[f"impl: {CLAUDE}"])
+    real = boardsettings.poll
+
+    def change(project_):
+        real(project_)
+        configure(project, claude=LOW)
+    monkeypatch.setattr(boardsettings, "poll", change)
+    run(project)
+    assert not error_on(project, fake, card_id) and comments(fake, card_id) == []
+    names = [fake.state["labels"][label]["name"] for label in fake.state["cards"][card_id]["idLabels"]]
+    assert f"impl: {CLAUDE}" not in names
+    assert record_of(project, card_id).holder is not None
 
 
 # ---------------------------------------------------------------- failures (T§6)
