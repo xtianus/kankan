@@ -23,7 +23,7 @@ A new module `kankan/agentreports.py` holds the decision, the texts and the step
 | `label_items` | `_allowed` gives `CONFLICT` |
 | `label_unavailable` | `_allowed` gives `UNAVAILABLE` |
 
-`UNKNOWN` protects from reporting on incomplete facts. `boardsettings.phase_types` leaves out, with a log entry, a serving harness whose type cannot be resolved (an unreadable adapter list, for example). When the case is `items_unavailable` or `label_unavailable` and a harness the items or the label name serves the phase without a resolved type, the card is neither reported nor cleared in this cycle.
+`UNKNOWN` protects from reporting on incomplete facts. `boardsettings.phase_types` leaves out, with a log entry, a serving harness whose type cannot be resolved (an unreadable adapter list, for example). When the case is `items_unavailable` or `label_unavailable` and a harness the items or the label name (any harness, when the card has neither) serves the phase without a resolved type, the card is neither reported nor cleared in this cycle.
 
 `Stuck.key` is `<phase>-<sha1[:8]>` over the case and the sorted items, label types and configured types. A changed order of the configured types is therefore not a new problem, while a changed type is (F§3 "One comment per problem").
 
@@ -39,10 +39,10 @@ A new module `kankan/agentreports.py` holds the decision, the texts and the step
 For each card of `_phase_cards`:
 
 1. Skip a card whose record is `held`; it counts as not stuck.
-2. Skip a card without a ticked item for its phase and, in `impl`, without an implementer label. When no card is left and nothing is recorded as reported, the step ends without building a context: `dispatcher.context` is only built here when needed.
+2. Skip a card without a ticked item for its phase and, in `impl`, without a label that `labels.implementer_label_type` and `model_catalog.TYPE_PATTERN` read as a type. The labels of the other phases (`analysis: `, `review: `, `integ: `, [phase-labels T§1](phase-labels_spec_technical.md)) show who worked on the card and never restrict it. A skipped card counts as not stuck. When no card is left and nothing is recorded as reported, the step ends without building a context: `dispatcher.context` is only built here when needed.
 3. Evaluate `stuck`. `None`: not stuck. `UNKNOWN`: left as it is.
 4. Stuck and recorded as posted with the same key: nothing to do.
-5. `workflow.eligibility` other than `ELIGIBLE`: nothing is posted now, and an earlier report is kept (F§3 "Other reasons come first", F§4 on `HOLD`).
+5. `inspector_publish.gated` (which `dispatcher.decide` checks first) or `workflow.eligibility` other than `ELIGIBLE`: nothing is posted now, and an earlier report is kept (F§3 "Other reasons come first", F§4 on `HOLD`).
 6. Otherwise record the report as pending (§3), build the text with `normalize.notifying`, take the project lock and read the card live. If it is closed, left the list, has `HOLD`, or `stuck` on the live card gives another key, stop: the next cycle decides. Otherwise set the label as `_branch_reports` does: `labels.set_label` with cause `workflow_agents`, the comment and `inspector.no_agent("workflow_agents: <why>", phase)`, whose detail is the why sentence alone, without mentions or the fix; only `trello.comment_once` when `Error` is already there. Then mark the report as posted.
 
 Every reported card that is no longer stuck, is held, or is no longer in a phase list is cleared: `labels.clear_label(project, card_id, error, "workflow_agents", store)`, which leaves an `Error` with another cause or none, then its entry is dropped.
@@ -63,8 +63,8 @@ A `KankanError` of one card is logged (`agent_report_failed` with the card and t
 
 - An `Error` present for another reason when the card is reported is not taken over: once that reason ends and its owner removes the label, the card keeps only the comment. `label_reports` and `branch_reports` behave in the same way.
 - An assigned card that its instance has not begun counts as held. When its items change, the activation recheck gives it back and the next cycle reports it.
-
 - The live read checks `HOLD`, the list and the restrictions again, not the other eligibility rules: a dependency, overlap or approval wait that begins in that moment can be preceded by the report.
+- While the type of a serving harness cannot be resolved, the configured types differ, so a card stuck because of another harness can get one more comment when that type disappears and one when it returns.
 - A crash between adding the label and recording its cause leaves an `Error` that kankan does not remove, as for every label set with `labels.set_label`.
 
 ## 6. Test strategy
