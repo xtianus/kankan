@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence, Union
 
-from kankan import attachments, build, clock, faults, gitutil, inspector_dispatch, inspector_publish, procutil
+from kankan import agentreports, attachments, build, clock, faults, gitutil, inspector_dispatch, inspector_publish, procutil
 from kankan.boardreader import LIVE, max_age
 from kankan.config import Paths, atomic_write_json, file_lock, project_lock, read_json
 from kankan.errors import KankanError, Status
@@ -1136,6 +1136,13 @@ def _heading_reports(cycle: Cycle) -> None:
     cardsections_feedback.drain(project)
 
 
+def _agent_reports(cycle: Cycle) -> None:
+    """Unavailable-agents T§2: `Error` and a comment on a card that no configured agent may ever take, cleared once
+    it is no longer stuck."""
+    agentreports.step(cycle.project, cycle.snapshot, _phase_cards(cycle), cycle.records, cycle.raw, cycle.store,
+                      cycle.report.restarted)
+
+
 def _control_cards(cycle: Cycle) -> None:
     cycle.report.control = controlcards.run(cycle.project, cycle.snapshot, cycle.actor)
 
@@ -1666,6 +1673,7 @@ STEPS: list[tuple[str, Step]] = [
     ("repairs", _repairs),
     ("resume_gc", _resume_gc),
     ("settings", _settings),
+    ("agent_reports", _agent_reports),
     ("inspector", _inspector),
     ("obsolete_instances", _obsolete),
     ("dispatch", _dispatch),

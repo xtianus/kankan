@@ -1,4 +1,4 @@
-# Error on unavailable agents (not implemented) — technical specification
+# Error on unavailable agents — technical specification
 
 Implements [unavailable-agents F](unavailable-agents_spec_functional.md). Changes [agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle) (one more report step) and adds a report to [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) rule 1. The choice of a type, the waiting reasons and the assignment do not change. The board calls are the ones the other card reports already use (label added and removed, comment looked up and posted, live card read), so [kanban_requirements.md](kanban_requirements.md) needs no change.
 

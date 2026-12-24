@@ -1,4 +1,4 @@
-# Error on unavailable agents (not implemented) — functional specification
+# Error on unavailable agents — functional specification
 
 A card that no configured agent may ever take, because of its own agent restrictions, gets `Error` and a comment that says why it is stuck and how to fix it.
 

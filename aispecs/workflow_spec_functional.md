@@ -74,6 +74,8 @@ There are no per-agent lists: a card moves only between phase lists, and agents 
 
 ### 4.2 Labels
 
+[unavailable-agents F§3](unavailable-agents_spec_functional.md#3-what-the-user-sees) adds a card whose agent restrictions rule out every configured agent of its phase to the causes of `Error`; kankan removes the `Error` it set for this once the card stops being stuck ([unavailable-agents F§4](unavailable-agents_spec_functional.md#4-how-it-ends)).
+
 | Label | Set by | Meaning |
 |---|---|---|
 | `HOLD` | user, or kankan when it normalizes a card | Do not take the card; if an agent holds it, suspend the work ([§12](#12-hold)). On a normalized card, removing it sends the card to analysis ([§5.1](#51-normalization)). |
@@ -97,6 +99,8 @@ The label names `question` and `Answer needed` differ because Trello label names
 ### 4.3 Card checklists
 
 [suite warden F§5](suitewarden_spec_functional.md#5-waiting-for-the-result) adds the item `Stop test suite` to `User Commands`, on task and merge-request cards whose agent waits for a full test run.
+
+[unavailable-agents F§2](unavailable-agents_spec_functional.md#2-when-a-card-is-stuck) defines when ticked `only use` items leave a card stuck because they rule out every configured agent of the phase, rather than merely waiting for one that is temporarily unavailable.
 
 kankan uses three checklists on cards, each with its own purpose:
 
@@ -580,6 +584,8 @@ kankan acts through its **own Trello account** (the token's owner), invited to t
 The notifying comments are: questions of agents, errors, blocks, answers to questions, handoff summaries, specifications waiting for acceptance, the comment that a card is normalized, invalid setting cards and invalid headings, and alerts. kankan's routine comments notify the members too, as Trello does for every comment.
 
 ### 14.2 What kankan comments
+
+[unavailable-agents F§3](unavailable-agents_spec_functional.md#3-what-the-user-sees) adds the notifying comment for a card stuck because of its agent restrictions, with the reason, the configured agents and the fix.
 
 Comments kankan writes start with `kankan:`. Agent notes start with the instance name and [alerts](workflowagents_spec_functional.md#10-alerts) start with `kankan alert:`. A comment never appears twice, even when kankan retries writing it. Comments include the claim of a card by an instance ("kankan: impl-claude-1 started implementing this card on branch `26kankan-Ab12Cd34`, with claude `opus 5.5`/`medium`"), notes of agents, questions, answers, the moves of [§5](#5-phases) with their reason, test failures with their counter, review reports, the outcomes of reviews ([§6.5](#65-implementation-and-the-implementer-label)), the end of the review cycle, blocks, [overlap waits](overlap-wait_spec_functional.md#2-the-comment-on-a-waiting-card) as routine comments, and the expiry note of [§14.4](#144-cards-waiting-for-the-user).
 
