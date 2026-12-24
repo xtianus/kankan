@@ -1,6 +1,6 @@
 # Card members only when asked for — functional specification (not implemented)
 
-kankan stops adding people to the members of the cards it works on, unless the user turns that on. Questions, errors and blocks still reach the user, through a mention in the comment.
+kankan stops adding people to the members of the cards it works on, unless the user turns that on. The cards kankan maintains in the `kankan` list never get any, except `Alerts`, which always does. Questions, errors and blocks still reach the user, through a mention in the comment.
 
 Changes [workflow F§14.1](workflow_spec_functional.md#141-kankans-account-and-notifications), test 23 of [workflow F§15](workflow_spec_functional.md#15-acceptance-tests), [agents F§8](workflowagents_spec_functional.md#8-logged-out-agents-the-login-card) and [operations F§2.5](workflowops_spec_functional.md#25-workflow-customization). [Agents F§10](workflowagents_spec_functional.md#10-alerts) (the `Alerts` card) stays as it is.
 
@@ -12,24 +12,24 @@ kankan adds the board's admins and normal members to every card that never had c
 
 ## 2. The setting
 
-A new setting of `kankan.tune`, `add_card_members`, says whether kankan adds card members. It is `no` by default, and `yes` turns it on, as for the other on/off settings of these files. It belongs to the repository's customization, and a clone can override it in its local file ([operations F§2.5](workflowops_spec_functional.md#25-workflow-customization)). Like the other settings, it can be edited at any time, also while agents run, and any other value (also `true` or `false`) is reported by `kankan status` and `kankan doctor` and counts as `no`.
+A new setting of `kankan.tune`, `add_card_members`, says whether kankan adds card members to the cards in the workflow lists. It is `no` by default, and `yes` turns it on, as for the other on/off settings of these files. It belongs to the repository's customization, and a clone can override it in its local file ([operations F§2.5](workflowops_spec_functional.md#25-workflow-customization)). Like the other settings, it can be edited at any time, also while agents run, and any other value (also `true` or `false`) is reported by `kankan status` and `kankan doctor` and counts as `no`.
 
 | | `no` (default) | `yes` |
 |---|---|---|
 | Cards in the workflow lists | kankan adds nobody | card members added as in workflow F§14.1 |
 | The `Alerts` card | card members added as in workflow F§14.1 | the same |
-| The other cards of the `kankan` list (setting cards, `Instructions`, `Login`, control cards) | kankan adds nobody | card members added as in workflow F§14.1 |
+| The other cards of the `kankan` list (setting cards, `Instructions`, `Login`, control cards) | kankan adds nobody | the same |
 
 With either value:
 
 - card members the user adds are kept, and kankan never removes anyone from a card;
 - a card whose card members were all removed never gets any back from kankan, and its comments mention nobody.
 
-**Changing the setting.** Turning it off leaves the card members already on the cards, also those kankan added: Trello goes on notifying them until the user removes them. Turning it on adds nobody at once to the cards in the workflow lists: each gets them when an instance next takes it, or at another moment of workflow F§14.1 if that comes first. The cards of the `kankan` list that never had card members get them shortly after the change.
+**Changing the setting.** Turning it off leaves the card members already on the cards, also those kankan added: Trello goes on notifying them until the user removes them. Turning it on adds nobody at once to the cards in the workflow lists: each gets them when an instance next takes it, or at another moment of workflow F§14.1 if that comes first. The cards of the `kankan` list are not affected.
 
-**Updating kankan.** A project that does not set the value gets the new default: from then on kankan adds nobody to its cards, except to the `Alerts` card.
+**Updating kankan.** A project that does not set the value gets the new default: from then on kankan adds nobody to its cards, except to the `Alerts` card. The other cards of the `kankan` list keep the card members they already have.
 
-## 3. Who is notified when the setting is off
+## 3. Who is notified
 
 **Cards with card members** work as today: Trello notifies them of every comment, and kankan mentions nobody.
 
@@ -48,14 +48,14 @@ Some comments that report a problem have no mention today, which goes unnoticed 
 
 1. With the setting absent, a card the user created without card members goes through normalization, analysis, implementation, review and integration: it never gets a card member. The comment that it is normalized and the request to approve its specification mention its creator. The claim comments mention nobody.
 2. With the setting absent, on another such card in `Implementation`, an agent asks a question, reports an error and blocks the card: each of the three comments mentions the creator.
-3. With the setting at `yes`, a card that never had card members gets the board's admins and normal members before kankan's first comment, and no comment mentions anyone.
+3. With the setting at `yes`, a card in a workflow list that never had card members gets the board's admins and normal members before kankan's first comment, and no comment mentions anyone.
 4. With either value, a card to which the user added one person keeps exactly that person, and no comment mentions anyone.
 5. With either value, a card whose card members were all removed gets none back, and no comment mentions anyone.
-6. With the setting absent, `kankan init` and `kankan up` create the `kankan` list's cards: `Alerts` has the board's admins and normal members, and the setting cards and `Instructions` have nobody. An `Alerts` card that kankan creates again for a due alert has them too. An `Integration <branch>` card created later has nobody.
-7. With the setting absent, two choices ticked at the same level of a harness on a setting card give `Error` and a comment that mentions the board's admins.
-8. With the setting absent, a harness is found logged out: the `Login` card has no card members, and its first comment mentions the board's admins. The reply to `login` with the sign-in link mentions nobody. When that attempt expires, the comment that says so mentions the admins.
+6. With either value, `kankan init` and `kankan up` create the `kankan` list's cards: `Alerts` has the board's admins and normal members, and the setting cards and `Instructions` have nobody. An `Alerts` card that kankan creates again for a due alert has them too. An `Integration <branch>` card created later has nobody.
+7. With either value, two choices ticked at the same level of a harness on a setting card that never had card members give `Error` and a comment that mentions the board's admins.
+8. With either value, a harness is found logged out: the `Login` card has no card members, and its first comment mentions the board's admins. The reply to `login` with the sign-in link mentions nobody. When that attempt expires, the comment that says so mentions the admins.
 9. With the setting absent, an agent that does not start gives the card `Error` with a comment that mentions the card's creator. So does the third test failure in a row, which moves the card to `Blocked`. The first failure mentions nobody. A failed push after an integration mentions the creator.
-10. Changing the setting to `yes` while kankan runs gives card members to the setting cards that never had any, and to a card in a workflow list at its next assignment. Changing it back to `no` removes nobody, and later cards get nobody.
+10. Changing the setting to `yes` while kankan runs gives card members to a card in a workflow list at its next assignment, and to no setting card. Changing it back to `no` removes nobody, and later cards get nobody.
 11. `add_card_members=true` is reported by `kankan doctor` as invalid, and kankan adds nobody.
 
 ## 5. Out of scope
@@ -73,6 +73,6 @@ Some comments that report a problem have no mention today, which goes unnoticed 
 | Adding card members is a setting, `add_card_members`, off by default | the card |
 | The `Alerts` card always gets card members | the card |
 | Cards that never had card members keep the mention on every notifying comment | the card |
-| The other cards of the `kankan` list get nobody while the setting is off, and card members as today while it is on | the analyst's reading of the card, which says both "as it does today" for the setting turned on and that these cards should not get them; to be confirmed with the approval |
+| The other cards of the `kankan` list never get card members from kankan, whatever the setting | the user, 2026-12-24, answering the analyst's question |
 | The values are `yes` and `no`, as in the other settings, for the card's `true` and `false` | the analyst; to be confirmed with the approval |
 | The `Error` comments, the third test failure, the failed push and the `Login` comments of §3 get the mention they lack today | the analyst, since with the setting off they would notify nobody; to be confirmed with the approval |
