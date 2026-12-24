@@ -27,7 +27,7 @@ def agents(git_repo, fake_trello, monkeypatch):
     configure(project, monkeypatch)
     project.cfg.agents["teamreview"] = [CLAUDE, "codex-gpt61sol-medium"]
     save_config(project.paths, project.cfg)
-    # A settled selection supersedes its seed. Under these settings only either harness's peer can be asked.
+    # A settled selection supersedes its seed. Both harnesses are teammates, whoever asks.
     boardsettings._save(project, boardconfig.SettingsState(settings={"teamreview": {
         "value": {"claude": CLAUDE, "codex": CODEX},
     }}))
@@ -41,11 +41,33 @@ def activate(agents, phase="impl", *, kind="task"):
     return card, agents.activate(card, phase, kind=kind)
 
 
-def fake_codex(tmp_path, monkeypatch):
-    (tmp_path / "codex").write_text(f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
-                                   "sys.stdout.buffer.write(bytes(str(Path.cwd()), 'utf-8') + b'\\n' + sys.stdin.buffer.read())\nsys.exit(23)\n")
-    (tmp_path / "codex").chmod(0o755)
+def fake_harnesses(tmp_path, monkeypatch):
+    """The same stand-in as ``claude`` and as ``codex``, so that no result depends on the machine's own."""
+    for name in ("claude", "codex"):
+        (tmp_path / name).write_text(f"#!{sys.executable}\nimport sys\nfrom pathlib import Path\n"
+                                     "sys.stdout.buffer.write(bytes(str(Path.cwd()), 'utf-8') + b'\\n' + sys.stdin.buffer.read())\nsys.exit(23)\n")
+        (tmp_path / name).chmod(0o755)
     monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+
+
+def select(project, *names):
+    """Tick ``names`` on `Team Review Agents` (the value in force); the harnesses of no name are not enabled."""
+    project.cfg.agents["teamreview"] = list(names)
+    save_config(project.paths, project.cfg)
+    boardsettings._save(project, boardconfig.SettingsState(settings={"teamreview": {
+        "value": {name.split("-", 1)[0]: name for name in names},
+    }}))
+
+
+def round_of(agent, tmp_path):
+    """``kankan teamreview --file``: what the caller is told to ask."""
+    prompt = tmp_path / "prompt"
+    prompt.write_text("request")
+    return agent.ok("teamreview", "--file", str(prompt))
+
+
+def mates(result):
+    return [(mate["type"], mate["harness"], mate["model"], mate["effort"]) for mate in result["teammates"]]
 
 
 def test_snapshot_has_uncommitted_work_and_author_untouched(agents, tmp_path):
@@ -99,59 +121,108 @@ def test_snapshot_has_uncommitted_work_and_author_untouched(agents, tmp_path):
     assert not (snapshot / "extra-review-file").exists()
 
 
-def test_teammates_exclude_own_harness_missing_and_rejected(agents, tmp_path, monkeypatch):
-    fake_codex(tmp_path, monkeypatch)
+CLAUDE_MATE = ("claude-opus55-high", "claude", "claude-opus-5-5", "high")
+CODEX_MATE = (CODEX, "codex", "gpt-6.1-sol", "high")
+
+
+@pytest.mark.parametrize("caller", [CLAUDE, CODEX])
+def test_every_ticked_harness_is_asked_whoever_asks(agents, tmp_path, monkeypatch, caller):
+    """own-harness F§6 tests 1 and 9."""
+    fake_harnesses(tmp_path, monkeypatch)
+    select(agents.project, CLAUDE_MATE[0], CODEX)
+    card = agents.fake.add_card(agents.project.cfg.lists["impl"], "Team review")
+    agent = agents.activate(card, "impl", agent_type=caller)
+    result = round_of(agent, tmp_path)
+    assert result["skipped"] is None and result["notes"] == []
+    assert mates(result) == [CLAUDE_MATE, CODEX_MATE]
+    codex = result["teammates"][1]
+    assert codex["argv"][4:6] == ["codex", "exec"]
+    assert codex["argv"][codex["argv"].index("--color") + 1] == "never"
+    assert shlex.split(codex["display"]) == codex["argv"]
+
+
+@pytest.mark.parametrize("caller", [CLAUDE, CODEX])
+@pytest.mark.parametrize("reason", ["limit", "logged_out", "paused", "rejected", "not_free", "not_installed"])
+def test_the_callers_own_harness_is_skipped_for_the_other_reasons(agents, tmp_path, monkeypatch, caller, reason):
+    """own-harness F§6 tests 5 and 9: only the caller's harness is ticked, and each reason has its own note."""
+    fake_harnesses(tmp_path, monkeypatch)
     project = agents.project
-    result = teamreview.teammates(project, "claude")
-    assert result.skipped is None
-    [codex] = result.teammates
-    assert (codex.type, codex.harness, codex.model, codex.effort) == (CODEX, "codex", "gpt-6.1-sol", "high")
-    assert codex.argv[:2] == ["codex", "exec"]
-    assert codex.argv[codex.argv.index("--color") + 1] == "never"
-    assert shlex.split(codex.display) == codex.argv
-    assert any("claude" in note and "own harness" in note for note in result.notes)
+    harness = caller.split("-", 1)[0]
+    select(project, caller)
+    card = agents.fake.add_card(project.cfg.lists["impl"], "Team review")
+    agent = agents.activate(card, "impl", agent_type=caller)
+    episode = {"id": f"{harness}-1", "cause": "weekly limit"}
+    if reason == "limit":
+        monkeypatch.setattr(boardsettings, "limit_blocks", lambda project: {harness: episode})
+        note = messages.TEAMREVIEW_LIMITED.format(harness=harness, reason=boardsettings.limit_text(episode, harness))
+    elif reason == "logged_out":
+        monkeypatch.setattr(boardsettings, "check_status", lambda *_: "logged_out")
+        note = f"{harness}: logged out"
+    elif reason == "paused":
+        globalcommands.save(project.paths, {harness: {"always": {"until": None, "name": None}}})
+        note = f"{harness}: paused on the Global Commands card"
+    elif reason == "rejected":
+        monkeypatch.setattr(boardsettings, "check_status", lambda *_: "rejected")
+        note = f"{harness}: model rejected"
+    elif reason == "not_free":
+        monkeypatch.setattr(boardsettings, "cost_refused", lambda *_: True)
+        note = messages.TEAMREVIEW_NOT_FREE.format(type=caller)
+    else:
+        which = teamreview.shutil.which
+        monkeypatch.setattr(teamreview.shutil, "which", lambda name: None if name == harness else which(name))
+        note = f"{harness}: not installed"
+    result = round_of(agent, tmp_path)
+    assert result["teammates"] == [] and result["skipped"] == messages.TEAMREVIEW_NO_TEAMMATE
+    assert result["notes"] == [note]
 
-    # claude-model-checks T§2: a model check's usage limit and a logout skip the teammate with their reason
-    monkeypatch.setattr(boardsettings, "limit_blocks",
-                        lambda project: {"codex": {"id": "codex-1", "cause": "weekly limit"}})
-    limited = teamreview.teammates(project, "claude")
-    assert limited.skipped and any(note == "codex: Codex weekly limit" for note in limited.notes)
-    monkeypatch.setattr(boardsettings, "limit_blocks", lambda project: {})
-    monkeypatch.setattr(boardsettings, "check_status", lambda *_: "logged_out")
-    assert any(note == "codex: logged out" for note in teamreview.teammates(project, "claude").notes)
 
-    monkeypatch.setattr(boardsettings, "check_status", lambda *_: "rejected")
-    rejected = teamreview.teammates(project, "claude")
-    assert rejected.skipped and rejected.teammates == []
-    assert any("codex" in note and "model rejected" in note for note in rejected.notes)
+@pytest.mark.parametrize("phase, ticked, expected", [
+    ("analysis", "claude-opus55-high", ("claude-opus-5-5", "high")),
+    ("impl", "claude-sonnet46-medium", ("claude-sonnet-4-6", "medium")),
+])
+def test_a_teammate_of_the_callers_harness_runs_its_ticked_type(agents, tmp_path, monkeypatch, phase, ticked,
+                                                               expected):
+    """own-harness F§6 tests 2, 6 and 9."""
+    fake_harnesses(tmp_path, monkeypatch)
+    select(agents.project, ticked)
+    card = agents.fake.add_card(agents.project.cfg.lists[phase], "Team review")
+    agent = agents.activate(card, phase, agent_type="claude-opus55-high")
+    result = round_of(agent, tmp_path)
+    assert result["skipped"] is None and result["notes"] == []
+    assert mates(result) == [(ticked, "claude", *expected)]
+    argv = result["teammates"][0]["argv"]
+    assert argv[argv.index("--model") + 1] == expected[0]
+    assert argv[argv.index("--effort") + 1] == expected[1]
 
-    monkeypatch.setenv("PATH", str(tmp_path / "empty"))
-    absent = teamreview.teammates(project, "claude")
-    assert absent.skipped and absent.teammates == []
-    assert any("codex" in note and "not installed" in note for note in absent.notes)
+
+@pytest.mark.parametrize("phase, caller", [("analysis", CLAUDE), ("impl", CODEX)])
+def test_a_harness_not_enabled_is_not_asked(agents, tmp_path, monkeypatch, phase, caller):
+    """own-harness F§6 test 4."""
+    fake_harnesses(tmp_path, monkeypatch)
+    select(agents.project, CODEX)
+    card = agents.fake.add_card(agents.project.cfg.lists[phase], "Team review")
+    agent = agents.activate(card, phase, agent_type=caller)
+    result = round_of(agent, tmp_path)
+    assert result["skipped"] is None and result["notes"] == []
+    assert mates(result) == [CODEX_MATE]
 
 
-def test_a_teammate_running_the_callers_model_is_skipped_with_a_note(agents, agent_path, tmp_path, monkeypatch):
-    """devin-harness F§12 test 8: same model (maker, family, version; a fusion model's is its lead's) in another
-    harness is skipped; a different model is asked."""
-    from kankan.model_catalog import parse_type
+@pytest.mark.parametrize("caller, ticked", [
+    (CLAUDE, ["devin-fopus55swe21medium-medium", "codex-gpt61sol-medium"]),
+    ("claude-opus55-high", ["claude-opus55-high", "codex-gpt61sol-high", "devin-opus55fast-high"]),
+])
+def test_a_teammate_running_the_callers_model_is_asked(agents, agent_path, tmp_path, monkeypatch, caller, ticked):
+    """own-harness F§6 tests 3, 7 and 9: a fusion model whose lead is the caller's model, and Devin's single model of
+    it beside the caller's own type."""
     from tests.helpers import enable_devin
-    fake_codex(tmp_path, monkeypatch)
+    fake_harnesses(tmp_path, monkeypatch)
     enable_devin(agent_path)
-    project = agents.project
-    adapters = boardsettings.adapters_for(project)
-    fusion = parse_type("devin-fopus55swe21medium-medium", adapters)
-    other = parse_type("devin-gpt63astra-medium", adapters)
-    codex = parse_type("codex-gpt61sol-high", adapters)
-    monkeypatch.setattr(boardsettings, "teammates", lambda project: [fusion, other, codex])
-    result = teamreview.teammates(project, "claude", tmp_path / "prompt", caller_type=CLAUDE)
-    assert [t.type for t in result.teammates] == ["devin-gpt63astra-medium", "codex-gpt61sol-high"]
-    assert "`devin-fopus55swe21medium-medium`: same model as the caller" in result.notes
-    # the single Opus 5.5 model of Devin (fast) is the same model too; without a caller type nothing is skipped
-    single = parse_type("devin-opus55fast-high", adapters)
-    monkeypatch.setattr(boardsettings, "teammates", lambda project: [single])
-    assert teamreview.teammates(project, "claude", tmp_path / "prompt", caller_type=CLAUDE).teammates == []
-    assert [t.type for t in teamreview.teammates(project, "claude", tmp_path / "prompt").teammates] == ["devin-opus55fast-high"]
+    select(agents.project, *ticked)
+    card = agents.fake.add_card(agents.project.cfg.lists["analysis"], "Team review")
+    agent = agents.activate(card, "analysis", agent_type=caller)
+    result = round_of(agent, tmp_path)
+    assert result["skipped"] is None and result["notes"] == []
+    assert sorted(mate["type"] for mate in result["teammates"]) == sorted(ticked)
 
 
 def test_a_teammate_no_longer_free_is_skipped_with_a_note(agents, agent_path, tmp_path, monkeypatch):
@@ -159,7 +230,7 @@ def test_a_teammate_no_longer_free_is_skipped_with_a_note(agents, agent_path, tm
     from kankan import messages
     from kankan.model_catalog import parse_type
     from tests.helpers import enable_devin
-    fake_codex(tmp_path, monkeypatch)
+    fake_harnesses(tmp_path, monkeypatch)
     enable_devin(agent_path)
     project = agents.project
     adapters = boardsettings.adapters_for(project)
@@ -173,7 +244,7 @@ def test_a_teammate_no_longer_free_is_skipped_with_a_note(agents, agent_path, tm
         return agent_type.name == refused.name
 
     monkeypatch.setattr(boardsettings, "cost_refused", cost_refused)
-    result = teamreview.teammates(project, "claude", tmp_path / "prompt", caller_type=CLAUDE)
+    result = teamreview.teammates(project, tmp_path / "prompt")
     assert [t.type for t in result.teammates] == ["codex-gpt61sol-high"]
     assert messages.TEAMREVIEW_NOT_FREE.format(type="devin-gpt63astra-medium") in result.notes
     assert (boardsettings.TEAMREVIEW, "devin-gpt63astra-medium") in asked
@@ -182,7 +253,7 @@ def test_a_teammate_no_longer_free_is_skipped_with_a_note(agents, agent_path, tm
 @pytest.mark.parametrize("skipped_phase", ["analysis", "impl"])
 @pytest.mark.parametrize("use_default", [True, False])
 def test_skip_option_per_phase(agents, skipped_phase, use_default, tmp_path, monkeypatch):
-    fake_codex(tmp_path, monkeypatch)
+    fake_harnesses(tmp_path, monkeypatch)
     item = "skip teamreview in " + ("implementation" if skipped_phase == "impl" else "analysis")
     project = agents.project
     if use_default:
@@ -197,11 +268,11 @@ def test_skip_option_per_phase(agents, skipped_phase, use_default, tmp_path, mon
         if phase == skipped_phase:
             assert item in result["skipped"] and result["teammates"] == []
         else:
-            assert result["skipped"] is None and [entry["type"] for entry in result["teammates"]] == [CODEX]
+            assert result["skipped"] is None and [entry["type"] for entry in result["teammates"]] == [CLAUDE, CODEX]
 
 
 def test_teamreview_wrapper_redirects_prompt_to_stdin_and_preserves_exit_code(agents, tmp_path, monkeypatch):
-    fake_codex(tmp_path, monkeypatch)
+    fake_harnesses(tmp_path, monkeypatch)
     _, agent = activate(agents, kind="merge_request")
     prompt = tmp_path / "a prompt with 'single' and \"double\" quotes.md"
     data = "Review café.\r\nSecond line".encode()
@@ -211,7 +282,7 @@ def test_teamreview_wrapper_redirects_prompt_to_stdin_and_preserves_exit_code(ag
     admin = teamreview._registration(agents.project, Path(result["cwd"]))
     assert admin is not None
     combined = admin / teamreview.PROMPT_NAME
-    [codex] = result["teammates"]
+    [_, codex] = result["teammates"]
     argv = codex["argv"]
     assert argv[:1] == ["bash"] and argv[2:6] == [str(combined), "--", "codex", "exec"]
     assert all(teammate["argv"][2] == str(combined) for teammate in result["teammates"])
@@ -518,7 +589,7 @@ def test_prompt_mode_and_existing_target_refused(agents, tmp_path, monkeypatch, 
 def test_devin_needs_prompt(agents, agent_path, tmp_path, monkeypatch):
     from kankan.model_catalog import parse_type
     from tests.helpers import enable_devin
-    fake_codex(tmp_path, monkeypatch)
+    fake_harnesses(tmp_path, monkeypatch)
     enable_devin(agent_path)
     adapters = boardsettings.adapters_for(agents.project)
     devin = parse_type("devin-gpt63astra-medium", adapters)
@@ -548,7 +619,7 @@ def test_devin_override_without_prompt(agents, agent_path, tmp_path, monkeypatch
     (tune_dir / "agents.json").write_text(json.dumps({"devin": {"teamreview": command}}))
     devin = parse_type("devin-gpt63astra-medium", boardsettings.adapters_for(project))
     monkeypatch.setattr(boardsettings, "teammates", lambda project: [devin])
-    result = teamreview.teammates(project, "claude")
+    result = teamreview.teammates(project)
     if dangerous:
         assert result.teammates == []
         assert messages.TEAMREVIEW_NEEDS_PROMPT.format(type=devin.name) in result.notes
@@ -575,13 +646,13 @@ def test_devin_full_access_override_keeps_the_shipped_command_skipped(agents, ag
     devin = parse_type("devin-gpt63astra-medium", boardsettings.adapters_for(project))
     monkeypatch.setattr(boardsettings, "teammates", lambda project: [devin])
 
-    result = teamreview.teammates(project, "claude")
+    result = teamreview.teammates(project)
     assert result.teammates == []
     assert messages.TEAMREVIEW_NEEDS_PROMPT.format(type=devin.name) in result.notes
 
     prompt = tmp_path / "prompt"
     prompt.write_text("request")
-    result = teamreview.teammates(project, "claude", prompt)
+    result = teamreview.teammates(project, prompt)
     assert [t.type for t in result.teammates] == [devin.name]
 
 
@@ -605,13 +676,13 @@ def test_devin_custom_full_access_override_skips_custom_teamreview_without_promp
     devin = parse_type("devin-gpt63astra-medium", boardsettings.adapters_for(project))
     monkeypatch.setattr(boardsettings, "teammates", lambda project: [devin])
 
-    result = teamreview.teammates(project, "claude")
+    result = teamreview.teammates(project)
     assert result.teammates == []
     assert messages.TEAMREVIEW_NEEDS_PROMPT.format(type=devin.name) in result.notes
 
     prompt = tmp_path / "prompt"
     prompt.write_text("request")
-    result = teamreview.teammates(project, "claude", prompt)
+    result = teamreview.teammates(project, prompt)
     assert [t.type for t in result.teammates] == [devin.name]
 
 
@@ -636,15 +707,21 @@ def test_prepare_cleans_snapshot_on_unexpected_exception(agents, tmp_path, monke
 
 
 def test_a_paused_harness_is_no_teammate(agents, tmp_path, monkeypatch):
-    """global-pause T§5: left out with its note; the caller's own harness keeps that note."""
-    fake_codex(tmp_path, monkeypatch)
+    """global-pause T§5: left out with its note, whoever asks, until the pause ends."""
+    fake_harnesses(tmp_path, monkeypatch)
     project = agents.project
     always = {"always": {"until": None, "name": None}}
     globalcommands.save(project.paths, {"claude": always, "codex": always})
-    result = teamreview.teammates(project, "claude")
-    assert result.skipped and result.teammates == []
-    assert "codex: paused on the Global Commands card" in result.notes
-    assert any("claude" in note and "own harness" in note for note in result.notes)
-    assert "claude: paused on the Global Commands card" not in result.notes
+    callers = []
+    for caller in (CLAUDE, CODEX):
+        card = agents.fake.add_card(project.cfg.lists["impl"], "Team review")
+        callers.append(agents.activate(card, "impl", agent_type=caller))
+    for agent in callers:
+        result = round_of(agent, tmp_path)
+        assert result["skipped"] == messages.TEAMREVIEW_NO_TEAMMATE and result["teammates"] == []
+        assert result["notes"] == ["claude: paused on the Global Commands card",
+                                   "codex: paused on the Global Commands card"]
     globalcommands.save(project.paths, {})
-    assert [mate.type for mate in teamreview.teammates(project, "claude").teammates] == [CODEX]
+    for agent in callers:
+        result = round_of(agent, tmp_path)
+        assert result["notes"] == [] and [mate["type"] for mate in result["teammates"]] == [CLAUDE, CODEX]

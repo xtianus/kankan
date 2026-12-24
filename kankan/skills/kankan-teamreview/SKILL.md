@@ -1,11 +1,11 @@
 ---
 name: kankan-teamreview
-description: Covers team review (the second opinions of the other harnesses on a specification, a plan or an implementation). Use when the prompt or the skill of your phase asks for a team review, in analysis and implementation.
+description: Covers team review (the second opinions of the teammates selected on the board on a specification, a plan or an implementation). Use when the prompt or the skill of your phase asks for a team review, in analysis and implementation.
 ---
 
 # kankan team review
 
-You ask the other harnesses to review what you just produced, within your own session. One round per document, never by a reviewer.
+You ask the teammates selected on the board to review what you just produced, within your own session. A teammate can run on your own harness and model: ask it like the others. One round per document, never by a reviewer.
 
 1. Write one focused prompt file outside the worktree: the card's specification or the handoff summary, what to review (the file paths, or the diff command `git diff <integration_branch>`), related files worth reading, the test policy, what to look for, and the answer you want: numbered findings with severity, place and suggested change. When `workflow.suite_warden` is true and `workflow.tests` is `full`, give `focused` as the teammates' test policy: teammates never run the full suite. Never paste large files into it.
 2. Run `kankan teamreview --file <prompt> --json`. If `skipped` contains a reason, post it and any `notes` with `kankan note --json` and end the round. Otherwise read `cwd`, `timeout_seconds`, `teammates` and `notes` from `data`.

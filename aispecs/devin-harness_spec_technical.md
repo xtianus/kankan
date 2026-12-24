@@ -1,6 +1,6 @@
 # The `devin` harness — technical specification
 
-Implements [devin-harness F§1–§13](devin-harness_spec_functional.md). It changes [agents T§2](workflowagents_spec_technical.md#2-adapters) (adapter keys, types), [agents T§3](workflowagents_spec_technical.md#3-phase-setting-cards) (setting cards, model checks, withdrawn combinations), [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) (preference and the reason `no longer free`), [agents T§8](workflowagents_spec_technical.md#8-logged-out-harnesses) (login without a board command), [setting-tree T§1–§7](setting-tree_spec_technical.md) (levels per harness, entries with explicit parts), [strong-weak T§10](strong-weak_spec_technical.md#10-adapters) (templates without `{effort}`), [skills T§9.1](workflowskills_spec_technical.md#91-kankan-teamreview) (same-model teammates) and [workflow T§18.2](workflow_spec_technical.md#182-targets) (card instruction targets).
+Implements [devin-harness F§1–§13](devin-harness_spec_functional.md). It changes [agents T§2](workflowagents_spec_technical.md#2-adapters) (adapter keys, types), [agents T§3](workflowagents_spec_technical.md#3-phase-setting-cards) (setting cards, model checks, withdrawn combinations), [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) (preference and the reason `no longer free`), [agents T§8](workflowagents_spec_technical.md#8-logged-out-harnesses) (login without a board command), [setting-tree T§1–§7](setting-tree_spec_technical.md) (levels per harness, entries with explicit parts), [strong-weak T§10](strong-weak_spec_technical.md#10-adapters) (templates without `{effort}`), [skills T§9.1](workflowskills_spec_technical.md#91-kankan-teamreview) (the teammates asked, [own-harness T§1](own-harness_spec_technical.md#1-selecting-the-teammates)) and [workflow T§18.2](workflow_spec_technical.md#182-targets) (card instruction targets).
 
 - New: the `devin` entry of `adapters_default.json`; `kankan/devin_catalog.py` (parsing and naming, pure); `kankan/models_cmd.py` (`kankan adapter models`).
 - Changed: `adapters.py`, `model_catalog.py`, `settingtree.py`, `boardconfig.py`, `boardsettings.py`, `settings_setup.py`, `dispatcher.py`, `teamreview.py`, `partners.py`, `login.py`, `cardsections.py`, `agents_up.py`, `doctor.py`, `diag.py`, `cli.py`, `messages.py`, `docs/adapter-notes.md`, `aispecs/kanban_requirements.md`.
@@ -112,10 +112,8 @@ Rules 1 and 2 update `paths`.
 
 **Implements F§6.** `adapters.maker(adapter, model)`: the model's `maker` when set (from `names`); else `adapter.makers[family]` (Devin: `claude`, `opus`, `sonnet`, `haiku`, `fable` → `anthropic`; `gpt` → `openai`; `gemini` → `google`; `swe` → `cognition`; `kimi` → `moonshot`; `glm` → `zhipu`; `grok` → `xai`; `deepseek` → `deepseek`; `nemotron` → `nvidia`); else `adapter.maker` (new key: `anthropic` for `claude`, `openai` for `codex`); else the family. For a fusion model, the lead's family.
 
-`adapters.model_identity(agent_type) -> (maker, family, version digits)`, the lead's for a fusion model. Two types run the **same model** when their identities are equal.
-
 - **Review preference** ([agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) rule 4): `dispatcher.preference` becomes `(same maker, same harness, fewest instances, order of up)`, where *same maker* compares `maker` of the candidate with that of the implementer label's type (read through `labels.implementer_label_type`, so `impl: <type>` and a bare type label of an earlier version both count, [workflow T§8.1](workflow_spec_technical.md#81-the-implementer-label)); a label whose type is no longer offered contributes its harness only (same maker = 0 for all), and only an implementer label does so, never a phase label or a label of the user ([phase labels T§3](phase-labels_spec_technical.md#3-the-reviewer-preference)).
-- **Team review** ([skills T§9.1](workflowskills_spec_technical.md#91-kankan-teamreview)): `teamreview.py` skips, after the own-harness rule, a teammate whose `model_identity` equals the caller's type's, with the note `TEAMREVIEW_SAME_MODEL` ("`<type>`: same model as the caller").
+- **Team review** ([skills T§9.1](workflowskills_spec_technical.md#91-kankan-teamreview)): `teamreview.py` compares neither maker nor model with the caller's: a teammate running the caller's model is asked ([own-harness T§1](own-harness_spec_technical.md#1-selecting-the-teammates)).
 - The other harness rules are unchanged.
 
 ## 8. Free models
@@ -141,7 +139,7 @@ Rules 1 and 2 update `paths`.
 - **Display** of claim comments, `status` and review headers uses `ModelDefinition.display`, the catalog's label, unchanged code.
 - **Prompt cache** `estimated` with 5 minutes; the expiry text of an `estimated` harness is already marked as an estimate.
 - **`Workflow` items** (`only use …`) and implementer labels use type names unchanged.
-- **Messages** in `messages.py`: `HARNESS_NOT_INSTALLED`, `DEVIN_CATALOG_UNREAD`, `DEVIN_CATALOG_STALE`, `DEVIN_NAME_UNLISTED`, `DEVIN_MODEL_SKIPPED`, `SETTINGS_RENAMED`, `SETTINGS_NO_LONGER_FREE`, `SETTINGS_COST_ACCEPTED`, `SETTINGS_HELP_DEVIN`, `TEAMREVIEW_SAME_MODEL`, `TEAMREVIEW_NOT_FREE`, `LOGIN_DESC_TERMINAL_ONLY`, `FREE_MARK`.
+- **Messages** in `messages.py`: `HARNESS_NOT_INSTALLED`, `DEVIN_CATALOG_UNREAD`, `DEVIN_CATALOG_STALE`, `DEVIN_NAME_UNLISTED`, `DEVIN_MODEL_SKIPPED`, `SETTINGS_RENAMED`, `SETTINGS_NO_LONGER_FREE`, `SETTINGS_COST_ACCEPTED`, `SETTINGS_HELP_DEVIN`, `TEAMREVIEW_NOT_FREE`, `LOGIN_DESC_TERMINAL_ONLY`, `FREE_MARK`.
 - **Board requirements:** [kanban requirements](kanban_requirements.md) T1's usage notes that the `impl: <type>` implementer labels of Devin types are `purple`; C8's usage notes that a Devin open level has up to about 15 items. No new endpoint.
 
 ## 12. Test strategy
@@ -152,7 +150,7 @@ Unit tests (no Devin needed), with a fixture `tests/fixtures/devin-models.json` 
 - Adapters: effort-in-model templates; `optional` and `installed`; `models` refused for `devin-json`; `names` validation and conflicts; `model_check_home.from`.
 - `settingtree` with `DEVIN_LEVELS`: automatic levels (`free` → `21`, `medium`), `base`/`standard`/`noversion` items, the per-level order, sidekick level, reads and edits; today's four-level tests unchanged.
 - `boardsettings`: `chosen_free`, refusal, acceptance through `up`, recovery when free again; renames of value in force and seeds; `sync_catalog` moved and withdrawn paths.
-- Dispatcher preference by maker; `teamreview` same-model and not-free skips; partner brief mode for Devin.
+- Dispatcher preference by maker; `teamreview` not-free skip, and a teammate with the caller's model asked ([own-harness T§4](own-harness_spec_technical.md#4-tests)); partner brief mode for Devin.
 - Login card text without a board command; the limit patterns do not match the usage banner; `last_submitted_prompt` on a Devin working screen returns the echoed prompt.
 - Board tests with `FakeTrello`: F§12 tests 1–13 (test 12 as a login board test, test 13 with a changed `--version`) with a fake `devin` on `PATH`: `tests.helpers.enable_devin` writes a `devin` script running `tests/fakes/fake_agent.py --type=devin` (the fixture catalog for `models list`, `auth status`, `-p` answers) and saves the parsed catalog. `tests/conftest.py` takes every directory holding a real `devin` off `PATH`.
 

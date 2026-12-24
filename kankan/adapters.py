@@ -1223,17 +1223,6 @@ def parse_resume(text: str, now: datetime, tz: Optional[tzinfo] = None) -> Optio
     return candidate
 
 
-def model_identity(adapter: Adapter, slug: str) -> tuple[str, str, str]:
-    """devin-harness T§7: ``(maker, family, version digits)`` of a model of ``adapter``, its lead's for a fusion model
-    (whose family and version are the lead's). Two types run the same model when their identities are equal. A model
-    the adapter no longer lists has an empty identity, equal to no other."""
-    model = adapter.models.get(slug)
-    if model is None:
-        return ("", "", f"?{adapter.type}:{slug}")
-    return (maker(adapter, model), model["family"], model["version"].replace(".", ""))
-
-
-
 # Draft continuation rows are indented; only column-zero markers delimit the real composer.
 _DEVIN_INPUT = re.compile(r"^❭ ")
 _DEVIN_ECHO = re.compile(r"^[│┃](?: |$)")  # Devin 3000.17 and 3000.18 (devin-echo T§1)

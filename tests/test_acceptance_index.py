@@ -291,7 +291,7 @@ ACCEPTANCE = {
         ),
         9: (
             "phase_settings:optional_card_zero_or_one_tick_valid",
-            "teamreview:teammates_exclude_own_harness_missing_and_rejected",
+            "teamreview:a_harness_not_enabled_is_not_asked",
         ),
         10: (
             "phase_settings:rejected_check_sets_error_and_not_verified",
@@ -359,7 +359,7 @@ ACCEPTANCE = {
         5: ("effective_skills:two_projects_read_their_own_override",),
         6: (
             "phase_settings:optional_card_zero_or_one_tick_valid",
-            "teamreview:teammates_exclude_own_harness_missing_and_rejected",
+            "teamreview:every_ticked_harness_is_asked_whoever_asks",
             "teamreview:snapshot_has_uncommitted_work_and_author_untouched",
             "skill_texts:teamreview_outcome_format",
         ),
@@ -786,7 +786,7 @@ ACCEPTANCE = {
             "devin_settings:a_moved_path_is_written_without_a_comment",
             "devin_settings:a_model_gone_from_the_catalog_is_withdrawn"),
         7: ("devin_catalog_refresh:review_prefers_another_maker_then_another_harness",),
-        8: ("teamreview:a_teammate_running_the_callers_model_is_skipped_with_a_note",),
+        8: ("teamreview:a_teammate_running_the_callers_model_is_asked",),
         9: ("partners:a_devin_partner_gets_the_brief_without_an_effort_and_its_output_is_the_report",
             "partners:a_devin_lead_gives_its_devin_partner_a_brief_for_want_of_a_fork_template"),
         10: ("devin_settings:a_type_chosen_while_free_is_refused_once_paid_and_accepted_by_up",
@@ -1263,6 +1263,21 @@ ACCEPTANCE = {
         10: ("dispatcher_cycle:a_card_a_free_type_takes_needs_no_reading",
              "choose_type:usage_free_type_is_chosen_whatever_the_allowance"),
     },
+    "own-harness": {
+        1: ("teamreview:every_ticked_harness_is_asked_whoever_asks",),
+        2: ("teamreview:a_teammate_of_the_callers_harness_runs_its_ticked_type", "skill_texts:teamreview_outcome_format"),
+        3: ("teamreview:a_teammate_running_the_callers_model_is_asked",),
+        4: ("teamreview:a_harness_not_enabled_is_not_asked",),
+        5: ("teamreview:the_callers_own_harness_is_skipped_for_the_other_reasons",
+            "skill_texts:teamreview_outcome_format"),
+        6: ("teamreview:a_teammate_of_the_callers_harness_runs_its_ticked_type",),
+        7: ("settingtree_board:an_existing_team_review_card_gains_teammates_and_the_new_description",
+            "teamreview:a_teammate_running_the_callers_model_is_asked"),
+        8: ("settingtree_board:an_existing_team_review_card_gains_teammates_and_the_new_description",),
+        9: ("teamreview:every_ticked_harness_is_asked_whoever_asks",
+            "teamreview:the_callers_own_harness_is_skipped_for_the_other_reasons",
+            "teamreview:a_teammate_running_the_callers_model_is_asked"),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
@@ -1271,7 +1286,8 @@ SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflow
             'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
             'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11,
-            'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4}
+            'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4,
+            'own-harness': 6}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

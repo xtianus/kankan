@@ -9,7 +9,7 @@ import pytest
 
 from kankan.errors import Status
 from kankan import activation, agentcmds, cli, suitewarden
-from tests.test_skill_files import SKILLS, skill_text
+from tests.test_skill_files import ROOT, SKILLS, skill_text
 
 
 def test_every_command_named_in_skills_exists_with_options():
@@ -290,6 +290,18 @@ def test_teamreview_outcome_format():
     assert "`<type>: <total> objections, <invalid> not valid`" in team
     assert "`<type>: no answer`" in team
     assert team.index("Team review outcome:") < team.index("findings applied, rejected")
+    assert "If `skipped` contains a reason, post it and any `notes` with `kankan note --json`" in team
+
+
+def test_teamreview_skill_asks_the_teammates_selected_on_the_board():
+    """own-harness T§3: every selected teammate, the caller's own harness included."""
+    team = skill_text("kankan-teamreview")
+    assert "the second opinions of the teammates selected on the board" in team
+    assert "You ask the teammates selected on the board to review" in team
+    assert "A teammate can run on your own harness and model: ask it like the others." in team
+    assert "other harnesses" not in team
+    loader = (ROOT / "kankan-teamreview" / "LOADER.md").read_text(encoding="utf-8")
+    assert "teammates selected on the board" in loader and "other harnesses" not in loader
 
 
 def test_implementation_skill_skips_low_value_objections_before_judging():
