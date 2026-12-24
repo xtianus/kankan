@@ -1187,6 +1187,20 @@ ACCEPTANCE = {
         ),
         30: ("suite_e2e:a_local_turn_folder_applies_to_its_clone_only",),
     },
+    "unavailable-agents": {
+        1: ("agent_reports:codex_disabled_on_review_reports_and_takes_next",),
+        2: ("agent_reports:tick_names_an_old_type",),
+        3: ("agent_reports:one_comment_per_problem",),
+        4: ("agent_reports:fixed_card_loses_error_and_is_taken",),
+        5: ("agent_reports:two_harnesses_ticked",),
+        6: ("agent_reports:implementer_label_cases",),
+        7: ("agent_reports:temporarily_unavailable_agent_is_not_reported",),
+        8: ("agent_reports:other_reasons_come_first",),
+        9: ("agent_reports:every_harness_disabled_is_not_reported",),
+        10: ("agent_reports:users_error_stays",),
+        11: ("agent_reports:fixed_then_stuck_again",),
+        12: ("agent_reports:moved_card_loses_error",),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
@@ -1194,7 +1208,8 @@ SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflow
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
             'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
-            'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11}
+            'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11,
+            'unavailable-agents': 5}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

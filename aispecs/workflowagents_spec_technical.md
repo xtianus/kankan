@@ -235,6 +235,8 @@ The instance state is derived: `working` for `starting` with a task, `working`, 
 
 [suite warden T§8](suitewarden_spec_technical.md#8-the-comment-and-the-item) adds the step `suite_tickets` after `stale_prefixes`.
 
+[unavailable-agents T§2](unavailable-agents_spec_technical.md#2-the-step) adds the step `agent_reports`; the step order is `settings`, `implementer_labels`, `agent_reports`, `inspector`.
+
 Every `wait_poll_seconds` (new cards are seen with `poll_seconds` freshness; held cards with `wait_poll_seconds`), one cycle:
 1. read the configuration, settings, live board snapshot, card records, instance refs and instance liveness. Check the registry, board version and workflow lists before recovery or assignment;
 2. **recovery first:** each record held by an instance that is `dead` or `free` gets that instance restarted (same name, same worktree; [§6.5](#65-starting-an-instance)), except an instance whose process record says `gave_up` (its supervisor gave up: it stays stopped with its card until `kankan up` or `kankan start` clears `gave_up`); `unavailable` instances are reported, not restarted;
@@ -247,6 +249,8 @@ Every `wait_poll_seconds` (new cards are seen with `poll_seconds` freshness; hel
 [suite warden T§7](suitewarden_spec_technical.md#7-the-launcher) adds `InstanceView.short_test_wait` to rule 2.
 
 [false-usage-limits T§2](false-usage-limits_spec_technical.md#2-separate-cardless-recovery-from-held-card-and-retirement-tracking) clears a false cardless stall so the existing cross-phase dispatch check can permit the harness again.
+
+[unavailable-agents T§1](unavailable-agents_spec_technical.md#1-deciding-that-a-card-is-stuck) decides that a card is stuck from rule 1 alone, before availability is considered, because `workflow agent unavailable` also covers matching types that are merely busy or not starting.
 
 For a card in phase *P* that is not waiting with `awaiting approval`, a phase that no harness serves answers `no agent type enabled` first ([harness-enable T§5](harness-enable_spec_technical.md#5-values-in-force)); otherwise the type rules are, from the types of *P* ([§3.5](#35-effective-values)):
 1. **allowed:** the card's `only use` items for *P* (read live in the assignment) restrict the set: every ticked `only use <type> for <p>` must equal the type, every ticked `only use <harness> for <p>` must name its harness; ticks that no single type satisfies → `workflow agents conflict`; integration has no items; an implementer label (implementation, task cards) restricts to that type; a conflict between the label and the items is `workflow agents conflict`;
