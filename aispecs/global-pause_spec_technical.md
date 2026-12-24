@@ -1,4 +1,4 @@
-# Global pause by harness — technical specification (not implemented)
+# Global pause by harness — technical specification
 
 Implements [global-pause F](global-pause_spec_functional.md). It builds on [harness-usage T](harness-usage_spec_technical.md) (`kankan/usage.py`), which must be integrated first, and changes [workflow T§4.4](workflow_spec_technical.md#44-the-kankan-list), [workflow T§8.1](workflow_spec_technical.md#81-the-implementer-label), [agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle), [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type), [harness-usage T§4](harness-usage_spec_technical.md#4-cache-and-scheduling) and [operations T§9.1](workflowops_spec_technical.md#91-kankan-status).
 
@@ -25,9 +25,9 @@ Resets are rounded to the nearest minute as soon as they are read, and the round
 
 **Implements F§2–§4.** The step `global_commands` runs `globalcommands.run(project, snapshot)` after `control_cards`, thus before `implementer_labels`, `inspector` and `dispatch`. It works on the cycle's live snapshot, in this order:
 
-1. **Find** the open cards titled `Global Commands` (effective name) in the `kankan` list. List unavailable: nothing is done. More than one: only step 3 runs, on the state. None: `ensure_global_card` ([§4](#4-the-card)) creates the card, and the step goes on with it.
+1. **Find** the open cards titled `Global Commands` (effective name) in the `kankan` list. List unavailable, or more than one card: nothing is done, and the pauses with an end still end at their time, because `paused` compares it with the clock. None: `ensure_global_card` ([§4](#4-the-card)) creates the card, and the step goes on with it.
 2. **Mirror the ticks.** For each window with an item on the card: ticked → an entry in `pauses`, kept when it exists; unticked → no entry. A new `until` entry takes the time in the item's name, which is what the user saw. A window without an item keeps its entry.
-3. **Expire.** Entries whose `until` has passed are dropped, and their items become due for an untick. This comes before the new readings, which may already describe the next window.
+3. **Expire.** The ticked items of entries whose `until` has passed become due for an untick; such an entry is dropped when no item of it is ticked, otherwise once the untick has succeeded (step 6). This comes before the new readings, which may already describe the next window.
 4. **Follow the readings.** For the remaining `until` entries, `resets` replaces `until`, except when the window is unused (`left` is 100) or the present `until` is less than 60 seconds away: in both cases the reading may describe the next window.
 5. **Save** the state when it changed, before any board write, and log `harness_paused` and `harness_resumed` (harness, end).
 6. **Write the card.** The wanted items are, per harness, `pause <harness>`, then `short` and `week` when `resets` knows them or `pauses` has them. The writes are:
@@ -37,7 +37,7 @@ Resets are rounded to the nearest minute as soon as they are read, and the round
    - a missing item created with the tick of its entry, positioned after the previous wanted item and before the next item on the card;
    - an unwanted `until` item deleted after a live reread of the card shows it still unticked. If it is ticked, the next cycle mirrors it.
 
-A failed write is logged (`global_commands_write_failed`) and tried again by the next cycle, since every write is derived from the state and the card. An untick that failed cannot restart the pause: while the item is still ticked, step 2 takes the past time in its name as `until`, and step 3 drops it again. For this reason an expired item is unticked before it is renamed, and a rename waits for the untick to succeed.
+A failed write is logged (`global_commands_write_failed`) and tried again by the next cycle, since every write is derived from the state and the card. When the board does not answer, the remaining writes wait for the next cycle. An untick that failed cannot restart the pause: the entry with the past `until` stays, so the item stays due whatever time its name shows. An expired item is unticked before it is renamed, and a rename waits for the untick to succeed, so that also with a lost state file step 2 finds the past time in the name.
 
 When `global-commands.json` is lost, step 2 rebuilds the pauses from the names.
 

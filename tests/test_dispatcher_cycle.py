@@ -11,8 +11,8 @@ import pytest
 from kankan import gitutil
 from kankan.boardreader import LIVE, BoardReader
 from kankan.refstore import card_ref, instance_ref
-from kankan import (analysis, boardsettings, checklists, clock, dispatcher, dispatcherstate, instances, model_catalog,
-                    teamreview, usage)
+from kankan import (analysis, boardconfig, boardsettings, checklists, clock, dispatcher, dispatcherstate, globalcommands,
+                    instances, model_catalog, teamreview, usage)
 from kankan.cards import Record
 from kankan.config import save_config
 from kankan.errors import KankanError, Status
@@ -329,7 +329,7 @@ def test_legacy_bare_label_still_binds_the_implementer_type(project, fake):
 def test_cycle_runs_the_steps_in_order(project):
     report = run(project)
     assert report.steps == ["read", "recovery", "limit_reassign", "convergence", "stale_prefixes", "suite_tickets",
-                            "normalization", "unheld", "control_cards", "label_reports", "branch_reports", "heading_reports",
+                            "normalization", "unheld", "control_cards", "global_commands", "label_reports", "branch_reports", "heading_reports",
                             "repairs", "resume_gc", "settings", "implementer_labels", "agent_reports", "inspector", "obsolete_instances", "dispatch",
                             "overlap_reports", "dependency_reports", "idle"]
     assert report.errors == {}
@@ -845,3 +845,70 @@ def test_a_failing_background_reading_does_not_stop_the_login_coordination(proje
     monkeypatch.setattr(usage, "refresh_due", fail)
     monkeypatch.setattr(dispatcher.login, "coordinate", lambda *args, **kwargs: coordinated.append(1))
     assert "settings" not in run(project).errors and coordinated == [1]
+
+
+# ---------------------------------------------------------------------- global pause (global-pause T§5)
+
+PAUSE_CLAUDE = {"claude": {"always": {"until": None, "name": None}}}
+
+
+def both_types(project):
+    project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 1}, {"type": CODEX, "max": 1}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+
+
+def tick_command(fake, project, name, ticked=True):
+    """The user's tick of an item of the `Global Commands` card."""
+    card_id = next(c["id"] for c in fake.state["cards"].values() if c["name"] == boardconfig.GLOBAL_TITLE)
+    item = next(item for c in fake.state["checklists"].values() if c["idCard"] == card_id and c["name"] == "Commands"
+                for item in c["checkItems"] if item["name"] == name)
+    fake.user_tick_check_item(card_id, item["id"], ticked)
+
+
+def sent_back(project, fake, title, **record):
+    """An unheld card in `Implementation` with the implementer label of CLAUDE."""
+    raw = fake.add_card(project.cfg.lists["impl"], title)
+    label = next((found for found in fake.state["labels"].values() if found["name"] == f"impl: {CLAUDE}"), None) \
+        or fake.add_label(project.cfg.board_id, f"impl: {CLAUDE}", "orange")
+    fake.user_label(raw["id"], label["id"])
+    store(project, Record(card=raw["id"], short=raw["shortLink"], stage="impl", implementer_type=CLAUDE, **record))
+    return raw, label["id"]
+
+
+@pytest.mark.parametrize("record", [{}, {"review_cycle": 1}], ids=["waiting", "sent back by a reviewer"])
+def test_paused_harness_loses_the_implementer_label(project, fake, record):
+    both_types(project)
+    raw, label = sent_back(project, fake, "Back", **record)
+    globalcommands.save(project.paths, PAUSE_CLAUDE)
+    report = run(project)
+    assert (raw["id"], "implementer_label_removed") in report.unheld
+    assert label not in fake.state["cards"][raw["id"]]["idLabels"]
+    assert record_of(project, raw["id"]).holder_type == CODEX
+
+
+def test_a_held_card_goes_on_while_its_harness_is_paused(project, fake):
+    both_types(project)
+    raw, label = sent_back(project, fake, "Held", holder="impl-claude-1", holder_type=CLAUDE, assignment="a" * 16,
+                           held="active", session="session")
+    globalcommands.save(project.paths, PAUSE_CLAUDE)
+    report = run(project)
+    assert (raw["id"], "implementer_label_removed") not in report.unheld
+    assert label in fake.state["cards"][raw["id"]]["idLabels"]
+    assert record_of(project, raw["id"]).holder == "impl-claude-1"
+
+
+def test_tick_pauses_and_untick_resumes_within_one_cycle(project, fake):
+    """global-pause F§3: with `only use claude` the card waits while Claude is ticked and is taken in the cycle that
+    sees the untick."""
+    both_types(project)
+    run(project)
+    tick_command(fake, project, "pause claude")
+    raw = fake.add_card(project.cfg.lists["impl"], "Only claude")
+    add_item(project, raw["id"], checklists.WORKFLOW, "only use claude for implementation", True)
+    report = run(project)
+    assert report.reasons[raw["id"]] == "claude paused"
+    assert record_of(project, raw["id"]) is None
+    tick_command(fake, project, "pause claude", False)
+    run(project)
+    assert record_of(project, raw["id"]).holder_type == CLAUDE

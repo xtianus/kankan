@@ -8,7 +8,8 @@ builds in ``construction`` so that the judgement does not evaluate a half-built 
 from __future__ import annotations
 
 import dataclasses
-from typing import TYPE_CHECKING, Any, Callable, Collection, ContextManager, Literal, Mapping, Optional
+from contextlib import nullcontext
+from typing import TYPE_CHECKING, Any, Callable, Collection, ContextManager, Literal, Mapping, Optional, Sequence, Union
 
 from kankan.boardreader import LIVE
 from kankan.config import FileLockTimeout, file_lock, project_lock
@@ -452,3 +453,49 @@ def ensure_alerts_card(project: Project, *, write: bool) -> Optional[str]:
         return messages.ALERTS_CARD_OUTDATED
     project.trello.set_card_desc(cards[0].id, messages.ALERTS_DESC)
     return messages.ALERTS_CARD_UPDATED
+
+
+def ensure_global_card(project: Project, *, write: bool, blocking: bool = True) -> Optional[str]:
+    """``init``, ``doctor`` and, when the card is missing, the dispatcher (global-pause T§4): create the `Global
+    Commands` card just below `Alerts` (at the top without it) or rewrite its description; never moved. Two or more are
+    left alone, as for `Alerts`. ``globalcommands.run`` keeps its checklist. A write holds the construction lock, so
+    that two processes never create two cards; without ``blocking`` a busy lock raises ``FileLockTimeout``."""
+    from kankan import cardsections
+    list_id = project.cfg.lists.get("kankan")
+    if not list_id:
+        return None
+    with construction_lock(project, blocking=blocking) if write else nullcontext():
+        read = project.board.settings_cards(list_id, LIVE)
+        if not read.list_available:
+            return None
+        effective = _effective_names(project, read.cards)
+        opened = sorted((card for card in read.cards if not card.closed), key=lambda card: card.pos)
+        cards = [card for card in opened if effective.get(card.id, card.name) == boardconfig.GLOBAL_TITLE]
+        if len(cards) > 1:
+            return None
+        if not cards:
+            if not write:
+                return messages.GLOBAL_CARD_MISSING
+            position = _below_alerts(opened, effective)
+            project.trello._write_once(
+                lambda: project.trello.create_card(list_id, boardconfig.GLOBAL_TITLE, messages.GLOBAL_DESC, pos=position),
+                lambda: _titled_card(project, project.board.settings_cards(list_id, LIVE).cards,
+                                     boardconfig.GLOBAL_TITLE))
+            return messages.GLOBAL_CARD_CREATED
+        if cardsections.normalize_help(cards[0].desc) == cardsections.normalize_help(messages.GLOBAL_DESC):
+            return None
+        if not write:
+            return messages.GLOBAL_CARD_OUTDATED
+        project.trello.set_card_desc(cards[0].id, messages.GLOBAL_DESC)
+        return messages.GLOBAL_CARD_UPDATED
+
+
+def _below_alerts(cards: Sequence[Card], effective: Mapping[str, str]) -> Union[str, float]:
+    """The position between the uppermost `Alerts` card and the card after it; ``cards`` are open and sorted."""
+    index = next((i for i, card in enumerate(cards)
+                  if effective.get(card.id, card.name) == messages.ALERTS_TITLE), None)
+    if index is None:
+        return "top"
+    if index + 1 == len(cards):
+        return cards[index].pos + 65536
+    return (cards[index].pos + cards[index + 1].pos) / 2

@@ -11,7 +11,7 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Collection, Iterable, Mapping, Optional
 
-from kankan import boardsettings, clock, fastpoll_titles, inspector, inspectorstate, login
+from kankan import boardsettings, clock, fastpoll_titles, globalcommands, inspector, inspectorstate, login, messages
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError
 from kankan.inspectorstate import (CREATE_CREATED, CREATE_NONE, CREATE_PREPARED, CREATE_SENDING, CREATE_UNCERTAIN,
@@ -67,7 +67,7 @@ def choose(project: Project, ctx: Context, exclude_harness: Optional[str],
            available: Callable[[AgentType], bool], blocked: Collection[str] = ()) -> tuple[Optional[Candidate], str]:
     """The Inspector's type: in the first tier with an eligible candidate, the first by type name; else the reason it
     waits. Eligible: a verified Inspector profile (``available``), another harness than the failed attempt's, logged
-    in, no model-check usage limit, model check ``ok``, not refused for its cost, no instance of the harness stalled
+    in, not paused on the `Global Commands` card, no model-check usage limit, model check ``ok``, not refused for its cost, no instance of the harness stalled
     by a usage limit (``dispatcher._limited``), not ``blocked`` (a harness whose Inspector run just met a logout or a
     usage limit)."""
     from kankan.dispatcher import _limited
@@ -81,6 +81,9 @@ def choose(project: Project, ctx: Context, exclude_harness: Optional[str],
                 continue
             if agent_type.harness in blocked:
                 reason = f"{agent_type.harness} blocked during the last inspection run"
+                continue
+            if agent_type.harness in ctx.paused:
+                reason = messages.paused_reason(agent_type.harness, ctx.paused[agent_type.harness])
                 continue
             if agent_type.harness in ctx.logged_out:
                 reason = f"{agent_type.harness} logged out"
@@ -108,7 +111,7 @@ def light_context(project: Project, snapshot: Snapshot, records: Mapping[str, ob
     from kankan import dispatcher, workflow
     return workflow.Context(
         project=project, snapshot=snapshot, records={}, instances=dispatcher.instance_views(project, records),  # type: ignore[arg-type]  # records: the cycle's cards.Record mapping
-        logged_out=set(login.out(project.paths)),
+        logged_out=set(login.out(project.paths)), paused=globalcommands.paused(project),
         check=lambda agent_type: boardsettings.check_status(project, agent_type),
         check_limits={harness: boardsettings.limit_text(episode, harness)
                       for harness, episode in boardsettings.limit_blocks(project).items()},

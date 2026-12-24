@@ -40,7 +40,8 @@ BY_TITLE = {title: key for key, title in TITLES.items()}
 INSTRUCTIONS_TITLE = "Instructions"
 ALERTS_TITLE = "Alerts"
 LOGIN_TITLE = "Login"
-RESERVED = {ALERTS_TITLE: "alerts", INSTRUCTIONS_TITLE: "instructions", LOGIN_TITLE: "login"}
+GLOBAL_TITLE = "Global Commands"
+RESERVED = {ALERTS_TITLE: "alerts", GLOBAL_TITLE: "global_commands", INSTRUCTIONS_TITLE: "instructions", LOGIN_TITLE: "login"}
 CONTROL_PREFIX = "Integration "  # control cards `Integration <branch>` of the branches kankan owns (workflow T§15.6)
 SETTLE_SECONDS = 10  # a card is judged only when its last activity is at least this old (agents F§4.3)
 

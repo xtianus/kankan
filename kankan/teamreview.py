@@ -15,7 +15,7 @@ from kankan import gitutil
 from kankan.config import FileLockTimeout, Paths, file_lock, project_lock
 from kankan.errors import KankanError, Status
 from kankan.trello import Card
-from kankan import boardsettings, checklists, instances, login, messages, worktrees
+from kankan import boardsettings, checklists, globalcommands, instances, login, messages, worktrees
 from kankan.adapters import Adapter, expand, has_full_access, has_shipped_full_access, load_adapter, model_identity
 from kankan.model_catalog import parse_type
 
@@ -201,10 +201,14 @@ def teammates(project: Project, caller_harness: str, prompt_file: Path | None = 
         caller = _caller_identity(project, caller_type)
         limits = boardsettings.limit_blocks(project)
         logged_out = set(login.out(project.paths))
+        paused = globalcommands.paused(project)
         for agent_type in boardsettings.teammates(project):
             harness = agent_type.harness
             if harness == caller_harness:
                 notes.append(messages.TEAMREVIEW_OWN_HARNESS.format(harness=harness))
+                continue
+            if harness in paused:
+                notes.append(messages.TEAMREVIEW_PAUSED.format(harness=harness))
                 continue
             adapter = load_adapter(project.main_checkout, harness)
             if _same_model(adapter, agent_type.model, caller):

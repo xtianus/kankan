@@ -1,4 +1,4 @@
-# Global pause by harness — functional specification (not implemented)
+# Global pause by harness — functional specification
 
 Card [`BcxlXYbR`](https://trello.com/c/BcxlXYbR). The technical side is in [`global-pause_spec_technical.md`](global-pause_spec_technical.md).
 

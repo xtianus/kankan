@@ -20,7 +20,7 @@ The feature resembles team review ([skills F§4](workflowskills_spec_functional.
 
 **Seeding at `kankan up`.** `kankan up` takes a new assignment `partners=<type>[,<type>…]`, which seeds the `Partner Agents` card exactly as `teamreview=` seeds `Team Review Agents` ([agents F§4.4](workflowagents_spec_functional.md#44-seeds-and-kankan-up), [up-short-syntax F](up-short-syntax_spec_functional.md)): the same validation and refusals (no maximum, at most one type per harness, a refused command changes nothing), a non-empty list ticks its types and clears the other checklists, and an empty `partners=` clears every tick. The shared list of `kankan up` does **not** seed partners, since partners are meant to be cheaper than the phase agents: a project without a `partners=` assignment starts with no partner ticked, and a later `up` without it keeps the card as it is. The JSON output of `up` reports the saved partner list.
 
-**Which partners the lead may use.** Every type ticked on `Partner Agents`, **including the type of the lead's own harness** (unlike team review, which never asks the caller's harness). A partner whose harness is not installed, or whose model check failed, is left out.
+**Which partners the lead may use.** Every type ticked on `Partner Agents`, **including the type of the lead's own harness** (unlike team review, which never asks the caller's harness). A partner whose harness is not installed, whose model check failed, or whose harness is paused on the `Global Commands` card is left out. A paused harness cannot start or continue a partner; an attempt already running finishes ([global-pause F§3](global-pause_spec_functional.md#3-pausing-a-harness)).
 
 ## 3. The `Workflow` item
 

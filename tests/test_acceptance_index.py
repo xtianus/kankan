@@ -1208,6 +1208,21 @@ ACCEPTANCE = {
         4: ("choose_type:type_item_against_the_type_in_force",
             "agent_reports:tick_names_an_old_type"),
     },
+    "global-pause": {
+        1: ("globalcommands:creation_position", "init:init_creates_eight_lists_in_order_and_tune_folder"),
+        2: ("choose_type:paused_harness_takes_no_card",
+            "dispatcher_cycle:tick_pauses_and_untick_resumes_within_one_cycle"),
+        3: ("dispatcher_cycle:a_held_card_goes_on_while_its_harness_is_paused",),
+        4: ("teamreview:a_paused_harness_is_no_teammate", "partners:a_paused_harness_is_no_partner",
+            "inspector_dispatch:a_paused_harness_runs_no_inspector"),
+        5: ("dispatcher_cycle:paused_harness_loses_the_implementer_label",),
+        6: ("globalcommands:multiple_ticks_expire_at_each_time",
+            "globalcommands:failed_untick_is_retried_even_if_name_is_later"),
+        7: ("globalcommands:multiple_ticks_expire_at_each_time",),
+        8: ("globalcommands:follow_reading_and_margin",),
+        9: ("globalcommands:unknown_reset",),
+        10: ("globalcommands:removed_commands_are_recreated_with_tick",),
+    },
     "harness-usage": {
         # the comparison of the three real readings with the harnesses' own screens is in harness-usage T§1
         1: ("usage:claude_answer_gives_both_windows", "usage:codex_windows_go_by_their_duration",
@@ -1233,7 +1248,7 @@ SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflow
             'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
             'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11,
-            'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6}
+            'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

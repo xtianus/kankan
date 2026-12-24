@@ -24,7 +24,7 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 - `kankan/globalcommands.py`: `run`, one function for each of the steps 2 to 4 (pure, on the state, the items and the resets) and one that lists the writes of step 6 before any is sent.
 - `kankan/dispatcher.py`: the step `global_commands` after `control_cards`.
 - Tests: `tests/test_globalcommands.py`, all the cases of T§9; `tests/test_dispatcher_cycle.py` (the list of the steps).
-- Every dispatcher cycle on a board without the card now creates it. Expect existing tests that count cards or writes of a cycle to change: `tests/helpers.py` creates the card, with the items of the test's harnesses, on the boards it builds. Do not add a switch to the program for the tests.
+- Every dispatcher cycle on a board without the card now creates it. Expect existing tests that count cards or writes of a cycle to change. Do not add a switch to the program for the tests.
 
 ## 4. The consumers (T§5)
 
@@ -91,12 +91,10 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 - `kankan/trello.py`
 - `kankan/usage.py`
 - `kankan/workflow.py`
-- `tests/helpers.py`
 - `tests/live/test_trello_live.py`
 - `tests/test_acceptance_index.py`
 - `tests/test_card_add.py`
 - `tests/test_choose_type.py`
-- `tests/test_dispatcher_crash.py`
 - `tests/test_dispatcher_cycle.py`
 - `tests/test_doctor.py`
 - `tests/test_globalcommands.py`
