@@ -20,7 +20,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence, Union
 
-from kankan import attachments, build, clock, faults, gitutil, inspector_dispatch, inspector_publish, procutil
+from kankan import agentreports, attachments, build, clock, faults, gitutil, inspector_dispatch, inspector_publish, procutil
 from kankan.boardreader import LIVE, max_age
 from kankan.config import Paths, atomic_write_json, file_lock, project_lock, read_json
 from kankan.errors import KankanError, Status
@@ -185,10 +185,12 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
     if not roomy:
         return MAX_REACHED
     implementer = label_types(card, ctx) if phase == "review" else []
-    # a label whose type is no longer offered contributes its harness only (devin-harness T§7)
+    # an implementer label whose type is no longer offered contributes its harness only (devin-harness T§7,
+    # phase-labels T§3): only a candidate's harness matters to the comparison
+    harnesses = [agent_type.harness for agent_type in ctx.phase_types.get(phase, [])]
     label_harness = implementer[0].harness if implementer else next(
-        (_harness_of(text) for text in (labels.implementer_label_type(name) for name in ctx.label_names(card))
-         if text is not None), None) if phase == "review" else None
+        (_harness_of(labels.implementer_label_type(name) or "") for name in ctx.label_names(card)
+         if labels.is_agent_label(name, harnesses, "impl")), None) if phase == "review" else None
     label_maker = ctx.maker(implementer[0]) if implementer else None
     order = [agent_type.name for agent_type in ctx.phase_types.get(phase, [])]
 
@@ -260,6 +262,16 @@ def not_starting_instances(project: Project, records: Mapping[str, cards.Record]
                      if name not in holders and not_starting(_state(project, name), threshold))
 
 
+def _short_test_wait(project: Project, name: str, phase: str, state: instancestate.InstanceState) -> bool:
+    """Suite warden T§7: whether an instance waiting for a full test run still counts as working."""
+    from kankan import suitewarden
+    if phase == "integration" or state.task is None:
+        return True
+    found = suitewarden.latest(project.paths, name, str(state.task.get("id")))
+    end = suitewarden.times(found[1])["end_seconds"] if found is not None else None
+    return end is None or end < project.settings.get("suite_short_wait_minutes") * 60
+
+
 def instance_views(project: Project, records: Mapping[str, cards.Record], *,
                    restarted: frozenset[str] = frozenset()) -> list[InstanceView]:
     """Every instance of this project (its ref) with its liveness, state and process record, and the records naming
@@ -289,6 +301,7 @@ def instance_views(project: Project, records: Mapping[str, cards.Record], *,
             or paused, not_starting=paused,
             stop_requested=state.stop_requested, hint=state.assignment_hint is not None, holds=holds,
             assigned=any(records[card_id].held == "assigned" for card_id in holds), restarted=name in restarted,
+            short_test_wait=state.state == "waitingtests" and _short_test_wait(project, name, phase, state),
             ref_oid=oid, idle_since=_wall((state.notes or {}).get("idle_since"))))
     return views
 
@@ -918,6 +931,17 @@ def _stale_prefixes(cycle: Cycle) -> None:
     remove_stale_prefixes(cycle.project, cycle.snapshot, cycle.holder_alive)
 
 
+def _suite_tickets(cycle: Cycle) -> None:
+    """Suite warden T§5, T§8: crashed full test runs settled, and the cards of those without a launcher put in order."""
+    from kankan import suitewait
+    alive: dict[str, Optional[str]] = {}
+    for name in _instance_names(cycle.project):
+        if instances.liveness(cycle.project, name) == "alive":
+            task = _state(cycle.project, name).task
+            alive[name] = str(task.get("id")) if task else None
+    suitewait.sync_abandoned(cycle.project, alive)
+
+
 def stale_prefix_lists(project: Project) -> tuple[set[str], set[str]]:
     """The IDs of the phase lists and of the lists a finished card rests in (`blocked`, `done`), where leftover
     prefixes are looked for (done-prefix T§3)."""
@@ -1112,6 +1136,13 @@ def _heading_reports(cycle: Cycle) -> None:
     cardsections_feedback.drain(project)
 
 
+def _agent_reports(cycle: Cycle) -> None:
+    """Unavailable-agents T§2: `Error` and a comment on a card that no configured agent may ever take, cleared once
+    it is no longer stuck."""
+    agentreports.step(cycle.project, cycle.snapshot, _phase_cards(cycle), cycle.records, cycle.raw, cycle.store,
+                      cycle.report.restarted)
+
+
 def _control_cards(cycle: Cycle) -> None:
     cycle.report.control = controlcards.run(cycle.project, cycle.snapshot, cycle.actor)
 
@@ -1119,7 +1150,8 @@ def _control_cards(cycle: Cycle) -> None:
 def _implementer_labels(cycle: Cycle) -> None:
     """Workflow T§8.1: an unheld task card in `Implementation` whose one agent type label names a type that no longer
     serves the phase (not the effective type of its harness in `impl`) loses the label and ``implementer_type``,
-    under the project lock from a live read, before it is considered."""
+    under the project lock from a live read, before it is considered; after the settings, so that it and
+    ``agent_reports`` use the same values in force."""
     project = cycle.project
     ctx = context(project, cycle.snapshot, cycle.raw, restarted=cycle.report.restarted)
     serving = {agent_type.name for agent_type in ctx.phase_types.get("impl", [])}
@@ -1631,16 +1663,18 @@ STEPS: list[tuple[str, Step]] = [
     ("limit_reassign", _limit_reassign),
     ("convergence", _convergence),
     ("stale_prefixes", _stale_prefixes),
+    ("suite_tickets", _suite_tickets),
     ("normalization", _normalization),
     ("unheld", _unheld),  # question routing, analysis completions waiting, approvals
     ("control_cards", _control_cards),
     ("label_reports", _label_reports),
     ("branch_reports", _branch_reports),
     ("heading_reports", _heading_reports),
-    ("implementer_labels", _implementer_labels),
     ("repairs", _repairs),
     ("resume_gc", _resume_gc),
     ("settings", _settings),
+    ("implementer_labels", _implementer_labels),
+    ("agent_reports", _agent_reports),
     ("inspector", _inspector),
     ("obsolete_instances", _obsolete),
     ("dispatch", _dispatch),

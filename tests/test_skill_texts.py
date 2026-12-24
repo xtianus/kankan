@@ -1,5 +1,6 @@
 """Check the shipped instructions against the agent CLI and workflow protocol."""
 
+import inspect
 import re
 from pathlib import Path
 from textwrap import dedent
@@ -7,7 +8,7 @@ from textwrap import dedent
 import pytest
 
 from kankan.errors import Status
-from kankan import activation, agentcmds, cli
+from kankan import activation, agentcmds, cli, suitewarden
 from tests.test_skill_files import SKILLS, skill_text
 
 
@@ -443,3 +444,62 @@ def test_user_manual_says_card_choices_are_temporary():
                  "These do not reset them: `kankan up` without arguments, `kankan stop` followed by `kankan start`",
                  "To make the choices of a card permanent"):
         assert text in section, text
+
+
+SUITE_SECTION = "### Full test runs with the suite warden\n"
+SUITE_WORDS = ("kankan suite ", "suite warden", "waiting: true", "test_ticket", "<w>")
+
+
+def _suite_section() -> str:
+    text = skill_text("kankan-workflow")
+    return SUITE_SECTION + text.split(SUITE_SECTION, 1)[1].split("\n## ", 1)[0]
+
+
+def test_suite_warden_passages_name_their_condition():
+    """Suite warden T§12: the same skills serve a project with the suite warden off."""
+    section = _suite_section()
+    assert section.split("\n\n")[1].startswith("This section holds only when `workflow.suite_warden` is true.")
+    for skill in SKILLS:
+        text = skill_text(skill).replace(section, "")
+        for line in text.splitlines():
+            if any(word in line for word in SUITE_WORDS):
+                assert "workflow.suite_warden" in line, (skill, line)
+
+
+def test_suite_warden_procedure_is_said_once_and_referred_to():
+    section = _suite_section()
+    for command in ("`kankan suite submit --json`", "`kankan suite submit --json -- <command>`",
+                    "`kankan suite wait --timeout <seconds> --json`", "`kankan suite status --json`",
+                    "`kankan suite cancel --json`"):
+        assert command in section, command
+    for words in ("never `kankan suite submit` again", "Leave the worktree unchanged", "`reused: true`",
+                  "Never run the full suite yourself", "in integration, report with `kankan fail`",
+                  "Otherwise ask the user with `kankan ask`"):
+        assert words in section, words
+    for skill in ("kankan-implementation", "kankan-review", "kankan-integration", "kankan-partners"):
+        text = skill_text(skill)
+        assert "Full test runs with the suite warden in `kankan-workflow`" in text, skill
+        assert "`kankan suite wait --timeout" not in text, skill
+
+
+def test_suite_warden_fields_named_by_the_skills_exist():
+    task_source = inspect.getsource(agentcmds.task_data)
+    assert '"test_ticket": test_ticket' in task_source and 'workflow["suite_warden"]' in task_source
+    answers = inspect.getsource(suitewarden)
+    for field in ("reused", "waiting", "suggested_timeout_seconds", "log", "warnings"):
+        assert f'"{field}"' in answers, field
+    workflow = skill_text("kankan-workflow")
+    assert "`suite_warden`" in workflow and "| `test_ticket` |" in workflow
+
+
+def test_suite_warden_integration_partners_and_teamreview():
+    integration = skill_text("kankan-integration")
+    assert "on `waiting: true`, end your turn" in integration
+    assert "run the same `kankan verify` command again" in integration
+    assert "a test run the user stopped, which is a `kankan fail`" in integration
+    partners = skill_text("kankan-partners")
+    assert "`test runs: <p> by partners, <w> by the suite warden, <s> taken over`" in partners
+    assert "Such a run needs no snapshot." in partners
+    assert "applies to a new `kankan suite submit` of the same state" in partners
+    assert "give `focused` as the teammates' test policy" in skill_text("kankan-teamreview")
+    assert "a full test run's ticket is not such a process" in skill_text("kankan-workflow")

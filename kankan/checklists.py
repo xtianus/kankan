@@ -16,6 +16,7 @@ USER_COMMANDS = "User Commands"
 KANKAN = "kankan"
 SKIP_AFFECTED_FILES_CHECK = "skip affected files check"
 QUESTION_DONE = "Question done"  # in `User Commands`: a question card the user ends (workflow F§7)
+STOP_TEST_SUITE = "Stop test suite"  # in `User Commands` while an agent waits for a full test run (suitewarden F§5.3)
 
 # The fixed-name items of the ``Workflow`` checklist, in the order of workflow functional §4.3. Each is also a
 # workflow default of the settings (``workflow.<item>``, spaces as ``-``).
@@ -88,25 +89,12 @@ def option(card: Card, item: str, settings: Settings) -> bool:
     return settings.workflow_default(item)
 
 
-def only_use_items(phase_types: dict[str, list[str]], phase_harnesses: dict[str, list[str]]) -> list[str]:
-    """The ``only use`` items normalization offers (workflow technical §4.3), from the effective types and the harnesses
-    of each phase (keys ``analysis``, ``impl``, ``review``; a missing phase has none): one type item per type of each
-    phase, then one harness item per harness of each phase. Phases go in the order analysis, implementation, review; the phase ``impl`` is named
-    ``implementation`` in the items."""
-    result: list[str] = []
-
-    def offer(who: str, phase: str) -> None:
-        name = f"only use {who} for {_PHASE_NAMES[phase]}"
-        if name not in result:
-            result.append(name)
-
-    for phase in _PHASES:
-        for agent_type in phase_types.get(phase, []):
-            offer(agent_type, phase)
-    for phase in _PHASES:
-        for harness in phase_harnesses.get(phase, []):
-            offer(harness, phase)
-    return result
+def only_use_items(phase_harnesses: dict[str, list[str]]) -> list[str]:
+    """The ``only use`` items normalization offers (workflow technical §4.3), from the harnesses serving each phase
+    (keys ``analysis``, ``impl``, ``review``; a missing phase has none): one item per harness of each phase. Phases go
+    in the order analysis, implementation, review; the phase ``impl`` is named ``implementation`` in the items."""
+    return [f"only use {harness} for {_PHASE_NAMES[phase]}"
+            for phase in _PHASES for harness in phase_harnesses.get(phase, [])]
 
 
 def ensure_items(board: BoardReader, card: Card, checklist: str, wanted: list[tuple[str, bool]]) -> None:

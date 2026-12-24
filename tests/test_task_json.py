@@ -347,6 +347,23 @@ def test_workflow_partners_stay_false_in_analysis_and_on_question_cards(project,
     assert "partners_enabled" not in asker.state().task
 
 
+def test_workflow_suite_warden_by_setting_phase_and_kind(project, fake, agents):
+    """Suite warden T§12: true with the setting on in a task of a phase that may run the full suite; there is no
+    ``test_ticket`` without one."""
+    from tests.helpers import write_settings
+    write_settings(project.paths.repo, {"suite_warden": False})
+    card = fake.add_card(project.cfg.lists["impl"], "Implement me", desc=DESC)
+    assert agents.activate(card, "impl").ok("task")["workflow"]["suite_warden"] is False
+    write_settings(project.paths.repo, {"suite_warden": True})
+    for stage, expected in (("analysis", False), ("impl", True), ("review", True), ("integration", True)):
+        card = fake.add_card(project.cfg.lists[stage], "Check me", desc=DESC)
+        data = agents.activate(card, stage, name=f"{stage}-claude-2").ok("task")
+        assert (data["workflow"]["suite_warden"], data["test_ticket"]) == (expected, None), stage
+    question = fake.add_card(project.cfg.lists["impl"], "Why?", desc=DESC)
+    asker = agents.activate(question, "impl", name="impl-codex-1", agent_type=CODEX, kind="question")
+    assert asker.ok("task")["workflow"]["suite_warden"] is False
+
+
 DEFAULT_SKIP = [
     {"rule": "likelihood < possible and effects < serious and fix effort > small",
      "ratings": {"likelihood": ["very unlikely", "unlikely"], "effects": ["minor", "moderate"],

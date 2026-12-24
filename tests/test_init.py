@@ -4,10 +4,11 @@ import json
 import os
 import stat
 import subprocess
+from pathlib import Path
 
 import pytest
 
-from kankan import cli, gitutil
+from kankan import cli, gitutil, messages
 from kankan.config import registry_block, write_registry_block
 from kankan.errors import KankanError, Status
 from kankan import ibranches, init, tune
@@ -563,3 +564,74 @@ def test_init_fetch_of_the_integration_branch_has_a_timeout(git_repo, env, monke
     run(git_repo, board)
     assert fetches == [30]
     assert git(git_repo, "rev-parse", "kankan-agents") == git(git_repo, "rev-parse", "main")
+
+
+def suite_values(repo):
+    settings = tune.Settings.load(repo)
+    return settings.get("suite_warden"), settings.get("suite_turn_folder")
+
+
+def test_init_asks_the_suite_warden_after_the_test_command(git_repo, env):
+    """Suite warden F§7.1: the intro, the two questions in order, the answers saved in the committed file."""
+    fake, board = env
+    said: list[str] = []
+    cfg, _, prompt = run(git_repo, board, {"Use the suite warden?": "y", "Turn folder": "~/turns"}, said=said)
+    asked = prompt.asked
+    command = next(i for i, q in enumerate(asked) if q.startswith("Test command"))
+    assert asked[command + 1] == "Use the suite warden? [Y/n] "
+    assert asked[command + 2] == "Turn folder [~/.config/kankan/suitewarden]: "
+    assert messages.INIT_SUITE_WARDEN_INTRO in said and messages.INIT_SUITE_FOLDER_INTRO in said
+    assert suite_values(git_repo) == (True, "~/turns")
+    # the default is not written as a value of the project
+    assert "\nsuite_warden=" not in props(git_repo) and "suite_turn_folder=~/turns" in props(git_repo)
+    # a missing folder other than the default is reported with the commands, and not created
+    assert any("cannot be used (it does not exist)" in line for line in said)
+    assert any(line.startswith("  mkdir -p ") for line in said) and any("chmod 1777" in line for line in said)
+    assert not (git_repo / "turns").exists() and not (Path.home() / "turns").exists()
+
+
+def test_init_suite_warden_keeps_the_values_in_force_and_skips_the_folder_when_off(git_repo, env):
+    fake, board = env
+    run(git_repo, board, {"Use the suite warden?": "y", "Turn folder": "/nowhere/turns"})
+    before = props(git_repo)
+    _, _, prompt = run(git_repo, board)
+    assert "Use the suite warden? [Y/n] " in prompt.asked and "Turn folder [/nowhere/turns]: " in prompt.asked
+    assert props(git_repo) == before
+    _, _, prompt = run(git_repo, board, {"Use the suite warden?": "n"})
+    assert not any(q.startswith("Turn folder") for q in prompt.asked)
+    assert suite_values(git_repo) == (False, "/nowhere/turns")
+
+
+def test_init_suite_warden_writes_the_local_file_that_sets_the_value(git_repo, env):
+    fake, board = env
+    run(git_repo, board)
+    tune.write_value(git_repo / tune.TUNE_DIR / tune.LOCAL_FILE, "suite_turn_folder", "/local/turns")
+    run(git_repo, board, {"Use the suite warden?": "y", "Turn folder": "/other/turns"})
+    assert "suite_turn_folder=/other/turns" in props(git_repo, tune.LOCAL_FILE)
+    assert "\nsuite_turn_folder=/other/turns" not in props(git_repo)
+    assert suite_values(git_repo) == (True, "/other/turns")
+
+
+def test_init_asks_again_for_a_folder_that_is_not_a_full_path(git_repo, env):
+    fake, board = env
+    answers = iter(["relative", "~/a/../b", "~/turns"])
+    said: list[str] = []
+    prompt = Answers({"Use the suite warden?": "y"})
+
+    def ask(question):
+        if question.startswith("Turn folder"):
+            prompt.asked.append(question)
+            return next(answers)
+        return prompt(question)
+
+    init.init(git_repo, board["url"], prompt=ask, interactive=True, say=said.append)
+    assert sum(q.startswith("Turn folder") for q in prompt.asked) == 3
+    assert messages.INIT_BAD_SUITE_FOLDER.format(folder="relative") in said
+    assert suite_values(git_repo) == (True, "~/turns")
+
+
+def test_init_without_terminal_asks_nothing_about_the_suite_warden(git_repo, env):
+    fake, board = env
+    _, _, prompt = run(git_repo, board, interactive=False)
+    assert prompt.asked == []
+    assert "\nsuite_warden=" not in props(git_repo) and "\nsuite_turn_folder=" not in props(git_repo)

@@ -17,6 +17,7 @@ from tests.helpers import bind_project
 CLAUDE = "claude-opus55-medium"
 CLAUDE_OLD = "claude-opus48-medium"
 CODEX = "codex-gpt61sol-high"
+CLAUDE_GONE = "claude-opus1-max"  # a type no adapter offers any more
 
 
 @pytest.fixture
@@ -185,6 +186,22 @@ def test_review_prefers_another_harness_unless_capped(project, fake, types):
                   views=[view("review-codex-1", CODEX)]) == CLAUDE  # the Codex reviewer works
 
 
+@pytest.mark.parametrize("names, expected", [
+    ([f"analysis: {CODEX}", f"impl: {CLAUDE_GONE}"], CODEX),
+    ([f"impl: {CLAUDE_GONE}"], CODEX),
+    (["claude-related", f"impl: {CLAUDE_GONE}"], CODEX),
+    (["codex-related", f"impl: {CLAUDE_GONE}"], CODEX),
+    (["claude-related"], CLAUDE),  # not an implementer label: no preference
+    ([f"analysis: {CLAUDE}"], CLAUDE),
+])
+def test_review_preference_reads_only_implementer_labels(project, fake, types, names, expected):
+    """phase-labels F§3 and F§7 check 7 (T§3): the harness of an implementer label whose type is no longer offered."""
+    review = {"review": [CLAUDE, CODEX]}
+    room = {("review", "claude"): 2, ("review", "codex"): 2}
+    labelled = card(project, fake, "review", labels=names)
+    assert choose(project, types, labelled, "review", phase_types=review, maxima=room) == expected
+
+
 # ---------------------------------------------------------------------- a type paused by an instance not starting
 
 CODEX_MEDIUM = "codex-gpt61sol-medium"
@@ -219,6 +236,17 @@ def test_card_restricted_by_only_use_waits_unavailable(project, fake, types):
     assert choose(project, types, ticked, phase_types={"impl": [CLAUDE, CODEX]},
                   maxima={("impl", "claude"): 3, ("impl", "codex"): 3},
                   views=[not_starting("impl-codex-1", CODEX)]) == dispatcher.UNAVAILABLE
+
+
+def test_type_item_against_the_type_in_force(project, fake, types):
+    """harness-items F§5 test 4: an item naming a type keeps requiring it; a harness item follows the type in force."""
+    typed = card(project, fake, ticks=[f"only use {CLAUDE} for implementation"])
+    harness = card(project, fake, ticks=["only use claude for implementation"])
+    room = {("impl", "claude"): 3}
+    for ident in (typed, harness):
+        assert choose(project, types, ident, phase_types={"impl": [CLAUDE]}, maxima=room) == CLAUDE
+    assert choose(project, types, typed, phase_types={"impl": [CLAUDE_OLD]}, maxima=room) == dispatcher.UNAVAILABLE
+    assert choose(project, types, harness, phase_types={"impl": [CLAUDE_OLD]}, maxima=room) == CLAUDE_OLD
 
 
 def test_not_starting_reason_wins_over_busy(project, fake, types):

@@ -18,7 +18,7 @@ from kankan.config import Paths, atomic_write_json, file_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import RefStore, seat_ref
 from kankan.tmux import Tmux
-from kankan import agents_up, alerts, dispatcherstate, instances, instancestate, login, messages, tmux_names
+from kankan import agents_up, alerts, dispatcherstate, instances, instancestate, login, messages, suitewarden, tmux_names
 
 if TYPE_CHECKING:
     from kankan.project import Project
@@ -202,6 +202,8 @@ def _state_line(project: Project, name: str) -> str:
         shown = "delivery failed"
     else:
         shown = state.launcher_state or "starting"
+        if state.state == "waitingtests":  # what a graceful stop waits for, with the expected end (suite warden F§8)
+            shown = suitewarden.status_text(project.paths, name) or shown
     return messages.STOP_STATE_LINE.format(instance=name, state=shown, work=work)
 
 
@@ -256,6 +258,7 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
     report: Dict[str, Any] = {"stopped": [], "already_stopped": already, "graceful": graceful, "sessions_closed": [],
                               "autostart": "already disabled", "remaining": [], "interrupted": False}
     if inv.nothing_to_stop():
+        suitewarden.end_tickets(project.paths, None, messages.SUITE_INSTANCE_ENDED)  # left by an instance now gone
         project.log("stop_all", nothing=True)
         return dict(report, nothing_to_stop=True, record=load_record(project.paths) is not None)
     if graceful:
@@ -297,6 +300,7 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
             _settle(tmux, project.paths.repo, lambda name: resolve in name)
             for name in inv.partners:
                 partners.end_attempts(project.paths, name, delete_sessions=True)
+            suitewarden.end_tickets(project.paths, None, messages.SUITE_INSTANCE_ENDED)
     else:
         for name in inv.alive:
             _comment_stopped(project, name)
@@ -311,6 +315,7 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
             # ending them), one that becomes free meanwhile, whose recovery is then skipped, and those of an instance
             # that no longer exists (orphan attempts, which `reconcile --fix` deletes)
             partners.end_attempts(project.paths, name, delete_sessions=True)
+            suitewarden.end_tickets(project.paths, name, messages.SUITE_INSTANCE_ENDED)
             if inv.liveness.get(name, "free") == "free":
                 continue
             _settle_instance(project, name)
@@ -321,6 +326,8 @@ def stop_all(project: Project, *, graceful: bool = False, confirm: Confirm, say:
                 report["remaining"].append({"what": messages.STOP_INSTANCE_LEFT.format(instance=name,
                                                                                          pids=survivors),
                                             "remedy": f"kankan instance recover {name} --kill"})
+    if not graceful:  # also the full test runs of instances that no longer exist (suite warden T§5)
+        suitewarden.end_tickets(project.paths, None, messages.SUITE_INSTANCE_ENDED)
     if not report["interrupted"]:
         report["sessions_closed"] += login.kill_sessions(tmux, project)
         for name in _sessions(tmux, project.paths.repo):  # an instance's session whose supervisor stayed
