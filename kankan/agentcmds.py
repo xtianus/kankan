@@ -38,7 +38,7 @@ from kankan.boardreader import LIVE, max_age
 from kankan.config import project_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import RefValue, Update, card_ref
-from kankan.trello import COMMENT_MAX, MARKER_PREFIX, Attachment, Card, Comment
+from kankan.trello import MARKER_PREFIX, Attachment, Card, Comment
 from kankan import (activation, analysis, attachments, boardsettings, cards, cardsections, cardsections_feedback,
                        checklists, instances, instancestate, labels, messages, notify, overlap,
                        promptcache, unheld, workflow, worktrees)
@@ -112,7 +112,6 @@ NAMES = frozenset(command.name.split()[0] for command in COMMANDS)  # the words 
 NOTE_LIMIT = 16000
 REPORT_LIMIT = 1024 * 1024
 REVIEW_CYCLE_LIMIT = 4
-TRUNCATED = "… (truncated)"
 HOLDER_FIELDS: dict[str, Any] = dict(activation.HOLDER_FIELDS)
 _REVIEW_HEADER = re.compile(r"^# Review (\d+) by (\S+) \(")
 
@@ -454,13 +453,7 @@ def _cursor(ctx: AgentContext, comment: Comment) -> None:
 
 def fit(text: str) -> str:
     """A comment text cut to what fits in one Trello comment with its marker (workflow T§20.2)."""
-    room = COMMENT_MAX - 80
-    return text if len(text) <= room else text[:room - len(TRUNCATED) - 1] + "\n" + TRUNCATED
-
-
-def _with_mention(project: Project, card_id: str, text: str) -> str:
-    mention = notify.mention(project, card_id)
-    return f"{text}\n\n{mention}" if mention else text
+    return notify.cut(text, notify.COMMENT_ROOM)
 
 
 def cache_note(ctx: AgentContext) -> str:
@@ -526,7 +519,8 @@ def _label_and_wait(ctx: AgentContext, text: str, label_key: str, cause: str, te
         if label not in fresh.label_ids:  # a label already there (the user's, or another cause's) keeps its cause
             labels.set_label(project, ctx.card_id, label, cause, instancestate.Store(project.paths, ctx.instance),
                              attribution=attribution)
-        comment = project.trello.comment_once(ctx.card_id, fit(_with_mention(project, ctx.card_id, body)), op_id)
+        comment = project.trello.comment_once(ctx.card_id, notify.with_mention(
+            project, ctx.card_id, body, notify.COMMENT_ROOM), op_id)
     _cursor(ctx, comment)
     ctx.log(cause)
     signal(ctx, "waiting")
@@ -828,8 +822,8 @@ def analysis_done(ctx: AgentContext, artifacts: Sequence[tuple[str, str]], key: 
                                                     artifact=messages.ANALYSIS_FILE_NAMES[request])
             op_id = f"approval-{ctx.card_id}-{request}-" + hashlib.sha1(
                 f"{file.commit}:{file.blob}".encode()).hexdigest()[:12]
-            comment = project.trello.comment_once(ctx.card_id, _with_mention(project, ctx.card_id,
-                                                                             _note_line(text, note)), op_id)
+            comment = project.trello.comment_once(ctx.card_id, notify.with_mention(
+                project, ctx.card_id, _note_line(text, note)), op_id)
             progress.approval_requested_at = comment.date
             write_record(ctx, value, record.evolve(analysis=progress.to_dict()))
             _cursor(ctx, comment)
@@ -934,8 +928,8 @@ def revised_plan(ctx: AgentContext, path: str) -> dict[str, Any]:
                 else messages.REVISED_PLAN_CHANGED
             text = messages.REVISED_PLAN_REQUEST.format(instance=ctx.instance, path=file.path, changed=changed)
             op_id = f"revisedplan-{ctx.card_id}-" + hashlib.sha1(f"{file.commit}:{file.blob}".encode()).hexdigest()[:12]
-            comment = project.trello.comment_once(ctx.card_id, _with_mention(project, ctx.card_id,
-                                                                             _note_line(text, note)), op_id)
+            comment = project.trello.comment_once(ctx.card_id, notify.with_mention(
+                project, ctx.card_id, _note_line(text, note)), op_id)
             plan.update(revised_approved=False, approval_requested_at=comment.date)
             write_record(ctx, value, record.evolve(plan=plan))
             _cursor(ctx, comment)

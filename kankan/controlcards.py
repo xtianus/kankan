@@ -14,7 +14,7 @@ from kankan.boardreader import LIVE
 from kankan.config import Paths, atomic_write_json, project_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.trello import Card, CheckItem, Snapshot
-from kankan import checklists, fastpoll_titles, ibranches, messages, notify
+from kankan import checklists, fastpoll_titles, ibranches, messages
 
 if TYPE_CHECKING:
     from kankan.cards import Actor
@@ -143,7 +143,6 @@ def run(project: Project, snapshot: Snapshot, actor: Optional[Actor] = None) -> 
                 data = load(project.paths)
                 data["cards"][branch] = card.id
                 save(project.paths, data)
-                notify.ensure_members(project, card.id)
                 checklists.ensure_items(project.board, card, checklists.KANKAN,
                                         [(item, False) for item in items(default)])
                 changes.append((branch, "created"))

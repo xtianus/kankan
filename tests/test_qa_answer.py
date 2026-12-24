@@ -155,7 +155,7 @@ def test_answer_posts_records_coverage_and_signals_waiting(conv):
     result = answer(conv, "It works like this.")
     comments = marked(conv)
     assert len(comments) == 1 and comments[0].startswith("It works like this.\n\n")
-    assert "Prompt cache" in comments[0] and "\n\n@" not in comments[0]  # the card has members: no mention
+    assert comments[0].count("\n\n@boardowner\n") == 1  # the card never had members: its creator is mentioned
     assert comments[0].endswith(f"`kankan:qa-{conv.conversation}-{conv.token}-1`")
     assert result["comments"] and result["card"] == conv.card["id"]
     assert turn_file(conv)["covered"] == {"comment": conv.question, "attachments": []}
@@ -454,7 +454,8 @@ def test_a_commit_with_head_restored_posts_the_answer_and_sets_error_once(conv):
     assert error in conv.fake.state["cards"][conv.card["id"]]["idLabels"]
     assert conv.agent.state().label_causes[conv.card["id"]][error]["cause"] == "qa_commit"
     expected = messages.QA_COMMITTED.format(instance=conv.agent.instance)
-    assert sum(text.startswith(expected) for text in conv.fake.card_comments(conv.card["id"])) == 1
+    [report] = [text for text in conv.fake.card_comments(conv.card["id"]) if text.startswith(expected)]
+    assert report.count("@boardowner") == 1
     token = qa.start_turn(conv.project, conv.agent.lease, conv.agent.state().task, qa.Inputs([conv.question], []))
     answer(conv, "next", token)
     assert sum(text.startswith(expected) for text in conv.fake.card_comments(conv.card["id"])) == 1

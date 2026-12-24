@@ -8,10 +8,11 @@ from kankan import gitutil
 from kankan.refstore import card_ref
 from kankan import (activation, boardsettings, checklists, dispatcher, instances, instancestate, tune,
                        worktrees)
+from kankan.boardreader import LIVE
 from kankan.cards import Record
 from kankan.config import save_config
 from kankan.model_catalog import parse_type
-from tests.helpers import bind_project
+from tests.helpers import bind_project, write_settings
 
 CLAUDE = "claude-opus55-medium"
 IMPL_CLAUDE = "impl: claude-opus55-medium"  # the implementer label (workflow T§8.1)
@@ -163,6 +164,7 @@ def test_activation_rechecks_dependency_that_became_blocked_after_assignment(pro
 def test_members_added_at_first_analyst_activation(project, fake, leases):
     """WF§15 test 23: a card without members gets the board's admins and normal members at its first analyst
     activation, before the claim comment."""
+    write_settings(project.paths.repo, {"add_card_members": True})
     colleague = {"id": "c" * 24, "username": "colleague", "fullName": "Colleague"}
     fake.add_board_member(project.cfg.board_id, colleague, "normal")
     card = fake.add_card(project.cfg.lists["analysis"], "Analyse me")
@@ -176,6 +178,44 @@ def test_members_added_at_first_analyst_activation(project, fake, leases):
     members = [i for i, path in enumerate(posts) if path.endswith("/idMembers")]
     comments = [i for i, path in enumerate(posts) if "/actions/comments" in path]
     assert members and comments and max(members) < min(comments)  # members before kankan's first comment
+
+
+def test_with_the_setting_off_activation_adds_nobody_and_still_claims(project, fake, leases):
+    card = fake.add_card(project.cfg.lists["analysis"], "Analyse me")
+    lease = leases("analysis-claude-1")
+    reserve(project, card, "analysis", lease.instance, "2" * 16)
+    assert activation.activate(project, lease, card["id"], "2" * 16) is not None
+    assert fake.state["cards"][card["id"]]["idMembers"] == []
+    claims = fake.card_comments(card["id"])
+    assert claims and not any("@" in text for text in claims)
+
+
+def test_changing_the_setting_on_an_open_project_applies_at_the_next_assignment(project, fake, leases):
+    """card-members F§4 test 10: off, on, then off again; setting cards of the `kankan` list never get members."""
+    setting_card = fake.add_card(project.cfg.lists["kankan"], "Instructions")
+
+    def assign(title, assignment, instance, card=None):
+        card = card or fake.add_card(project.cfg.lists["analysis"], title)
+        lease = leases(instance)
+        reserve(project, card, "analysis", lease.instance, assignment)
+        assert activation.activate(project, lease, card["id"], assignment) is not None
+        return card
+
+    def members(card):
+        return fake.state["cards"][card["id"]]["idMembers"]
+
+    first = assign("First", "2" * 16, "analysis-claude-1")
+    assert members(first) == []
+    write_settings(project.paths.repo, {"add_card_members": True})
+    assert members(first) == []  # nobody at once: the card gets them when an instance next takes it
+    assign("First", "3" * 16, "analysis-claude-2", first)
+    boardsettings.ensure_alerts_members(project, project.board.settings_cards(project.cfg.lists["kankan"], LIVE))
+    assert members(first) == [fake.owner["id"]]
+    assert members(setting_card) == []
+    write_settings(project.paths.repo, {"add_card_members": False})
+    later = assign("Later", "4" * 16, "analysis-claude-3")
+    assert members(later) == []
+    assert members(first) == [fake.owner["id"]]
 
 
 def test_implementer_label_added_at_activation(project, fake, leases):

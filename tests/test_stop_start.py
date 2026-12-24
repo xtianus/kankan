@@ -273,7 +273,8 @@ def test_stop_on_v1_board_stops_seats(git_repo, fake_trello, monkeypatch, tmux_s
     assert cli.main(["stop", "--graceful", "--yes"]) == 0
     assert obeying.wait(timeout=20) == 0
     out = capsys.readouterr().out
-    assert "claude-1" in out and "kankan migrate" in out
+    assert "claude-1" in out
+    assert "the board is of version 1: run `kankan migrate`, then `kankan up` to start the agents\n" in out
     stubborn = hold_v1(v1, "codex-1", mode="stubborn")
     repo = str(git_repo)
     tmux_server.new_session("kk-proj-codex-1", repo, ["sleep", "600"])

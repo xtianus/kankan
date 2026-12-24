@@ -1064,6 +1064,11 @@ class TrelloClient:
         self._ok("PUT", f"/1/cards/{card_id}/checkItem/{item_id}",
                  body={"state": "complete" if ticked else "incomplete"})
 
+    @_reports("card", card="card_id")
+    def rename_check_item(self, card_id: str, item_id: str, name: str) -> None:
+        """C8: rename a check item, which keeps its state and position."""
+        self._ok("PUT", f"/1/cards/{card_id}/checkItem/{item_id}", body={"name": name})
+
     @_reports("card_or_board", card="card_id")
     def delete_check_item(self, checklist_id: str, item_id: str, *, card_id: Optional[str] = None) -> None:
         status, _ = self._request("DELETE", f"/1/checklists/{checklist_id}/checkItems/{item_id}")
@@ -1407,9 +1412,11 @@ class TrelloClient:
         return self._write_once(lambda: _comment(self._ok("POST", f"/1/cards/{card_id}/actions/comments",
                                                           body={"text": full}, retry=False)), find)
 
-    def comment_once(self, card_id: str, text: str, op_id: str) -> Comment:
-        """Post the comment unless one with this op-id marker already exists."""
-        return self.find_comment(card_id, op_id) or self.add_comment(card_id, text, op_id)
+    def comment_once(self, card_id: str, text: str | Callable[[], str], op_id: str) -> Comment:
+        """Post the comment unless one with this op-id marker already exists. A ``text`` that costs reads of its own
+        (a mention) is given as a function, called only when the comment is posted."""
+        return self.find_comment(card_id, op_id) or \
+            self.add_comment(card_id, text if isinstance(text, str) else text(), op_id)
 
     def find_comment(self, card_id: str, op_id: str) -> Optional[Comment]:
         for comment in reversed(self.comments(card_id)):

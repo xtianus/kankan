@@ -722,3 +722,26 @@ def test_teardown_fences_new_attempts_even_before_the_first_partner(project, fak
     partners.end_attempts(project.paths, lead.instance, delete_sessions=True)
     _, refused = lead.run("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "say no"))
     assert refused["status"] == "not_owner"
+
+
+def test_a_paused_harness_is_no_partner(project, fake_trello, agents, tmp_path):
+    """global-pause T§5: `partner list` leaves the type out as `paused`, `start` and `continue` refuse it; what ran
+    before goes on."""
+    from kankan import globalcommands
+    _, lead = implementer(project, fake_trello, agents)
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say first", name="first.md"))
+    wait_final(project, lead)
+    globalcommands.save(project.paths, {"codex": {"always": {"until": None, "name": None}}})
+    listed = lead.ok("partner", "list")
+    assert [entry["type"] for entry in listed["available"]] == [CLAUDE_PARTNER]
+    assert listed["left_out"] == [{"type": CODEX_PARTNER, "reason": "paused"}]
+    assert listed["attempts"][0]["can_continue"] is False
+    code, envelope = lead.run("partner", "start", "--type", CODEX_PARTNER, "--brief",
+                              brief(tmp_path, "say again", name="again.md"))
+    assert code == 41 and envelope["status"] == "usage_error"
+    code, envelope = lead.run("partner", "continue", "--id", "1", "--brief",
+                              brief(tmp_path, "say more", name="more.md"))
+    assert envelope["status"] == "needs_action"
+    assert len(lead.ok("partner", "list")["attempts"]) == 1
+    globalcommands.save(project.paths, {})
+    assert lead.ok("partner", "list")["left_out"] == []

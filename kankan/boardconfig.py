@@ -40,7 +40,8 @@ BY_TITLE = {title: key for key, title in TITLES.items()}
 INSTRUCTIONS_TITLE = "Instructions"
 ALERTS_TITLE = "Alerts"
 LOGIN_TITLE = "Login"
-RESERVED = {ALERTS_TITLE: "alerts", INSTRUCTIONS_TITLE: "instructions", LOGIN_TITLE: "login"}
+GLOBAL_TITLE = "Global Commands"
+RESERVED = {ALERTS_TITLE: "alerts", GLOBAL_TITLE: "global_commands", INSTRUCTIONS_TITLE: "instructions", LOGIN_TITLE: "login"}
 CONTROL_PREFIX = "Integration "  # control cards `Integration <branch>` of the branches kankan owns (workflow T§15.6)
 SETTLE_SECONDS = 10  # a card is judged only when its last activity is at least this old (agents F§4.3)
 
@@ -118,7 +119,7 @@ writes (setting-tree T§3: ``user_activity``, ``own_activity``, ``own_fp``), so 
     last_fast_read: Optional[float] = None
     construction: dict[str, dict[str, Any]] = field(default_factory=dict)
     list_available: bool = True
-    members_done: list[str] = field(default_factory=list)  # workflow T§20.1: kankan-list cards given members
+    members_done: list[str] = field(default_factory=list)  # workflow T§20.1: `Alerts` cards given members
     switched: list[str] = field(default_factory=list)
     limit_episodes: dict[str, Any] = field(default_factory=dict)
     limit_counter: int = 0

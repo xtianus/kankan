@@ -16,8 +16,15 @@ from tests.test_integrate import FAILING, head, integrator, make_project
 
 
 @pytest.fixture
-def project(git_repo, fake_trello, monkeypatch):
-    return make_project(git_repo, fake_trello, monkeypatch, suite_warden=True)
+def go(tmp_path):
+    """The file a run waits for: until a test creates it, no run can end before `verify` looks at it."""
+    return tmp_path / "go"
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch, go):
+    command = f"while [ ! -e '{go}' ]; do sleep 0.05; done; {FAILING}"
+    return make_project(git_repo, fake_trello, monkeypatch, suite_warden=True, test_command=command)
 
 
 @pytest.fixture
@@ -43,7 +50,8 @@ def fabricate(project, agent, tested: str, state: str, name: str = "T-abcd", **f
     directory.mkdir(parents=True)
     atomic_write_json(directory / "ticket.json", {
         "id": name, "kind": "verification", "instance": agent.instance, "task_id": str(agent.state().task["id"]),
-        "card": agent.state().task["card"], "command": FAILING, "head": tested, "state": state, "used": False,
+        "card": agent.state().task["card"], "command": project.settings.get("test_command"), "head": tested,
+        "state": state, "used": False,
         "notified": False, "submitted_at": time.time(), "ended_at": time.time(), "exit_code": 0, "seconds": 2,
         "limit": 60, "changed_files": [], "warnings": [], "reason": None, "runner": None, "board": {},
         "stop": None, "wait": None, "estimate": None, **fields})
@@ -58,20 +66,47 @@ def count(project) -> int:
     return len(suitewarden.tickets(project.paths))
 
 
-def test_first_verify_submits_waits_and_a_later_one_records_the_pass(project, fake, agents):
+def test_first_verify_submits_waits_and_a_later_one_records_the_pass(project, fake, agents, go):
     card, agent = card_agent(project, fake, agents)
     tested = head(agent)
     data = agent.ok("verify", "--tested", tested)
     assert data["waiting"] is True and data["ticket"] and data["until"]
     assert agent.signal() == "waitingtests" and verifications(agent) == {}
+    go.touch()
     suite_helpers.finished(project, data["ticket"])
     done = agent.ok("verify", "--tested", tested)
     assert done["ok"] is True and done["skipped"] is False and "waiting" not in done
     assert verifications(agent)[tested]["ok"] and suite_helpers.read(project, data["ticket"])["used"]
     assert count(project) == 1
     # a used ticket counts once: another verify runs the tests again
+    go.unlink()
     again = agent.ok("verify", "--tested", tested)
     assert again["waiting"] and again["ticket"] != data["ticket"]
+
+
+def test_a_run_that_ends_before_the_wait_is_recorded_by_the_same_verify(project, fake, agents, go, monkeypatch):
+    """T§9: the run ends between the submission and the wait, so the same `verify` records its result."""
+    card, agent = card_agent(project, fake, agents)
+    tested = head(agent)
+    create = suitewarden.create
+    created: list[dict[str, Any]] = []
+    ended: list[dict[str, Any]] = []
+
+    def end_before_the_wait(*args: Any, **kwargs: Any):
+        directory, record = create(*args, **kwargs)
+        created.append(record)
+        go.touch()
+        ended.append(suite_helpers.finished(project, record["id"]))
+        return directory, record  # the open record, so that `verify` still goes through its wait
+
+    monkeypatch.setattr(suitewarden, "create", end_before_the_wait)
+    code, envelope = agent.run("verify", "--tested", tested)
+    assert suitewarden.is_open(created[0]) and ended[0]["state"] == "passed"
+    assert code == 0 and envelope["ok"] is True, envelope
+    data = envelope["data"]
+    assert data["ok"] is True and data["skipped"] is False and "waiting" not in data
+    assert verifications(agent)[tested]["ok"] and suite_helpers.read(project, created[0]["id"])["used"]
+    assert count(project) == 1 and agent.signal() != "waitingtests"
 
 
 def test_open_ticket_renews_the_wait_with_the_given_timeout(project, fake, agents):

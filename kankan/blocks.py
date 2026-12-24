@@ -26,7 +26,7 @@ from kankan.config import Paths, file_lock, project_lock
 from kankan.errors import KankanError, Status
 from kankan.gitutil import PathLike
 from kankan.refstore import card_ref
-from kankan import agentcmds, cards, instancestate, messages, worktrees
+from kankan import agentcmds, cards, instancestate, messages, notify, worktrees
 from kankan.cards import Record
 from kankan.config import LIST_NAMES
 from kankan.instances import Lease
@@ -134,7 +134,7 @@ def _block_clean(ctx: AgentContext, reason: str, key: str) -> dict[str, Any]:
         first = _first_block_comment(project, ctx.card_id) if ctx.rerun else None
         agentcmds._remember(ctx, key, value)
         cards.transition(project, ctx.lease.actor(), fresh, value, _blocked(record, first, False, phase),
-                         agentcmds.fit(agentcmds._with_mention(project, ctx.card_id, text)), "block")
+                         notify.with_mention(project, ctx.card_id, text, notify.COMMENT_ROOM), "block")
     return {"card": ctx.card_id, "stage": "blocked", "merge": False, "blocked_worktree": None, "conflicts": []}
 
 
@@ -328,7 +328,7 @@ def _transition(project: Project, lease: Lease, journal: dict[str, Any], ctx: Op
             fresh = fresh_card
         instancestate.update_state(project.paths, lease.instance, _expect(value.oid))
         first = _first_block_comment(project, card_id) if rerun else None
-        comment = agentcmds.fit(agentcmds._with_mention(project, card_id, text))
+        comment = notify.with_mention(project, card_id, text, notify.COMMENT_ROOM)
         cards.transition(project, lease.actor(), fresh, value, _blocked(record, first, True, phase), comment, "block")
 
 

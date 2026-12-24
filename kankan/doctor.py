@@ -574,7 +574,8 @@ def check_autostart(project: Project, fix: bool) -> Check:
 def _state_files(paths: Paths) -> List[Path]:
     root = paths.kankan_dir
     found = [root / name for name in ("dispatcher.state.json", "dispatcher.proc.json", "board-settings.json",
-                                      "card-sections.json", "control-cards.json", "agent-login.json", "alerts.json")]
+                                      "card-sections.json", "control-cards.json", "agent-login.json", "alerts.json",
+                                      "global-commands.json")]
     instances_dir = root / "instances"
     if instances_dir.is_dir():
         found += sorted(instances_dir.glob("*.json"))
@@ -648,7 +649,7 @@ def _repair_lists_and_labels(project: Project, fix: bool, found: Found) -> None:
 def _setting_cards(project: Project, fix: bool, found: Found) -> None:
     """The setting cards (agents T§3): recreated and synchronized (under their construction lock, outside the project
     lock), the model checks run (outside every lock; with ``--no-fix`` only the cached results), the effective types
-    printed; then the `Instructions` and `Alerts` cards and a `Login` card left without reason."""
+    printed; then the `Instructions`, `Alerts` and `Global Commands` cards and a `Login` card left without reason."""
     from kankan import boardsettings, login, settings_setup
     if not boardsettings.configured(project.cfg.agents, "impl"):
         found(Check("setting-cards", SKIPPED, messages.DOCTOR_NO_AGENTS))
@@ -672,7 +673,8 @@ def _setting_cards(project: Project, fix: bool, found: Found) -> None:
         for line in boardsettings.effective_lines(project):
             found(Check("effective", OK, line))
     for name, ensure in (("instructions-card", settings_setup.ensure_instructions_card),
-                         ("alerts-card", settings_setup.ensure_alerts_card)):
+                         ("alerts-card", settings_setup.ensure_alerts_card),
+                         ("global-commands-card", settings_setup.ensure_global_card)):
         report = ensure(project, write=fix)
         if report:
             found(Check(name, FIXED if fix else WARN, report, None if fix else messages.DOCTOR_RUN_FIX))

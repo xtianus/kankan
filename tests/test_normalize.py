@@ -52,10 +52,11 @@ def items(fake, card_id, checklist):
             if c["idCard"] == card_id and c["name"] == checklist for item in c["checkItems"]}
 
 
-def test_normalization_steps_and_stays(project, fake):
+@pytest.mark.parametrize("add", [False, True])
+def test_normalization_steps_and_stays(project, fake, add):
     """HOLD, the Workflow items (defaults ticked, `only use` unticked), members, prefix and one comment per stay; the
     prefix removed by hand normalizes again without a second comment; a later stay comments again."""
-    write_settings(project.paths.repo, {"workflow.skip-review-phase": True,
+    write_settings(project.paths.repo, {"add_card_members": add, "workflow.skip-review-phase": True,
                                         "workflow.skip-partner-in-implementation": True})
     norm = project.cfg.lists["normalization"]
     raw = fake.add_card(norm, "Task", desc="")  # no description needed in Normalization
@@ -72,8 +73,10 @@ def test_normalization_steps_and_stays(project, fake):
     assert workflow["skip partner in implementation"]  # strong-weak F§3: its workflow default
     assert not workflow["skip partner in review"] and not workflow["skip partner in integration"]  # partner-tests F§3.1
     assert "only use claude for analysis" in workflow and not any("codex" in item for item in workflow)
-    assert member["id"] in card["idMembers"]
-    assert len([c for c in fake.card_comments(raw["id"]) if "this card is normalized" in c]) == 1
+    assert (member["id"] in card["idMembers"]) is add
+    normalized = [c for c in fake.card_comments(raw["id"]) if "this card is normalized" in c]
+    assert len(normalized) == 1
+    assert normalized[0].count("@boardowner") == (0 if add else 1)
     assert read_json(project.paths.kankan_dir / normalize.FILE, {})[raw["id"]] == {"stay": 1, "commented": True}
     # nothing more while normalized and held
     run(project)

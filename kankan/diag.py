@@ -14,6 +14,7 @@ from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 from kankan import clock
 from kankan import fastpoll_titles
 from kankan import gitutil
+from kankan import globalcommands
 from kankan.boardreader import LIVE, max_age
 from kankan.config import Paths, project_lock, read_json
 from kankan.errors import KankanError, Status
@@ -299,6 +300,8 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
                                          "cause": episode.get("cause"), "reset": episode.get("reset"),
                                          "episode": episode.get("id")}
                                for harness, episode in sorted(boardsettings.limit_blocks(project).items())},
+        "paused": {harness: None if end is None else clock.iso(datetime.fromtimestamp(end, timezone.utc))
+                   for harness, end in globalcommands.paused(project).items()},
         "usage": [] if adapter_error else usage.status_entries(project),
         "integration": integration_branches(project),
         "settings_problems": project.settings.problems(),
@@ -517,6 +520,10 @@ def status_text(data: Dict[str, Any]) -> str:
         lines.append(messages.STATUS_LOGIN_EXPIRES.format(harness=harness, left=warning["left"]))
     for harness, limit in data.get("model_check_limits", {}).items():
         lines.append(messages.STATUS_MODEL_CHECK_LIMIT.format(reason=limit["reason"], harness=harness))
+    if data.get("paused"):
+        lines.append(messages.STATUS_PAUSED.format(harnesses=", ".join(
+            harness if end is None else messages.STATUS_PAUSED_UNTIL.format(harness=harness, until=_clock(end))
+            for harness, end in data["paused"].items())))
     if data.get("usage"):
         lines.append(messages.STATUS_USAGE)
         lines += [f"  {_usage_line(entry)}" for entry in data["usage"]]

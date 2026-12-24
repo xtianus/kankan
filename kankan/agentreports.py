@@ -210,7 +210,7 @@ def _report(project: Project, card: Card, found: Stuck, entry: Optional[Mapping[
             project.trello.comment_once(card.id, text, op_id)
         else:
             labels.set_label(project, card.id, error, CAUSE, store, text, op_id,
-                             attribution=inspector.no_agent(f"{CAUSE}: {why}", found.phase))
+                             attribution=inspector.no_agent(f"{CAUSE}: {why}", found.phase), mention=False)
     dispatcherstate.update(project.paths,
                            lambda state: state.agents_reported.__setitem__(card.id, {**pending, "posted": True}))
     project.log("agent_report_posted", card=card.id, phase=found.phase, case=found.case)

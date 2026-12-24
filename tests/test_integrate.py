@@ -237,6 +237,7 @@ def test_integration_journey_and_failed_verify_returns_card(project, fake, agent
     assert top_of(fake, project.cfg.lists["impl"])[0] == other["id"]
     failed = comments_with(fake, other["id"], "kankan: tests failed (1/3)")
     assert len(failed) == 1 and "exit code 1" in failed[0]
+    assert "@boardowner" not in failed[0]  # the card goes back to Implementation: routine
 
 
 def test_docs_only_and_skip_options(git_repo, fake_trello, monkeypatch):
@@ -370,7 +371,37 @@ def test_third_test_failure_blocks(project, fake, agents, tmp_path):
     assert top_of(fake, project.cfg.lists["blocked"])[1] == card["id"]
     found = comments_with(fake, card["id"], "kankan: tests failed (3/3)")
     assert len(found) == 1 and "expected 1, got 2" in found[0]
+    assert found[0].count("@boardowner") == 1
     assert agent.signal() == "done"
+
+
+def test_third_failure_with_a_long_summary_keeps_the_mention(project, fake, agents, tmp_path):
+    card, agent = integrator(project, fake, agents, {"src/a.py": "a\n"}, test_failures=2)
+    summary = tmp_path / "summary.md"
+    summary.write_text("z" * 20000)
+    agent.ok("tests-failed", "--file", str(summary))
+    [text] = comments_with(fake, card["id"], "kankan: tests failed (3/3)")
+    assert len(text) <= 16384 and "… (truncated)" in text
+    assert text.count("@boardowner") == 1
+
+
+def test_failed_push_comment_mentions_the_creator(git_repo, fake_trello, monkeypatch):
+    project = make_project(git_repo, fake_trello, monkeypatch, push_main="yes")
+    card = fake_trello.add_card(project.cfg.lists["integration"], "Pushed")
+
+    def publish_again():
+        fake_trello.requests.clear()
+        integrate.publish(project, card["id"], "kankan-agents", tip(project))  # there is no `origin` remote
+        # the member history (who was ever on the card) and the creator are both reads of the card's actions
+        return [path for method, path in fake_trello.requests
+                if method == "GET" and path.endswith(f"/cards/{card['id']}/actions")]
+
+    first = publish_again()
+    second = publish_again()
+    # the second call reads the comments only, to find the one already posted
+    assert len(first) > len(second) == 1
+    [text] = comments_with(fake_trello, card["id"], "git push origin kankan-agents")
+    assert text.count("@boardowner") == 1
 
 
 @pytest.mark.parametrize("reopen_from, count, stage", [("done", 1, "impl"), ("integration", 3, "blocked")])
@@ -501,7 +532,8 @@ def test_two_integrators_one_main_moved(git_repo, fake_trello, monkeypatch):
         code, envelope = second.run("integrate", "--tested", head(second))
         assert envelope["status"] == "main_moved" and envelope["data"]["attempt"] == 2
         assert error in fake_trello.state["cards"][second_card["id"]]["idLabels"]
-        assert len(comments_with(fake_trello, second_card["id"], "kept moving")) == 1
+        [kept] = comments_with(fake_trello, second_card["id"], "kept moving")
+        assert kept.count("@boardowner") == 1
         second.ok("sync")
         second.ok("verify", "--tested", head(second))
         merge = second.ok("integrate", "--tested", head(second))["merge"]

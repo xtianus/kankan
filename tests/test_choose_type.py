@@ -38,7 +38,7 @@ def types(project):
     return lambda name: parse_type(name, adapters)
 
 
-def ctx_for(project, types, phase_types, views=(), maxima=None, logged_out=(), check=lambda t: "ok"):
+def ctx_for(project, types, phase_types, views=(), maxima=None, logged_out=(), check=lambda t: "ok", paused=None):
     snap = project.board.snapshot(LIVE)
     records = {}
     for card_id in snap.cards:
@@ -54,7 +54,7 @@ def ctx_for(project, types, phase_types, views=(), maxima=None, logged_out=(), c
     return Context(project=project, snapshot=snap, records=records,
                    phase_types={phase: [types(name) for name in names] for phase, names in phase_types.items()},
                    maxima=maxima or {}, instances=list(views), logged_out=set(logged_out), check=check,
-                   label_type=label_type)
+                   label_type=label_type, paused=dict(paused or {}))
 
 
 def view(name, agent_type, state="working", liveness="alive", **changes):
@@ -550,3 +550,51 @@ def test_usage_context_tells_free_types_and_limit_contributors(project, monkeypa
     for name in (CLAUDE_OLD, CODEX, CLAUDE_GONE, "nothing-x-high", "claude"):
         assert not ctx.free(name), name
     assert ctx.limit_types == {"claude": [CLAUDE]}
+
+
+def test_paused_harness_takes_no_card(project, fake, types):
+    """global-pause T§5: the types of a paused harness are left out after rule 1; the others are judged as usual."""
+    both = {"impl": [CLAUDE, CODEX]}
+    room = {("impl", "claude"): 3, ("impl", "codex"): 3}
+    ident = card(project, fake)
+    end = datetime(2027, 1, 2, 3, 4).timestamp()
+
+    assert choose(project, types, ident, phase_types={"impl": [CLAUDE]}, maxima=room,
+                  paused={"claude": None}) == "claude paused"
+    assert choose(project, types, ident, phase_types={"impl": [CLAUDE]}, maxima=room,
+                  paused={"claude": end}) == "claude paused until 2027-01-02 03:04"
+    # another type that can take the card does
+    assert choose(project, types, ident, phase_types=both, maxima=room, paused={"claude": None}) == CODEX
+    # another type that cannot gives its own reason
+    assert choose(project, types, ident, phase_types=both, maxima=room, paused={"claude": None},
+                  views=[view("impl-codex-1", CODEX)]) == f"type {CODEX} busy"
+
+
+@pytest.mark.parametrize("paused, reason", [
+    ({"claude": 2, "codex": 1}, "codex paused until {1}"),
+    ({"claude": 1, "codex": 2}, "claude paused until {1}"),
+    ({"claude": None, "codex": 2}, "codex paused until {2}"),
+    ({"claude": None, "codex": None}, "claude paused"),
+])
+def test_all_types_paused_names_the_pause_that_ends_first(project, fake, types, paused, reason):
+    """global-pause T§5: the harness whose pause ends first is named, one without an end last, then the type order."""
+    base = datetime(2027, 1, 2, 3, 0)
+    ends = {name: None if hour is None else base.replace(hour=3 + hour).timestamp() for name, hour in paused.items()}
+    ident = card(project, fake)
+    shown = {hour: base.replace(hour=3 + hour).strftime("%Y-%m-%d %H:%M") for hour in (1, 2)}
+    expected = reason.replace("{1}", shown[1]).replace("{2}", shown[2])
+    assert choose(project, types, ident, phase_types={"impl": [CLAUDE, CODEX]}, paused=ends) == expected
+
+
+def test_a_paused_harness_is_not_read_before_a_card_is_handed_over(project, fake, types):
+    """global-pause T§5: a paused harness with a stale usage reading is not in ``stale_for`` and does not make the card
+    wait."""
+    ident = card(project, fake)
+    ctx = ctx_for(project, types, {"impl": [CLAUDE, CODEX]}, maxima={("impl", "claude"): 3, ("impl", "codex"): 3},
+                  paused={"claude": None})
+    ctx = replace(ctx, usage=UsageView(now=0.0, stale=frozenset({"claude"})))
+    shown = ctx.snapshot.cards[ident]
+    assert dispatcher.stale_for(shown, "impl", ctx) == set()
+    assert dispatcher.choose_type(shown, "impl", ctx).name == CODEX
+    ctx = replace(ctx, paused={})
+    assert dispatcher.stale_for(shown, "impl", ctx) == {"claude"}

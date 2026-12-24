@@ -162,7 +162,8 @@ def test_inactivity_timer_suspending_3x_and_logged_out_excluded(project, fake, l
     assert "Error" not in label_names(fake, card["id"])
     run_steps(launcher, 15)
     assert "Error" in label_names(fake, card["id"])
-    assert len([c for c in fake.card_comments(card["id"]) if "agent stopped without a signal" in c]) == 1
+    [stopped] = [c for c in fake.card_comments(card["id"]) if "agent stopped without a signal" in c]
+    assert stopped.count("@boardowner") == 1
 
     slow = launchers("impl-claude-2")
     held = working(project, fake, slow, title="Held")

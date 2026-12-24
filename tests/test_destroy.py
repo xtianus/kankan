@@ -135,7 +135,7 @@ def test_destroy_empties_lists_and_removes_local_state_keeps_branches_tune_crede
     assert report["board_skipped"] is None and report["manual_board_cleanup"] is None
     assert report["next"] == f"kankan init https://trello.com/b/{cfg.board_short}"
     assert board["registry_removed"] and board["labels_deleted"] == [RESUME] and board["lists_archived"] == []
-    assert sum(board["cards_deleted"].values()) == 8  # six cards, `Instructions` and `Alerts`
+    assert sum(board["cards_deleted"].values()) == 9  # six cards, `Instructions`, `Alerts` and `Global Commands`
     assert sorted(item["name"] for item in report["kept_lists"]) == sorted(KANKAN_LISTS)
     assert sorted(report["worktrees_removed"]) == sorted(
         str(path) for path in (full.impl_wt, full.review_wt, full.teamreview_wt, full.blocked_wt))

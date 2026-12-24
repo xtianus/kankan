@@ -1,11 +1,13 @@
 """The dispatcher's Inspector step (inspector technical §2–§4): candidate tiers, at most one run, the run's outcomes,
 waits, the setting turned off, the end of occurrences and the status entries. The worker is replaced by a fake."""
 import json
+from datetime import datetime
 
 import pytest
 
 from kankan import boardsettings, diag, inspector, inspector_dispatch, inspector_publish, inspector_run, \
     inspectorstate, labels, workflow
+from kankan import globalcommands
 from kankan.adapters import load_adapter
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
@@ -886,3 +888,23 @@ def test_brief_distinguishes_owned_and_user_fire(project, fake, monkeypatch):
         card = project.board.card(raw["id"], LIVE)
         occ = inspectorstate.Occurrence(id="id", card_id=raw["id"], cause="error", at="now", seq=1)
         assert f"Source card: {expected} (" in inspector_dispatch.brief(project, occ, card)
+
+
+def test_a_paused_harness_runs_no_inspector(project, candidates, worker):
+    """global-pause T§5: skipped with its reason, also while its pause has an end."""
+    end = datetime(2099, 1, 2, 3, 4).timestamp()
+    ctx = workflow.Context(project=project, snapshot=None, records={}, paused={"codex": None})
+    chosen, reason = inspector_dispatch.choose(project, ctx, "claude", lambda t: True)
+    assert chosen is None and reason == "codex paused"
+    ctx = workflow.Context(project=project, snapshot=None, records={}, paused={"codex": end})
+    assert inspector_dispatch.choose(project, ctx, "claude", lambda t: True) == (
+        None, "codex paused until 2099-01-02 03:04")
+    ctx = workflow.Context(project=project, snapshot=None, records={}, paused={"claude": None})
+    chosen, _ = inspector_dispatch.choose(project, ctx, None, lambda t: True)
+    assert chosen is not None and chosen.agent_type.name == CODEX
+
+
+def test_light_context_reads_the_pauses(project):
+    globalcommands.save(project.paths, {"claude": {"always": {"until": None, "name": None}}})
+    ctx = inspector_dispatch.light_context(project, project.board.snapshot(LIVE), {})
+    assert ctx.paused == {"claude": None}
