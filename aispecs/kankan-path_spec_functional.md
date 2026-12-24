@@ -22,17 +22,17 @@ This holds for:
 
 - every agent command, listed in [skills T§5.2](workflowskills_spec_technical.md#52-commands), including those added later;
 - `kankan skill show`;
-- `kankan card add`.
+- `kankan card add`, `kankan card read` and `kankan card edit`.
 
 Every other command (for example `kankan status` or `kankan doctor`) runs in the copy that was called, so an agent developing kankan can try its changes. The same is true of all commands run outside an agent.
 
-An agent developing kankan can also ask for its own copy explicitly, for example to see a skill text it has just edited, by setting the environment variable `KANKAN_OWN_CODE` to `1` for the command. `kankan skill show` and `kankan card add` then run in the copy, and the card that `card add` creates is a real one. An agent command is refused and reported as a version mismatch: `Error` and one comment on the card, and alert A5 ([agents F§11](workflowagents_spec_functional.md#11-version-mismatch)). The developer manual describes the variable and this consequence.
+An agent developing kankan can also ask for its own copy explicitly, for example to see a skill text it has just edited, by setting the environment variable `KANKAN_OWN_CODE` to `1` for the command. `kankan skill show` and the three `kankan card` commands then run in the copy, and the card that `card add` creates or `card edit` changes is a real one. An agent command is refused and reported as a version mismatch: `Error` and one comment on the card, and alert A5 ([agents F§11](workflowagents_spec_functional.md#11-version-mismatch)). The developer manual describes the variable and this consequence.
 
 ## 3. Real upgrades
 
 When the installed kankan has been upgraded or edited since the agent's instance started, the refusal, `Error`, the comment and alert A5 are those of [agents F§11](workflowagents_spec_functional.md#11-version-mismatch). This includes an agent that calls another copy after such an upgrade. The comment and the alert then name the version really installed, not the version of the copy.
 
-If the called copy cannot start the kankan that runs the agent, for example because it was uninstalled, an agent command is refused and reported as a version mismatch, also when the two copies have the same version. `kankan skill show` and `kankan card add` run in the copy.
+If the called copy cannot start the kankan that runs the agent, for example because it was uninstalled, an agent command is refused and reported as a version mismatch, also when the two copies have the same version. `kankan skill show`, `kankan card add`, `kankan card read` and `kankan card edit` run in the copy.
 
 ## 4. Limits
 

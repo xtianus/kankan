@@ -1024,6 +1024,23 @@ CARD_UNCERTAIN = ("the creation of the card `{title}` in `{list_name}` ({list}) 
 CARD_CACHE_MARK_FAILED = ("the local board cache could not record the new card ({reason}): other kankan commands "
                           "may not see it until they read the board again")
 CARD_ANSWER_INCOMPLETE = "the board's answer lacks the card's id, shortLink or url, or one is blank"
+# card reading and editing F§§2-4, T§§1-4: ``kankan card read`` and ``kankan card edit``
+CARD_READ_HELP = "print the description of an open card of the board"
+CARD_EDIT_HELP = "replace the whole description of an open card of the board"
+CARD_REF_HELP = "the card's ID, short link or link"
+CARD_EDIT_DESCRIPTION_HELP = "the new description (Markdown), which replaces the whole old one; for a value starting with a dash, give the options first, then `--` and the two values"
+CARD_READ = "description of card `{short}` read (`{title}` in `{list_name}`)"
+CARD_EDITED = "description of card `{short}` replaced (`{title}` in `{list_name}`): {url}"
+CARD_REF_INVALID = "`{value}` is not a card: give its ID, its short link or its link"
+CARD_NOT_FOUND = "no open card of this board has the ID or link `{value}`"
+CARD_EDIT_LIST = "card `{short}` is in `{list_name}`: the description of a card in that list cannot be edited"
+CARD_EDIT_HELD = ("card `{short}` is held by `{holder}`: its description cannot be edited until the instance gives it "
+                  "back")
+CARD_EDIT_RECORD_UNREADABLE = ("the kankan record of card `{short}` cannot be read, so its description cannot be "
+                               "edited: run `kankan reconcile` ({reason})")
+CARD_EDIT_REJECTED = "the board refused to edit the description of card `{short}`: {reason}"
+CARD_EDIT_UNCERTAIN = "{reason}: the description may or may not have been replaced; repeating the same edit is safe"
+CARD_EDIT_ANSWER_INVALID = "the board's answer is not the edited card"
 RESOLVE_HELP = ("Card {short} is blocked in {path}.\nFiles still in conflict:\n{files}\n"
                 "Steps: edit the files, `git add` them, `git commit`, then run `kankan resolve {short} --done` in the "
                 "project clone.")
