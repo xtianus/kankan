@@ -45,7 +45,7 @@ When `global-commands.json` is lost, step 2 rebuilds the pauses from the names.
 
 ## 4. The card
 
-**Implements F§2.** `boardconfig.GLOBAL_TITLE = "Global Commands"` joins `RESERVED` (key `global_commands`): the evaluation of the `kankan` list then reports duplicates, and `kankan card add` refuses the title, without other changes. The card gets no fast-poll window and no members.
+**Implements F§2.** `boardconfig.GLOBAL_TITLE = "Global Commands"` joins `RESERVED` (key `global_commands`): the evaluation of the `kankan` list then reports duplicates, and `kankan card add` refuses the title, without other changes. The card gets no fast-poll window. Its creation adds no members: `boardsettings.ensure_list_members` adds them at the next settings read, as for every card of the list ([workflow T§20.1](workflow_spec_technical.md#201-members-and-mentions)).
 
 `settings_setup.ensure_global_card(project, write)` follows `ensure_alerts_card`: it creates the card or rewrites a description that differs. The position is the midpoint between the uppermost `Alerts` card and the next open card of the list, `Alerts` + 65536 when no card follows, `top` without `Alerts`. `init` calls it after `ensure_alerts_card`, `doctor` as the check `global-commands-card`, and the dispatcher step only when the card is missing. All three hold `settings_setup.construction_lock` and look for the card again live before creating it, so they never create two; the dispatcher does not wait for the lock and tries again in its next cycle. Only the dispatcher step writes the checklist, its items and the state.
 
