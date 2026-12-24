@@ -54,7 +54,7 @@ def _common() -> argparse.ArgumentParser:
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = _Parser(prog="kankan", description=messages.V2_DESCRIPTION)
+    parser = _Parser(prog="kankan", description=messages.V2_DESCRIPTION.format(version=__version__))
     parser.add_argument("--version", action="version", version=f"kankan {__version__}")
     parser.add_argument("--json", action="store_true", help="print the JSON envelope")
     # Subcommands use _Parser, but their shared parent can be any ArgumentParser.

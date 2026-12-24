@@ -10,7 +10,7 @@ if TYPE_CHECKING:
 
 # ---------------------------------------------------------------------- the command line
 
-V2_DESCRIPTION = "kankan v0.2, the phase workflow."
+V2_DESCRIPTION = "kankan {version}, the phase workflow."
 V2_NO_COMMAND = "no command given; run `kankan --help`"
 
 # Trello board limits.
@@ -1407,7 +1407,7 @@ STOP_SESSIONS_CLOSED = "tmux sessions closed: {sessions}"
 STOP_AUTOSTART = "autostart: {autostart}"
 STOP_REMAINING = "not stopped: {what} → {remedy}"
 STOP_RESTART = "run `kankan start` to start the agents again"
-STOP_V1_RESTART = "the board is of version 1: run `kankan migrate`, then `kankan up` to start the agents of version 0.2"
+STOP_V1_RESTART = "the board is of version 1: run `kankan migrate`, then `kankan up` to start the agents"
 START_NO_RECORD = "no stop record: `kankan start` restores only what `kankan stop` stopped. To start the agents:"
 START_DONE = "started: {command}"
 
@@ -1593,7 +1593,7 @@ DOCTOR_KANKAN_INSTALL = ("install kankan so that it is on your login PATH: pipx 
                          "ensurepath`), or link an existing kankan command into ~/.local/bin")
 DOCTOR_ADAPTER_INVALID = "{error} (from {files})"
 DOCTOR_ADAPTER_SHIPPED = "the shipped adapters"
-DOCTOR_FIX_ADAPTER = "fix {files} (version 0.2 keys models by slug: see kankan/adapters_default.json)"
+DOCTOR_FIX_ADAPTER = "fix {files} (kankan keys models by slug: see kankan/adapters_default.json)"
 DOCTOR_HARNESS_MISSING = "{harness}: `{command}` is not on the PATH"
 DOCTOR_HARNESS_INSTALL = "install {harness} (or ignore this if you do not use it)"
 DOCTOR_LOGIN_UNCHECKED = "cannot verify the login"

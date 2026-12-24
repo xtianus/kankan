@@ -431,6 +431,7 @@ def test_doctor_names_the_agents_file_of_a_version_1_models_list(isolated_home):
     checks = collected(doctor.check_harnesses, None, None)
     [claude] = by_name(checks, "adapter:claude")
     assert claude.status == doctor.MANUAL and str(path) in claude.detail
+    assert claude.action == f"fix {path} (kankan keys models by slug: see kankan/adapters_default.json)"
 
 
 def test_doctor_in_a_version_1_clone_points_to_migrate(git_repo, fake_trello, monkeypatch, capsys):

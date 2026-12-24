@@ -1,6 +1,6 @@
 # Phase workflow — functional specification: board, phases and cards
 
-**Set.** The phase workflow is specified by four functional files, which together describe kankan v0.2 and supersede the earlier functional specification set:
+**Set.** The phase workflow is specified by four functional files, which together describe kankan v0.3 and supersede the earlier functional specification set:
 - this file: the board, the workflow phases and the life of a card;
 - [`workflowagents_spec_functional.md`](workflowagents_spec_functional.md): agent types, agent instances, capacity, the phase setting cards, and the commands that run the agents;
 - [`workflowskills_spec_functional.md`](workflowskills_spec_functional.md): the skills given to the agents, what the agents do, team review and the `kankan.tune` folder;

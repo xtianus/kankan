@@ -1,5 +1,5 @@
 {
-  "_comment": "Default adapters of version 0.2. Override only the keys that change in ~/.config/kankan/agents.json or kankan.tune/agents.json of the main checkout (objects are merged key by key, other values replaced, null deletes the key; `models` is replaced as a whole). Each model has a family, a version, a variant, a display name and its efforts, highest first, and is keyed by the slug of the harness's --model argument. Patterns are case-insensitive Python regexes applied per line (multiline) to the last lines of the pane, with colours and URLs stripped. Answers are lists of tmux keys; text is sent literally.",
+  "_comment": "Default adapters. Override only the keys that change in ~/.config/kankan/agents.json or kankan.tune/agents.json of the main checkout (objects are merged key by key, other values replaced, null deletes the key; `models` is replaced as a whole). Each model has a family, a version, a variant, a display name and its efforts, highest first, and is keyed by the slug of the harness's --model argument. Patterns are case-insensitive Python regexes applied per line (multiline) to the last lines of the pane, with colours and URLs stripped. Answers are lists of tmux keys; text is sent literally.",
   "claude": {
     "command": [
       "claude",
