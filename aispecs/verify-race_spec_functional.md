@@ -12,8 +12,8 @@ These tests ask kankan to verify a commit and expect the answer "the run is not 
 
 ## 2. What changes
 
-1. The result of the suite warden tests does not depend on whether a run ends before or after kankan begins to wait for it. A failure of one of them means a defect.
-2. Every test keeps checking what it checks today.
+1. A test that needs a run that is not over keeps it going until the test itself lets it end. How fast the machine is no longer decides the result, and nothing is left to a chosen duration or to a repeated attempt. This holds for every test of the suite warden, not only for those of the verification: one test of two agents asking at the same time has the same weakness.
+2. Every test keeps checking what it checks today, as strictly.
 3. The other order has a test of its own ([§3](#3-the-behaviour-of-kankan-verify-unchanged), second row).
 
 ## 3. The behaviour of `kankan verify` (unchanged)
@@ -30,7 +30,7 @@ Both answers are correct. This feature changes neither.
 ## 4. Acceptance tests
 
 1. The tests of kankan's verification pass every time when they are run repeatedly, alone and while the machine is busy with other tests.
-2. When every run is given time to end before kankan begins to wait for it, the suite warden tests still pass. Today nine of them fail.
+2. When kankan is made to pause for a few seconds between starting a run and beginning to wait for it, so that a short run is over by then, the suite warden tests still pass: the runs they need are still going after the pause. Today nine of them fail.
 3. A run that ends before kankan begins to wait for it: one `kankan verify` records the pass and does not ask the agent to wait. The pass counts once: another `kankan verify` would run the tests again.
 4. A first verification asks the agent to wait. After its run has passed, the next one records the pass, and a further one starts a new run and asks to wait again.
 5. A verification whose earlier run was not executed, was stopped, was cancelled or crashed starts a new run and asks to wait.
