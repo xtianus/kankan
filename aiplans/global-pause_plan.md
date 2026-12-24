@@ -105,5 +105,6 @@ Before step 1, create the worktree's own `.venv` when it is missing ([developer 
 - `tests/test_partners.py`
 - `tests/test_phase_settings.py`
 - `tests/test_status.py`
+- `tests/test_suite_verify.py`
 - `tests/test_teamreview.py`
 - `tests/test_usage.py`
