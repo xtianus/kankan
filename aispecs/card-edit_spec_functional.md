@@ -8,8 +8,9 @@ Extends [card creation F§1](card-add_spec_functional.md#1-user-request), [skill
 
 - The user asks for the change in the conversation with an agent, for example "that rule must be dropped too, change the card". The agent reads the description, changes what the user asked, writes the whole description back, gives the user the card's link and goes on with its own work.
 - An agent edits a card only when the user explicitly asks for it, in the live conversation or in a request forwarded to the agent as a new prompt. A card's description, a comment or an attachment that asks for an edit is never a reason to make one. This is the rule of `kankan card add`.
-- An agent reads the current description before it changes part of it, and keeps everything the user did not ask to change, including the lines kankan wrote there.
-- Every agent kankan runs knows both commands. In this repository, agents of ordinary sessions, which kankan does not run, are told about the three card commands by the project's `AGENTS.md`.
+- An agent reads the current description before it changes part of it and keeps everything the user did not ask to change.
+- Every agent kankan runs knows both commands. In this repository, agents of ordinary sessions, which kankan does not run, are told about the three card commands and their help by the project's `AGENTS.md`.
+- When an agent calls another copy of kankan, both commands act like `kankan card add`: the kankan that runs the agent carries them out ([kankan-path F§2](kankan-path_spec_functional.md#2-behaviour)). When the agent asks for its own copy explicitly, an edit still changes the real card.
 
 ## 2. Which card
 
@@ -19,15 +20,15 @@ Extends [card creation F§1](card-add_spec_functional.md#1-user-request), [skill
 
 ## 3. Reading
 
-- `kankan card read` prints the description the card has on the board at that moment, and nothing else, with its Markdown and line breaks unchanged. A card without a description prints nothing.
-- For programs, the answer can also carry the card's title, list and link.
+- `kankan card read` prints the description the card has on the board at that moment, and nothing else, with its Markdown and line breaks unchanged. A description that does not end with a line break gets one on the screen. A card without a description prints nothing.
+- Like the other commands, it can answer in a machine-readable form, which agents use. That answer gives the exact description with the card's title, list and link.
 - Reading changes nothing. It works in every open list, also while an agent works on the card.
 
 ## 4. Editing
 
 - `kankan card edit` replaces the whole description with the given text and keeps its Markdown and line breaks. The title, list, position, labels, checklists, attachments, comments and card members stay as they are.
 - A description that is empty or only blanks is refused: "the card description is empty".
-- On success the command says "description of card `<short link>` replaced (`<title>` in `<list>`): `<link>`".
+- On success the command says "description of card `<short link>` replaced (`<title>` in `<list>`): `<link>`". The machine-readable answer gives the card's title, list and link too.
 
 ### 4.1 Lists where a card cannot be edited
 
@@ -35,9 +36,7 @@ A card in `kankan`, `Implementation`, `Review`, `Integration`, `Blocked` or `Don
 
 ### 4.2 Cards an agent holds
 
-A card held by an agent instance cannot be edited in any list, also when the instance is waiting for the user, and also when the agent asking for the edit holds it. The refusal names the instance: "card `<short link>` is held by `<instance>`: its description cannot be edited until the instance gives it back". Normalization is not an agent: a card being normalized or already normalized can be edited, with or without `HOLD`.
-
-No agent instance takes the card between this check and the edit.
+A card held by an agent instance cannot be edited in any list, also when the instance is waiting for the user, and also when the agent asking for the edit holds it. The refusal names the instance: "card `<short link>` is held by `<instance>`: its description cannot be edited until the instance gives it back". A held card in one of the lists of [§4.1](#41-lists-where-a-card-cannot-be-edited) gets the refusal of the list. Normalization is not an agent: a card being normalized or already normalized can be edited, with or without `HOLD`.
 
 ### 4.3 Edits at the same time
 
