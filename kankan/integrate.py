@@ -24,7 +24,7 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import Create, Integration, RefValue, Update, card_ref, validate_short_link
 from kankan.trello import Card, Label
 from kankan import (agentcmds, blocks, cards, checklists, ibranches, instances, instancestate, labels, messages,
-                       overlap, prefix, tmux_names, workflow, worktrees, partners, suitewarden)
+                       notify, overlap, prefix, tmux_names, workflow, worktrees, partners, suitewarden)
 from kankan.agentcmds import AgentContext
 from kankan.cards import AdminActor, Record
 from kankan.instancestate import InstanceState
@@ -463,7 +463,10 @@ def _return_card(ctx: AgentContext, summary: str, key: Optional[str]) -> dict[st
         stage = "blocked" if n >= TEST_FAILURE_LIMIT else "impl"
         changes: dict[str, Any] = {"claim_order": None, "claim_assignment": None} if stage == "blocked" else {}
         new = record.evolve(stage=stage, test_failures=n, cause="tests_failed", **changes, **agentcmds.HOLDER_FIELDS)
-        text = agentcmds.fit(messages.TESTS_FAILED.format(n=n, limit=TEST_FAILURE_LIMIT, summary=summary))
+        text = messages.TESTS_FAILED.format(n=n, limit=TEST_FAILURE_LIMIT, summary=summary)
+        # only the failure that blocks the card needs the user (card-members F§3)
+        text = notify.with_mention(project, ctx.card_id, text, notify.COMMENT_ROOM) if stage == "blocked" \
+            else agentcmds.fit(text)
         if key is not None:
             agentcmds._remember(ctx, key, value)
         cards.transition(project, ctx.lease.actor(), fresh, value, new, text, "testsfailed")
@@ -679,8 +682,10 @@ def publish(project: Project, card_id: str, branch: str, merge: str) -> None:
         error = str(err)
     project.log("push_failed", card=card_id, branch=branch, merge=merge, error=error[-500:])
     try:
-        project.trello.comment_once(card_id, messages.PUSH_FAILED.format(branch=branch, error=error[-300:]),
-                                    f"pushfail-{merge}")
+        plain = messages.PUSH_FAILED.format(branch=branch, error=error[-300:])
+        # a function: a comment already posted does not pay for its mention
+        project.trello.comment_once(
+            card_id, lambda: notify.with_mention(project, card_id, plain), f"pushfail-{merge}")
     except KankanError as err:
         project.log("comment_failed", card=card_id, error=err.message)
 

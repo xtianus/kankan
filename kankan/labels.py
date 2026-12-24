@@ -12,7 +12,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Collection, Iterable, Mapping, MutableMapping, Protocol
 
-from kankan import adapters, clock, inspector, model_catalog
+from kankan import adapters, clock, inspector, model_catalog, notify
 from kankan.boardreader import LIVE
 from kankan.config import project_lock
 from kankan.errors import KankanError
@@ -61,8 +61,11 @@ def drop_cause(causes: Causes, card_id: str, label_id: str) -> None:
 
 def set_label(project: Project, card_id: str, label_id: str, cause: str, store: CauseStore | None,
               comment: str | None = None, op_id: str | None = None,
-              attribution: inspector.Attribution | None = None, details: Mapping[str, str] | None = None) -> None:
+              attribution: inspector.Attribution | None = None, details: Mapping[str, str] | None = None,
+              *, mention: bool = True) -> None:
     """Add one label, record why in ``store`` (the setter's state), and optionally comment, once per ``op_id``.
+    The comment is a notifying one (card-members T§3): it gets the card's mention, unless the caller passes
+    ``mention=False`` because its text has it already.
     ``details`` is persisted with the cause.
 
     A workflow ``Error`` passes its failure-time ``attribution``: with ``inspector_enabled`` on, the write may open an
@@ -74,7 +77,10 @@ def set_label(project: Project, card_id: str, label_id: str, cause: str, store: 
     if store is not None:
         store.record_cause(card_id, label_id, cause, details)
     if comment:
-        project.trello.comment_once(card_id, comment, op_id or f"label-{label_id}-{cause}-{clock.iso(clock.now())}")
+        plain = comment
+        # a function: a comment already posted does not pay for its mention
+        text = (lambda: notify.with_mention(project, card_id, plain, notify.COMMENT_ROOM)) if mention else plain
+        project.trello.comment_once(card_id, text, op_id or f"label-{label_id}-{cause}-{clock.iso(clock.now())}")
     project.log("label_set", card=card_id, label=label_id, cause=cause)
 
 

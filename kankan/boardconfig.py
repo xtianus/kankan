@@ -119,7 +119,7 @@ writes (setting-tree T§3: ``user_activity``, ``own_activity``, ``own_fp``), so 
     last_fast_read: Optional[float] = None
     construction: dict[str, dict[str, Any]] = field(default_factory=dict)
     list_available: bool = True
-    members_done: list[str] = field(default_factory=list)  # workflow T§20.1: kankan-list cards given members
+    members_done: list[str] = field(default_factory=list)  # workflow T§20.1: `Alerts` cards given members
     switched: list[str] = field(default_factory=list)
     limit_episodes: dict[str, Any] = field(default_factory=dict)
     limit_counter: int = 0

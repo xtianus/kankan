@@ -303,6 +303,7 @@ def test_note_ask_fail(project, fake, agents):
     assert project.cfg.labels["answer_needed"] in fake.state["cards"][card["id"]]["idLabels"]
     asked = comments_with(fake, card["id"], "asks: Which database?")
     assert len(asked) == 1 and "Prompt cache " in asked[0]
+    assert asked[0].count("@boardowner") == 1
     state = agent.state()
     assert state.signal["kind"] == "waiting" and state.cause(card["id"], project.cfg.labels["answer_needed"]) == "ask"
     assert state.comment_cursor[card["id"]]
@@ -310,7 +311,8 @@ def test_note_ask_fail(project, fake, agents):
     agent.ok("fail", "The tests cannot run")
     assert project.cfg.labels["error"] in fake.state["cards"][card["id"]]["idLabels"]
     assert agent.state().cause(card["id"], project.cfg.labels["error"]) == "fail"
-    assert len(comments_with(fake, card["id"], "needs help: The tests cannot run")) == 1
+    failed = comments_with(fake, card["id"], "needs help: The tests cannot run")
+    assert len(failed) == 1 and "@boardowner" in failed[0]
 
 
 def test_commands_refused_on_hold_or_moved_change_nothing(project, fake, agents):
@@ -1198,6 +1200,8 @@ def test_wait_returns_to_each_analysis_approval_and_changes_nothing(project, fak
     fake.user_comment(card["id"], "Why this approach?")
     analyst.ok("note", "Because it keeps the API stable.")
     record = project.refs.read(f"refs/agent-cards/{card['id']}").oid
+    [request] = comments_with(fake, card["id"], f"Tick `{item}`")
+    assert request.count("@boardowner") == 1
     comments, attachments = list(fake.card_comments(card["id"])), list(fake.state["cards"][card["id"]]["attachments"])
     cursors = (analyst.state().comment_cursor, analyst.state().attachment_cursor)
     instancestate.update_state(project.paths, analyst.instance, lambda s: setattr(s, "signal", None))
@@ -1279,3 +1283,13 @@ def test_a_question_during_an_approval_then_a_new_hand_over(project, fake, agent
     assert implementer.ok("done", "--plan", plan)["signal"] == "waiting"
     new, = kankan_attachments(fake, card["id"], "s_plan.md")
     assert new["id"] != old["id"] and implementer.ok("wait")["signal"] == "waiting"
+
+
+@pytest.mark.parametrize("command", ["ask", "block"])
+def test_comment_longer_than_the_limit_keeps_its_mention(project, fake, agents, command):
+    card = card_in(project, fake, "impl")
+    agent = agents.activate(card, "impl")
+    agent.ok(command, "y" * 20000)
+    [text] = comments_with(fake, card["id"], "yyyy")
+    assert len(text) <= 16384 and "… (truncated)" in text
+    assert text.count("@boardowner") == 1

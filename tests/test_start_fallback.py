@@ -92,11 +92,25 @@ def fail(launcher, reason=DEADLINE):
         launcher.failed_start(reason)
 
 
+def error_on(project, fake, card_id):
+    return project.cfg.labels["error"] in fake.state["cards"][card_id]["idLabels"]
+
+
 def failures(project, name="impl-codex-1"):
     return instancestate.load_state(project.paths, name).start_failures
 
 
 # ---------------------------------------------------------------------- counting failed starts (T§2)
+
+def test_failed_start_of_a_held_card_mentions_its_creator(project, fake, made):
+    card = fake.add_card(project.cfg.lists["impl"], "Task")
+    launcher = launcher_of(project, made)
+    launcher.task = {"card": card["id"], "id": "task-1"}
+    fail(launcher)
+    [text] = [c for c in fake.card_comments(card["id"]) if DEADLINE in c]
+    assert error_on(project, fake, card["id"]) and text.count("@boardowner") == 1
+    launcher.task = None
+
 
 def test_failed_start_counts_and_keeps_since(project, made):
     launcher = launcher_of(project, made)

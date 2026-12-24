@@ -4,7 +4,7 @@ import pytest
 from kankan import gitutil
 from kankan.boardreader import LIVE
 from kankan import boardsettings, checklists, controlcards, dispatcher, ibranches
-from tests.helpers import bind_project
+from tests.helpers import bind_project, write_settings
 
 
 @pytest.fixture
@@ -33,8 +33,10 @@ def commit_on(repo, branch, message, trailer=None):
     return commit
 
 
-def test_control_card_created_and_moved_to_done_when_ahead_zero(project, fake):
+@pytest.mark.parametrize("add", [False, True])
+def test_control_card_created_and_moved_to_done_when_ahead_zero(project, fake, add):
     repo = project.paths.repo
+    write_settings(repo, {"add_card_members": add})
     default = project.cfg.integration_branch
     tip = gitutil.rev(repo, f"refs/heads/{default}")
     assert ibranches.create(project.refs, "cms", tip, [])
@@ -53,6 +55,7 @@ def test_control_card_created_and_moved_to_done_when_ahead_zero(project, fake):
              and c["name"] == checklists.KANKAN for item in c["checkItems"]}
     assert items == {f"Update from {default}": "incomplete", f"Merge into {default}": "incomplete"}
     assert card_id in controlcards.card_ids(project.paths)
+    assert card["idMembers"] == []
     # an edit by the user is overwritten; an unchanged description is not rewritten
     card["desc"] = "mine"
     assert ("cms", "description") in run().control

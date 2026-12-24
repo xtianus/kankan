@@ -16,7 +16,7 @@ from kankan import (analysis, boardconfig, boardsettings, checklists, clock, dis
 from kankan.cards import Record
 from kankan.config import save_config
 from kankan.errors import KankanError, Status
-from tests.helpers import bind_project, comments_with
+from tests.helpers import bind_project, comments_with, write_settings
 
 CLAUDE = "claude-opus55-medium"
 
@@ -180,22 +180,36 @@ def test_user_action_during_a_step_wins(project, fake, monkeypatch):
     assert fake.card_comments(raw["id"]) == []
 
 
-def test_members_added_at_normalization_and_invalid_headings(project, fake):
+@pytest.mark.parametrize("add", [False, True])
+def test_members_added_at_normalization_and_invalid_headings(project, fake, add):
     """WF§15 test 23: members are given before the normalization comment and before the heading refusal."""
+    write_settings(project.paths.repo, {"add_card_members": add})
     alice = fake.add_member("alice")
     fake.add_board_member(cfg_board(project), alice)
     normal = fake.add_card(project.cfg.lists["normalization"], "Normalize me")
     bad = fake.add_card(project.cfg.lists["analysis"], "Bad", desc="Do it.\n\n## agent: nobody-knows\nx\n")
     run(project)
     for raw in (normal, bad):
-        assert alice["id"] in fake.state["cards"][raw["id"]]["idMembers"]
+        assert (alice["id"] in fake.state["cards"][raw["id"]]["idMembers"]) is add
     assert project.cfg.labels["error"] in fake.state["cards"][bad["id"]]["idLabels"]
-    assert [c for c in fake.card_comments(bad["id"]) if "this card is not started" in c]
+    refusals = [c for c in fake.card_comments(bad["id"]) if "this card is not started" in c]
+    assert len(refusals) == 1 and refusals[0].count("@boardowner") == (0 if add else 1)
     assert dispatcherstate.load(project.paths).reasons[bad["id"]] == "invalid_headings"
 
 
 def cfg_board(project):
     return project.cfg.board_id
+
+
+def test_branch_report_mentions_the_creator_exactly_once(project, fake):
+    raw = fake.add_card(project.cfg.lists["impl"], "Lost branch")
+    store(project, Record(card=raw["id"], short=raw["shortLink"], stage="impl",
+                          branch=f"26kankan-{raw['shortLink']}", integration_branch="kankan-agents"))
+    run(project)
+    run(project)
+    assert project.cfg.labels["error"] in fake.state["cards"][raw["id"]]["idLabels"]
+    assert len(fake.card_comments(raw["id"])) == 1
+    assert fake.card_comments(raw["id"])[0].count("@boardowner") == 1
 
 
 def test_integration_label_report_once_and_cleared(project, fake):
@@ -208,7 +222,8 @@ def test_integration_label_report_once_and_cleared(project, fake):
     run(project)
     run(project)
     assert cfg.labels["error"] in fake.state["cards"][raw["id"]]["idLabels"]
-    assert len([c for c in fake.card_comments(raw["id"]) if "`integration:` labels are invalid" in c]) == 1
+    reports = [c for c in fake.card_comments(raw["id"]) if "`integration:` labels are invalid" in c]
+    assert len(reports) == 1 and reports[0].count("@boardowner") == 1
     assert raw["id"] in dispatcherstate.load(project.paths).ilabel_reported
     fake.user_label(raw["id"], added[-1], add=False)
     run(project)

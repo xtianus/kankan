@@ -157,3 +157,41 @@ def test_obsolete_labels_counts_a_card_whose_list_is_unknown(project, fake_trell
 def test_obsolete_labels_never_names_a_configured_label(project, fake_trello):
     fake_trello.state["labels"][project.cfg.labels["question"]]["name"] = "impl: claude-opus56-low"
     assert labels.obsolete_labels(project) == []
+
+
+@pytest.mark.parametrize("mention, expected", [(True, "kankan: a problem.\n\n@boardowner"),
+                                               (False, "kankan: a problem.")])
+def test_a_labels_comment_gets_the_mention_once_unless_told_not_to(project, fake_trello, mention, expected):
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Task")
+    for _ in range(2):
+        labels.set_label(project, card["id"], project.cfg.labels["error"], "startup", None,
+                         comment="kankan: a problem.", op_id="op-1", mention=mention)
+    comments = fake_trello.card_comments(card["id"])
+    assert len(comments) == 1
+    assert comments[0].startswith(expected)
+    assert comments[0].count("@boardowner") == (1 if mention else 0)
+
+
+def test_a_long_label_comment_is_cut_and_keeps_its_mention(project, fake_trello):
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Task")
+    labels.set_label(project, card["id"], project.cfg.labels["error"], "startup", None, comment="x" * 20000, op_id="op-1")
+    [text] = fake_trello.card_comments(card["id"])
+    assert len(text) <= 16384 and "… (truncated)\n\n@boardowner" in text
+
+
+def test_a_repeated_label_comment_does_not_look_up_whom_to_mention(project, fake_trello):
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Task")
+
+    def set_again():
+        fake_trello.requests.clear()
+        labels.set_label(project, card["id"], project.cfg.labels["error"], "startup", None,
+                         comment="kankan: a problem.", op_id="op-1")
+        # the member history (who was ever on the card) and the creator are both reads of the card's actions
+        return [path for method, path in fake_trello.requests
+                if method == "GET" and path.endswith(f"/cards/{card['id']}/actions")]
+
+    first = set_again()
+    second = set_again()
+    # the second call reads the comments only, to find the one already posted
+    assert len(first) > len(second) == 1
+    assert len(fake_trello.card_comments(card["id"])) == 1

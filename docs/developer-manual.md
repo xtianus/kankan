@@ -91,7 +91,7 @@ The key comes from a Trello *app* (formerly "Power-Up"); one app is enough for k
 3. Open the **Trello Auth** tab, press **Generate a new Trello Auth API key for this app** and confirm with **Generate API key**. The tab then shows the **API key** (and a *Secret*, which kankan does not need).
 4. Get a token: on the same **Trello Auth** tab click the **Token** link next to the API key; the page names your app and lists the access it gets (it never expires). Press **Allow** and copy the token. This token also has the `account` scope, which kankan does not need and which is harmless for the dedicated bot account; for the minimal scope open instead `https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&name=kankan&key=<key>` (the URL `kankan init` prints).
 
-Because the bot, a member of your test board ([section 3.1](#31-create-the-board)), owns the token, kankan's comments on the cards you are a member of reach you as notifications, and in the live run of [section 3.5](#35-live-run-with-real-agents) you answer questions as a real user would. Trello does not let you reset an API key, so keep the token private; it stays valid until you revoke it from your Trello account settings.
+Because the bot, a member of your test board ([section 3.1](#31-create-the-board)), owns the token, kankan's comments that mention you, and all comments on the cards you are a card member of, reach you as notifications, and in the live run of [section 3.5](#35-live-run-with-real-agents) you answer questions as a real user would. Trello does not let you reset an API key, so keep the token private; it stays valid until you revoke it from your Trello account settings.
 
 ### 3.3 Configure the tests
 
@@ -103,7 +103,7 @@ kankan.trello.key=<the bot's key>
 kankan.trello.token=<the bot's token>
 ```
 
-kankan acts as the bot: in the live run of [section 3.5](#35-live-run-with-real-agents) it adds you, the test board's admin, to the members of the run's cards when it takes them, so its comments notify you and forwards your answers, since they come from a board member other than the bot.
+kankan acts as the bot: in the live run of [section 3.5](#35-live-run-with-real-agents) it mentions you, the test board's admin, in the comments of the run's cards that need you (kankan creates them) and does not add you to their card members (unless the run sets `add_card_members=yes`), and forwards your answers, since they come from a board member other than the bot.
 
 or set environment variables:
 

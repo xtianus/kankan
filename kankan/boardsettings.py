@@ -332,9 +332,6 @@ def drain_actions(project: Project) -> None:
         with project_lock(project.paths):
             pending = load(project).pending
             ids = [a["id"] for a in pending]
-        # workflow T§20.1: a setting card gets members before kankan's comment on it
-        for card_id in dict.fromkeys(a["card_id"] for a in pending if a["kind"] == "comment"):
-            notify.ensure_members(project, card_id)
         for ident in ids:
             try:
                 _drain_one(project, ident)
@@ -353,14 +350,16 @@ def drain_actions(project: Project) -> None:
                 project.log("settings_prune_failed", card=action["card_id"], error=err.message)
 
 
-def ensure_list_members(project: Project, read: SettingsRead) -> None:
-    """Workflow T§20.1: each open card of the ``kankan`` list gets members once; a card is recorded in
-    ``members_done`` only when nothing more is due, so a Trello failure retries at the next read."""
+def ensure_alerts_members(project: Project, read: SettingsRead) -> None:
+    """Workflow T§20.1: each open `Alerts` card of the ``kankan`` list gets members once, whatever
+    ``add_card_members`` says, and the other cards of the list never do. A card is recorded in ``members_done`` only
+    when nothing more is due, so a Trello failure retries at the next read; the IDs of other cards, recorded by an
+    earlier version, are dropped."""
     if not read.list_available:
         return
-    present = {card.id for card in read.cards if not card.closed}
+    present = {card.id for card in read.cards if not card.closed and card.name == messages.ALERTS_TITLE}
     done = set(load(project).members_done)
-    handled = {card_id for card_id in sorted(present - done) if notify.ensure_members(project, card_id)}
+    handled = {card_id for card_id in sorted(present - done) if notify.ensure_members(project, card_id, always=True)}
     if handled or done - present:
         with project_lock(project.paths):
             state = load(project)
@@ -370,7 +369,7 @@ def ensure_list_members(project: Project, read: SettingsRead) -> None:
 
 def _judge(project: Project, read: SettingsRead) -> None:
     apply_read(project, read)
-    ensure_list_members(project, read)  # before drain_actions: its comments then need no mention
+    ensure_alerts_members(project, read)
     record_checks(project)
     drain_actions(project)
 
@@ -1163,7 +1162,8 @@ def _record_costs(state: SettingsState, key: str, card_id: str, costs: Mapping[s
 def _record_cause(state: SettingsState, key: str, card_id: str, cause: str, entries: Mapping[str, str],
                   comment: Callable[[str, str], tuple[str, str]]) -> bool:
     """Bring ``cause`` of a setting card's record to ``entries`` (harness -> type): the comment (op-id, text) of each new
-    entry (the card is invalid, so it mentions its members), `Error` with the card's validity. Whether it changed."""
+    entry (a notifying comment, workflow F§14.1: it gets ``notify.mention``), `Error` with the card's validity.
+    Whether it changed."""
     record = state.cards.setdefault(card_id, {})
     before = dict(record.get(cause, {}))
     if before == dict(entries):

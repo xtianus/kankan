@@ -20,7 +20,7 @@ from kankan.config import save_config
 from kankan.errors import KankanError
 from kankan.boardreader import LIVE
 from kankan.model_catalog import parse_type
-from tests.helpers import bind_project
+from tests.helpers import bind_project, write_settings
 
 AGENTS = {"phases": {
     "analysis": [{"type": "claude-opus55-high", "max": 2}],
@@ -497,6 +497,7 @@ def test_change_applies_from_next_card_comment(project, fake_trello):
     assert has_error(project, fake_trello, impl)
     [invalid] = kankan_comments(fake_trello, impl, "two items ticked")
     assert invalid.startswith("kankan: claude: two items ticked among version options; still using `claude-opus5-medium`, `codex-gpt61sol-high`")
+    assert invalid.count("@boardowner") == 1  # a setting card has no card members: the admins are mentioned
     assert effective_name(project, "impl", "claude") == ("claude-opus5-medium", "card")
     tick(fake_trello, impl, "claude", "claude-opus55-medium", False)
     judge(project, fake_trello)
@@ -1121,3 +1122,25 @@ def test_global_commands_card_is_reserved_and_duplicates_get_error(project, fake
     for duplicate in (first, second):
         assert has_error(project, fake_trello, duplicate["id"])
         assert any("duplicate" in text for text in fake_trello.card_comments(duplicate["id"]))
+
+
+@pytest.mark.parametrize("add", [False, True])
+def test_a_settings_poll_gives_card_members_to_alerts_only_and_retries_a_failure(project, fake_trello, add):
+    write_settings(project.paths.repo, {"add_card_members": add})
+    up(project)
+    list_id = project.cfg.lists["kankan"]
+    alerts = fake_trello.add_card(list_id, messages.ALERTS_TITLE)
+    others = [fake_trello.add_card(list_id, title)["id"] for title in ("Instructions", "Global Commands")]
+    others += [c["id"] for c in fake_trello.state["cards"].values()
+               if c["idList"] == list_id and c["id"] not in others and c["id"] != alerts["id"]]
+    state = boardsettings.load(project)
+    state.members_done = list(others)  # recorded by an earlier version
+    boardsettings._save(project, state)
+    fake_trello.inject("POST", rf"/1/cards/{alerts['id']}/idMembers", "404", times=1)
+    judge(project, fake_trello)
+    assert fake_trello.state["cards"][alerts["id"]]["idMembers"] == []
+    assert boardsettings.load(project).members_done == []
+    judge(project, fake_trello)
+    assert fake_trello.state["cards"][alerts["id"]]["idMembers"] == [fake_trello.owner["id"]]
+    assert boardsettings.load(project).members_done == [alerts["id"]]
+    assert all(fake_trello.state["cards"][card_id]["idMembers"] == [] for card_id in others)

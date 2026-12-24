@@ -127,7 +127,7 @@ def _construct(project: Project, named: Collection[str], optional: Mapping[str, 
         read = project.board.settings_cards(list_id, LIVE)
         boardsettings.apply_read(project, read)
         boardsettings.tree_step(project, read)  # converts the flat checklists (setting-tree T§6)
-        boardsettings.ensure_list_members(project, read)
+        boardsettings.ensure_alerts_members(project, read)
         boardsettings.drain_actions(project)
     return reports
 
@@ -445,7 +445,7 @@ def ensure_alerts_card(project: Project, *, write: bool) -> Optional[str]:
             lambda: _titled_card(project, project.board.settings_cards(list_id, LIVE).cards,
                                  messages.ALERTS_TITLE))
         from kankan import notify
-        notify.ensure_members(project, created.id)
+        notify.ensure_members(project, created.id, always=True)
         return messages.ALERTS_CARD_CREATED
     if cardsections.normalize_help(cards[0].desc) == cardsections.normalize_help(messages.ALERTS_DESC):
         return None

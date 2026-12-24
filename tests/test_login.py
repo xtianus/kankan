@@ -179,7 +179,9 @@ def test_login_card_commands_by_admins_only(coord, project, fake_trello):
     card = login_cards(project, fake)[0]
     assert card["pos"] < min(c["pos"] for c in fake.state["cards"].values() if c["name"] == "Implementation Agents")
     assert "claude is logged out" in card["desc"] and "reply `login`" in card["desc"]
-    assert any("claude is logged out" in t and "the other harnesses go on" in t for t in fake.card_comments(card["id"]))
+    [announced] = [t for t in fake.card_comments(card["id"]) if "the other harnesses go on" in t]
+    assert "claude is logged out" in announced and announced.count("@boardowner") == 1
+    assert not card["idMembers"]
     # a normal member cannot start an attempt
     member = fake.add_member("someone")
     fake.add_board_member(project.fake_board["id"], member, "normal")
@@ -197,6 +199,7 @@ def test_login_card_commands_by_admins_only(coord, project, fake_trello):
     texts = fake.card_comments(card["id"])
     assert any(t.startswith(messages.LOGIN_ATTEMPT_OK.format(harness="claude")) for t in texts)
     assert any(t.startswith(messages.LOGIN_RESUMED.format(harness="claude")) for t in texts)
+    assert [t for t in texts if "@boardowner" in t] == [announced]  # link, replies and recovery mention nobody
     assert all(t.startswith("kankan: ") for t in texts if "SECRET" not in t and t not in ("login", "code: SECRET-1"))
     assert not any("SECRET-1" in json.dumps(fields) for _, fields in coord.events)  # the code is never logged
 
@@ -212,11 +215,15 @@ def test_failed_attempt_and_expiry(coord, project, fake_trello):
     fake.user_comment(card["id"], "code: WRONG")
     assert run(coord, lambda: any("login failed" in t for t in fake.card_comments(card["id"])))
     assert login.out(project.paths) == ["claude"]
+    assert all("@boardowner" in t for t in fake.card_comments(card["id"]) if "login failed" in t)
+    assert not any("@boardowner" in t for t in fake.card_comments(card["id"]) if "oauth/authorize" in t)
     # an attempt without an outcome expires
     fake.user_comment(card["id"], "login")
     assert run(coord, lambda: login.load(project.paths).get("attempts", {}).get("claude", {}).get("link_posted"))
     login.change(project.paths, lambda r: r["attempts"]["claude"].update(expires_at=time.time() - 1))
     assert run(coord, lambda: any("sign-in link of claude has expired" in t for t in fake.card_comments(card["id"])))
+    [expired] = [t for t in fake.card_comments(card["id"]) if "has expired" in t]
+    assert expired.count("@boardowner") == 1
     assert not any(name.endswith("login-claude") for name in coord.tmux.sessions())
 
 
@@ -249,6 +256,9 @@ def test_resume_after_a_refused_login(coord, project, fake_trello):
     login.mark_out(project, "claude", "impl-claude-1")  # logged out again right away
     assert run(coord, lambda: any("logged out again within 5 minutes" in t for c in login_cards(project, fake)
                                   for t in fake.card_comments(c["id"])))
+    [again] = [t for c in login_cards(project, fake) for t in fake.card_comments(c["id"])
+               if "logged out again within 5 minutes" in t]
+    assert again.count("@boardowner") == 1
     coord.next_check = {}
     for _ in range(3):
         coord.step()
@@ -268,7 +278,8 @@ def test_login_expiring_warning_and_codex_probe_recovery(coord, project, fake_tr
     assert "nothing waits for it yet" in card["desc"]
     for _ in range(3):
         coord.step()
-    assert sum("expires in 1 day" in t for t in fake.card_comments(card["id"])) == 1  # once per harness and day
+    [expiring] = [t for t in fake.card_comments(card["id"]) if "expires in 1 day" in t]  # once per harness and day
+    assert expiring.count("@boardowner") == 1
     assert login.out(project.paths) == []
     # meanwhile codex is logged out; its stored login file changes and a probe agent shows no sign-in screen
     auth = coord.dir / "auth.json"
@@ -331,3 +342,34 @@ def test_devin_login_check_reads_the_output_since_auth_status_exits_0(agent_path
     while (result := check.poll()) is None and time.monotonic() < deadline:
         time.sleep(0.05)
     assert result == expected
+
+
+@pytest.mark.parametrize("add_card_members", ["no", "yes"])
+def test_login_card_gets_no_card_members_and_its_first_comment_mentions_the_admins(
+        git_repo, fake_trello, monkeypatch, tmux_server, add_card_members):
+    project = bind_project(git_repo, fake_trello, monkeypatch, add_card_members=add_card_members)
+    login.mark_out(project, "claude", "impl-claude-1")
+    coordinator = login.Coordinator(project, tmux_server, lambda *a, **k: None)
+    coordinator.card_step()
+    [card] = login_cards(project, fake_trello)
+    assert card["idMembers"] == []
+    assert fake_trello.card_comments(card["id"])[0].count("@boardowner") == 1
+
+
+def test_a_repeated_login_comment_does_not_look_up_whom_to_mention(project, fake_trello, tmux_server):
+    coordinator = login.Coordinator(project, tmux_server, lambda *a, **k: None)
+    card_id = coordinator.ensure_card()
+
+    def post_again():
+        fake_trello.requests.clear()
+        coordinator.post("kankan: someone must sign in.", "op-1", mention=True)
+        # the member history (who was ever on the card) and the creator are both reads of the card's actions
+        return [path for method, path in fake_trello.requests
+                if method == "GET" and path.endswith(f"/cards/{card_id}/actions")]
+
+    first = post_again()
+    second = post_again()
+    # the second call reads the comments only, to find the one already posted
+    assert len(first) > len(second) == 1
+    [text] = fake_trello.card_comments(card_id)
+    assert text.count("@boardowner") == 1

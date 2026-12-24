@@ -1224,6 +1224,28 @@ ACCEPTANCE = {
         9: ("globalcommands:unknown_reset",),
         10: ("globalcommands:removed_commands_are_recreated_with_tick",),
     },
+    "card-members": {
+        1: ("normalize:normalization_steps_and_stays",
+            "launcher_activation:with_the_setting_off_activation_adds_nobody_and_still_claims",
+            "agentcmds:wait_returns_to_each_analysis_approval_and_changes_nothing"),
+        2: ("agentcmds:note_ask_fail", "agentcmds:comment_longer_than_the_limit_keeps_its_mention"),
+        3: ("launcher_activation:members_added_at_first_analyst_activation",
+            "normalize:normalization_steps_and_stays"),
+        4: ("notify:card_with_a_member_keeps_exactly_that_member",),
+        5: ("notify:members_removed_by_the_user_are_never_added_back_and_nobody_is_mentioned",),
+        6: ("init:init_gives_card_members_to_alerts_only",
+            "phase_settings:a_settings_poll_gives_card_members_to_alerts_only_and_retries_a_failure",
+            "alerts:first_alert_creates_the_card_with_members_and_no_mention",
+            "controlcards:control_card_created_and_moved_to_done_when_ahead_zero"),
+        7: ("phase_settings:change_applies_from_next_card_comment",),
+        8: ("login:login_card_gets_no_card_members_and_its_first_comment_mentions_the_admins",
+            "login:login_card_commands_by_admins_only", "login:failed_attempt_and_expiry"),
+        9: ("start_fallback:failed_start_of_a_held_card_mentions_its_creator",
+            "integrate:third_test_failure_blocks", "integrate:integration_journey_and_failed_verify_returns_card",
+            "integrate:failed_push_comment_mentions_the_creator"),
+        10: ("launcher_activation:changing_the_setting_on_an_open_project_applies_at_the_next_assignment",),
+        11: ("tune_settings:add_card_members_is_off_by_default_takes_yes_and_no_and_the_local_file_wins",),
+    },
     "harness-usage": {
         # the comparison of the three real readings with the harnesses' own screens is in harness-usage T§1
         1: ("usage:claude_answer_gives_both_windows", "usage:codex_windows_go_by_their_duration",
@@ -1249,7 +1271,7 @@ SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflow
             'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
             'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11,
-            'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6}
+            'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

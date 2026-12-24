@@ -155,6 +155,9 @@ TUNE_DESCRIPTIONS = {
     "project_name": "Name of the project in session and worktree names; empty: the name of the clone directory.",
     "worktree_root": "Directory of the agents' worktrees: an absolute path or `~/...`, outside <git common dir>/kankan.",
     "list_prefix": "Prefix of the names of the lists kankan creates, followed by one space; `kankan init` asks for it and renames kankan's lists that carry the old one.",
+    "add_card_members": ("Add the board's admins and normal members to the cards in the workflow lists that never had "
+                         "members, so that Trello notifies them of every comment; without it, only the comments that "
+                         "need the user mention someone."),
     "session_prefix": "Prefix of kankan's tmux session names: letters, digits or `_`, then `-`.",
     "idle_ready_minutes": "Minutes an agent may show a ready screen without a signal before its card gets an Error label.",
     "idle_exit_minutes": "Minutes an idle agent instance lives before it is asked to exit; empty: never.",
