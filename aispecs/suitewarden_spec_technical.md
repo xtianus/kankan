@@ -1,4 +1,4 @@
-# Suite warden: full test runs one at a time — technical specification (not implemented)
+# Suite warden: full test runs one at a time — technical specification
 
 **Implements:** [`suitewarden_spec_functional.md`](suitewarden_spec_functional.md) (F below; T is this file).
 **Base:** [agents T§5](workflowagents_spec_technical.md) (launcher), [agents T§6](workflowagents_spec_technical.md) (dispatcher), [workflow T§10](workflow_spec_technical.md) (integration), [skills T§5–§6](workflowskills_spec_technical.md) (agent commands, task), [strong-weak T§6](strong-weak_spec_technical.md) (detached runners), [test-runs T](test-runs_spec_technical.md), [ops T§2.5, T§4](workflowops_spec_technical.md). The changes are listed in [§14](#14-changes-to-the-current-specification).
@@ -172,7 +172,7 @@ The runner:
 4. `wait.until` passed: resumes the agent with the state and new estimates;
 5. a `working` screen after a `ready` one, with terminal input since the wait began (`client_input_since`): `set_state("working")` and the item goes. Without terminal input it is ignored, as `forward.resume_not_answer` does.
 
-**Resuming the agent** (`suitewait.resume`): deletes the item, settles the comment, appends `Write("forward", text)` and sets `working`; `notified` becomes true when the write completes. The write follows the usual confirmed delivery and its live check of the card. The texts are in `messages.SUITE_*` and carry the facts of F§5's table. The one for a user's stop also carries the rule of F§5.3.
+**Resuming the agent** (`suitewait.resume`): deletes the item, settles the comment, appends `Write("prompt", text, suite=<ticket>)` and sets `working`; `notified` becomes true when the write completes. The write follows the usual confirmed delivery and its live check of the card. The texts are in `messages.SUITE_*` and carry the facts of F§5's table. The one for a user's stop also carries the rule of F§5.3.
 
 **Without a wait.** In `Launcher.working`, before `approvalwait.step`, `suitewait.forgotten(launcher, cls)` acts when the task has a ticket not `notified`, the screen has been `ready` without background work for 60 s, and no write, signal, suspension or harness question is pending. An open ticket enters the wait with the suggested time, `automatic: true`. When `wait.until` is still ahead (the user worked in the terminal, F§5.1), 15 s are enough and `until` is kept. A final ticket resumes the agent with its result. This runs before `check_inactivity`, whose time starts again.
 

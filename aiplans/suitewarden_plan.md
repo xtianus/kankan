@@ -185,3 +185,7 @@ Then run `.venv/bin/mypy` and the full test suite in parallel.
 - `tests/test_task_json.py`
 - `tests/test_trello.py`
 - `tests/test_tune_settings.py`
+- `tests/suite_helpers.py`
+- `tests/journeys.py`
+- `tests/test_checklists.py`
+- `tests/test_partners_e2e.py`

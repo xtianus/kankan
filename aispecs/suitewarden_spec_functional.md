@@ -1,4 +1,4 @@
-# Suite warden: full test runs one at a time — functional specification (not implemented)
+# Suite warden: full test runs one at a time — functional specification
 
 The **suite warden** is the part of kankan that runs full test suites one at a time, in the order they were asked for. An agent that needs a full run asks for it, gets a **ticket** at once, ends its turn, and is told the result when the run is over. The user can choose who takes turns together, or turn the suite warden off ([§7](#7-who-takes-turns-with-whom)).
 

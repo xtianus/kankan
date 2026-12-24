@@ -184,6 +184,8 @@ def launched(project, fake, agents, monkeypatch, tmp_path, **changes):
     ["note", "hello", "--json"],
     ["skill", "show", "kankan-review"],
     ["card", "add", "Analysis", "Title", "Description"],
+    ["suite", "status"],
+    ["suite", "submit", "--", "make", "test"],
 ])
 @pytest.mark.parametrize("code", ["0123456789ab", None], ids=["other-code", "equal-code"])
 def test_another_package_hands_the_command_to_the_launcher(project, fake, agents, monkeypatch, tmp_path, execve,
@@ -196,6 +198,14 @@ def test_another_package_hands_the_command_to_the_launcher(project, fake, agents
     assert path == "/installed/bin/python"
     assert command == ["/installed/bin/python", "-c", build.BOOTSTRAP, *argv]
     assert env == {**os.environ, "KANKAN_OWN_CODE": f"redirected:{build.PACKAGE}"}
+
+
+def test_the_users_suite_command_never_hands_over(project, fake, agents, monkeypatch, tmp_path, execve):
+    """Suite warden T§6: ``kankan suite`` is an agent's only with the instance's variable (or from a partner)."""
+    launched(project, fake, agents, monkeypatch, tmp_path, code="0123456789ab")
+    monkeypatch.delenv("KANKAN_INSTANCE")
+    assert cli.main(["suite", "status"]) == 0
+    assert execve == []
 
 
 def test_the_agent_file_alone_names_the_launcher(project, fake, agents, monkeypatch, tmp_path, execve):

@@ -33,7 +33,8 @@ from kankan.refstore import card_ref
 from kankan.tmux import Tmux
 from kankan.trello import Card
 from kankan import (activation, alerts, approvalwait, boardsettings, cards, dirtyworktree, dispatcher, instances, labels,
-                    limit_reassign, login, messages, modelcheck, prefix, promptcache, screenwatch, teamreview, tmux_names)
+                    limit_reassign, login, messages, modelcheck, prefix, promptcache, screenwatch, suitewait, suitewarden, teamreview,
+                    tmux_names)
 from kankan.adapters import DEVIN_QUOTA_BANNER, Adapter, Classification, classify, clean, expiring, harness_excerpt, \
     load_adapter, parse_resume, start_command, tail
 from kankan.instancestate import (DeliveryState, InstanceState, StatusLast, Store, count_start_failure, load_state,
@@ -59,9 +60,9 @@ CONFIRM_SECONDS = 15.0  # agents T§5.5, for a harness without a status channel
 CLOSING_SECONDS = 60.0
 # agents T§5.3: the derived state of each launcher state (``starting`` depends on the task)
 DERIVED = {"idle": "idle", "working": "working", "suspending": "working", "closing": "working",
-           "waiting_human": "waitinguser", "limited": "stalled", "logged_out": "stalled"}
+           "waiting_human": "waitinguser", "waiting_tests": "waitingtests", "limited": "stalled", "logged_out": "stalled"}
 # agents T§5.7: the states in which a ready status or screen ends the agent's turn (`waiting_human`: after `kankan ask`)
-TURN_STATES = ("working", "suspending", "waiting_human")
+TURN_STATES = ("working", "suspending", "waiting_human", "waiting_tests")
 
 
 def _wall() -> float:
@@ -89,6 +90,7 @@ class Write:
     pending_forward: bool = False
     question_label_removed: bool = False
     initial: bool = False
+    suite: Optional[str] = None  # the ticket whose result the text gives (suite warden T§7)
 
 
 class AgentStartError(KankanError):
@@ -192,6 +194,12 @@ class Launcher:
         self.recovered: Optional[Dict[str, Any]] = None
         # resume-prompt T§3: the wall time of the last entry to ``waiting_human`` (in memory only; the start before any)
         self.waiting_since_wall = _wall()
+        # suite warden T§7: the wait for a full test run: its start, a ready screen seen since, the throttle of its checks,
+        # and in ``working`` the continuous ready screen of an agent that forgot to wait
+        self.suite_since_wall = _wall()
+        self.suite_saw_ready = False
+        self.next_suite_check = 0.0
+        self.suite_ready_since: Optional[float] = None
         self.reassign_reported: Set[str] = set()  # obstacles to a reassignment already commented
 
     # ------------------------------------------------------------------ helpers
@@ -367,6 +375,8 @@ class Launcher:
         # strong-weak T§6.4: no partner of an earlier agent survives into this one; a resumed task has a new task id,
         # so the earlier tasks' attempt directories go (the partners' changes stay in the worktree)
         partners.end_other_tasks(self.project.paths, self.instance, keep=None)
+        # suite warden T§5: no full test run of an earlier agent either
+        suitewarden.end_tickets(self.project.paths, self.instance, messages.SUITE_INSTANCE_ENDED)
         # the held task first, so that ``starting`` is written with it (derived ``working``, agents T§5.3): the
         # dispatcher never sees this instance idle while it resumes a card
         self.resume_held(previous)
@@ -818,6 +828,7 @@ class Launcher:
         # strong-weak T§6.4: the partners first, so that the tree kill does not reach an adopted runner before it
         # drains its session and records the stop
         partners.end_attempts(self.project.paths, self.instance, delete_sessions=True)
+        suitewarden.end_tickets(self.project.paths, self.instance, messages.SUITE_INSTANCE_ENDED)
         survivors = procutil.terminate_agent_tree(pid, started, grace=instances.KILL_GRACE,
                                                   keep=self.adapter.restart_keep, own=set())
         if self.agent is not None:
@@ -934,6 +945,8 @@ class Launcher:
                 return self.stop_step(cls)
             from kankan import forward
             forward.step(self, cls)
+        elif self.state == "waiting_tests":  # a graceful stop waits for the result (suite warden F§8)
+            suitewait.step(self, cls)
         elif self.state == "closing":
             self.closing(cls)
         return self.exit_now
@@ -1145,6 +1158,7 @@ class Launcher:
             # agents T§8: each launcher of the harness restarts its agent; one that never became ready always does
             agent = self.agent
             partners.end_attempts(self.project.paths, self.instance, delete_sessions=True)
+            suitewarden.end_tickets(self.project.paths, self.instance, messages.SUITE_INSTANCE_ENDED)
             survivors = procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
                                                       keep=self.adapter.restart_keep, own=set())
             agent.poll()
@@ -1280,6 +1294,7 @@ class Launcher:
             return False
         self.log("agent_restarted_for_model", old=self.launched_model, new=model)
         partners.end_attempts(self.project.paths, self.instance, delete_sessions=True)
+        suitewarden.end_tickets(self.project.paths, self.instance, messages.SUITE_INSTANCE_ENDED)
         # the launcher's own probes (login checks of the coordinator) are not part of the agent's tree
         survivors = procutil.terminate_agent_tree(agent.pid, procutil.start_time(agent.pid), grace=instances.KILL_GRACE,
                                                   keep=self.adapter.restart_keep, own=self.own_children())
@@ -1506,6 +1521,8 @@ class Launcher:
                 self.retry_delivery_cleanup(immediate=True)
             elif self.task and self.delivery_failures > 0:
                 self.clear_card_label("error", "delivery")
+            if write.suite:
+                suitewait.delivered(self, write.suite)
             self.ready_since = None
             if self.state != "suspending":
                 self.set_state("working")
@@ -1691,6 +1708,7 @@ class Launcher:
                 self.save_delivery({**delivery, "failed": False, "label_set": False, "suspension_withheld": False})
                 self.clear_card_label("error", "delivery")
         self.delivery_label_removed(card)
+        suitewait.board_step(self, card)
         from kankan import forward
         forward.acknowledge(self)
         self.refresh_prefix(card)
@@ -1805,6 +1823,8 @@ class Launcher:
         """`HOLD`, a move, an archive or the `question` label on the held card (workflow T§19): a task whose prompt
         is not yet sent is given back; a ``waitinguser`` holder on a question card or with a clean worktree is
         released directly; otherwise the suspension request is sent (now or at the next ready screen)."""
+        if suitewarden.end_tickets(self.project.paths, self.instance, messages.SUITE_CARD_ACTION, str(self.held_task["id"])):
+            suitewait.leave(self)
         devin_delivery = bool(self.delivery and self.delivery.get("devin"))
         if devin_delivery and self.unstarted():
             if self.give_back(reason) or self.exit_now or self.delivery is None:
@@ -1827,7 +1847,7 @@ class Launcher:
         if self.writes and not devin_delivery:  # Devin reconciles a write before suspending
             self.writes.clear()
             self.reset_delivery()
-        if not devin_delivery and self.state == "waiting_human" and self.release_waiting(reason):
+        if not devin_delivery and self.state in ("waiting_human", "waiting_tests") and self.release_waiting(reason):
             return
         task = self.held_task
         marker = {"assignment": task["assignment"], "reason": reason}
@@ -1997,6 +2017,8 @@ class Launcher:
             self.set_state("waiting_human")
             if (sig.get("payload") or {}).get("approval_wait"):
                 self.next_comment_poll = 0.0  # approval-wait T§1: a tick or input that came meanwhile, at once
+        elif kind == "waitingtests":
+            suitewait.enter(self)
         elif kind == "continue":
             current = self.load().task  # `make-task` changed the task (workflow T§11.6)
             if current is not None and self.task is not None and current.get("id") == self.task["id"]:
@@ -2011,6 +2033,8 @@ class Launcher:
             self.send_suspension(cls)
             return
         if self.harness_step(cls):
+            return
+        if suitewait.forgotten(self, cls):
             return
         if approvalwait.step(self, cls):
             return
@@ -2372,6 +2396,7 @@ class Launcher:
         # strong-weak T§6.4: after the task is cleared from the state, so a `partner start` waiting for the partner
         # lock finds no task, and every attempt it could have started is ended here
         partners.remove_task(self.project.paths, self.instance, str(task["id"]))
+        suitewarden.end_tickets(self.project.paths, self.instance, messages.SUITE_TASK_ENDED, str(task["id"]))
         self.log("task_ended", card=task["card"], task=task["id"])
         self.set_state(state)
 

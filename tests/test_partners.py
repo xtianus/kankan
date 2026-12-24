@@ -525,13 +525,14 @@ def test_every_agent_command_from_a_partner_is_refused_and_changes_nothing(proje
     card, lead = implementer(project, fake_trello, agents)
     before = json.dumps(fake_trello.state, sort_keys=True, default=str)
     monkeypatch.setenv(partners.ENV_VAR, f"{lead.instance}/t/1")
-    for argv in (("task",), ("note", "hello"), ("done",), ("yield",), ("partner", "list"), ("ask", "x"), ("wait",)):
+    for argv in (("task",), ("note", "hello"), ("done",), ("yield",), ("partner", "list"), ("ask", "x"), ("wait",),
+                 ("suite", "status")):
         code, envelope = lead.run(*argv)
         assert (code, envelope["status"]) == (31, "not_owner"), argv
         assert envelope["message"] == messages.PARTNER_COMMAND_REFUSED
     assert json.dumps(fake_trello.state, sort_keys=True, default=str) == before
     refused = [e for e in auditlog.read(project.paths) if e.get("event") == "partner_command_refused"]
-    assert [e["command"] for e in refused] == ["task", "note", "done", "yield", "partner", "ask", "wait"]
+    assert [e["command"] for e in refused] == ["task", "note", "done", "yield", "partner", "ask", "wait", "suite"]
     assert cli.main(["status", "--json"]) in (0, 14)  # a user command is not an agent command
 
 

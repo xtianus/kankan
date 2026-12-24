@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-# State name -> the prefix: an emoji followed by one ASCII space. ``working``, ``stalled`` and ``waitinguser`` are the
-# instance states shown to the user (agents technical §5.3); ``normalized`` marks a card of ``Normalization``.
+# State name -> the prefix: an emoji followed by one ASCII space. ``working``, ``stalled``, ``waitinguser`` and
+# ``waitingtests`` are the instance states shown to the user (agents technical §5.3); ``normalized`` marks a card of
+# ``Normalization``.
 PREFIXES: dict[str, str] = {
     "working": "\U0001F477 ",
     "stalled": "\U0001F634 ",
     "waitinguser_warm": "\U0001F7E2 ",
     "waitinguser_cold": "⚪ ",
+    "waitingtests": "🧪 ",
     "normalized": "✅ ",
 }
 

@@ -10,6 +10,8 @@
 
 ### 2.1 `kankan init`
 
+[suite warden T§10](suitewarden_spec_technical.md#10-kankan-init-and-kankan-doctor) adds the questions on the suite warden.
+
 **Implements F§2.1.** Changed: `init.py`. `kankan init <board-url> [--credentials <file>] [--takeover] [--reauth]`; the board's short link is extracted from the URL (`https://trello.com/b/<shortLink>[/…]`, `usage_error` otherwise). Under the project lock, in this order:
 1. credentials ([§2.2](#22-credentials));
 2. binding: reads the board (live); refuses a block with another `registry-id` unless `--takeover` ([§2.3](#23-board-binding)); writes the registry block with a new or the existing `registry-id` and `board-version: 2`, waits 3 seconds (the internal `settle_seconds`), reads it back live, and stops with `needs_reconciliation` on a different value; a board of another board version is refused naming `kankan migrate` (older) or "upgrade kankan" (newer);
@@ -56,6 +58,8 @@
 The `integration:` branches kankan created are recorded by ownership refs ([workflow T§15.2](workflow_spec_technical.md#152-ownership)) and each card's integration branch in its record ([workflow T§3.2](workflow_spec_technical.md#32-card-records)), not in this file. A version-1 `config.json` (no `schema`) is read by `migrate`, `doctor`, `destroy`, `status`, `stop` and the credentials-only path of `init --reauth`.
 
 ### 2.5 Settings
+
+[suite warden T§2](suitewarden_spec_technical.md#2-settings) adds the four `suite_*` settings and `Settings.source`.
 
 **Implements F§2.5.** `tune.py` defines the settings table and reads plain `key=value` text. The Java properties parser in `properties.py` is used for credentials. The tuning syntax preserves literal backslashes and colons in values.
 
@@ -123,6 +127,8 @@ The `integration:` branches kankan created are recorded by ownership refs ([work
 A board already at version 2: "nothing to migrate", success.
 
 ## 4. `kankan doctor`
+
+[suite warden T§10](suitewarden_spec_technical.md#10-kankan-init-and-kankan-doctor) adds the check of the suite warden and its turn folder.
 
 **Implements F§4.** Changed: `doctor.py`. `kankan doctor [--no-fix] [--offline]`. Exit 0 when no manual step remains, 14 (`needs_action`) otherwise; warnings do not fail. `--no-fix` writes nothing and asks nothing; `--offline` skips Trello.
 - **Machine:** `git --version` ≥ 2.38, `tmux -V` ≥ 3.2; each configured harness on the `PATH` with every `full_access` argument in its command; `kankan` on the login `PATH` (`bash -lc 'command -v kankan'`; agents also get the wrapper, [agents T§4.4](workflowagents_spec_technical.md#44-agent-environment)); each harness's `login_check` (warning); skill links ([skills T§2](workflowskills_spec_technical.md#2-skill-files-and-commands)); `loginctl show-user -p KillUserProcesses` (warning when `yes`) and `Linger` when an autostart unit exists; older cache versions under `~/.cache/kankan/` (v1 top-level `model-checks.json` and `*-models.json` files, or `v<n>/` directories with `n < 2`: offers interactively to delete them, never touching `v<n>/` with `n > 2`; under `--no-fix` or without a terminal, reports without deleting).

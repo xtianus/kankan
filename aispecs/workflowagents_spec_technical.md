@@ -164,6 +164,8 @@ Every `SCREEN_POLL` (1 second) the launcher runs one step, in this order (reused
 
 ### 5.3 Signals and states
 
+[suite warden T§7](suitewarden_spec_technical.md#7-the-launcher) adds the launcher state `waiting_tests`, shown as `waitingtests`, and the signal of the same name. `waiting_tests` is also one of the turn states of [§5.7](#57-prompt-cache).
+
 Agent commands record their outcome as a **signal** in the instance state (`write_signal`, matched by task ID: a signal of another task is ignored):
 
 | Signal | Sent by | Launcher action |
@@ -217,6 +219,8 @@ The instance state is derived: `working` for `starting` with a task, `working`, 
 
 ### 5.10 Inactivity
 
+[suite warden T§7](suitewarden_spec_technical.md#7-the-launcher) runs before this rule: an agent that is ready while its full test run is open waits for it, or gets its result.
+
 **Implements F§5.6 (inactivity), F§9.** A `working` instance whose screen has been ready without a signal for `idle_ready_minutes` (×3 while `suspending`; time while logged out excluded) sets `Error` with "agent stopped without a signal" (cause `inactivity`); on a question card the conversation goes on. After a harness prompt ([§9](#9-harness-prompts)), a ready screen held for `harness_ready_seconds` without a signal is treated as a question instead.
 
 ## 6. The dispatcher
@@ -229,6 +233,8 @@ The instance state is derived: `working` for `starting` with a task, `working`, 
 
 ### 6.2 The dispatch cycle
 
+[suite warden T§8](suitewarden_spec_technical.md#8-the-comment-and-the-item) adds the step `suite_tickets` after `stale_prefixes`.
+
 Every `wait_poll_seconds` (new cards are seen with `poll_seconds` freshness; held cards with `wait_poll_seconds`), one cycle:
 1. read the configuration, settings, live board snapshot, card records, instance refs and instance liveness. Check the registry, board version and workflow lists before recovery or assignment;
 2. **recovery first:** each record held by an instance that is `dead` or `free` gets that instance restarted (same name, same worktree; [§6.5](#65-starting-an-instance)), except an instance whose process record says `gave_up` (its supervisor gave up: it stays stopped with its card until `kankan up` or `kankan start` clears `gave_up`); `unavailable` instances are reported, not restarted;
@@ -237,6 +243,8 @@ Every `wait_poll_seconds` (new cards are seen with `poll_seconds` freshness; hel
 5. **idle management** ([§6.6](#66-idle-instances)), then write `dispatcher.state.json`.
 
 ### 6.3 Choosing a type
+
+[suite warden T§7](suitewarden_spec_technical.md#7-the-launcher) adds `InstanceView.short_test_wait` to rule 2.
 
 [false-usage-limits T§2](false-usage-limits_spec_technical.md#2-separate-cardless-recovery-from-held-card-and-retirement-tracking) clears a false cardless stall so the existing cross-phase dispatch check can permit the harness again.
 
@@ -304,6 +312,8 @@ kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61s
 **Implements F§7.2.** `kankan autostart enable` writes `~/.config/systemd/user/kankan-up@<project>.service` from `kankan/systemd/kankan-up@.service` (reused: `ExecStart` = `build.command("up")` in the clone directory, `Environment=PATH=` with the directories of `kankan` and of every loaded harness whose command is found, [harness-enable T§5](harness-enable_spec_technical.md#5-values-in-force)) and enables it; `disable` disables and deletes it. A generated unit missing `kankan` or a harness on its `PATH` is rewritten by `doctor`, keeping its enabled state.
 
 ### 7.3 `kankan stop`
+
+[suite warden T§5](suitewarden_spec_technical.md#5-the-runner) ends the full test runs of the stopped instances; a graceful stop waits for them.
 
 **Implements F§7.3.** `kankan stop [--graceful] [--yes]`. Reused: `stopall.py`, adapted. It is exempt from board-version refusal, so version-1 agents can be stopped before `migrate`.
 1. **Inventory:** sessions with this clone's `@kankan_repo`, instances with their states, the dispatcher, the autostart unit. Nothing: say so, exit 0.

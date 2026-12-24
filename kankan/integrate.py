@@ -24,7 +24,7 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import Create, Integration, RefValue, Update, card_ref, validate_short_link
 from kankan.trello import Card, Label
 from kankan import (agentcmds, blocks, cards, checklists, ibranches, instances, instancestate, labels, messages,
-                       overlap, prefix, tmux_names, workflow, worktrees)
+                       overlap, prefix, tmux_names, workflow, worktrees, partners, suitewarden)
 from kankan.agentcmds import AgentContext
 from kankan.cards import AdminActor, Record
 from kankan.instancestate import InstanceState
@@ -354,12 +354,45 @@ def _run_tests(command: str, worktree: Path, timeout: float) -> tuple[bool, bool
     return proc.returncode == 0 and not timed_out, timed_out, proc.returncode, tail
 
 
-def verify(ctx: AgentContext, tested: str) -> dict[str, Any]:
+def _verify_in_turn(ctx: AgentContext, tested: str, command: str, wait_seconds: Optional[int]
+                    ) -> dict[str, Any] | tuple[bool, bool, int, str, int]:
+    """Suite warden T§9: the verification as a full test run of its own ticket. The answer of
+    ``kankan suite wait`` while the agent has to wait for it (the signal is sent), otherwise what ``_run_tests`` gives, and the time limit the run had."""
+    found = suitewarden.verification(ctx, tested, command)
+    if found is None or found[1]["state"] in ("not_run", "stopped", "cancelled", "crashed"):
+        partners.require_none_active(ctx.project, ctx.instance, str(ctx.task["id"]))
+        suitewarden.refuse_suspended(ctx)
+        head, tree = suitewarden.worktree_state(ctx.worktree)
+        base = integration_branch(ctx)
+        tip = gitutil.rev(ctx.project.paths.repo, f"refs/heads/{base}") or ""
+        found = suitewarden.create(ctx, "verification", command, head, tree, integration=(base, tip))
+    directory, record = found
+    if suitewarden.is_open(record):
+        answer = suitewarden.wait(ctx, str(record["id"]), wait_seconds)
+        if answer["waiting"]:
+            return answer
+        record = suitewarden.read_ticket(directory) or record  # it ended in the meantime
+    if record["state"] not in ("passed", "failed", "timeout"):
+        raise KankanError(Status.NEEDS_ACTION, suitewarden.result_text(directory, record), {"ticket": record["id"]})
+    tail = suitewarden.output_tail(directory, OUTPUT_TAIL)
+    suitewarden.mark_used(directory)
+    if record.get("changed_files"):
+        problem = messages.SUITE_CHANGED_DURING.format(files=suitewarden.files_text(record["changed_files"]))
+        raise KankanError(Status.NEEDS_ACTION, messages.VERIFY_CHANGED.format(problems=problem),
+                          {"problems": [problem], "output_tail": tail})
+    code = record.get("exit_code")
+    return record["state"] == "passed", record["state"] == "timeout", int(code) if code is not None else -1, tail, \
+        int(record["limit"])
+
+
+def verify(ctx: AgentContext, tested: str, wait_seconds: Optional[int] = None) -> dict[str, Any]:
     """``kankan verify --tested <hash>`` checks ownership, the clean and synchronized branch tip, and the task's
-    policy and verification requirement. When verification is required, the test command runs without any lock.
+    policy and verification requirement. When verification is required, the test command runs without any lock; with
+    the suite warden on it takes a ticket, and the answer is ``waiting`` until the run is over (suite warden T§9).
     The worktree checks are repeated (a changed worktree discards the result) and the outcome is recorded
     (``verifications[<hash>]``). A failure is a test failure: the card goes back as with ``tests-failed``."""
     project = ctx.project
+    suitewarden.check_timeout(wait_seconds)
     tested = _commit(ctx, tested)
     found = card_policy(project, _live_card(ctx), ctx.record.branch, integration_branch(ctx))
     command = str(project.settings.get("test_command") or "").strip()
@@ -373,7 +406,14 @@ def verify(ctx: AgentContext, tested: str) -> dict[str, Any]:
     if not required:
         return {"tested": tested, "ok": True, "skipped": True, "policy": found}
     timeout = float(project.settings.get("test_timeout"))
-    ok, timed_out, code, tail = _run_tests(command, ctx.worktree, timeout)
+    if suitewarden.enabled(project) or suitewarden.verification(ctx, tested, command) is not None:
+        outcome_of_run = _verify_in_turn(ctx, tested, command, wait_seconds)
+        if isinstance(outcome_of_run, dict):
+            return {"tested": tested, "policy": found, **outcome_of_run}
+        ok, timed_out, code, tail, limit = outcome_of_run
+        timeout = float(limit)
+    else:
+        ok, timed_out, code, tail = _run_tests(command, ctx.worktree, timeout)
     problems = _preconditions(ctx, tested)
     if problems:
         raise KankanError(Status.NEEDS_ACTION, messages.VERIFY_CHANGED.format(problems="; ".join(problems)),

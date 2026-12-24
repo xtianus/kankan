@@ -10,6 +10,8 @@ A project is bound once to a board with `kankan init`, kept healthy with `kankan
 
 ### 2.1 `kankan init`
 
+[suite warden F§7.1](suitewarden_spec_functional.md#71-the-two-settings) adds the questions on the use of the suite warden and on the turn folder.
+
 Run once in the project clone, given the board's URL. The user can also give a credentials file ([§2.2](#22-credentials)), ask to take the board over from another clone ([§2.3](#23-board-binding)), or ask only to renew the credentials. It:
 1. checks or acquires the credentials ([§2.2](#22-credentials));
 2. writes the `kankan-registry` block into the board description, with `board-version: 2`, waits a few seconds and reads it back ([§2.3](#23-board-binding));
@@ -41,6 +43,8 @@ The project configuration (in `<git common dir>/kankan/`, private to the clone, 
 
 ### 2.5 Workflow customization
 
+[suite warden F§7.1](suitewarden_spec_functional.md#71-the-two-settings) adds the settings of the suite warden.
+
 Two files of the `kankan.tune` folder ([skills §7](workflowskills_spec_functional.md#7-kankantune-overriding-and-extending-skills)) customize kankan, with the same keys:
 
 - **`kankan.tune/config.properties`**, the repository's customization, committed by the user with the rest of the folder;
@@ -69,6 +73,8 @@ The user may edit either file at any time, also while agents run: kankan picks u
 `migrate` prints each step as it completes; it is repeatable after an interruption, doing only what is left, and a board already at version 2 gives "nothing to migrate". Every later change of board version comes with its own `migrate` steps.
 
 ## 4. `kankan doctor`
+
+[suite warden F§7.3](suitewarden_spec_functional.md#73-what-participants-see-and-the-checks) adds the report on the suite warden and the check of its turn folder, and [suite warden F§4](suitewarden_spec_functional.md#4-the-estimate) the commands `kankan suite status` and `kankan suite cancel`.
 
 Checks the machine and, inside a clone, the project; fixes what is safe and prints the manual steps for the rest. `doctor` prints each finding as soon as it has it, then the manual steps and the suggestions. It succeeds when no manual step remains and otherwise ends asking for action; warnings do not fail.
 - **Machine:** Git ≥ 2.38, tmux ≥ 3.2, each harness on the `PATH` and its command in full-access mode, `kankan` on the login `PATH`, each harness's login (a failure is a warning), the skill links (installed or refreshed), `KillUserProcesses` (warning), lingering when an autostart unit exists, and older cache folders or files under `~/.cache/kankan/` (offering to delete them; newer cache versions are never touched; when asked only to report or without a terminal, it only reports them).

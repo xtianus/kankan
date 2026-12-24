@@ -17,7 +17,7 @@ import socket
 import subprocess
 import sys
 from importlib import resources
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any, Callable, Collection, List, Optional, Tuple, Union
 
 from kankan import auditlog, clock, fastpoll_titles, gitutil
@@ -28,7 +28,7 @@ from kankan.errors import KankanError, Status
 from kankan.properties import PropertiesFile
 from kankan.refstore import CARD_PREFIX, INTEGRATION_PREFIX, RefStore
 from kankan.trello import Snapshot, TList, TrelloClient
-from kankan import checklists, ibranches, instances, listnames, messages, prefix, tune, worktrees
+from kankan import checklists, ibranches, instances, listnames, messages, prefix, suiteturns, tune, worktrees
 from kankan.config import (BOARD_VERSION, DEFAULT_CREDENTIALS_KEYS, LABEL_KEYS, LABEL_NAMES, LIST_KEYS, LIST_NAMES,
                               BoardVersionError, Config, config_path, discover, load_config, load_credentials,
                               read_json, read_v1, save_config, v1_trello_timeout)
@@ -386,9 +386,46 @@ def _committed(paths: Paths) -> Path:
     return paths.repo / tune.TUNE_DIR / tune.COMMITTED_FILE
 
 
-def ask_settings(paths: Paths, ask: _Asker) -> None:
-    """Step 6: the test command and the documentation globs, offered with the values in force; an answer is written
-    to ``config.properties`` only when it differs from them, so accepting the defaults changes nothing."""
+def _save(paths: Paths, key: str, value: str) -> None:
+    """Write ``key`` only when ``value`` differs from the one in force, to ``config.local.properties`` when that file
+    sets the key (it would win over the other), else to ``config.properties`` (suite warden T§10)."""
+    current = tune.Settings.load(paths.repo).get(key)
+    if value == (("yes" if current else "no") if isinstance(current, bool) else current):
+        return
+    local = paths.repo / tune.TUNE_DIR / tune.LOCAL_FILE
+    tune.write_value(local if tune.file_value(local, key) is not None else _committed(paths), key, value)
+
+
+def _ask_suite_warden(paths: Paths, ask: _Asker, say: Say) -> None:
+    """The suite warden questions (suite warden F§7.1), offering the values in force. A folder other than the default
+    is checked once; its problem and the commands that prepare it are printed, and ``init`` goes on."""
+    settings = tune.Settings.load(paths.repo)
+    say(messages.INIT_SUITE_WARDEN_INTRO)
+    used = ask.yes(messages.INIT_ASK_SUITE_WARDEN, settings.get("suite_warden"))
+    _save(paths, "suite_warden", "yes" if used else "no")
+    if not used:
+        return
+    current = settings.get("suite_turn_folder")
+    say(messages.INIT_SUITE_FOLDER_INTRO)
+    while True:
+        answer = ask.text(messages.INIT_ASK_SUITE_FOLDER.format(current=current), current)
+        if answer.startswith(("/", "~/")) and ".." not in PurePosixPath(answer).parts:  # as the `user_path` kind
+            break
+        say(messages.INIT_BAD_SUITE_FOLDER.format(folder=answer))
+    _save(paths, "suite_turn_folder", answer)
+    folder = suiteturns.folder(answer)
+    if suiteturns.is_default(folder):
+        return
+    problem = suiteturns.check(folder).problem
+    if problem is not None:
+        say(messages.INIT_SUITE_FOLDER_PROBLEM.format(folder=answer, reason=problem))
+        for command in suiteturns.commands(folder):
+            say(f"  {command}")
+
+
+def ask_settings(paths: Paths, ask: _Asker, say: Say) -> None:
+    """Step 6: the test command, the suite warden and the documentation globs, offered with the values in force; an
+    answer is written only when it differs from them, so accepting the defaults changes nothing."""
     if not ask.interactive:
         return
     settings = tune.Settings.load(paths.repo)
@@ -397,6 +434,7 @@ def ask_settings(paths: Paths, ask: _Asker) -> None:
         current=f"[{current}]" if current else messages.INIT_EMPTY_FOR_NONE), current)
     if answer != current:
         tune.write_value(_committed(paths), "test_command", answer)
+    _ask_suite_warden(paths, ask, say)
     globs = settings.get("doc_globs")
     answer = ask.text(messages.INIT_ASK_DOC_GLOBS.format(current=", ".join(globs)), ", ".join(globs))
     wanted = [item.strip() for item in answer.split(",") if item.strip()]
@@ -615,7 +653,7 @@ def init(cwd: Union[str, Path], url: Optional[str], credentials: Optional[Path] 
             tune.write_value(_committed(paths), "list_prefix", list_prefix)
         cfg.kankan_member_id = me["id"]
         warnings += account_warnings(client, cfg)
-        ask_settings(paths, ask)
+        ask_settings(paths, ask, say)
         warnings += ensure_integration_branch(paths, cfg, old, ask, say)
         save_config(paths, cfg)
         binding_path.unlink(missing_ok=True)

@@ -16,6 +16,20 @@ def test_command_receives_json_flag(argv, monkeypatch):
     assert received == [True]
 
 
+@pytest.mark.parametrize("argv", [
+    ["--json", "suite", "submit", "--", "make", "-j", "4"], ["suite", "submit", "--json", "--", "make", "-j", "4"],
+])
+def test_suite_command_after_the_dashes_keeps_its_options(argv, monkeypatch, tmp_path):
+    """Suite warden T§6: what follows ``--`` is the command, its options included; ``--json`` goes before it."""
+    received = []
+    monkeypatch.setattr(cli, "is_exempt", lambda args: True)
+    monkeypatch.setitem(cli.COMMANDS, "suite", lambda args: received.append((args.json, args.suite_command)) or {})
+    monkeypatch.delenv("KANKAN_INSTANCE", raising=False)
+    monkeypatch.chdir(tmp_path)  # outside any project: a partner running these tests is not taken for the caller
+    assert cli.main(argv) == 0
+    assert received == [(True, ["make", "-j", "4"])]
+
+
 def test_up_announces_before_board_check_and_keeps_stdout_json(git_repo, fake_trello, monkeypatch, capsys):
     bind_project(git_repo, fake_trello, monkeypatch)
     monkeypatch.chdir(git_repo)

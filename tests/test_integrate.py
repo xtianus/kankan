@@ -130,7 +130,7 @@ def test_diff_paths_unknown_when_only_an_empty_subtree_differs(git_repo):
 
 def make_project(git_repo, fake_trello, monkeypatch, **settings):
     project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False,
-                              **{"test_command": FAILING, **settings})
+                              **{"test_command": FAILING, "suite_warden": False, **settings})
     configure(project, monkeypatch)
     return project
 

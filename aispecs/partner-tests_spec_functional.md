@@ -4,6 +4,8 @@ This feature makes partners ([strong-weak F](strong-weak_spec_functional.md)) ru
 
 ## 1. Scope and decisions
 
+With the suite warden on, full test runs do not go to partners ([suite warden F§2](suitewarden_spec_functional.md#2-which-test-runs-take-a-ticket)).
+
 The card's author accepted these decisions:
 1. The rule covers the implementer, the reviewer and the integrator. Reviewers and integrators gain partners, used only to run and check tests ([§3](#3-partners-in-review-and-integration)).
 2. A plain merge also gives its tests to a partner, and posts a short `Partner outcome:` note ([§5](#5-what-the-user-sees)).

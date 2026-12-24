@@ -4,6 +4,8 @@ Implements [test-runs F§2–F§4](test-runs_spec_functional.md). Changes [workf
 
 ## 1. The policy and the phase's tests
 
+[suite warden T§12](suitewarden_spec_technical.md#12-task-and-skills) adds who executes a full run and the task's field `workflow.suite_warden`.
+
 `integrate.policy` and `integrate.card_policy` give the card's policy, `no_changes`, `docs_only`, `none`, `focused` or `full` ([workflow T§10.2](workflow_spec_technical.md#102-verification-policy)), which stays the value of the `Kankan-Tested` decision in `integrate`.
 
 Two pure functions are added next to `policy` in `kankan/integrate.py`:

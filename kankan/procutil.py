@@ -7,7 +7,7 @@ import os
 import re
 import signal
 import time
-from typing import Iterable, List, Optional, Set
+from typing import Any, Callable, Iterable, List, Mapping, Optional, Set
 
 PR_SET_PDEATHSIG = 1
 
@@ -241,6 +241,71 @@ def terminate_pids(pids: Iterable[tuple[int, int | None]], grace: float = 5.0) -
         _reap(pid for pid, _ in targets)
         time.sleep(0.05)
     return [pid for pid, start in targets if alive(pid, start)]
+
+
+# ---------------------------------------------------------------------- detached runners (strong-weak T§6.4, suite warden T§5)
+
+def detached_identity() -> dict[str, Any]:
+    """What a detached runner records of itself, so that it is found again whatever its PID means later."""
+    me = os.getpid()
+    return {"pid": me, "start": start_time(me), "sid": os.getsid(0), "boot_id": boot_id()}
+
+
+def detached_session(runner: Any) -> List[int]:
+    """The processes left in the session of ``runner`` (``detached_identity``) that are not zombies and started no
+    earlier than it, so a session id reused since is never taken for the runner's. A runner of another boot has no
+    process left: its identifiers mean nothing now."""
+    if not isinstance(runner, Mapping) or not isinstance(runner.get("sid"), int):
+        return []
+    if runner.get("boot_id", boot_id()) != boot_id():
+        return []
+    return _not_older(pids_in_session(runner["sid"]), runner.get("start"))
+
+
+def detached_members(runner: Any, marker: Optional[str]) -> List[int]:
+    """Every process left of a detached runner: its session's, and those carrying ``marker`` (``NAME=value``) in their
+    environment, which reaches the processes started in sessions of their own. The same pins apply."""
+    found = set(detached_session(runner))
+    if marker and isinstance(runner, Mapping) and runner.get("boot_id", boot_id()) == boot_id():
+        found.update(_not_older(pids_with_env(marker), runner.get("start")))
+    return sorted(found)
+
+
+def _not_older(pids: Iterable[int], started: Any) -> List[int]:
+    result = []
+    for pid in pids:
+        begun = start_time(pid)
+        if begun is not None and (not isinstance(started, int) or begun >= started):
+            result.append(pid)
+    return result
+
+
+def descendants(pid: int) -> Set[int]:
+    """The children of ``pid``, their children and so on, zombies included."""
+    children: dict[int, list[int]] = {}
+    for other in all_pids():
+        parent = parent_pid(other)
+        if parent is not None:
+            children.setdefault(parent, []).append(other)
+    found: Set[int] = set()
+    pending = [pid]
+    while pending:
+        for child in children.get(pending.pop(), []):
+            if child not in found:
+                found.add(child)
+                pending.append(child)
+    return found
+
+
+def drain(members: Callable[[], Iterable[int]], rounds: int, grace: float) -> List[int]:
+    """End every process ``members`` finds, looking again after each round for those started meanwhile (``SIGTERM``,
+    the grace, ``SIGKILL``); returns the survivors."""
+    for _ in range(rounds):
+        left = list(members())
+        if not left:
+            return []
+        terminate_pids([(pid, start_time(pid)) for pid in left], grace=grace)
+    return list(members())
 
 
 def set_pdeathsig(sig: int = signal.SIGKILL) -> None:
