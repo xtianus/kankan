@@ -1,6 +1,6 @@
 # Harness usage and precedence — implementation plan
 
-Implements [harness-usage F](../aispecs/harness-usage_spec_functional.md) and [T](../aispecs/harness-usage_spec_technical.md). Checked against `kankan-agents` at `e0ebe09` (version 0.2.153).
+Implements [harness-usage F](../aispecs/harness-usage_spec_functional.md) and [T](../aispecs/harness-usage_spec_technical.md). Checked against `kankan-agents` at `65fba1e` (version 0.2.161), merged into the card branch. What changed there since the first version of this plan does not change the design: an instance that waits for a full test run can count as working ([agents T§6.3](../aispecs/workflowagents_spec_technical.md#63-choosing-a-type) rule 2, `InstanceView.working`), which applies to free types as to any other; the cycle has the new steps `suite_tickets` and `agent_reports`, and the latter judges a card on its allowed types only, never on the allowance.
 
 Before step 1, create the worktree's own `.venv` when it is missing ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). In each step, write the tests first and end with them passing. The existing tests must pass unchanged at the end of every step: only the acceptance index and the tests named below are edited.
 
@@ -57,7 +57,7 @@ First the free types, which need no reading, then the allowance.
 ## 8. Final checks
 
 - `.venv/bin/mypy` exits 0.
-- The full suite: `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`.
+- The full suite: `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`, asked with `kankan suite submit` when `workflow.suite_warden` of the task is true.
 - After installation on the board, `kankan status` shows the three `Usage:` lines, and the log has `usage_read` events and no repeated `usage_failed`.
 
 ## Affected files
