@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 
-from kankan import adapters, gitutil, messages
+from kankan import adapters, gitutil, globalcommands, messages
 from kankan.config import project_lock
 from kankan.refstore import instance_ref
 from kankan import boardconfig, boardsettings, checklists, dispatcher, instances, launcher, teamreview, tune, worktrees
@@ -633,3 +633,18 @@ def test_prepare_cleans_snapshot_on_unexpected_exception(agents, tmp_path, monke
         teamreview.prepare(ctx, prompt)
     assert exc.value is error
     assert not (agent.worktree.parent / (teamreview.PREFIX + agent.instance)).exists()
+
+
+def test_a_paused_harness_is_no_teammate(agents, tmp_path, monkeypatch):
+    """global-pause T§5: left out with its note; the caller's own harness keeps that note."""
+    fake_codex(tmp_path, monkeypatch)
+    project = agents.project
+    always = {"always": {"until": None, "name": None}}
+    globalcommands.save(project.paths, {"claude": always, "codex": always})
+    result = teamreview.teammates(project, "claude")
+    assert result.skipped and result.teammates == []
+    assert "codex: paused on the Global Commands card" in result.notes
+    assert any("claude" in note and "own harness" in note for note in result.notes)
+    assert "claude: paused on the Global Commands card" not in result.notes
+    globalcommands.save(project.paths, {})
+    assert [mate.type for mate in teamreview.teammates(project, "claude").teammates] == [CODEX]

@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 import pytest
 
 from kankan import boardsettings, clock, gitutil, usage
+from kankan import globalcommands
 from kankan.refstore import instance_ref
 from kankan import cli as v2_cli
 from kankan import diag, dispatcher, dispatcherstate, ibranches, instances, instancestate, messages, tune, workflow
@@ -840,3 +841,18 @@ def test_status_has_no_usage_section_without_a_serving_harness(project, monkeypa
     serve(monkeypatch)
     data = diag.status(project)
     assert data["usage"] == [] and messages.STATUS_USAGE not in diag.status_text(data).splitlines()
+
+
+def test_status_shows_the_paused_harnesses(project, monkeypatch):
+    """global-pause T§7: `paused` in the data, and the line before `Usage:` only while a harness is paused."""
+    serve(monkeypatch, "claude")
+    end = (int(clock.now().timestamp()) // 60 + 120) * 60
+    assert diag.status(project)["paused"] == {}
+    assert "Paused:" not in diag.status_text(diag.status(project))
+    globalcommands.save(project.paths, {"claude": {"short": {"until": end, "name": "5h"}},
+                                        "codex": {"always": {"until": None, "name": None}}})
+    data = diag.status(project)
+    assert data["paused"] == {"claude": clock.iso(datetime.fromtimestamp(end, timezone.utc)), "codex": None}
+    lines = diag.status_text(data).splitlines()
+    line = f"Paused: claude until {local(end)}, codex"
+    assert line in lines and lines.index(line) < lines.index(messages.STATUS_USAGE)

@@ -513,7 +513,7 @@ def test_background_reading_is_due_by_age_and_reset(project, reader, now, monkey
     def run():
         usage.refresh_due(project)
         finish()
-        return len(reader.calls)
+        return reader.calls.count("claude")
     reader.results["claude"] = windows(now(), short_reset=300)
     assert run() == 1
     now(200)
@@ -566,3 +566,34 @@ def test_status_entries(project, reader, now, monkeypatch):
     step(project, "claude")
     finish()
     assert usage.status_entries(project)[0]["reason"] == usage.NOT_REPORTED
+
+
+# ---------------------------------------------------------------------- global pause (global-pause T§2, T§6)
+
+def test_background_reading_covers_a_harness_that_serves_no_phase(project, reader, now, monkeypatch):
+    """global-pause T§6: every known, installed harness is read, a logged-out or missing one is not."""
+    monkeypatch.setattr(boardsettings, "serving", lambda project, phase: [])
+    monkeypatch.setattr(usage, "installed", lambda adapter: adapter.type != "devin")
+    monkeypatch.setattr(login, "out", lambda paths, data=None: ["codex"])
+    usage.refresh_due(project)
+    finish()
+    assert reader.calls == ["claude"]
+
+
+def test_resets_gives_rounded_known_windows_ahead(project, reader, now):
+    """global-pause T§2: the name, the reset rounded to the minute and what is left, only for a known reset ahead."""
+    start = now()
+    minute = (start // 60 + 10) * 60
+    reader.results["claude"] = {"short": {"name": "5h", "used": 40.0, "resets_at": minute + 29},
+                                "week": {"name": "week", "used": 20.0, "resets_at": minute + 31}}
+    reader.results["codex"] = {"short": {"name": "3h", "used": 0.0, "resets_at": minute},
+                               "week": {"name": "week", "used": 1.0, "resets_at": None}}
+    usage.refresh(project, ["claude", "codex"])
+    finish()
+    assert usage.resets(project) == {
+        "claude": {"short": ("5h", minute, 60.0), "week": ("week", minute + 60, 80.0)},
+        "codex": {"short": ("3h", minute, 100.0)}}
+    now(minute + 30 - start)  # both short windows have reset
+    assert usage.resets(project) == {"claude": {"week": ("week", minute + 60, 80.0)}}
+    now(usage.KEEP_SECONDS)  # the allowance is unknown
+    assert usage.resets(project) == {}

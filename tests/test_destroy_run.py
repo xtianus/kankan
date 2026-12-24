@@ -602,7 +602,7 @@ def test_destroy_then_init(full_project):
     assert new.lists == cfg.lists and new.labels == cfg.labels  # the kept lists and labels adopted by name
     names = [c["name"] for c in full.fake.state["cards"].values()
              if c["idList"] == new.lists["kankan"] and not c["closed"]]
-    assert sorted(names) == ["Alerts", "Instructions"]
+    assert sorted(names) == ["Alerts", "Global Commands", "Instructions"]
     assert (full.paths.kankan_dir / "config.json").exists()
     assert new.registry_id != cfg.registry_id
 

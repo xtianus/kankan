@@ -512,14 +512,15 @@ def _due(entry: Mapping[str, Any], now: float) -> bool:
 
 
 def refresh_due(project: Project) -> None:
-    """The background reading (T§4) of the harnesses that serve a phase, are installed and logged in."""
+    """The background reading (T§4) of every known harness that is installed and logged in, also one that serves no
+    phase: the `Global Commands` card shows its resets (global-pause T§6)."""
     if _skipped():
         return
     adapters = _adapters(project)
     logged_out, data, now = _logged_out(project), _load(), _now()
-    for harness in sorted(_serving(project) - logged_out):
-        adapter = adapters.get(harness)
-        if adapter is None or not adapter.usage or not installed(adapter):
+    for harness in sorted(set(adapters) - logged_out):
+        adapter = adapters[harness]
+        if not adapter.usage or not installed(adapter):
             continue
         key = cache_key(adapter)
         if key not in _DISABLED and _due(_entry(data, key), now):
@@ -566,6 +567,24 @@ def view(project: Project) -> UsageView:
         if tried is None or now - tried > FRESH_SECONDS:
             stale.add(harness)
     return UsageView(now, allowances, frozenset(stale))
+
+
+def resets(project: Project) -> dict[str, dict[str, tuple[str, float, float]]]:
+    """Global-pause T§2, from the cache only: harness -> window (``short``, ``week``) -> its name, when it resets
+    (rounded to the minute) and what is left of it in percent; only the windows whose reset is known and ahead."""
+    from kankan.globalcommands import rounded
+    data, now = _load(), _now()
+    result: dict[str, dict[str, tuple[str, float, float]]] = {}
+    for harness, adapter in _adapters(project).items():
+        entry = _entry(data, cache_key(adapter)) if adapter.usage else {}
+        if allowance(entry, now) is None:
+            continue
+        for key in ("short", "week"):
+            window = entry.get(key)
+            left, reset = _window(window, now)
+            if window is not None and reset is not None and rounded(reset) > now:
+                result.setdefault(harness, {})[key] = (window["name"], rounded(reset), left)
+    return result
 
 
 def _iso(value: Optional[float]) -> Optional[str]:
