@@ -96,28 +96,17 @@ def test_option_reads_the_former_name_of_a_renamed_item(tmp_path):
 
 
 def test_only_use_items_order_and_implementation_phase_name():
-    items = checklists.only_use_items(
-        {"analysis": ["claude-opus4.7-high"], "impl": ["claude-opus4.7-high", "codex-gpt6-high"],
-         "review": ["codex-gpt6-high"]},
-        {"analysis": ["claude"], "impl": ["claude", "codex"], "review": ["codex"]})
+    items = checklists.only_use_items({"review": ["codex"], "analysis": ["claude"], "impl": ["claude", "codex"]})
+    # harness-items F§1: one item per serving harness, phases in workflow order, harnesses as received
     assert items == [
-        # one item per effective type of each phase
-        "only use claude-opus4.7-high for analysis",
-        "only use claude-opus4.7-high for implementation", "only use codex-gpt6-high for implementation",
-        "only use codex-gpt6-high for review",
-        # then one per harness configured for each phase
         "only use claude for analysis", "only use claude for implementation", "only use codex for implementation",
         "only use codex for review"]
-    # harness-enable F§7: no fixed shortcuts name a harness that does not serve the phase
-    assert all("for impl " not in item and not item.endswith(" for impl") for item in items)
 
 
-def test_only_use_items_without_serving_harnesses_and_no_duplicates():
+def test_only_use_items_without_serving_harnesses():
     """harness-enable T§5: only the harnesses serving a phase are named."""
-    assert checklists.only_use_items({}, {}) == []
-    # a type named like a harness, and a harness repeated, are listed once
-    assert checklists.only_use_items({"review": ["claude"], "analysis": []}, {"review": ["claude", "claude"]}) == [
-        "only use claude for review"]
+    assert checklists.only_use_items({}) == []
+    assert checklists.only_use_items({"review": ["claude"], "analysis": []}) == ["only use claude for review"]
 
 
 @pytest.fixture

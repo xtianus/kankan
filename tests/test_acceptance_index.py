@@ -1201,6 +1201,13 @@ ACCEPTANCE = {
         11: ("agent_reports:fixed_then_stuck_again",),
         12: ("agent_reports:moved_card_loses_error",),
     },
+    "harness-items": {
+        1: ("normalize:only_use_items_follow_the_serving_harnesses",),
+        2: ("normalize:only_use_items_follow_the_serving_harnesses",),
+        3: ("normalize:normalizing_again_keeps_the_items_naming_a_type",),
+        4: ("choose_type:type_item_against_the_type_in_force",
+            "agent_reports:tick_names_an_old_type"),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
@@ -1209,7 +1216,7 @@ SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflow
             'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
             'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11,
-            'unavailable-agents': 5}
+            'unavailable-agents': 5, 'harness-items': 5}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

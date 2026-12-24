@@ -238,6 +238,17 @@ def test_card_restricted_by_only_use_waits_unavailable(project, fake, types):
                   views=[not_starting("impl-codex-1", CODEX)]) == dispatcher.UNAVAILABLE
 
 
+def test_type_item_against_the_type_in_force(project, fake, types):
+    """harness-items F§5 test 4: an item naming a type keeps requiring it; a harness item follows the type in force."""
+    typed = card(project, fake, ticks=[f"only use {CLAUDE} for implementation"])
+    harness = card(project, fake, ticks=["only use claude for implementation"])
+    room = {("impl", "claude"): 3}
+    for ident in (typed, harness):
+        assert choose(project, types, ident, phase_types={"impl": [CLAUDE]}, maxima=room) == CLAUDE
+    assert choose(project, types, typed, phase_types={"impl": [CLAUDE_OLD]}, maxima=room) == dispatcher.UNAVAILABLE
+    assert choose(project, types, harness, phase_types={"impl": [CLAUDE_OLD]}, maxima=room) == CLAUDE_OLD
+
+
 def test_not_starting_reason_wins_over_busy(project, fake, types):
     """A not-starting instance that still holds its kept card, or was just restarted, counts as `working`: the reason
     names the pause, not a busy type."""
