@@ -58,7 +58,7 @@ Not observed: the Claude Code text when no session window is open, a plan withou
 
 `Context` gains `usage: UsageView`, by default an empty one: `now`, `allowances` (harness → `Allowance`) and `stale` (a set of harnesses). `context()` builds it once per cycle with `usage.view(project)`. `_fresh_context` keeps it, so the recheck under the project lock compares the same values at the same time and gives the same answer as the walk. A reading that ends in between counts from the next cycle.
 
-`Context` also gains the facts on free types (F§4), which come from the model's `cost` in the catalog kankan already reads ([devin-harness T§8](devin-harness_spec_technical.md)), never from a new reading:
+`Context` also gains the facts on free types (F§4), which come from the model's `cost` in the catalog kankan already reads ([devin-harness T§8](devin-harness_spec_technical.md#8-free-models)), never from a new reading:
 - `free(type name) -> bool`, by default always false. It is true when the name parses to a model whose `cost` is `free`. A name that no longer parses, or a model without `cost`, is paid. The lookup of `diag._cost` moves to `model_catalog.cost(adapters, agent_type)`, so that `kankan status` and the dispatcher agree on what is free.
 - `limit_types` (harness → type names): the `contributors` of each model-check episode in `boardsettings.limit_blocks`, next to today's `check_limits`.
 
