@@ -40,11 +40,12 @@ It checks that:
 
 ## 4. The two agents of `test_suite_e2e.py`
 
-The first agent's command becomes the command of a `suite_helpers.blocker` followed by today's `interval_command` of 1.5 seconds. The test releases it only after the second agent's `submit` has answered `position: 2`. The 1.5 seconds stay for another purpose, on which a pass does not depend: they leave a second run that wrongly ignores the turn the time to write its lines between those of the first, which the check of the order then finds.
+The first agent's command becomes the command of a `suite_helpers.blocker` followed by today's `interval_command` of 1.5 seconds. The test releases it only after the second agent's `submit` has answered `position: 2`. The 1.5 seconds stay for another purpose, on which a pass does not depend: they leave a second run that wrongly ignores the turn the time to write its lines between those of the first, which the check of the order then finds, as today. That a second ticket stays `waiting` while the first run is held is checked separately, by `test_a_run_waits_for_the_turn_of_another_worktree` of `test_suite_runner.py`.
 
 ## 5. The other tests, checked and unchanged
 
-- **`test_suitewarden.py`, `test_suite_runner.py`:** every test that needs an open ticket holds it with `blocker`, with a turn taken by another participant, or with a `sleep 60` that is ended by the test itself and outlasts its bounded waits (15 seconds at most). The others read the ticket after `finished`.
+- **`test_suitewarden.py`, `test_suite_runner.py`:** every test that needs an open ticket holds it with `blocker`, with a turn taken by another participant, or with processes that sleep for 60 seconds. The others read the ticket after `finished`.
+- **The runs of 60 seconds, an accepted limitation:** in `test_suite_runner.py` these `sleep 60` are the processes whose end the test checks (detached, without the marker, left by a killed runner). They would end too early only if one such test took more than a minute instead of a few seconds. Each of its waits fails after 15 seconds at most, so a machine that slow fails these tests in other ways too.
 - **`test_suitewait.py`:** the tickets are records written by the test, without a runner.
 - **`test_suite_e2e.py`, the rest:** `blocking_command`, `blocker` or written records. The plugin of [§1](#1-the-race) does not reach the agents of the two `tmux` tests, which are other processes; both use `blocking_command`.
 
