@@ -1,4 +1,4 @@
-# Reading and editing a card's description — functional specification (not implemented)
+# Reading and editing a card's description — functional specification
 
 The user can ask an agent to correct a card that already exists on the board. The agent reads the card's current description with `kankan card read` and replaces it with `kankan card edit`. Both commands stand beside `kankan card add` ([card creation](card-add_spec_functional.md)) and can also be run by the user.
 

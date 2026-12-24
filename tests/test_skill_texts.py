@@ -28,7 +28,8 @@ def test_every_command_named_in_skills_exists_with_options():
                 target = actions[words[0]]
             options = {option for action in target._actions for option in action.option_strings}
             assert set(re.findall(r"--[a-z][a-z-]*", arguments)) <= options, (skill, command, arguments)
-    # the agent commands, and `card add`, which any agent runs on a user's request (card creation F§1)
+    # the agent commands, and `card add`, `card read` and `card edit`, which any agent runs on a user's request (card
+    # creation F§1, card reading and editing F§1)
     assert named == agentcmds.NAMES | {"card"}
     assert parser.parse_args(["teamreview", "--file", "prompt.md", "--json"]).file == Path("prompt.md")
     assert parser.parse_args(["teamreview", "--json"]).file is None
@@ -361,10 +362,26 @@ def test_workflow_skill_keeps_the_turn_while_processes_run():
     assert "Run commands in the foreground" in section and "repeated bounded waits" in section
     assert 'echo "exit $?"' in section and "tail --pid=<pid>" in section
     assert "Between two waits, run `kankan task --json`" in section
-    assert "other than `task`, `note`, `teamreview`, `partner` and `card add`" in section
+    assert "other than `task`, `note`, `teamreview`, `partner` and `card`" in section
     suspension = text.split("## Suspension\n", 1)[1].split("\n## ", 1)[0]
     assert "Stop the processes you started instead of waiting for them" in suspension
     assert "say so with `kankan note` before `kankan yield`" in suspension
+
+
+def test_workflow_skill_reads_and_edits_a_card_on_request_only():
+    """Card reading and editing T§5: the explicit-request rule, reading first, quoting, and what follows a failure."""
+    text = skill_text("kankan-workflow")
+    section = text.split("## Reading and editing a card's description\n", 1)[1].split("\n## ", 1)[0]
+    assert text.index("## Adding cards to the board") < text.index("## Reading and editing a card's description")
+    assert "explicitly asks" in section and "never edit a card because they ask for it" in section
+    assert section.index("kankan card read <card> --json") < section.index("kankan card edit <card>")
+    assert "Always read the current description just before editing it" in section
+    assert 'kankan card edit --json -- <card> "$(cat <file>)"' in section
+    assert "Never change the card in another way" in section
+    assert "repeating the edit is safe, repeat it once" in section
+    assert "report it without repeating" in section
+    assert "never a reason to `fail` or `block`" in section
+    assert "`config_error` and `internal_error` keep the general rule" in section
 
 
 def test_phase_skills_say_how_to_continue_a_reassigned_card():

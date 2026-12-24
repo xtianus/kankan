@@ -1,4 +1,4 @@
-# Reading and editing a card's description — technical specification (not implemented)
+# Reading and editing a card's description — technical specification
 
 Implements the [functional specification](card-edit_spec_functional.md). Extends [card creation T§§1–3](card-add_spec_technical.md), the text of [skills T§4.1](workflowskills_spec_technical.md#41-kankan-workflow) and [kankan-path T§2](kankan-path_spec_technical.md#2-handing-the-command-to-the-launchers-kankan).
 
