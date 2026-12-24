@@ -1,10 +1,11 @@
 """Global Commands card and dispatcher reconciliation (global-pause T§§1–4)."""
 
+import time
 from datetime import datetime, timezone
 
 import pytest
 
-from kankan import boardsettings, clock, globalcommands as gc, usage
+from kankan import auditlog, boardsettings, clock, globalcommands as gc, usage
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
 from tests.helpers import bind_project
@@ -309,3 +310,201 @@ def test_first_checklist_receives_missing_items_and_unknown_commands_stay(env):
     assert any(i.name.startswith("pause devin until day") for i in lists[first.id].items)
     assert any(i.id == custom.id and i.state == "complete" for i in lists[second.id].items)
     assert gc.paused(project) == {}
+
+
+def devin_missing(monkeypatch):
+    monkeypatch.setattr(boardsettings, "adapters_for", lambda project: {"claude": None})
+
+
+def writes(env, since):
+    return [r for r in env[1].requests[since:] if r[0] != "GET"]
+
+
+def logged(env, name):
+    return [(e["harness"], e["until"]) for e in auditlog.read(env[0].paths) if e.get("event") == name]
+
+
+def test_untick_while_the_harness_is_missing_ends_the_pause(env, monkeypatch):
+    run(env)
+    tick(env, "pause devin")
+    run(env)
+    devin_missing(monkeypatch)
+    tick(env, "pause devin", False)
+    run(env)
+    assert gc.paused(env[0]) == {}
+
+
+def test_timed_pause_ends_while_the_harness_is_missing(env, monkeypatch):
+    run(env)
+    tick(env, "pause devin until day")
+    run(env)
+    devin_missing(monkeypatch)
+    env[2][0] += 1800
+    run(env)
+    assert item(env, "pause devin until day").state == "incomplete"
+    assert gc.paused(env[0]) == {} and "devin" not in gc.load(env[0].paths)
+
+
+def test_missing_harness_keeps_its_tick_and_items(env, monkeypatch):
+    run(env)
+    tick(env, "pause devin")
+    run(env)
+    devin_missing(monkeypatch)
+    before = len(env[1].requests)
+    for _ in range(3):
+        run(env)
+    assert writes(env, before) == []
+    assert item(env, "pause devin").state == "complete" and gc.paused(env[0]) == {"devin": None}
+    # the unticked item of the missing harness was left alone
+    assert item(env, "pause devin until day").state == "incomplete"
+    project = env[0]
+    current = project.board.card(card(env)["id"], LIVE)
+    checklist = next(c for c in current.checklists if c.name == "Commands")
+    project.trello.delete_check_item(checklist.id, item(env, "pause devin").id, card_id=current.id)
+    run(env)
+    assert item(env, "pause devin").state == "complete"
+
+
+def test_harness_without_an_adapter_is_recognized_from_the_state(env, monkeypatch):
+    run(env)
+    project = env[0]
+    current = project.board.card(card(env)["id"], LIVE)
+    checklist = next(c for c in current.checklists if c.name == "Commands")
+    project.trello.create_check_item(checklist.id, "pause gone", False, card_id=current.id)
+    gc.save(project.paths, {"gone": {"always": {"until": None, "name": None}}})
+    run(env)
+    assert gc.paused(project) == {}
+
+
+def renames_needed(env):
+    run(env)
+    tick(env, "pause claude until 5h")
+    run(env)
+    env[3]["claude"]["short"] = ("5h", env[2][0] + 5400, 50)
+    env[3]["claude"]["week"] = ("week", env[2][0] + 9000, 40)
+
+
+def failing_rename(env, monkeypatch, status):
+    project = env[0]
+    original = project.trello.rename_check_item
+    calls = []
+
+    def rename(*args, **kwargs):
+        calls.append(args)
+        if len(calls) == 1:
+            raise KankanError(status, "no")
+        original(*args, **kwargs)
+
+    monkeypatch.setattr(project.trello, "rename_check_item", rename)
+    return calls
+
+
+def test_board_that_does_not_answer_stops_the_writes_until_the_next_cycle(env, monkeypatch):
+    renames_needed(env)
+    calls = failing_rename(env, monkeypatch, Status.NETWORK_ERROR)
+    before = len(env[1].requests)
+    run(env)
+    assert len(calls) == 1 and writes(env, before) == []
+    assert gc.paused(env[0]) == {"claude": env[2][0] + 5400}
+    run(env)
+    assert gc.local(env[2][0] + 5400) in item(env, "pause claude until 5h").name
+    assert gc.local(env[2][0] + 9000) in item(env, "pause claude until week").name
+
+
+def test_refused_write_is_logged_and_the_others_go_on(env, monkeypatch):
+    renames_needed(env)
+    calls = failing_rename(env, monkeypatch, Status.NEEDS_ACTION)
+    run(env)
+    assert len(calls) == 2
+    assert gc.local(env[2][0] + 9000) in item(env, "pause claude until week").name
+    assert [e["what"] for e in auditlog.read(env[0].paths)
+            if e.get("event") == "global_commands_write_failed"] == ["rename"]
+
+
+def test_log_of_a_pause_without_an_end(env):
+    run(env)
+    tick(env, "pause claude")
+    run(env)
+    run(env)
+    tick(env, "pause claude", False)
+    run(env)
+    run(env)
+    assert logged(env, "harness_paused") == [("claude", None)]
+    assert logged(env, "harness_resumed") == [("claude", None)]
+
+
+def test_log_of_a_pause_that_ends_between_cycles(env):
+    run(env)
+    tick(env, "pause claude until 5h")
+    run(env)
+    end = env[2][0] + 3600
+    env[2][0] += 3600
+    run(env)
+    run(env)
+    assert logged(env, "harness_paused") == [("claude", end)]
+    assert logged(env, "harness_resumed") == [("claude", end)]
+
+
+def test_log_with_a_failing_untick(env, monkeypatch):
+    run(env)
+    tick(env, "pause claude until 5h")
+    run(env)
+    project = env[0]
+    end = env[2][0] + 3600
+    env[2][0] += 3600
+    original = project.trello.set_check_item
+
+    def fail(*args, **kwargs):
+        raise KankanError(Status.NEEDS_ACTION, "refused")
+
+    monkeypatch.setattr(project.trello, "set_check_item", fail)
+    run(env)
+    run(env)
+    assert logged(env, "harness_resumed") == [("claude", end)]
+    tick(env, "pause claude")
+    run(env)
+    assert logged(env, "harness_paused") == [("claude", end), ("claude", None)]
+    monkeypatch.setattr(project.trello, "set_check_item", original)
+    run(env)
+    assert item(env, "pause claude until 5h").state == "incomplete"
+    assert logged(env, "harness_resumed") == [("claude", end)]
+
+
+def test_an_item_ticked_with_a_past_time_logs_nothing(env):
+    run(env)
+    project = env[0]
+    current = project.board.card(card(env)["id"], LIVE)
+    checklist = next(c for c in current.checklists if c.name == "Commands")
+    project.trello.delete_check_item(checklist.id, item(env, "pause claude until 5h").id, card_id=current.id)
+    past = gc.item_name("claude", "5h", env[2][0] - 60)
+    project.trello.create_check_item(checklist.id, past, True, card_id=current.id)
+    run(env)
+    run(env)
+    assert logged(env, "harness_paused") == [] and logged(env, "harness_resumed") == []
+
+
+def test_only_a_true_ended_mark_is_loaded(env):
+    paths = env[0].paths
+    entry = {"until": 1.0, "name": "5h"}
+    gc.save(paths, {"claude": {"short": {**entry, "ended": True}, "week": {**entry, "ended": "yes"}}})
+    assert gc.load(paths) == {"claude": {"short": {**entry, "ended": True}, "week": entry}}
+
+
+@pytest.fixture
+def rome(monkeypatch):
+    monkeypatch.setenv("TZ", "Europe/Rome")
+    time.tzset()
+    yield
+    monkeypatch.undo()
+    time.tzset()
+
+
+def test_reset_in_the_repeated_hour_is_kept_exactly(env, rome):
+    reset = datetime(2026, 10, 25, 1, 30, tzinfo=timezone.utc).timestamp()
+    env[2][0] = reset - 600
+    env[3].clear()
+    env[3]["claude"] = {"short": ("5h", reset, 100)}
+    run(env)
+    tick(env, "pause claude until 5h")
+    run(env)
+    assert gc.paused(env[0]) == {"claude": reset}

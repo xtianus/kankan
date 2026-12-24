@@ -13,7 +13,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from kankan import boardconfig, checklists, clock, fastpoll_titles
+from kankan import adapters, boardconfig, checklists, clock, fastpoll_titles
 from kankan.boardreader import LIVE
 from kankan.config import FileLockTimeout, Paths, atomic_write_json, read_json
 from kankan.errors import KankanError, Status
@@ -77,7 +77,9 @@ def item_name(harness: str, name: Optional[str] = None, until: Optional[float] =
 
 # ---------------------------------------------------------------------- the state (T§1)
 
-Pauses = dict[str, dict[str, dict[str, Any]]]  # harness -> window -> {"until", "name"}, both None for ``always``
+# harness -> window -> {"until", "name"}, both None for ``always``; "ended": True marks an entry whose time has passed
+# and that waits for its untick
+Pauses = dict[str, dict[str, dict[str, Any]]]
 
 
 def state_path(paths: Paths) -> Path:
@@ -101,7 +103,10 @@ def load(paths: Paths) -> Pauses:
                 until = name = None
             elif isinstance(until, bool) or not isinstance(until, (int, float)) or not isinstance(name, str):
                 continue
-            pauses.setdefault(harness, {})[window] = {"until": until, "name": name}
+            loaded: dict[str, Any] = {"until": until, "name": name}
+            if window != ALWAYS and entry.get("ended") is True:
+                loaded["ended"] = True
+            pauses.setdefault(harness, {})[window] = loaded
     return pauses
 
 
@@ -174,6 +179,10 @@ def mirror(pauses: Pauses, items: Mapping[Key, list[tuple[CheckItem, Command]]],
         if window != ALWAYS:
             if shown:
                 until, name = max(shown, key=lambda pair: pair[0] or 0.0)
+                known = resets.get(harness, {}).get(window)
+                # the shown time cannot tell the two passes of a repeated hour apart
+                if known is not None and until is not None and local(known[1]) == local(until):
+                    until = known[1]
             elif window in resets.get(harness, {}):
                 name, until, _ = resets[harness][window]
             else:
@@ -184,7 +193,7 @@ def mirror(pauses: Pauses, items: Mapping[Key, list[tuple[CheckItem, Command]]],
 def expire(pauses: Pauses, items: Mapping[Key, list[tuple[CheckItem, Command]]], now: float) -> set[Key]:
     """Step 3: the windows whose pause has ended and that still have a ticked item, which must lose the tick. Their
     entry stays until it does, so that an untick that fails is tried again and the item's name, which may show another
-    time, never starts a new pause; the other ended entries go."""
+    time, never starts a new pause; it is marked ``ended``. The other ended entries go."""
     due: set[Key] = set()
     for harness, windows in pauses.items():
         for window, entry in list(windows.items()):
@@ -192,6 +201,7 @@ def expire(pauses: Pauses, items: Mapping[Key, list[tuple[CheckItem, Command]]],
                 continue
             if any(_ticked(item) for item, _ in items.get((harness, window), [])):
                 due.add((harness, window))
+                entry["ended"] = True
             else:
                 del windows[window]
     return due
@@ -203,25 +213,28 @@ def follow(pauses: Pauses, resets: Resets, now: float) -> None:
     for harness, windows in pauses.items():
         for window, entry in windows.items():
             known = resets.get(harness, {}).get(window)
-            if known is None or entry["until"] is None or entry["until"] - now < FOLLOW_MARGIN:
+            if known is None or entry["until"] is None or entry.get("ended") or entry["until"] - now < FOLLOW_MARGIN:
                 continue
             name, reset, left = known
             if left < 100:
                 entry.update(until=reset, name=name)
 
 
-def wanted(harnesses: Collection[str], pauses: Pauses, resets: Resets, now: float) -> list[Wanted]:
-    """Step 6: the items of the card, in order. A paused window shows the end of its pause."""
+def wanted(harnesses: Collection[str], offered: Collection[str], pauses: Pauses, resets: Resets,
+           now: float) -> list[Wanted]:
+    """Step 6: the items of the card, in order. A paused window shows the end of its pause. A harness that is not
+    ``offered`` only has the items of its pauses in force."""
     result: list[Wanted] = []
     for harness in harnesses:
         entries = pauses.get(harness, {})
-        result.append(Wanted((harness, ALWAYS), item_name(harness), ALWAYS in entries))
+        if harness in offered or ALWAYS in entries:
+            result.append(Wanted((harness, ALWAYS), item_name(harness), ALWAYS in entries))
         for window in (SHORT, WEEK):
             entry = entries.get(window)
             known = resets.get(harness, {}).get(window)
             if entry is not None and entry["until"] > now:
                 result.append(Wanted((harness, window), item_name(harness, entry["name"], entry["until"]), True))
-            elif known is not None:
+            elif known is not None and harness in offered:
                 result.append(Wanted((harness, window), item_name(harness, known[0], known[1]), False))
     return result
 
@@ -268,8 +281,10 @@ def _position(items: list[CheckItem], order: list[Wanted], key: Key, harnesses: 
     return (low + min(following)) / 2
 
 
-def _write(project: Project, card: Card, harnesses: Collection[str], order: list[Wanted], due: set[Key]) -> set[Key]:
-    """Bring the items of ``card`` to ``order``. Returns the windows of ``due`` whose items have all lost the tick."""
+def _write(project: Project, card: Card, harnesses: Collection[str], offered: Collection[str], order: list[Wanted],
+           due: set[Key]) -> set[Key]:
+    """Bring the items of ``card`` to ``order``; unwanted items of a harness that is not ``offered`` are left alone.
+    Returns the windows of ``due`` whose items have all lost the tick."""
     writer = _Writer(project, card.id)
     client = project.trello
     items = commands(card, harnesses)
@@ -285,7 +300,7 @@ def _write(project: Project, card: Card, harnesses: Collection[str], order: list
                     unticked = False
                     continue
                 if key not in names:
-                    unwanted = True
+                    unwanted = unwanted or key[0] in offered
                 elif item.name.strip() != names[key]:
                     writer.attempt("rename", partial(client.rename_check_item, card.id, item.id, names[key]))
             if key in due and unticked:
@@ -300,7 +315,8 @@ def _write(project: Project, card: Card, harnesses: Collection[str], order: list
             for item in checklist.items:
                 command = parse(item.name, harnesses)
                 # a tick given since the snapshot is mirrored by the next cycle
-                if command is not None and (command.harness, command.window) not in names and not _ticked(item):
+                if (command is not None and command.harness in offered
+                        and (command.harness, command.window) not in names and not _ticked(item)):
                     writer.attempt("delete", partial(client.delete_check_item, checklist.id, item.id, card_id=card.id))
         present = commands(fresh, harnesses)
         missing = [entry for entry in missing if entry.key not in present]
@@ -360,20 +376,32 @@ def run(project: Project, snapshot: Snapshot) -> None:
         return
     card = found[0]
     now = clock.now().timestamp()
-    harnesses = list(boardsettings.adapters_for(project))
+    offered = list(boardsettings.adapters_for(project))
     resets = usage.resets(project)
     before, pauses = load(project.paths), load(project.paths)
+    # a harness that is missing or has no adapter any more still has its items recognized
+    harnesses = list(dict.fromkeys([*adapters.adapter_types(project.main_checkout, installed_only=False), *before]))
     items = commands(card, harnesses)
     mirror(pauses, items, resets)
     due = expire(pauses, items, now)
     follow(pauses, resets, now)
     _save(project, before, pauses)
-    done = _write(project, card, harnesses, wanted(harnesses, pauses, resets, now), due)
+    done = _write(project, card, harnesses, offered, wanted(harnesses, offered, pauses, resets, now), due)
     if done:
         before = load(project.paths)
         for harness, window in done:
             del pauses[harness][window]
         _save(project, before, pauses)
+
+
+def _in_force(pauses: Pauses) -> dict[str, Optional[float]]:
+    """``ends`` for the log: by the ``ended`` marks, not the clock, so that no end goes unlogged between cycles."""
+    result: dict[str, Optional[float]] = {}
+    for harness, windows in pauses.items():
+        live = {window: entry for window, entry in windows.items() if not entry.get("ended")}
+        if live:
+            result[harness] = None if ALWAYS in live else max(entry["until"] for entry in live.values())
+    return result
 
 
 def _save(project: Project, before: Pauses, pauses: Pauses) -> None:
@@ -382,8 +410,8 @@ def _save(project: Project, before: Pauses, pauses: Pauses) -> None:
     if after == before:
         return
     save(project.paths, after)
-    until = ends(after, clock.now().timestamp())
-    for harness in sorted(set(until) - set(before)):
-        project.log("harness_paused", harness=harness, until=until[harness])
-    for harness in sorted(set(before) - set(after)):
-        project.log("harness_resumed", harness=harness)
+    had, has = _in_force(before), _in_force(after)
+    for harness in sorted(set(has) - set(had)):
+        project.log("harness_paused", harness=harness, until=has[harness])
+    for harness in sorted(set(had) - set(has)):
+        project.log("harness_resumed", harness=harness, until=had[harness])
