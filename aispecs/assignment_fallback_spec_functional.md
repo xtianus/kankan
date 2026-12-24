@@ -74,7 +74,7 @@ The user can change the number of failed starts in a row after which an instance
 8. The setting changed to 1: the card goes back after the first failed start.
 9. While the type is paused, `kankan instance recover` on the instance ends the pause: the instance is removed, and the next card of the phase may go to the type again.
 10. After kankan gives up restarting the instance (alert A3), its type stays paused until the user runs `kankan up`, `kankan start` or `kankan instance recover`. Plain `instance recover` frees the slot held by a cardless given-up instance.
-11. A newly created implementer label or newly ticked agent item that does not accept the holder's type, applied before the live recheck keeps the card with its holder.
+11. A newly created implementer label or newly ticked agent items that leave no type other than the holder's, applied before the live recheck, keep the card with its holder.
 12. A startup or recovery that clears the pause before the release transaction keeps the assignment.
 13. With the threshold set to 7, a rapid startup failure still triggers fallback on the seventh failure.
 

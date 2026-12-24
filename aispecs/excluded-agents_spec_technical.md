@@ -51,7 +51,8 @@ The names are matched exactly after trimming, as `only_use` does, and integratio
 **Implements F§4.** In `messages.py`:
 
 - `AGENTS_WHY_ITEMS_EXCLUDED`, `AGENTS_FIX_ITEMS_EXCLUDED` (one item) and `AGENTS_FIX_ITEMS_EXCLUDED_MANY`, used by `why_text` and `fix_text`;
-- `LIMIT_REASSIGN_NO_OTHER_TYPE` names the agent items of the card's `Workflow` checklist instead of its `only use` items.
+- `LIMIT_REASSIGN_NO_OTHER_TYPE` names the `do not use` and `only use` items of the card's `Workflow` checklist instead of its `only use` items alone;
+- `AGENTS_FIX_ITEMS_UNAVAILABLE` and `AGENTS_FIX_ITEMS_UNAVAILABLE_MANY` ask to tick an `only use` item that names a configured agent.
 
 The docstrings that mention the `only use` items (`tune.workflow_default`, `limit_reassign.other_types`, `dispatcher`, `activation`, `agentreports`, `normalize`) say agent items.
 

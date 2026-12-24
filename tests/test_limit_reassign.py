@@ -233,7 +233,7 @@ def test_exclusions_refuse_then_allow_a_reassignment(project, fake, launchers):
     [current] = offer_items(fake, card["id"])
     assert current["state"] == "incomplete"
     refusal, = comments_with(fake, card["id"], "reassigning it needs an agent type other than")
-    assert "the agent items of the card's `Workflow` checklist" in refusal
+    assert "the `do not use` and `only use` items of the card's `Workflow` checklist" in refusal
     assert record_of(project, card["id"]).holder == launcher.instance
     project.trello.set_check_item(card["id"], exclusion.id, False)
     fake.user_tick_check_item(card["id"], item["id"])

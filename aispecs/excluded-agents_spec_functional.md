@@ -37,13 +37,13 @@ A card whose ticked items exclude every agent configured for the phase is stuck.
 |---|---|---|
 | the `do not use` items exclude every configured agent, or every one that the `only use` items accept | "Its `Workflow` checklist has `do not use claude for implementation`, `do not use codex for implementation` ticked, which rules out every configured agent." | "untick one or more of them, or enable an agent they do not exclude on the `Implementation Agents` card in the `kankan` list" |
 
-With a single ticked item the fix says "untick it, or enable an agent it does not exclude" instead of "untick one or more of them, or enable an agent they do not exclude". In the table of unavailable-agents F§3 this case comes after "no configured agent matches the ticked items". The two earlier cases concern the `only use` items alone, and their comments name only those. The new case names all the ticked agent items of the phase.
+With a single ticked item the fix says "untick it, or enable an agent it does not exclude" instead of "untick one or more of them, or enable an agent they do not exclude". In the table of unavailable-agents F§3 this case comes after "no configured agent matches the ticked items". The two earlier cases concern the `only use` items alone, and their comments name only those. The new case names all the ticked agent items of the phase. The fix of the case "no configured agent matches the ticked items" asks to tick an `only use` item, since a `do not use` item would exclude the agent it names.
 
 In `Implementation`, an implementer label naming an agent that a ticked item excludes contradicts that item. The card is reported with the existing reason and fix of that case, "remove the label or untick the item", and the comment names only the items that contradict the label.
 
 When the agents the items leave are only busy, paused, logged out or otherwise unavailable for a while, the card waits without a report, as before. `kankan status` keeps its waiting reasons: `workflow agent unavailable` when the items leave no agent, or when the phase has a ticked agent item and the agents left are busy or not starting; `workflow agents conflict` when `only use` items contradict each other or an agent item contradicts the implementer label.
 
-A card held by an agent stalled by a usage limit is reassigned only to an agent its items do not exclude ([limit-reassign F](limit-reassign_spec_functional.md)). When there is none, the card stays with its holder and the comment asks to change the agents of the phase or the agent items of the card's `Workflow` checklist.
+A card held by an agent stalled by a usage limit is reassigned only to an agent its items do not exclude ([limit-reassign F](limit-reassign_spec_functional.md)). When there is none, the card stays with its holder and the comment asks to change the agents of the phase or the `do not use` and `only use` items of the card's `Workflow` checklist.
 
 ## 5. Cards that already have `only use` items
 

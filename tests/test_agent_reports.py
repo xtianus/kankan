@@ -108,9 +108,9 @@ def test_stuck_cases(project, fake, types, ticks, labels, case):
      "and no agent can match them all.", "leave ticked only items that match one of the configured agents"),
     ([f"only use {LOW} for implementation"], [],
      f"Its `Workflow` checklist has `only use {LOW} for implementation` ticked, and no configured agent matches.",
-     "untick it to accept any configured agent, tick an item that names a configured agent instead (add it by hand "
-     "if it is missing), or, if the agent it names is still offered, choose it on the `Implementation Agents` card "
-     "in the `kankan` list"),
+     "untick it to accept any configured agent, tick an `only use` item that names a configured agent instead (add it "
+     "by hand if it is missing), or, if the agent it names is still offered, choose it on the `Implementation Agents` "
+     "card in the `kankan` list"),
     ([], [f"impl: {CLAUDE}", f"impl: {LOW}"],
      f"Its labels `impl: {CLAUDE}`, `impl: {LOW}` name different agents.", "keep at most one of these labels"),
     (["only use claude for implementation"], [f"impl: {CODEX}"],
