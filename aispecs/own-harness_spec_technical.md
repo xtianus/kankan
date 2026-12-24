@@ -6,7 +6,7 @@ Implements [own-harness F§1–§6](own-harness_spec_functional.md). It changes 
 
 **Implements F§2.** In `kankan/teamreview.py`:
 
-- `teammates()` loses the own-harness check and the same-model check. The remaining checks keep their order and notes: no longer free, full access without `--file`, no command, not installed, logged out, usage limit, rejected model.
+- `teammates()` loses the own-harness check and the same-model check. The remaining checks keep their order and notes: paused on the `Global Commands` card, no longer free, full access without `--file`, no command, not installed, logged out, usage limit, rejected model.
 - The selection no longer depends on who asks, so the parameters `caller_harness` and `caller_type` go, and `prepare` no longer passes the lease's harness and type. The signature becomes `teammates(project, prompt_file=None, *, cwd=None, skip_reason=None, timeout_minutes=None)`.
 - `_caller_identity` and `_same_model` go, with the imports only they use (`Adapter`, `model_identity`, `parse_type`) and the sentence of the docstring about the caller's type.
 
@@ -53,6 +53,8 @@ Updated in the commit that implements this feature, each with a link to this spe
 - [agents F§12](workflowagents_spec_functional.md#12-acceptance-tests) test 9: a Claude analyst and a Codex implementer both ask Codex only.
 - [devin-harness F](devin-harness_spec_functional.md): the team review row and the "Same model" paragraph of §6, the skills F§4 line of §11, and test 8 of §12, where the analyst asks both teammates.
 - [devin-harness T](devin-harness_spec_technical.md): `model_identity` and the team review item of §7, `TEAMREVIEW_SAME_MODEL` in the list of messages, and the same-model skip in the list of tests. The section titles stay, since other files link to them.
+- [global-pause T§5](global-pause_spec_technical.md): the `teamreview.teammates` row without "checked after the caller's own harness".
+- [strong-weak F§2](strong-weak_spec_functional.md#2-choosing-the-partners): the lead's own harness is allowed for partners as it is for teammates.
 - [devin-teamreview T](devin-teamreview_spec_technical.md): the order of checks "after the own-harness, same-model and not-free checks" becomes "after the not-free check". The example in [devin-teamreview F§1](devin-teamreview_spec_functional.md#1-the-problem) describes a past problem and stays.
 - `docs/user-manual.md`: "Team review skips a teammate running the caller's model" in §4.1, and the `Team Review Agents` paragraph of §4.2, which says that a teammate can have the harness and model of the agent asking, that its reviews use the same account's allowance, and how to avoid it.
 - `aiknowledge/architecture.md`: the sentence on `model_identity`.
