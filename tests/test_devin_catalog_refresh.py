@@ -72,6 +72,14 @@ def test_a_label_whose_type_is_no_longer_offered_steers_away_from_its_harness(pr
     assert pick(project, types, labelled, order, maxima=ROOM) == DEVIN_GPT  # no maker known: the harness rule
 
 
+@pytest.mark.parametrize("first", [f"analysis: {CODEX}", "claude-related", "codex-related"])
+def test_phase_labels_and_user_labels_do_not_hide_the_implementers_harness(project, fake_trello, types, first):
+    """phase-labels F§7 check 7: the label added before the ``impl:`` one does not stand for its harness."""
+    labelled = card(project, fake_trello, "review", labels=[first, "impl: claude-opus1-max"])
+    order = {"review": ["claude-opus55-medium", DEVIN_GPT]}
+    assert pick(project, types, labelled, order, maxima=ROOM) == DEVIN_GPT
+
+
 # ---------------------------------------------------------------------- T§8: the refusal for cost
 
 def test_a_type_refused_for_its_cost_takes_no_card(project, fake_trello, types, monkeypatch):

@@ -85,6 +85,8 @@ An **instance** is one agent of one type running in a tmux session for one phase
 
 ### 5.2 States
 
+[suite warden F§5](suitewarden_spec_functional.md#5-waiting-for-the-result) adds the state `waitingtests`: the instance holds a card and waits for a full test run.
+
 [false-usage-limits F§3](false-usage-limits_spec_functional.md#3-finishing-and-recovering-without-a-card) returns a cardless usage-limit stall to idle at the next screen check unless it awaits retirement.
 
 | State | Meaning |
@@ -135,6 +137,8 @@ After a recovery, an instance that held a card resumes it from the work left in 
 
 ### 5.6 The agent's terminal
 
+[suite warden F§5](suitewarden_spec_functional.md#5-waiting-for-the-result) keeps the inactivity rule away from an instance in `waitingtests`, and from a working agent that forgot to say that it waits for a full test run.
+
 kankan watches the instance's screen and tells, with the adapter, whether it shows a known dialog (which kankan answers), a harness prompt ([§9](#9-harness-prompts)), a usage limit, a logged-out agent, the agent working, or the agent ready; anything else is **unrecognized**.
 
 **Writes.** kankan types into the agent only on a ready screen, or to queue a message for after the agent's turn (a suspension request, a delivered comment), and never `Esc` or other interrupt keys. While a user attached to the session has typed recently, kankan's writes wait until the keyboard has been quiet for a few seconds. Each task starts with the harness's new-conversation command and a one-line prompt naming the phase skill, for example `Run the current kankan task (kankan-implementation skill).`; an agent just started or restarted for a task gets the prompt without the new-conversation command, which would have nothing to clear. An idle Codex agent in which a user attached to the session has selected text is still ready: kankan's typing clears the selection.
@@ -184,6 +188,8 @@ The line about kankan's last write appears only when a write was sent less than 
 
 ## 6. Capacity and dispatch
 
+[suite warden F§6](suitewarden_spec_functional.md#6-other-cards-meanwhile) says when an instance in `waitingtests` counts as working.
+
 [false-usage-limits F§3](false-usage-limits_spec_functional.md#3-finishing-and-recovering-without-a-card) restores cross-phase dispatch after a cardless false stall recovers while preserving the retirement block.
 
 **Assignment.** Each phase is served by the agent types in force of the harnesses enabled on its card, at most one per harness, each with a **maximum number of instances** ([§7.1](#71-kankan-up)): the one `kankan up` saved, or 5 for a harness enabled only on the card ([harness-enable F§4](harness-enable_spec_functional.md#4-enabling-a-harness)). A phase with no enabled harness takes no card ([harness-enable F§3](harness-enable_spec_functional.md#3-disabling-a-harness)). The analysis, implementation, review and integration phases all follow the same rules.
@@ -219,6 +225,8 @@ The line about kankan's last write appears only when a write was sent less than 
 `kankan autostart`, enabled, installs a systemd user service (`kankan-up@<project>.service`) that runs `kankan up` with the saved configuration at boot; disabled, it removes it.
 
 ### 7.3 `kankan stop`
+
+With [suite warden F§8](suitewarden_spec_functional.md#8-tickets-nobody-waits-for-and-crashes), a graceful stop also waits for instances in `waitingtests`, and an immediate one ends their test runs.
 
 Stops **every** instance of the project and disables autostart, in one command that can be repeated safely. The stop is **immediate** by default, or **graceful** when asked:
 1. **Inventory:** the running instances, the project's tmux sessions, whether autostart is installed. When nothing runs, it says so and succeeds without asking.

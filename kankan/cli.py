@@ -36,7 +36,7 @@ COMMANDS: dict[str, CommandHandler] = {}
 # ``statusline`` are offline machine commands (``--version`` is answered by the parser, and `adapter check` on a saved
 # screen by ``is_exempt``). Every other command is checked first: a command added later is refused on a board of
 # another version unless it is listed here.
-EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "skill", "statusline", "partner-run", "inspector-run"})
+EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "skill", "statusline", "partner-run", "inspector-run", "suite-run"})
 # ``init`` binds the clone and reads the registry block of the board it is given itself (operations technical §2.3):
 # there is no binding to check before it runs, and a clone whose board another clone took over must still reach it.
 # The hidden ``dispatcher`` and ``supervisor`` check the board themselves at every cycle and stop with ``FATAL_EXIT``
@@ -104,6 +104,7 @@ def build_parser() -> argparse.ArgumentParser:
     sub.add_parser("statusline", parents=[_common()])  # hidden: Claude Code's status line (agents technical §5.7)
     sub.add_parser("partner-run", parents=[_common()]).add_argument("directory")  # hidden: strong-weak T§6.3
     sub.add_parser("inspector-run", parents=[_common()]).add_argument("directory")  # hidden: inspector T§2
+    sub.add_parser("suite-run", parents=[_common()]).add_argument("directory")  # hidden: suite warden T§5
     sub.add_parser("dispatcher", parents=[_common()])  # hidden: the dispatcher (agents technical §6.1)
     launcher = sub.add_parser("launcher", parents=[_common()])  # hidden: an instance's launcher (agents technical §5)
     launcher.add_argument("--instance", required=True)
@@ -131,8 +132,24 @@ def build_parser() -> argparse.ArgumentParser:
     resolve = sub.add_parser("resolve", parents=[_common()], help=messages.RESOLVE_COMMAND_HELP)
     resolve.add_argument("short", metavar="<shortLink>")
     resolve.add_argument("--done", action="store_true", help=messages.RESOLVE_DONE_HELP)
+    _suite_parsers(sub)
     _agent_parsers(sub)
     return parser
+
+
+def _suite_parsers(sub: Any) -> None:
+    """``kankan suite submit|wait|status|cancel`` (suite warden T§6): ``status`` and ``cancel`` are also the user's."""
+    suite = sub.add_parser("suite", help=messages.SUITE_HELP)
+    actions = suite.add_subparsers(dest="action", parser_class=_Parser, metavar="<action>", required=True)
+    submit = actions.add_parser("submit", parents=[_common()], help=messages.SUITE_SUBMIT_HELP)
+    submit.add_argument("--again", action="store_true", help=messages.SUITE_AGAIN_HELP)
+    submit.add_argument("suite_command", nargs="*", metavar="-- <command>", help=messages.SUITE_COMMAND_HELP)
+    waiting = actions.add_parser("wait", parents=[_common()], help=messages.SUITE_WAIT_HELP)
+    waiting.add_argument("--timeout", type=int, metavar="<seconds>", help=messages.SUITE_TIMEOUT_HELP)
+    status = actions.add_parser("status", parents=[_common()], help=messages.SUITE_STATUS_HELP)
+    cancel = actions.add_parser("cancel", parents=[_common()], help=messages.SUITE_CANCEL_HELP)
+    for action in (waiting, status, cancel):
+        action.add_argument("ticket", nargs="?", metavar="<ticket>")
 
 
 def _agent_parsers(sub: Any) -> None:
@@ -177,8 +194,10 @@ def _agent_parsers(sub: Any) -> None:
         "--turn", required=True, metavar="<turn>")
     sub.add_parser("sync", parents=[_common()], help=messages.SYNC_HELP)
     for name, help_text in (("verify", messages.VERIFY_HELP), ("integrate", messages.INTEGRATE_HELP)):
-        sub.add_parser(name, parents=[_common()], help=help_text).add_argument("--tested", required=True,
-                                                                              metavar="<hash>")
+        parser = sub.add_parser(name, parents=[_common()], help=help_text)
+        parser.add_argument("--tested", required=True, metavar="<hash>")
+        if name == "verify":
+            parser.add_argument("--timeout", type=int, metavar="<seconds>", help=messages.SUITE_TIMEOUT_HELP)
     sub.add_parser("tests-failed", parents=[_common()], help=messages.TESTS_FAILED_HELP).add_argument(
         "--file", required=True, metavar="<path>")
 
@@ -828,6 +847,61 @@ def _cmd_inspector_run(args: argparse.Namespace) -> CommandResult:
     raise SystemExit(inspector_run.worker_main(args.directory))
 
 
+def _suite_by_agent() -> bool:
+    """Whether ``kankan suite`` is an agent's (suite warden T§6): a launcher's agent, or a partner, which is refused."""
+    from kankan import partners
+    return bool(os.environ.get("KANKAN_INSTANCE")) or partners.partner_of_this_process() is not None
+
+
+def _cmd_suite(args: argparse.Namespace) -> CommandResult:
+    from kankan import suitewarden
+    if not _suite_by_agent():
+        return _suite_of_user(args)
+    ctx, _ = _agent("suite", args)
+    paths = ctx.project.paths
+    if args.action == "submit":
+        data = suitewarden.submit(ctx, args.suite_command, args.again)
+        if data["reused"]:
+            return data, messages.SUITE_REUSED.format(ticket=data["ticket"], ended=data["ended_at"], log=data["log"])
+    elif args.action == "wait":
+        data = suitewarden.wait(ctx, args.ticket, args.timeout)
+    elif args.action == "status":
+        data = suitewarden.status(ctx, args.ticket)
+    else:
+        data = suitewarden.cancel(ctx, args.ticket)
+    directory = suitewarden.ticket_dir(paths, data["ticket"])
+    text = suitewarden.state_text(directory, suitewarden.read_ticket(directory) or {})
+    if data.get("waiting"):
+        text = messages.SUITE_WAIT_STARTED.format(text=text, until=data["until"])
+    if args.action == "status":
+        text += "\n" + suitewarden.queue_text(ctx.project, data["queue"])
+    return data, text
+
+
+def _suite_of_user(args: argparse.Namespace) -> CommandResult:
+    from kankan import suitewarden
+    if args.action not in ("status", "cancel"):
+        raise KankanError(Status.USAGE_ERROR, messages.SUITE_USER_ACTION.format(action=args.action))
+    project = _user_project(args)
+    if args.action == "status":
+        rows = suitewarden.queue(project)
+        return {"enabled": suitewarden.enabled(project), "queue": rows}, suitewarden.queue_text(project, rows)
+    if args.ticket is None:
+        raise KankanError(Status.USAGE_ERROR, messages.SUITE_USER_TICKET)
+    data = suitewarden.user_cancel(project, args.ticket)
+    directory = suitewarden.ticket_dir(project.paths, data["ticket"])
+    return data, suitewarden.state_text(directory, suitewarden.read_ticket(directory) or {})
+
+
+COMMANDS["suite"] = _cmd_suite
+
+
+def _cmd_suite_run(args: argparse.Namespace) -> CommandResult:
+    """``kankan suite-run <ticket dir>``: the runner of a full test run (suite warden T§5), hidden."""
+    from kankan import suitewarden
+    raise SystemExit(suitewarden.run(args.directory))
+
+
 def _posted_text(args: argparse.Namespace) -> str:
     """The text of ``answer`` or ``handoff``: the argument or the file (``--file``), not both."""
     if (args.text is None) == (args.file is None):
@@ -872,7 +946,13 @@ def _cmd_sync(args: argparse.Namespace) -> CommandResult:
 def _cmd_verify(args: argparse.Namespace) -> CommandResult:
     from kankan import integrate
     ctx, _ = _agent("verify", args)
-    data = integrate.verify(ctx, args.tested)
+    data = integrate.verify(ctx, args.tested, args.timeout)
+    if data.get("waiting"):
+        from kankan import suitewarden
+        directory = suitewarden.ticket_dir(ctx.project.paths, data["ticket"])
+        text = suitewarden.state_text(directory, suitewarden.read_ticket(directory) or {})
+        return data, messages.VERIFY_WAITING.format(text=messages.SUITE_WAIT_STARTED.format(
+            text=text, until=data["until"]))
     return data, "verification skipped" if data.get("skipped") else "tests passed"
 
 
@@ -903,6 +983,7 @@ COMMANDS["dispatcher"] = _cmd_dispatcher
 COMMANDS["launcher"] = _cmd_launcher
 COMMANDS["statusline"] = _cmd_statusline
 COMMANDS["partner-run"] = _cmd_partner_run
+COMMANDS["suite-run"] = _cmd_suite_run
 COMMANDS["inspector-run"] = _cmd_inspector_run
 COMMANDS["supervisor"] = _cmd_supervisor
 
@@ -943,7 +1024,7 @@ def main(argv: list[str] | None = None) -> int:
         handler = COMMANDS.get(command)
         if handler is None:
             raise KankanError(Status.USAGE_ERROR, messages.V2_NOT_IMPLEMENTED.format(command=args.command))
-        if args.command in AGENT_COMMANDS:  # skills technical §5.1: the code identity is checked first
+        if args.command in AGENT_COMMANDS or (args.command == "suite" and _suite_by_agent()):  # skills technical §5.1: the code identity is checked first
             from kankan import agentcmds, partners
             attempt = partners.partner_of_this_process()  # strong-weak T§9: before anything that could act
             if attempt is not None:

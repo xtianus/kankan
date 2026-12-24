@@ -97,11 +97,15 @@ COMMANDS: tuple[Command, ...] = (
     Command("tests-failed", ("integration",), TASK_KINDS),
     Command("partner", PARTNER_PHASES, TASK_KINDS),  # strong-weak T§5, partner-tests T§4
     Command("wait", ("analysis", "impl"), ("task",)),  # approval-wait T§1
+    Command("suite", PARTNER_PHASES, TASK_KINDS),  # suite warden T§6
 )
 # strong-weak T§5, partner-tests T§4: the commands that give the card back, end the lead's turn or change the tested
 # tip, refused while a partner runs
 PARTNER_RELEASING = frozenset({"done", "yield", "block", "handoff", "make-task", "ask", "fail", "teamreview",
                                "wait", "changes", "tests-failed", "verify", "integrate", "sync"})
+# suite warden T§6: with a full test run open, the first refuse and the second end the run and go on
+SUITE_REFUSED = frozenset({"done", "changes", "sync", "integrate", "tests-failed", "ask", "wait"})
+SUITE_ENDING = frozenset({"yield", "block", "fail"})
 BY_NAME: dict[str, Command] = {command.name: command for command in COMMANDS}
 NAMES = frozenset(command.name.split()[0] for command in COMMANDS)  # the words the command line registers
 
@@ -336,7 +340,23 @@ def _partners_checked(name: str, ctx: AgentContext) -> AgentContext:
     if ctx.phase in PARTNER_PHASES and name.split()[0] in PARTNER_RELEASING:
         from kankan import partners
         partners.require_none_active(ctx.project, ctx.instance, str(ctx.task["id"]))
+    if ctx.phase in PARTNER_PHASES:
+        _suite_checked(name.split()[0], ctx)
     return ctx
+
+
+def _suite_checked(word: str, ctx: AgentContext) -> None:
+    """Suite warden T§6: a command that changes the tested tip, gives the card on or waits for the user refuses while a
+    full test run of the task is open; one that gives the card up ends the run."""
+    if word not in SUITE_REFUSED and word not in SUITE_ENDING:
+        return
+    from kankan import suitewarden
+    ticket = suitewarden.open_ticket(ctx.project.paths, ctx.instance, str(ctx.task["id"]))
+    if ticket is None:
+        return
+    if word in SUITE_REFUSED:
+        raise KankanError(Status.NEEDS_ACTION, messages.SUITE_OPEN.format(ticket=ticket), {"ticket": ticket})
+    suitewarden.end_tickets(ctx.project.paths, ctx.instance, messages.SUITE_TASK_ENDED, str(ctx.task["id"]))
 
 
 def _remember(ctx: AgentContext, key: str, value: RefValue) -> None:
@@ -1325,6 +1345,11 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
     }
     enabled = partners_enabled(current, phase, record.kind, options)
     workflow["partners"] = bool(enabled)
+    from kankan import suitewarden
+    test_ticket: Optional[dict[str, Any]] = None
+    workflow["suite_warden"] = phase in PARTNER_PHASES and not is_question and suitewarden.enabled(project)
+    if phase in PARTNER_PHASES and not is_question and instance and current.get("id"):
+        test_ticket = suitewarden.task_ticket(project.paths, instance, str(current["id"]))
     step: Optional[str] = None
     progress = analysis.Progress.from_dict(record.analysis)
     if phase == "analysis":
@@ -1361,6 +1386,7 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
         "task_id": current.get("id"), "phase": phase, "kind": kind,
         **({"step": step} if step is not None else {}),
         "workflow": workflow,
+        "test_ticket": test_ticket,
         "card_id": card.id, "short": card.short, "title": fastpoll_titles.effective_title(project, card), "url": card.url,
         "desc": desc, "card_instructions": instructions, "card_instructions_error": problems,
         "checklist": [{"checklist": name, "name": item.name.strip(), "ticked": item.state == "complete"}
@@ -1411,6 +1437,8 @@ def task_text(data: Mapping[str, Any]) -> str:
              f"Branch: {data.get('branch') or '-'} (integration branch {data.get('integration_branch')})",
              f"Worktree: {data.get('worktree')}",
              f"Workflow: {data.get('workflow')}",
+             *([messages.SUITE_TASK_LINE.format(text=f"{data['test_ticket']['ticket']} {data['test_ticket']['state']}")]
+               if data.get("test_ticket") else []),
              f"Next: {data.get('instructions')}", "", "Specification:", str(data.get("desc") or "").rstrip()]
     if data.get("card_instructions"):
         lines += ["", "Card instructions:", str(data["card_instructions"])]

@@ -101,6 +101,16 @@ def _dispatcher(project: Project) -> Dict[str, Any]:
             "stop_requested": state.stop_requested}
 
 
+def _test_ticket(project: Project, name: str) -> Optional[Dict[str, Any]]:
+    """The instance's full test run that is not over: its ticket, state, position and expected end (suite warden T§7)."""
+    from kankan import suitewarden
+    for directory, record in suitewarden.tickets(project.paths):
+        if record.get("instance") == name and suitewarden.is_open(record):
+            found = suitewarden.describe(directory, record)
+            return {key: found[key] for key in ("ticket", "state", "position", "ends_at")}
+    return None
+
+
 def _instance_row(project: Project, name: str, type_name: str, holds: List[str], snap: Snapshot,
                   adapter: Optional[adapters.Adapter]) -> Dict[str, Any]:
     try:
@@ -114,7 +124,8 @@ def _instance_row(project: Project, name: str, type_name: str, holds: List[str],
                            "gave_up": bool(proc.get("gave_up")), "stop_requested": state.stop_requested,
                            "cards": [{"card": card_id, "short": snap.cards[card_id].short if card_id in snap.cards
                                       else None} for card_id in holds],
-                           "cache": None, "status_last": None, "status_silent": False, "blocked": []}
+                           "cache": None, "status_last": None, "status_silent": False, "blocked": [],
+                           "test_ticket": _test_ticket(project, name)}
     if adapter is not None:
         when, exact = promptcache.expiry(project, name, adapter)
         row["cache"] = {"warm": when is not None and when > time.time(), "until": when, "exact": exact}
@@ -369,6 +380,10 @@ def _instance_text(row: Dict[str, Any]) -> List[str]:
         last = row["status_last"]
         parts.append(messages.STATUS_CHANNEL_LAST.format(status=last.get("status"),
                                                          age=max(0, int(time.time() - float(last.get("at") or 0)))))
+    ticket = row.get("test_ticket")
+    if ticket is not None:
+        parts.append(messages.STATUS_TEST_TICKET.format(ticket=ticket["ticket"], state=ticket["state"],
+                                                        position=ticket["position"] or "-", end=ticket["ends_at"] or "-"))
     if row["gave_up"]:
         parts.append(messages.STATUS_GAVE_UP)
     if row["stop_requested"]:
@@ -1000,6 +1015,9 @@ def _fix(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Mappin
     existing = [ref[len(INSTANCE_PREFIX):] for ref in project.refs.list_raw(INSTANCE_PREFIX)]  # read now, not before
     for name in partners.remove_orphans(project.paths, existing):
         fixed.append(Issue("partner_attempts_removed", name, messages.RECONCILE_PARTNERS, True))
+    from kankan import suitewarden
+    for name in suitewarden.end_orphans(project.paths, existing, messages.SUITE_INSTANCE_ENDED):
+        fixed.append(Issue("full_test_run_ended", name, messages.RECONCILE_SUITE, True))
     project.log("reconcile_fix", fixed=len(fixed))
     return fixed, failures
 

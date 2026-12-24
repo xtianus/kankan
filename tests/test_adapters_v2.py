@@ -129,6 +129,9 @@ def test_unreadable_override_files_are_config_errors(tmp_path):
     assert "invalid adapter overrides" in refused(checkout=checkout)
     (checkout / "kankan.tune" / "agents.json").write_text(json.dumps({"claude": "x"}))
     assert "must be an object" in refused(checkout=checkout)
+    (checkout / "kankan.tune" / "agents.json").unlink()
+    (checkout / "kankan.tune" / "agents.json").mkdir()  # reading a directory fails, also as root
+    assert "invalid adapter overrides" in refused(checkout=checkout)
 
 
 # ---------------------------------------------------------------------- validation (§2.1)

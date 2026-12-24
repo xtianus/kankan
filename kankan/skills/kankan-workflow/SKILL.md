@@ -16,7 +16,7 @@ Run `kankan task --json` and act only on what it says. Run it again when a comma
 | `task_id`, `phase` | the task and its phase: `analysis`, `impl`, `review` or `integration` |
 | `kind` | `task`, `question`, `merge_request` or `hold_wip` (a suspension: commit the work in progress and run `kankan yield --json`) |
 | `step` | analysis: `classify`, `functional`, `approve_functional`, `technical`, `approve_technical`, `plan`, `approve_plan` or `complete`; implementation of a card with a plan: `check_plan`, `approve_revised_plan` or `implement` |
-| `workflow` | `tests` (`full`, `focused` or `none`), `verify`, `teamreview`; for analysis `analysis` (`selected` artifacts and `approval_needed`); for implementation `revised_plan_approval` and `skip_objections` (the rules for skipping review objections) |
+| `workflow` | `tests` (`full`, `focused` or `none`), `verify`, `teamreview`; for analysis `analysis` (`selected` artifacts and `approval_needed`); for implementation `revised_plan_approval` and `skip_objections` (the rules for skipping review objections); `suite_warden` (when `workflow.suite_warden` is true, full test runs take a ticket, see Full test runs with the suite warden) |
 | `card_id`, `short`, `title`, `url` | the Trello card |
 | `desc` | the card's description: the specification |
 | `card_instructions`, `card_instructions_error` | instructions on how to work, see Card instructions; the error is set when the description's agent headings are invalid: go on with `desc` and `kankan note` the problem |
@@ -24,6 +24,7 @@ Run `kankan task --json` and act only on what it says. Run it again when a comma
 | `files` | the card's analysis files: `artifact`, `path`, `commit`, `approved` |
 | `reviews` | the review reports, newest last: `n`, `path`, `type`, `outcome_posted` |
 | `review_cycle`, `test_failures` | the counters of the current cycle |
+| `test_ticket` | when `workflow.suite_warden` is true: your full test run that is not over or whose result you have not been told yet, or `null`, see Full test runs with the suite warden |
 | `implementer_type`, `handoff`, `merge_request` | the implementer's agent type, the summary of a handoff, the commit of a merge request |
 | `branch`, `worktree`, `integration_branch` | the card branch, your working directory and the branch the card integrates into |
 | `integration_context` | `null`, or the context of the card's `integration:` branch, see The integration branch |
@@ -55,7 +56,7 @@ A comment of kankan saying that the card was given back because its agent is sta
 
 ## Your phase
 
-Follow the skill of your phase for its steps, the commands it names, their order and the action for each answer of kankan. The agent commands are `task`, `note`, `ask`, `fail`, `block`, `yield`, `question`, `done`, `answer`, `handoff`, `make-task`, `changes`, `teamreview`, `partner`, `wait`, `sync`, `verify`, `integrate` and `tests-failed`. Each phase accepts only its own, and kankan checks every step: a command that fails a check changes nothing, and its message says what to fix.
+Follow the skill of your phase for its steps, the commands it names, their order and the action for each answer of kankan. The agent commands are `task`, `note`, `ask`, `fail`, `block`, `yield`, `question`, `done`, `answer`, `handoff`, `make-task`, `changes`, `teamreview`, `partner`, `suite`, `wait`, `sync`, `verify`, `integrate` and `tests-failed`. Each phase accepts only its own, and kankan checks every step: a command that fails a check changes nothing, and its message says what to fix.
 
 ## Progress and trouble
 
@@ -81,10 +82,26 @@ When the user explicitly asks you, in the live conversation or in a request forw
 
 `workflow.tests` tells you which tests to run in your phase: `full` (the project's whole test suite), `focused` (tests of the changes and what depends on them) or `none`. When `workflow.partners` is true, run them through partners as `kankan-partners` says. The full policy gives reviewers `focused` and gives integrators `none` when `workflow.verify` is true, since `kankan verify` runs the full suite in that case. Documentation-only changes and merges that change no file (such as a merge request with nothing new to merge) have `workflow.tests` set to `none`. `workflow.tests` follows the committed diff: read the task again after committing.
 
+### Full test runs with the suite warden
+
+This section holds only when `workflow.suite_warden` is true. A **full run** is one execution of the project's whole test suite, whether `workflow.tests` or a card instruction asks for it. The suite warden of kankan runs full runs one at a time: you ask for one and get a ticket. Never run the full suite yourself, and never give it to a partner or a teammate. Single files, single tests and focused runs take no ticket.
+
+1. Commit the work, or settle it as you want it tested. No partner attempt may be active.
+2. Run `kankan suite submit --json`. In a project without `test_command`, give the documented command of the full suite: `kankan suite submit --json -- <command>`. `reused: true` means that this commit already passed: that is the result, so do not wait (`--again` insists on a new run).
+3. Run `kankan suite wait --timeout <seconds> --json`, with `suggested_timeout_seconds` of the ticket or a time of your own; without `--timeout`, kankan takes the suggested time. On `waiting: true`, end your turn. On `waiting: false`, the answer is the result.
+4. Leave the worktree unchanged until the run is over: after a change, the run does not happen or does not count.
+5. Act on the prompt that arrives. A passed or failed run is your test result, and `log` holds its output, which you may give a partner to read. A run that did not happen, or during which files changed, tested nothing: ask for a new one when your work is ready. When the time you chose is over, check the ticket again with the command the prompt names (`kankan suite wait --json`, or `kankan verify` for a verification), and never `kankan suite submit` again: the ticket keeps its place.
+
+- A `test_ticket` in the task is your run: use `kankan suite wait --json` for its result or to go on waiting, instead of asking for another one of the same state.
+- Cancel a run you no longer need with `kankan suite cancel --json`. `kankan suite status --json` shows your ticket and the queue.
+- While a run is open, kankan refuses `done`, `changes`, `sync`, `integrate`, `tests-failed`, `ask` and `wait`, while `yield`, `block` and `fail` cancel it.
+- When the prompt says that the user stopped the run, it is neither a pass nor a failure. Do not ask for the same run again on your own: read the log, and when it shows something to fix, fix it and ask for a run of the new state. Otherwise ask the user with `kankan ask` whether to run the suite again or to go on without it; in integration, report with `kankan fail` that the user stopped the run.
+
 ## Processes you start
 
 - While a process you started is running, keep your turn: wait for it and read its outcome before you go on. Never end your turn to wait for it, and do not rely on your harness to wake you when background work ends, even when it offers to.
 - Run commands in the foreground. Start one in the background only to run several at once (such as team review teammates), to work while it runs, or when it may last longer than your harness lets one command run. Then wait for it in the same turn with repeated bounded waits, each shorter than that limit, and read its exit status, for example: start it with `nohup sh -c '<command>; echo "exit $?"' > <log> 2>&1 &`, keep its PID, wait with `timeout 540 tail --pid=<pid> -f /dev/null` until it has exited, then read the log's last line. While partners you started with `kankan partner start` run, wait for them with `kankan partner wait` instead, and end them only with `kankan partner stop`, never with signals.
+- When `workflow.suite_warden` is true, a full test run's ticket is not such a process: kankan runs it and writes to you when it is over, so end your turn after `kankan suite wait` says so.
 - Between two waits, run `kankan task --json`: on `hold: true` or `kind: hold_wip`, follow Suspension.
 - Before any agent command other than `task`, `note`, `teamreview`, `partner` and `card add` (they end your work for now, give the card back, or let kankan synchronize, verify or integrate your branch), wait for every process you started or stop the ones you no longer need. If a process must outlive your turn, ask the user (`kankan ask`; `kankan fail` in a phase without `ask`) instead.
 

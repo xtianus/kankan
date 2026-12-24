@@ -24,8 +24,8 @@ from kankan import build, gitutil
 from kankan.boardreader import LIVE
 from kankan.config import Paths, project_lock
 from kankan.errors import KankanError, Status
-from kankan import adapters, config, listnames, messages, tune
-from kankan.trello import BOARD_TOO_MANY_LISTS, TOO_MANY_ARCHIVED
+from kankan import adapters, config, listnames, messages, suiteturns, tune
+from kankan.trello import BOARD_TOO_MANY_LISTS
 
 if TYPE_CHECKING:
     from kankan.project import Project
@@ -343,6 +343,53 @@ def check_properties(main_checkout: Path, fix: bool) -> List[Check]:
 def _ignored(main_checkout: Path, relative: str) -> bool:
     """Whether Git ignores the file (a committed file is not ignored, whatever ``.gitignore`` says)."""
     return gitutil.run(main_checkout, ["check-ignore", "-q", relative], check=False).returncode == 0
+
+
+def _turn_text(minutes: int) -> str:
+    """The longest turn in words, such as ``1 hour 30 minutes``."""
+    hours, rest = divmod(minutes, 60)
+    return " ".join(f"{count} {unit}{'' if count == 1 else 's'}"
+                    for count, unit in ((hours, "hour"), (rest, "minute")) if count)
+
+
+def check_suite_warden(project: Project, fix: bool) -> List[Check]:
+    """The suite warden in force, always reported, and with it on, its turn folder (suite warden F§7.3, T§10). Only
+    the default folder is ever created."""
+    settings = project.settings
+
+    def source(key: str) -> str:
+        found = settings.source(key)
+        return messages.DOCTOR_SUITE_DEFAULT if found is None else messages.DOCTOR_SUITE_SET_IN.format(file=found)
+
+    if not settings.get("suite_warden"):
+        return [Check("suite-warden", OK, messages.DOCTOR_SUITE_WARDEN_OFF.format(warden=source("suite_warden")))]
+    raw = settings.get("suite_turn_folder")
+    line = messages.DOCTOR_SUITE_WARDEN_ON.format(
+        warden=source("suite_warden"), folder=raw, source=source("suite_turn_folder"),
+        turn=_turn_text(settings.get("suite_longest_turn_minutes")))
+    return [Check("suite-warden", OK, line), _check_suite_folder(raw, fix)]
+
+
+def _check_suite_folder(raw: str, fix: bool) -> Check:
+    folder = suiteturns.folder(raw)
+    default = suiteturns.is_default(folder)
+    existed = folder.exists()
+    result = suiteturns.check(folder, create=fix and default)
+    if default and not existed and not fix:
+        return Check("suite-folder", WARN, messages.DOCTOR_SUITE_FOLDER_ABSENT.format(folder=raw),
+                     messages.DOCTOR_RUN_FIX)
+    if result.problem is not None:
+        step = messages.DOCTOR_SUITE_FOLDER_STEP.format(folder=raw) if default else \
+            messages.DOCTOR_SUITE_FOLDER_COMMANDS.format(commands=" && ".join(suiteturns.commands(folder)))
+        return Check("suite-folder", MANUAL,
+                     messages.DOCTOR_SUITE_FOLDER_PROBLEM.format(folder=raw, reason=result.problem), step)
+    if result.network is not None:
+        return Check("suite-folder", WARN,
+                     messages.DOCTOR_SUITE_FOLDER_NETWORK.format(folder=raw, kind=result.network),
+                     messages.DOCTOR_SUITE_FOLDER_NETWORK_STEP)
+    if not existed:
+        return Check("suite-folder", FIXED, messages.DOCTOR_SUITE_FOLDER_CREATED.format(folder=raw))
+    return Check("suite-folder", OK, messages.DOCTOR_SUITE_FOLDER_OK.format(folder=raw))
 
 
 _TUNE_ENTRIES = {"readme.md", ".gitignore", tune.COMMITTED_FILE, tune.LOCAL_FILE, "agents.json", "skills-override",
@@ -783,18 +830,11 @@ def online_checks(project: Project, fix: bool, found: Found) -> None:
 
 
 def _obsolete_labels(project: Project, fix: bool, found: Found) -> None:
-    """Delete (with ``fix``) or list the dynamic labels on no card (obsolete-labels T§3). Runs last, so that a failure
-    hides no other finding; the labels deleted before one are reported."""
+    """Delete (with ``fix``) or list the dynamic labels no unarchived card carries (obsolete-labels T§3, phase-labels
+    T§4). Runs last, so that a failure hides no other finding; the labels deleted before one are reported."""
     from kankan import labels
     name = "obsolete-labels"
-    try:
-        obsolete = labels.obsolete_labels(project)
-    except KankanError as err:
-        if err.status != Status.NEEDS_ACTION or not err.data or err.data.get("reason") != TOO_MANY_ARCHIVED:
-            raise
-        found(Check(name, WARN, messages.DOCTOR_OBSOLETE_LABELS_UNKNOWN,
-                    messages.DOCTOR_OBSOLETE_LABELS_UNKNOWN_STEP))
-        return
+    obsolete = labels.obsolete_labels(project)
 
     def names(of: List[str]) -> str:
         return ", ".join(f"`{label}`" for label in of)
@@ -883,6 +923,7 @@ def project_checks(cwd: Path, fix: bool, online: bool, found: Found) -> None:
     found(check_running_version(paths))
     _report(check_tune(project.main_checkout, fix), found)
     _report(check_properties(project.main_checkout, fix), found)
+    _report(check_suite_warden(project, fix), found)
     found(check_hook(paths, fix))
     found(check_exclude(paths, fix))
     _report(check_branches(project, fix), found)

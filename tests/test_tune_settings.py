@@ -61,12 +61,14 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     assert all(s.default == "no" and not s.local for s in workflow)
     setting = by_key()["workflow.skip-affected-files-check"]
     assert (setting.default, setting.local, setting.kind) == ("no", False, "bool")
-    assert len(keys) == 17 + 38  # the 17 workflow defaults and the 38 other rows of the table
+    assert len(keys) == 17 + 42  # the 17 workflow defaults and the 42 other rows of the table
 
 
 def test_table_defaults_and_local_markers_are_those_of_the_specification():
     table = by_key()
-    expected = {"test_command": "", "test_timeout": "1800", "spec_dir": "aispecs", "plan_dir": "aiplans",
+    expected = {"test_command": "", "test_timeout": "1800", "suite_warden": "yes",
+                "suite_turn_folder": "~/.config/kankan/suitewarden", "suite_longest_turn_minutes": "120",
+                "suite_short_wait_minutes": "5", "spec_dir": "aispecs", "plan_dir": "aiplans",
                 "push_main": "no", "main_moved_retries": "5", "delete_card_branches": "no", "project_name": "",
                 "worktree_root": "~/coding/.kankan", "session_prefix": "kk-", "idle_ready_minutes": "10",
                 "idle_exit_minutes": "", "screen_blocked_minutes": "3", "ready_settle_seconds": "10",
@@ -80,7 +82,7 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
     assert {key: table[key].default for key in expected} == expected
     assert table["doc_globs"].default == "*.md, *.txt, *.doc, *.docx, *.pdf, docs/**, aispecs/**, aiplans/**, aiknowledge/**"
     local = {s.key for s in tune.SETTINGS if s.local}
-    assert local == {"push_main", "project_name", "worktree_root", "session_prefix", "idle_exit_minutes",
+    assert local == {"suite_turn_folder", "push_main", "project_name", "worktree_root", "session_prefix", "idle_exit_minutes",
                      "screen_blocked_minutes", "ready_settle_seconds", "start_failure_threshold", "harness_ready_seconds",
                      "write_quiet_seconds", "tail_lines", "login_poll_minutes", "login_attempt_minutes", "login_probe_seconds",
                      "poll_seconds", "wait_poll_seconds", "settings_poll_seconds", "fast_poll_seconds", "fast_window_seconds", "trello_timeout",
@@ -585,3 +587,35 @@ def test_empty_overlap_ignore_is_valid(tmp_path):
     settings = tune.Settings.load(tmp_path)
     assert settings.get("overlap_ignore") == []
     assert settings.problems() == []
+
+
+@pytest.mark.parametrize("value", ["/data/exchange/kankan-suite", "~/.config/kankan/suitewarden", "/a//b/", "~/"])
+def test_user_path_accepts_full_and_home_paths_as_written(main, value):
+    put(main, COMMITTED, f"suite_turn_folder={value}\n")
+    settings = tune.Settings.load(main)
+    assert settings.get("suite_turn_folder") == value and settings.problems() == []
+
+
+@pytest.mark.parametrize("value", ["", "relative/path", "~", "~user/x", "/a/../b", "~/..", "./x"])
+def test_user_path_rejects_other_values_and_takes_the_default(main, value):
+    put(main, COMMITTED, f"suite_turn_folder={value}\n")
+    settings = tune.Settings.load(main)
+    assert settings.get("suite_turn_folder") == "~/.config/kankan/suitewarden"
+    assert any("`suite_turn_folder`" in problem for problem in settings.problems())
+    assert settings.source("suite_turn_folder") is None
+
+
+def test_source_names_the_file_in_force(main):
+    settings = tune.Settings.load(main)
+    assert settings.source("suite_warden") is None
+    put(main, COMMITTED, "suite_warden=yes\nsuite_turn_folder=/shared\n")
+    settings = tune.Settings.load(main)
+    assert settings.source("suite_warden") == "kankan.tune/config.properties"
+    assert settings.source("suite_turn_folder") == "kankan.tune/config.properties"
+    put(main, LOCAL, "suite_turn_folder=/mine\n")
+    settings = tune.Settings.load(main)
+    assert settings.get("suite_turn_folder") == "/mine"
+    assert settings.source("suite_turn_folder") == "kankan.tune/config.local.properties"
+    assert settings.source("suite_warden") == "kankan.tune/config.properties"
+    put(main, LOCAL, "suite_turn_folder=nowhere\n")  # the invalid local value wins: the default is in force
+    assert tune.Settings.load(main).source("suite_turn_folder") is None

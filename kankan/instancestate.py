@@ -72,10 +72,10 @@ class InstanceState:
     card in the state of the process acting (workflow T§19.2), so the state is a ``cards.ActorState``."""
     task: dict[str, Any] | None = None  # id, card, phase, kind, assignment, prompted_at, integration_branch, ...
     assignment_hint: dict[str, Any] | None = None  # the dispatcher's assignment for an idle instance
-    # starting, idle, working, waiting_human, limited, suspending, closing, stopping, logged_out; None while no
+    # starting, idle, working, waiting_human, waiting_tests, limited, suspending, closing, stopping, logged_out; None while no
     # launcher has written the state (the instance has not started)
     launcher_state: Optional[str] = None
-    state: Optional[str] = None  # shown to the user: working, waitinguser, idle, stalled (derived, agents T§5.3)
+    state: Optional[str] = None  # shown to the user: working, waitinguser, waitingtests, idle, stalled (derived, agents T§5.3)
     signal: dict[str, Any] | None = None  # {task_id, kind, payload}
     label_causes: dict[str, dict[str, dict[str, str]]] = field(default_factory=dict)
     comment_cursor: Dict[str, str] = field(default_factory=dict)
@@ -149,7 +149,7 @@ class InstanceState:
         self.convergence_failures.pop(card_id, None)
 
 
-SIGNALS = ("done", "released", "waiting", "continue")  # agents technical §5.3
+SIGNALS = ("done", "released", "waiting", "continue", "waitingtests")  # agents technical §5.3, suite warden T§7
 
 
 class Store:

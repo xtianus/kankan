@@ -22,6 +22,7 @@ def card_with(*lists):
 def test_workflow_items_are_the_seventeen_of_the_specification_in_order():
     assert checklists.USER_COMMANDS == "User Commands"
     assert checklists.SKIP_AFFECTED_FILES_CHECK == "skip affected files check"
+    assert checklists.STOP_TEST_SUITE == "Stop test suite"
     assert checklists.WORKFLOW_ITEMS == (
         "skip functional specification", "skip technical specification", "skip implementation plan",
         "skip analysis phase", "skip review phase", "skip all tests", "skip full test suite and kankan verify",

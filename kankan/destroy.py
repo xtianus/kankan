@@ -29,9 +29,10 @@ from kankan.refstore import (CARD_PREFIX, DISPATCHER_REF, INSTANCE_PREFIX, INTEG
                              validate_seat)
 from kankan.tmux import Tmux
 from kankan.trello import TrelloClient
-from kankan import agents_up, config, init, instances, listnames, messages, partners, teamreview, tmux_names, tune
+from kankan import (adapters, agents_up, config, init, instances, listnames, messages, partners, suitewarden, teamreview, tmux_names,
+                    tune)
 from kankan.instancestate import INSTANCES_DIR
-from kankan.labels import resume_time
+from kankan.labels import is_agent_label, resume_time
 from kankan.worktrees import worktree_list
 
 DEFAULT_INTEGRATION_BRANCH = "kankan-agents"
@@ -1232,8 +1233,8 @@ class BoardPlan:
     cards: Dict[str, List[str]] = field(default_factory=dict)  # target list ID -> card IDs, open and archived
     list_names: Dict[str, str] = field(default_factory=dict)  # target list ID -> current name, display only
     seat_lists: List[str] = field(default_factory=list)  # seat lists not already archived
-    labels: List[str] = field(default_factory=list)  # Resume label IDs to delete
-    label_names: Dict[str, str] = field(default_factory=dict)  # Resume label ID to delete -> name, display only
+    labels: List[str] = field(default_factory=list)  # agent type and Resume label IDs to delete
+    label_names: Dict[str, str] = field(default_factory=dict)  # label ID to delete -> name, display only
     kept_labels: List[str] = field(default_factory=list)  # Resume label names a card outside the targets carries
     kept_lists: List[Tuple[str, str]] = field(default_factory=list)  # (ID, current name) of the emptied kept lists
     targets: Set[str] = field(default_factory=set)  # every target list ID of the configuration
@@ -1319,6 +1320,15 @@ def _target_lists(cfg: Binding) -> Tuple[List[str], List[str]]:
     return [list_id for list_id, _ in cfg.kept_lists], list(cfg.seat_lists)
 
 
+def _label_harnesses(ctx: Ctx) -> List[str]:
+    """The harnesses whose agent type labels are kankan's (phase-labels T§5), those of the shipped adapters when an
+    adapter file cannot be read."""
+    try:
+        return adapters.adapter_types(ctx.paths.repo, installed_only=False)
+    except KankanError:
+        return adapters.shipped_types()
+
+
 def board_plan(ctx: Ctx) -> Tuple[Optional[BoardPlan], Optional[str]]:
     """What destroy does on the board (operations T§7 step 2), read only (GET requests only).
 
@@ -1381,14 +1391,16 @@ def board_plan(ctx: Ctx) -> Tuple[Optional[BoardPlan], Optional[str]]:
             plan.cards.setdefault(list_id, []).append(card_id)
         else:
             outside.update(label_ids)
+    harnesses = _label_harnesses(ctx)
     for label_id, label_name in read.labels.items():
-        if resume_time(label_name) is None:
-            continue
-        if label_id in outside:
-            plan.kept_labels.append(label_name)
-        else:
-            plan.labels.append(label_id)
-            plan.label_names[label_id] = label_name
+        if not is_agent_label(label_name, harnesses):  # an agent type label goes whoever carries it
+            if resume_time(label_name) is None:
+                continue
+            if label_id in outside:
+                plan.kept_labels.append(label_name)
+                continue
+        plan.labels.append(label_id)
+        plan.label_names[label_id] = label_name
     plan.list_names = {list_id: read.lists[list_id][0] for list_id in kept_ids + seat_ids if list_id in read.lists}
     plan.seat_lists = [list_id for list_id in seat_ids if list_id in read.lists and not read.lists[list_id][1]]
     plan.kept_lists = [(list_id, read.lists[list_id][0]) for list_id in kept_ids if list_id in read.lists]
@@ -1819,10 +1831,10 @@ def _trello_failure(err: KankanError) -> str:
 
 def _recheck_board(ctx: Ctx, board: BoardPlan) -> BoardPlan:
     """Under the lock: the board is inventoried again; its name and binding must be those the user confirmed
-    (operations F§7 step 6), and it may hold no card or Resume label the user did not confirm, nor a confirmed card in another of
-    kankan's lists (destroy would delete what the user did not see, or strand it once the configuration is gone).
-    Returns the fresh plan: what left kankan's lists, or a Resume label a card outside them now carries, is no
-    longer deleted, and the report shows the current names."""
+    (operations F§7 step 6), and it may hold no card, agent type label or Resume label the user did not confirm, nor a
+    confirmed card in another of kankan's lists (destroy would delete what the user did not see, or strand it once the
+    configuration is gone). Returns the fresh plan: what left kankan's lists, or a Resume label a card outside them now
+    carries, is no longer deleted, and the report shows the current names."""
     fresh, _ = board_plan(ctx)
     changed = KankanError(Status.NEEDS_ACTION, messages.DESTROY_BOARD_CHANGED_AFTER)
     if fresh is None or fresh.name != board.name or fresh.has_block != board.has_block \
@@ -1833,7 +1845,7 @@ def _recheck_board(ctx: Ctx, board: BoardPlan) -> BoardPlan:
         if any(confirmed.get(card_id) != list_id for card_id in card_ids):
             raise changed  # a new card, or a confirmed one now in another of kankan's lists
     if set(fresh.labels) - set(board.labels):
-        raise changed  # a new Resume label
+        raise changed  # a new agent type or Resume label
     if set(fresh.seat_lists) - set(board.seat_lists):
         raise changed  # a seat list reopened since the inventory
     return fresh
@@ -2243,6 +2255,7 @@ def _execute(ctx: Ctx, tmux: Tmux, say: Callable[[str], None], local: LocalPlan,
                             if report["board"] else 0, labels=len(report["board"]["labels_deleted"])
                             if report["board"] else 0, worktrees=len(report["worktrees_removed"]),
                             refs=report["refs_deleted"], state=len(local.state), follow=False)
+            suitewarden.end_tickets(ctx.paths, None, messages.SUITE_INSTANCE_ENDED)
             partners.remove_orphans(ctx.paths, [], strict=True)  # strong-weak T§6.4: keep records for a cleanup retry
             _remove_state(ctx.paths.kankan_dir)
         except OSError as err:

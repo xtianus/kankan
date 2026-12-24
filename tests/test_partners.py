@@ -2,11 +2,14 @@
 their refusals, the waits and the refusal of agent commands run by partners."""
 import json
 import os
+import subprocess
+import sys
 import time
 
 import pytest
 
 from kankan import instancestate, messages, partners
+from tests.conftest import ROOT
 from tests.helpers import bind_project, write_settings
 from tests.partner_helpers import (CLAUDE_PARTNER, CODEX_PARTNER, SESSION, brief, implementer, record, set_up,
                                    wait_final)
@@ -525,13 +528,14 @@ def test_every_agent_command_from_a_partner_is_refused_and_changes_nothing(proje
     card, lead = implementer(project, fake_trello, agents)
     before = json.dumps(fake_trello.state, sort_keys=True, default=str)
     monkeypatch.setenv(partners.ENV_VAR, f"{lead.instance}/t/1")
-    for argv in (("task",), ("note", "hello"), ("done",), ("yield",), ("partner", "list"), ("ask", "x"), ("wait",)):
+    for argv in (("task",), ("note", "hello"), ("done",), ("yield",), ("partner", "list"), ("ask", "x"), ("wait",),
+                 ("suite", "status")):
         code, envelope = lead.run(*argv)
         assert (code, envelope["status"]) == (31, "not_owner"), argv
         assert envelope["message"] == messages.PARTNER_COMMAND_REFUSED
     assert json.dumps(fake_trello.state, sort_keys=True, default=str) == before
     refused = [e for e in auditlog.read(project.paths) if e.get("event") == "partner_command_refused"]
-    assert [e["command"] for e in refused] == ["task", "note", "done", "yield", "partner", "ask", "wait"]
+    assert [e["command"] for e in refused] == ["task", "note", "done", "yield", "partner", "ask", "wait", "suite"]
     assert cli.main(["status", "--json"]) in (0, 14)  # a user command is not an agent command
 
 
@@ -547,6 +551,17 @@ def test_a_partner_without_the_variable_is_refused_by_ancestry(project, fake_tre
     assert (result["code"], envelope["status"], envelope["message"]) == (31, "not_owner",
                                                                         messages.PARTNER_COMMAND_REFUSED)
     assert record(project, lead)["status"] == "done"
+
+
+def test_a_partner_can_run_the_tests_of_kankan(tmp_path):
+    """`tests/conftest.py` clears `KANKAN_PARTNER`, so the agent commands of a suite run by a partner are not refused."""
+    env = {key: value for key, value in os.environ.items() if not key.startswith("PYTEST_")}
+    env.update({partners.ENV_VAR: "integration-devin-1/t/1", partners.DIR_VAR: str(tmp_path / "attempt")})
+    done = subprocess.run(
+        [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "--basetemp", str(tmp_path / "inner"),
+         "tests/test_block_resolve.py::test_resolve_without_blocked_merge_says_comment_and_move"],
+        cwd=ROOT, env=env, capture_output=True, text=True, timeout=120)
+    assert done.returncode == 0, done.stdout + done.stderr
 
 
 def test_a_task_directory_removed_while_it_is_listed_is_skipped(project, monkeypatch):

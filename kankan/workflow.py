@@ -159,7 +159,7 @@ class InstanceView:
     harness: str
     type: str  # the type of its ref
     liveness: str
-    state: Optional[str] = None  # working, waitinguser, idle, stalled (its state file)
+    state: Optional[str] = None  # working, waitinguser, waitingtests, idle, stalled (its state file)
     launcher_state: Optional[str] = None
     gave_up: bool = False
     # an unrecognized screen held for `screen_blocked_minutes`, or a dirty worktree without a card (agents T§5.9)
@@ -174,6 +174,8 @@ class InstanceView:
     # its agent failed to start `start_failure_threshold` times in a row: its type takes no card in its phase, the
     # instance is kept (assignment fallback T§4)
     not_starting: bool = False
+    # `waitingtests` that counts as working (suite warden F§6): a short wait, the integrator's, or one without estimate
+    short_test_wait: bool = False
 
     def working(self) -> bool:
         """Counts as `working` for `one-working` (agents T§6.3 rule 2): its state says so, or it holds an `assigned`
@@ -183,6 +185,8 @@ class InstanceView:
             return False
         if self.state == "working":
             return True
+        if self.state == "waitingtests" and not self.restarted:  # restarted: its ticket ended, its agent works
+            return self.short_test_wait
         return (self.assigned or self.restarted) and self.state not in ("waitinguser", "stalled")
 
     def idle(self) -> bool:

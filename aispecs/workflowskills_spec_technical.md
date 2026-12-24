@@ -36,6 +36,8 @@ The prompt names the phase skill, and the agent reads `kankan-workflow` and its 
 
 ## 4. Skill contents
 
+[suite warden T§12](suitewarden_spec_technical.md#12-task-and-skills) adds the passages on full test runs with the suite warden.
+
 **Implements F§3.1–F§3.5, workflow F§11.6.** The shipped texts state, in the agent's terms, the steps of F§3 with the commands below. They are written in English, in imperative sentences, and end with the list of statuses and what to do on each ([§7](#7-statuses)).
 
 ### 4.1 `kankan-workflow`
@@ -86,6 +88,8 @@ The prompt names the phase skill, and the agent reads `kankan-workflow` and its 
 
 ## 5. Agent commands
 
+[suite warden T§6](suitewarden_spec_technical.md#6-the-kankan-suite-command) adds the command `kankan suite`.
+
 **Implements F§5, workflow F§6–F§10.** Changed: `agentcmds.py`, `integrate.py`, `qa_answer.py`, `analysis.py`.
 
 ### 5.1 Identification and checks common to all
@@ -131,6 +135,8 @@ The prompt names the phase skill, and the agent reads `kankan-workflow` and its 
 When the last selected artifact is approved at hand-over, analysis completes directly (`signal: done`). After a release (move, archive, `HOLD`, recovery), every command answers `not_owner` and posts nothing; a late `answer` or `handoff` of a card that left `Implementation` during the turn gets `not_owner`. A command repeated after an ambiguous failure recognizes its own earlier effect ([workflow T§3.3](workflow_spec_technical.md#33-ref-transactions)) and answers `success`.
 
 ## 6. The task
+
+[suite warden T§12](suitewarden_spec_technical.md#12-task-and-skills) adds `workflow.suite_warden` and `test_ticket`.
 
 **Implements F§5, workflow F§5 (comments as context), workflow F§9.8.4, workflow F§11.3.** Changed from `agentcmds.task`.
 
