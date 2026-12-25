@@ -74,7 +74,6 @@ class Record:
     cause: str | None = None
     block: dict[str, Any] | None = None
     pos: float | None = None
-    normalization_stay: int | None = None  # workflow T§6: the Normalization stay that normalized the card
     # limit-reassign T§1: the reassignment offer of a holder stalled by a usage limit, and its handover journal
     limit_reassign: dict[str, Any] | None = None
     # limit-reassign T§5: a question reassigned with every input answered waits for a member input newer than ``at``

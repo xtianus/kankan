@@ -1,8 +1,8 @@
-# Normalizing a card again — technical specification (not implemented)
+# Normalizing a card again — technical specification
 
 Implements the [functional specification](renormalize_spec_functional.md) (`F§`). Changes [workflow T§6](workflow_spec_technical.md#6-normalization) (Normalized, Each poll, Stays). The code is `kankan/normalize.py`, run by the dispatcher.
 
-**Names of the agent boxes.** Since the functional specification was written, normalization offers `do not use <harness> for <phase>` instead of `only use <harness> for <phase>` ([excluded-agents F§2](excluded-agents_spec_functional.md#2-the-items-kankan-offers)). F§3 and F§6 test 5 apply to the `do not use` boxes: they are added unticked. The `only use` boxes of older cards are boxes already on the card: they stay with their ticks. They are not a former name of the `do not use` boxes, whose meaning is the opposite, and must not be added to `checklists.FORMER_NAMES`.
+**Boxes of earlier versions.** The `only use <harness> for <phase>` boxes of older cards are boxes already on the card: they stay with their ticks. They are not a former name of the `do not use` boxes, whose meaning is the opposite, and must not be added to `checklists.FORMER_NAMES`.
 
 ## 1. When a card is normalized
 
@@ -68,4 +68,3 @@ Also a merge request that comes back with `✅ ` and without its `skip analysis 
 - [Workflow F§5.1](workflow_spec_functional.md#51-normalization): every card that enters is normalized; a box added to a card that has it under a former name takes its tick; the paragraphs on the comment, on later changes, "Prefix removed by hand" and "A card removed from `HOLD` before it is normalized" follow F§2 to F§4, with a link to them.
 - [Workflow T§6](workflow_spec_technical.md#6-normalization): "Normalized", steps 2 to 4 of "Each poll", "A `HOLD` removed before normalization" and "Stays" follow §1 to §3.
 - [Strong-weak F§3](strong-weak_spec_functional.md#3-the-workflow-item) and [T§4](strong-weak_spec_technical.md#4-the-workflow-item-and-the-task): normalization adds the new name with the tick of the former one.
-- F§3 and F§6 test 5 of the functional specification: `do not use` instead of `only use`, as said at the top of this file.

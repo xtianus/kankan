@@ -39,7 +39,7 @@ kankan is meant to be an open source project: it holds no hard-wired reference t
 | **Agent type** | Harness + versioned model + effort, written `<harness>-<family><version>-<effort>`, for example `claude-opus55-medium` or `codex-gpt61sol-high` ([agents §3](workflowagents_spec_functional.md#3-agent-types)). |
 | **Agent instance** | One agent of some type running in a tmux session for one phase, named `<phase>-<harness>-<n>` (e.g. `impl-claude-2`). Its state is `working`, `waitinguser`, `idle` or `stalled` ([agents §5](workflowagents_spec_functional.md#5-agent-instances)). |
 | **Phase** | A step of the workflow, and the board list holding the cards in that step: analysis, implementation, review, integration ([§5](#5-phases)). The phase keys are `analysis`, `impl`, `review`, `integration`. Normalization, before analysis, is an optional step run by kankan alone, without agents ([§5.1](#51-normalization)). |
-| **Normalized card** | A card in `Normalization` that kankan has prepared: `HOLD` set, the `Workflow` checklist added, the title prefixed with `✅ ` ([§5.1](#51-normalization)). |
+| **Normalized card** | A card in `Normalization` that kankan has prepared in its current stay there: `HOLD` set, the `Workflow` checklist added, the title prefixed with `✅ ` ([§5.1](#51-normalization)). |
 | **Task card** | A card that asks for work producing a change to the repository. |
 | **Question card** | A card that asks a question, labelled `question`; it is answered through comments and produces no commit unless it turns into a task ([§7](#7-question-cards)). |
 | **Holding** | An instance holds a card from the time it takes it until it releases it, including while it waits for the user or stalls. A card has at most one holder. |
@@ -197,13 +197,13 @@ Normalization is an optional step before analysis: the user uses it for a card w
 
 **Cards in normalization.** No agent takes a card in `Normalization`. A card needs no description to be normalized ([§9.2](#92-cards-without-a-description) applies once it reaches a phase list). A card there stays in the workflow: its card branch, counters and records are kept, and a started card keeps its claim order ([§8](#8-implementation-order-and-overlapping-cards)); while it is on `HOLD`, which kankan adds when it normalizes a card, it holds back no other card. Moving a card from `Blocked` to `Normalization` unblocks it as a move to a phase list does ([§9.5](#95-blocked-cards)).
 
-**Normalizing.** For each card in `Normalization` that is not yet normalized, kankan, within one poll of the board:
+**Normalizing.** Every card that enters `Normalization` is normalized, also when it was normalized in an earlier stay and whatever its title, labels and checklists say ([renormalize F§2](renormalize_spec_functional.md#2-entering-normalization)). For each card there that is not yet normalized in its current stay, kankan, within one poll of the board:
 1. adds the `HOLD` label, unless the card has it;
 2. adds the `Workflow` checklist if it is missing;
-3. adds all missing `Workflow` items from [§4.3](#43-card-checklists), ticked or not as the workflow defaults say ([ops §2.5](workflowops_spec_functional.md#25-workflow-customization)), except `skip analysis phase` and `skip review phase` on merge requests, which it adds ticked whatever the defaults; it never changes an item already on the card;
+3. adds all missing `Workflow` items from [§4.3](#43-card-checklists), ticked or not as the workflow defaults say ([ops §2.5](workflowops_spec_functional.md#25-workflow-customization)), except `skip analysis phase` and `skip review phase` on merge requests, which it adds ticked whatever the defaults; a renamed item is added with the tick of the item under its former name when the card has that one ([renormalize F§3](renormalize_spec_functional.md#3-boxes-and-ticks)); it never changes an item already on the card;
 4. once all of the above is on the card, gives the card its card members when [§14.1](#141-kankans-account-and-notifications) says so, prefixes the title with `✅ ` and comments "kankan: this card is normalized. Tick or untick the items you want in the `Workflow` checklist, then remove the `HOLD` label to send the card on."
 
-The card is then **normalized**. Items the user ticked or added, and checklists and labels they added, are kept. Normalizing a card that already has everything only adds the prefix and the comment. The comment is written once per stay in `Normalization`. Once the card carries `✅ `, later changes to the offered `Workflow` items (for example another harness serving a phase) and items the user edited or removed do not make it unnormalized: removing `HOLD` routes it.
+The card is then **normalized**. Items the user ticked or added, and checklists and labels they added, are kept. Normalizing a card that already has everything only adds the prefix and the comment. The comment is written once per stay in `Normalization`, also when the card has the comment of an earlier stay. Once the card is normalized, later changes to the offered `Workflow` items (for example another harness serving a phase) and items the user edited or removed do not make it unnormalized: removing `HOLD` routes it.
 
 **Leaving.** When the user removes `HOLD` from a normalized card, kankan removes the `✅ ` prefix and routes the card:
 - A merge-request card goes to the top or bottom of `Implementation` as requested ([§9.6](#96-merge-requests)).
@@ -212,9 +212,9 @@ The card is then **normalized**. Items the user ticked or added, and checklists 
 
 The card keeps its checklist ticks. The user can also move the card out of `Normalization` by hand at any time. kankan removes the `✅ ` prefix and the destination list's usual rules apply.
 
-**Prefix removed by hand.** The `✅ ` prefix shows that the card is normalized. Only removing it from a card still in `Normalization` makes kankan treat the card as not normalized: it normalizes it again, adding back only what is missing (`HOLD` included) and the prefix, without commenting again.
+**Prefix removed by hand.** During a stay, only removing the `✅ ` prefix from a card still in `Normalization` makes kankan treat a normalized card as not normalized: it normalizes it again, adding back only what is missing (`HOLD` included) and the prefix, without commenting again.
 
-**A card removed from `HOLD` before it is normalized** (the user removed the label between kankan's steps) gets `HOLD` again: only a normalized card leaves on the removal of `HOLD`.
+**A card removed from `HOLD` before it is normalized** (the user removed the label between kankan's steps, or before moving a card with the `✅ ` of an earlier stay back to `Normalization`) gets `HOLD` again: only a card normalized in its current stay leaves on the removal of `HOLD`. The limits are in [renormalize F§5](renormalize_spec_functional.md#5-limits).
 
 **Using it or not.** The user chooses at `kankan init` whether to use normalization, and can change the choice by running `init` again ([ops §2.1](workflowops_spec_functional.md#21-kankan-init)). When it is not used, the board has no `Normalization` list: every card starts in `Analysis`, except merge-request cards, created in `Implementation`. When it is used and the list is archived or deleted, no card is normalized until `doctor` restores it, and the other phases go on: it never stops the agents.
 

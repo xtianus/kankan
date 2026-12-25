@@ -1,4 +1,4 @@
-# Normalizing a card again — functional specification (not implemented)
+# Normalizing a card again — functional specification
 
 Every card that enters `Normalization` is normalized, also when it was normalized before. The `Workflow` boxes it lacks are added, and the boxes it has keep their ticks.
 
@@ -31,7 +31,7 @@ A card is **normalized** once kankan has completed these steps in the card's cur
 The rule is the same for a first and for a later normalization:
 
 - **A box already on the card is never changed**: not its tick, not its name, not its position. This holds whoever added or ticked it, and also when the project's workflow defaults have changed since.
-- **A missing box is added** with the tick the workflow defaults give it at that moment ([ops F§2.5](workflowops_spec_functional.md#25-workflow-customization)). As today, `skip analysis phase` and `skip review phase` are added ticked on a merge request, and the `only use <harness> for <phase>` boxes are added unticked. A box the user deleted is a missing box and is added again.
+- **A missing box is added** with the tick the workflow defaults give it at that moment ([ops F§2.5](workflowops_spec_functional.md#25-workflow-customization)). As today, `skip analysis phase` and `skip review phase` are added ticked on a merge request, and the `do not use <harness> for <phase>` boxes are added unticked. A box the user deleted is a missing box and is added again.
 - **A renamed option keeps the user's choice.** If the card has the box under its former name (`skip strong-weak collaboration in implementation`, now `skip partner in implementation`), the box with the new name is added with the tick of the former one instead of the default. The former box stays on the card and has no effect as long as the new one is there.
 
 ## 4. During a stay
