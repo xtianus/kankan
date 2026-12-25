@@ -2,7 +2,7 @@
 
 Implements the [functional](../aispecs/renormalize_spec_functional.md) (`F§`) and [technical](../aispecs/renormalize_spec_technical.md) (`T§`) specifications. Commit once, at the end.
 
-Checked against `kankan-agents` 3e2fd37 (0.3.11), which this branch has merged and which offers the `do not use` boxes.
+Checked against `kankan-agents` 3e2fd37 (0.3.11), which this branch has merged and which offers the `do not use` boxes. Checked again when implementation started: `kankan-agents` is still at 3e2fd37 and the plan holds; the version is therefore 0.3.12.
 
 A trial of steps 2 to 4 in a throwaway copy of 3e2fd37 passed mypy, and tests like those of F§6 1, 2, 7 and 9 failed without the change and passed with it. In `tests/test_normalize.py`, `test_checklists.py`, `test_records.py` and `test_card_add.py`, only the tests named in step 1 as needing a change failed.
 
