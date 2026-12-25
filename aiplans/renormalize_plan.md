@@ -30,6 +30,7 @@ A trial of steps 2 to 4 in a throwaway copy of 3e2fd37 passed mypy, and tests li
 - `aiplans/renormalize_plan.md`
 - `aispecs/renormalize_spec_functional.md`
 - `aispecs/renormalize_spec_technical.md`
+- `aispecs/strong-weak_spec_functional.md`
 - `aispecs/strong-weak_spec_technical.md`
 - `aispecs/workflow_spec_functional.md`
 - `aispecs/workflow_spec_technical.md`
