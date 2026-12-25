@@ -74,7 +74,7 @@ The user may edit either file at any time, also while agents run: kankan picks u
 
 ## 4. `kankan doctor`
 
-[suite warden F§7.3](suitewarden_spec_functional.md#73-what-participants-see-and-the-checks) adds the report on the suite warden and the check of its turn folder, and [suite warden F§4](suitewarden_spec_functional.md#4-the-estimate) the commands `kankan suite status` and `kankan suite cancel`.
+[suite warden F§7.3](suitewarden_spec_functional.md#73-what-participants-see-and-the-checks) adds the report on the suite warden and the check of its turn folder, and [suite warden F§4](suitewarden_spec_functional.md#4-the-estimate) the commands `kankan suite status` and `kankan suite cancel`. [release-install F§6](release-install_spec_functional.md#6-other-changes) sets the advice when `kankan` is not on the login `PATH`, and [F§5](release-install_spec_functional.md#5-new-version-notice) the notice of a new version.
 
 Checks the machine and, inside a clone, the project; fixes what is safe and prints the manual steps for the rest. `doctor` prints each finding as soon as it has it, a long one continuing on the next rows, of at most 120 characters ([doctor-width F§2](doctor-width_spec_functional.md#2-what-the-user-sees)), then the manual steps and the suggestions. It succeeds when no manual step remains and otherwise ends asking for action; warnings do not fail.
 - **Machine:** Git ≥ 2.38, tmux ≥ 3.2, each harness on the `PATH` and its command in full-access mode, `kankan` on the login `PATH`, each harness's login (a failure is a warning), the skill links (installed or refreshed), `KillUserProcesses` (warning), lingering when an autostart unit exists, and older cache folders or files under `~/.cache/kankan/` (offering to delete them; newer cache versions are never touched; when asked only to report or without a terminal, it only reports them).
@@ -176,6 +176,7 @@ Each command is named here without its parameters; its options are described in 
 |---|---|
 | `kankan --version` | Prints `kankan <version>` and exits successfully, from any directory. |
 | `kankan init` | Project setup, given the board's URL ([§2.1](#21-kankan-init)). |
+| `kankan update` | Installs the latest release of kankan, or a given one, for the whole machine, stopping and starting the running projects ([release-install F§4](release-install_spec_functional.md#4-kankan-update)). |
 | `kankan migrate` | Converts the board to the current board version ([§3](#3-board-version-and-kankan-migrate)). |
 | `kankan up` | Saves the agent configuration (the agent types of each phase with their maximum, the teammates) and starts what the board needs ([agents §7.1](workflowagents_spec_functional.md#71-kankan-up)). |
 | `kankan autostart` | Enables or disables the start at boot with the saved configuration ([agents §7.2](workflowagents_spec_functional.md#72-kankan-autostart)). |
@@ -200,7 +201,7 @@ The agents' own commands are part of kankan's implementation, not of this specif
 
 ### 9.2 Version
 
-`kankan --version` shows the installed version; every change to the installed program gets a new one. The board version ([§3](#3-board-version-and-kankan-migrate)) is independent of it.
+`kankan --version` shows the installed version; every change to the installed program gets a new one. The board version ([§3](#3-board-version-and-kankan-migrate)) is independent of it. Releases are published under these versions, and kankan says when a newer one exists ([release-install F§2](release-install_spec_functional.md#2-releases), [F§5](release-install_spec_functional.md#5-new-version-notice)).
 
 ## 10. Acceptance tests
 

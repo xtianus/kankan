@@ -212,7 +212,7 @@ def test_recover_kill_rechecks_lease_after_resolving_tmux_target(project, tmux_s
 
     def run(args, *rest, **kwargs):
         result = original_run(args, *rest, **kwargs)
-        if args[0] == "list-sessions" and not replacement:
+        if "list-sessions" in args and not replacement:
             replacement.append(lease_ref(project, instance_ref(name)))
         return result
 

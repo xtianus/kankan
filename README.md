@@ -2,6 +2,16 @@
 
 kankan coordinates Claude Code and Codex CLI agents through a Trello board. Write a task as a card and let the agents analyse, implement, review and integrate it. Order the work on the board, approve the specifications and plan, and answer questions in the card's comments.
 
+## Install
+
+On Linux, with Python, Git, tmux and pipx ([requirements](docs/user-manual.md#1-requirements)):
+
+```bash
+curl -fsSL https://github.com/xtianus/kankan/releases/latest/download/install.sh | bash
+```
+
+Update later with `kankan update`.
+
 ## How it works
 
 1. **Prepare the card.** Start in `Analysis`, or use the optional `Normalization` list to choose the workflow for this card.

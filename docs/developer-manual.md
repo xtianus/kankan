@@ -263,3 +263,38 @@ Conventions for annotating kankan's Python code. They prevail over any skill or 
 - **Narrow, do not silence**: narrow types with `if x is None: raise ...` or an early return. Never write a bare `# type: ignore`: write `# type: ignore[error-code]  # reason`, and prefer fixing the code.
 - **Annotations never change behaviour**: a commit that only adds annotations changes no logic, and the tests pass unchanged. A real bug found while annotating is fixed in a separate commit with a test; that commit changes the installed program, so it increments [`kankan/VERSION`](../kankan/VERSION) (see [`AGENTS.md`](../AGENTS.md)).
 - **Run `.venv/bin/mypy`** before committing. The settings in `pyproject.toml` apply to all of `kankan/` and target Python 3.10. Mypy requires complete function annotations, reports implicit optional parameters, `Any` returned from a concretely typed function, and unused ignores. The default check excludes `tests/`. `tests/test_typecheck.py` runs mypy with pytest's Python interpreter, so the full test suite enforces the check, including when `kankan verify` runs that suite. See [workflow T§21](../aispecs/workflow_spec_technical.md#21-test-strategy).
+
+## 8. Installing from a clone
+
+Users install kankan from its releases ([user manual §2](user-manual.md#2-installation)). To try a change that is not released, install from a clone:
+
+```bash
+git clone https://github.com/xtianus/kankan.git ~/src/kankan
+pipx install ~/src/kankan              # a copy of the checkout; --force replaces an installed kankan
+kankan skill install
+```
+
+`kankan update` replaces such a copy with a release. With `pipx install --editable ~/src/kankan` the installation runs the checkout, and both `kankan update` and the installation command refuse to replace it. See [section 3.6](#36-replace-an-installed-kankan-for-a-live-run) before replacing an installation that agents use.
+
+## 9. Releasing
+
+Only the maintainer releases, after merging into `main` and running the full test suite. The design is in the [release-install technical specification](../aispecs/release-install_spec_technical.md).
+
+```bash
+deploy/bin/kkghrelease
+```
+
+The script releases the version in `kankan/VERSION` on the local `main`, so it must be higher than the latest release. It checks the clone, shows the version and the notes, asks for confirmation, creates the tag `vX.Y.Z`, pushes it together with `main` and waits for the release to be published. It needs only the usual Git access; `--yes` skips the question.
+
+The tag starts [`.github/workflows/release.yml`](../.github/workflows/release.yml). It checks the tag against `main` and the version, builds the wheel and the installation script, installs them in a fresh Ubuntu 24.04 container with [`deploy/check-install.sh`](../deploy/check-install.sh), and only then publishes the release with `gh`. The notes list what was merged into `main` since the previous release.
+
+- **Immutable releases.** Turn them on once, in the repository's settings on GitHub (General, Releases, release immutability), so that a published release cannot change.
+- **A failed run** publishes nothing and GitHub sends an email with the reason. When the cause was temporary, open the run under Actions on GitHub and re-run all its jobs. When the code is at fault, correct it, raise the version and release again.
+
+### 9.1 Checks at the first release
+
+The local tests cannot reach GitHub or a clean machine. Check these by hand at the first release; the numbers are the acceptance tests of the [functional specification](../aispecs/release-install_spec_functional.md#7-acceptance-tests).
+
+- [ ] **14, publishing.** Merge the version into the local `main` and run `deploy/bin/kkghrelease`. It shows the version and the notes, after `y` pushes `main` and the tag, waits and prints the address of the release. The release has its notes and both files. A merge into `main` without `kkghrelease` publishes nothing.
+- [ ] **1, installing.** In a fresh Ubuntu 24.04 container with Claude Code and Codex and no kankan, run the installation command of the [user manual](user-manual.md#2-installation). It ends with the installed version, `kankan --version` in a new login shell prints the latest release, `kankan doctor` finds the skills of both harnesses, and no clone of kankan is left.
+- [ ] **16, refused releases.** Push by hand a tag that does not match the version on `main`, and one on a commit outside `main`. The workflow fails, nothing is published and the installation command still installs the previous release. Delete the tags afterwards. To check that a version the installation script cannot install is not published, do it in a fork, since it needs a broken `main`.

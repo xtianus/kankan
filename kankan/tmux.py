@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 import uuid
 from typing import Dict, List, Optional
 
@@ -38,7 +39,9 @@ class Tmux:
         return ["tmux"] + (["-L", self.socket] if self.socket else []) + (["-f", self.config] if self.config else [])
 
     def run(self, args: List[str], input: Optional[str] = None, check: bool = True) -> subprocess.CompletedProcess[str]:
-        proc = subprocess.run(self._base() + args, input=input, capture_output=True, text=True)
+        # as Python reads file names: whatever the locale, a folder keeps its bytes and nothing fails to decode
+        proc = subprocess.run(self._base() + args, input=input, capture_output=True,
+                              encoding=sys.getfilesystemencoding(), errors=sys.getfilesystemencodeerrors())
         if check and proc.returncode != 0:
             raise KankanError(Status.INTERNAL_ERROR, f"tmux {args[0]} failed: {proc.stderr.strip()}")
         return proc
@@ -70,20 +73,28 @@ class Tmux:
         proc = self.run(["list-sessions", "-F", "#{session_name}"], check=False)
         return proc.stdout.split() if proc.returncode == 0 else []
 
-    def sessions_with_option(self, option: str) -> Dict[str, str]:
-        """Session names with a user option's value ("" if unset), read in one call (atomic w.r.t. renames)."""
-        proc = self.run(["list-sessions", "-F", "#{session_name}\t#{" + option + "}"], check=False)
+    def sessions_with_option(self, option: str, strict: bool = False) -> Dict[str, str]:
+        """Session names with a user option's value ("" if unset), read in one call (atomic w.r.t. renames).
+        A failure reads as no session; with ``strict``, only the absence of a server does."""
+        # -u: in a non-UTF-8 locale tmux prints the tab and non-ASCII letters as "_"
+        proc = self.run(["-u", "list-sessions", "-F", "#{session_name}\t#{" + option + "}"], check=False)
         if proc.returncode != 0:
+            error = proc.stderr.strip()
+            if strict and not (error.startswith("no server running on ")
+                               or error.endswith("(No such file or directory)")):
+                raise KankanError(Status.NEEDS_ACTION, error or f"tmux failed with exit code {proc.returncode}")
             return {}
-        return dict((line.split("\t", 1) + [""])[:2] for line in proc.stdout.splitlines() if line)
+        # not splitlines(), which also cuts at a byte of some letters read in a single-byte locale
+        return dict((line.split("\t", 1) + [""])[:2] for line in proc.stdout.split("\n") if line)
 
     def session_targets_with_option(self, option: str) -> Dict[str, tuple[str, str]]:
         """Read each session name, stable session ID and option together."""
-        proc = self.run(["list-sessions", "-F", "#{session_name}\t#{session_id}\t#{" + option + "}"], check=False)
+        # -u and split("\n"): as in sessions_with_option
+        proc = self.run(["-u", "list-sessions", "-F", "#{session_name}\t#{session_id}\t#{" + option + "}"], check=False)
         if proc.returncode != 0:
             return {}
         found = {}
-        for line in proc.stdout.splitlines():
+        for line in proc.stdout.split("\n"):
             name, target, owner = (line.split("\t", 2) + ["", ""])[:3]
             if target.startswith("$") and target[1:].isdigit():
                 found[name] = (target, owner)

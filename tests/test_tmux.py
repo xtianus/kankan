@@ -5,8 +5,8 @@ import time
 
 import pytest
 
-from kankan.errors import KankanError
-from kankan.tmux import session_name
+from kankan.errors import KankanError, Status
+from kankan.tmux import Tmux, session_name
 
 pytestmark = pytest.mark.tmux
 
@@ -64,9 +64,43 @@ def test_sessions_with_option_in_one_call(tmux_server, tmp_path):
     assert tmux_server.sessions_with_option("@kankan_repo") == {"one": "/x/y", "two": ""}
 
 
-def test_paste_waits_the_submit_delay_before_a_nonempty_submit_key(monkeypatch):
-    from kankan.tmux import Tmux
+def test_sessions_with_option_reads_non_ascii_values_in_the_c_locale(tmux_server, tmp_path, monkeypatch):
+    tmux_server.new_session("one", str(tmp_path), ["sleep", "60"])
+    tmux_server.set_option("one", "@kankan_repo", "/x/é y")
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.delenv("TMUX", raising=False)
+    assert tmux_server.sessions_with_option("@kankan_repo") == {"one": "/x/é y"}
+    (target, owner), = tmux_server.session_targets_with_option("@kankan_repo").values()
+    assert target.startswith("$") and owner == "/x/é y"
 
+
+def test_sessions_with_option_does_not_cut_a_value_at_a_next_line_character(monkeypatch):
+    """U+0085 is how a byte of ``Å`` reads in ISO-8859-1, and ``splitlines`` would cut there."""
+    tmux = Tmux()
+    output = "one\t/x/\u00c3\x85 y\ntwo\t\n"
+    monkeypatch.setattr(tmux, "run", lambda args, **kwargs: subprocess.CompletedProcess(args, 0, output, ""))
+    assert tmux.sessions_with_option("@kankan_repo") == {"one": "/x/\u00c3\x85 y", "two": ""}
+
+
+@pytest.mark.parametrize("error", ["no server running on /tmp/x/default",
+                                   "error connecting to /tmp/x/default (No such file or directory)"])
+def test_strict_sessions_with_option_is_empty_without_a_server(monkeypatch, error):
+    tmux = Tmux()
+    monkeypatch.setattr(tmux, "run", lambda args, **kwargs: subprocess.CompletedProcess(args, 1, "", error + "\n"))
+    assert tmux.sessions_with_option("@kankan_repo", strict=True) == {}
+
+
+@pytest.mark.parametrize("error", ["error connecting to /tmp/x/default (Permission denied)", "lost server", ""])
+def test_strict_sessions_with_option_raises_when_tmux_cannot_answer(monkeypatch, error):
+    tmux = Tmux()
+    monkeypatch.setattr(tmux, "run", lambda args, **kwargs: subprocess.CompletedProcess(args, 1, "", error + "\n"))
+    with pytest.raises(KankanError) as err:
+        tmux.sessions_with_option("@kankan_repo", strict=True)
+    assert err.value.status is Status.NEEDS_ACTION and (error or "exit code 1") in err.value.message
+    assert tmux.sessions_with_option("@kankan_repo") == {}
+
+
+def test_paste_waits_the_submit_delay_before_a_nonempty_submit_key(monkeypatch):
     events = []
     tmux = Tmux()
     monkeypatch.setattr(tmux, "run", lambda args, **kwargs: events.append(args[0]))
