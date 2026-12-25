@@ -31,6 +31,8 @@ This section and the following ones describe kankan with the suite warden on, wh
 
 **Team review.** Teammates never run the full suite. On a card whose policy is the full suite, they may run focused tests.
 
+The full run of `kankan release` takes a ticket too: it has no card, so none shows 🧪, a comment or `Stop test suite` ([release F§3.2](release_spec_functional.md)).
+
 A person who starts a suite in a terminal, a question agent and an analyst do not take turns ([§12](#12-out-of-scope)).
 
 ## 3. Asking for a run
@@ -49,7 +51,7 @@ The run starts by itself when its turn comes. The agent has nothing to do then, 
 
 **One ticket per worktree.** A new request from the same worktree replaces its ticket that is still waiting, and takes its place at the end of the queue. While the worktree's run is executing, a new request is refused: the agent waits for the run or cancels it first.
 
-**A result that already exists.** When the same commit, with nothing uncommitted, passed the same command in this clone of the project in the last 24 hours, the agent gets that result at once, with the time of that run and its log, and no run starts. The agent can insist on a new run. Failed runs are never reused, and neither is any earlier run for kankan's own verification, which always executes.
+**A result that already exists.** When the same commit, with nothing uncommitted, passed the same command in this clone of the project in the last 24 hours, the agent gets that result at once, with the time of that run and its log, and no run starts. The agent can insist on a new run. Failed runs are never reused, and neither is any earlier run for kankan's own verification or for a release ([release F§3.2](release_spec_functional.md)), which always execute.
 
 **Time limit.** The project's time limit for a test run (30 minutes by default) counts from the moment the suite starts. Time in the queue never counts towards it, nor towards the limit on a partner's attempt.
 
@@ -277,7 +279,7 @@ The card asked to settle these points. The user's approval of this specification
 
 ## 12. Out of scope
 
-- Suites started by people in a terminal, by question agents, by analysts, by continuous integration or by a kankan without the suite warden.
+- Suites started by people in a terminal (other than by `kankan release`, [release F§3.2](release_spec_functional.md)), by question agents, by analysts, by continuous integration or by a kankan without the suite warden.
 - Taking turns between machines, or through a network filesystem.
 - Turns between projects that use different turn folders, and a comparison of the projects by kankan: `kankan doctor` reports only the project it runs in.
 - Priorities: tickets are served in order of arrival only.

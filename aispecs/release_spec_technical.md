@@ -1,4 +1,4 @@
-# `kankan release`: the full suite when the work reaches the user branch — technical specification (not implemented)
+# `kankan release`: the full suite when the work reaches the user branch — technical specification
 
 **Implements:** [`release_spec_functional.md`](release_spec_functional.md) (F below; T is this file).
 **Base:** [suite warden T§4–§6](suitewarden_spec_technical.md) (tickets and runner), [workflow T§15](workflow_spec_technical.md#15-integration-branches) (integration branches), [ops T§5.2](workflowops_spec_technical.md) (administration commands), [ops T§7](workflowops_spec_technical.md) (`destroy`), [card-add T§3](card-add_spec_technical.md) (card creation), [inspector T§1](inspector_spec_technical.md) (redaction).
@@ -13,7 +13,7 @@
 | `kankan/releasecard.py` (new) | the fix card: state, creation, comment on the open one, log |
 | `kankan/releasefind.py` (new) | the agent that looks for the test command |
 | `kankan/suitewarden.py` | tickets of kind `release`, owned by a process instead of an instance |
-| `kankan/admin.py` | `release_force` becomes `reset` |
+| `kankan/admin.py` | `reset` |
 
 State lives in `<gcd>/kankan/release/` (mode 0700): `lock`, `state.json` (`{"fix_card": {"id", "short", "url", "commit"}}`, or `{}`) and `output.log`, the log of the last failed suite.
 
@@ -23,9 +23,9 @@ State lives in `<gcd>/kankan/release/` (mode 0700): `lock`, `state.json` (`{"fix
 
 - `kankan release [--skip-tests | --find-test-command] [--json]`. The two options exclude each other.
 - The parser also accepts an optional positional card and `--force`, hidden from the help. Either one gives `usage_error` with the text of F§6, before anything else.
-- `kankan reset <card> [--json]`: `admin.reset(project, card)`, which is `release_force` without its `force` argument and check. The record changes, the fencing and the detach are unchanged. The audit operation becomes `admin_reset`. The messages `ADMIN_RELEASE*`, `RELEASE_*HELP` and `RECONCILE_REMEDY_RELEASE` are renamed `RESET` and name the new command.
-- **Who.** `cli._suite_by_agent` becomes `cli._by_agent`, used by both commands: an agent or a partner that runs `kankan release` gets `usage_error`.
-- **Board gate.** `release` joins `SELF_CHECKING_COMMANDS`: a release that passes needs no board. [§6](#6-the-fix-card) checks the binding and the board version before its writes. `reset` keeps the ordinary gate, like the command it replaces.
+- `kankan reset <card> [--json]`: `admin.reset(project, card)` clears the record's holder, fences and detaches as [ops T§5.2](workflowops_spec_technical.md#52-administration-commands) states. The audit operation is `admin_reset`, and its messages are `ADMIN_RESET*`, `RESET_HELP` and `RECONCILE_REMEDY_RESET`.
+- **Who.** `cli._by_agent` is used by `kankan suite` and `kankan release`: an agent or a partner that runs `kankan release` gets `usage_error`.
+- **Board gate.** `release` joins `SELF_CHECKING_COMMANDS`: a release that passes needs no board. [§6](#6-the-fix-card) checks the binding and the board version before its writes. `reset` has the ordinary gate.
 - **Progress** goes to stderr, the outcome to stdout or the envelope.
 
 | Outcome | Status | `data` |
@@ -36,7 +36,7 @@ State lives in `<gcd>/kankan/release/` (mode 0700): `lock`, `state.json` (`{"fix
 | the suite failed | `needs_action` | `test_failed: true`, `commit`, `log`, `card` or `card_error` |
 | the run did not complete, or was interrupted | `needs_action` | `reason` |
 
-- **Interruption.** During the command, `SIGTERM` and `SIGHUP` raise `KeyboardInterrupt`, as Ctrl-C does. `release.run` ends what is running in a `finally` and answers `needs_action`.
+- **Interruption.** During the command, `SIGTERM` and `SIGHUP` raise `KeyboardInterrupt`, as Ctrl-C does. Later signals are ignored, so that the ending is completed. `release.run` ends what is running in a `finally` and answers `needs_action`.
 
 ## 3. Checks
 
@@ -49,7 +49,7 @@ State lives in `<gcd>/kankan/release/` (mode 0700): `lock`, `state.json` (`{"fix
 | checkout | `worktrees.where_checked_out(repo, user_branch)`; when it is somewhere, `checkout_obstacle` |
 | test command | `test_command` empty, unless `skip_tests` |
 
-`checkout_obstacle(checkout, old, new)` returns the changed files of `git status --porcelain --untracked-files=no`, else the files in the way that Git does not track: the names of `git diff --name-only --no-renames --diff-filter=A -z old new` that exist in the checkout (`os.path.lexists`). Ignored files count: a plain `git merge --ff-only` would replace a user's ignored `.env` without a word.
+`checkout_obstacle(checkout, old, new)` returns the changed files of `git status --porcelain --untracked-files=no`, else the files in the way that Git does not track: the names of `git diff --name-only --no-renames --diff-filter=A -z old new` that exist in the checkout (`os.path.lexists`). Ignored files count: a plain `git merge --ff-only` would replace a user's ignored `.env` without a word. An untracked file where the release needs a folder is in the way too, as are the untracked files of a folder that the release replaces with a file.
 
 A missing branch gives `config_error`, naming `kankan init`.
 
@@ -61,15 +61,17 @@ A missing branch gives `config_error`, naming `kankan init`.
 
 `release.folder(project, commit) -> Path` prepares `paths.worktree_root / "release"`, beside the instances' worktrees:
 - **Missing:** `git worktree add --force --detach`. `--force` takes over the registration of a folder the user deleted, without a `git worktree prune`, which would also drop other worktrees whose folder is missing for the moment. The marker file `kankan-release` in its Git administrative directory marks it as kankan's.
-- **Present:** it must be a linked worktree of this repository (`worktrees.registered_linked`) with that marker, otherwise `needs_action` naming the path. Then `git reset --hard`, `git clean -ffd` (ignored files stay) and `git checkout --detach <commit>`.
+- **Present:** it must be a linked worktree of this repository (`worktrees.registered_linked`) with that marker (`release.managed`), otherwise `needs_action` naming the path. Then `git reset --hard`, `git clean -ffd` (ignored files stay) and `git checkout --detach <commit>`.
 
-These commands run with hooks disabled, as in `teamreview._snapshot`.
+A creation that fails removes the folder. These commands run with hooks disabled, as in `teamreview._snapshot`.
 
 `release` is not a valid instance name, so no instance, repair or team review step takes the folder for its own.
 
 ### 4.2 Preparation
 
-New setting `release_prepare_command` (section `Tests`, text, default empty, not local), described in `messages.TUNE_DESCRIPTIONS`. When it is set, it runs with `bash -c` in the folder, with the limit `test_timeout`, through `integrate._run_tests`. That function becomes public (`run_command`) and kills the process group in a `finally`, so that an interruption also ends it. A failure or a timeout gives `needs_action` with the output tail. After a success, `git reset --hard` undoes what the command changed in tracked files, such as a rewritten lock file, so that the suite tests exactly the commit.
+Before the folder is prepared, a release ends the open ticket of an earlier release that was killed, since the runner's owner check may take ten seconds.
+
+New setting `release_prepare_command` (section `Tests`, text, default empty, not local), described in `messages.TUNE_DESCRIPTIONS`. When it is set, it runs with `bash -c` in the folder, with the limit `test_timeout`, through `integrate.run_command`, which kills the process group in a `finally`, so that an interruption also ends it. A failure or a timeout gives `needs_action` with the output tail. After a success, `git reset --hard` undoes what the command changed in tracked files, such as a rewritten lock file, so that the suite tests exactly the commit.
 
 ### 4.3 The ticket
 
@@ -89,12 +91,12 @@ The suite always runs through a runner of [suite warden T§5](suitewarden_spec_t
 
 `suitewait.sync_abandoned` needs no change: a release's `board` is empty. `user_cancel` works as it is and gives the state `stopped`.
 
-`release.run_suite` polls `settle(directory)` every second until the ticket is final. It prints a line when the state or the position changes, when a warning appears, or when the expected end moves by more than a minute. In a `finally`, a ticket still open is ended with `end_ticket(directory, "kankan", …)`, and `mark_notified` is called: before that, the runner's `_retain` could delete a ticket without a log while its result is being read.
+`release.run_suite` polls `settle(directory)` every second until the ticket is final, and prints `suitewarden.progress_text`, the text of `state_text` without the suggested time. It prints a line when the state or the position changes, when a warning appears, or when the expected end moves by more than a minute. In a `finally`, a ticket still open is ended with `end_ticket(directory, "kankan", …)`, and `mark_notified` is called: before that, the runner's `_retain` could delete a ticket without a log while its result is being read.
 
 | Final state | Outcome |
 |---|---|
 | `passed` | [§5](#5-moving-the-user-branch). `changed_files` are ignored: only the suite writes in the folder |
-| `failed`, `timeout` | `output.log` copied to `release/output.log`; its tail and that path shown; then [§6](#6-the-fix-card) |
+| `failed`, `timeout` | `output.log` copied to `release/output.log`; its tail and that path go to stderr before the board is asked, and the outcome repeats the failure in short; then [§6](#6-the-fix-card) |
 | `stopped`, `cancelled`, `not_run`, `crashed` | `needs_action` with `suitewarden.state_text`; no card |
 
 ## 5. Moving the user branch
@@ -131,10 +133,10 @@ A failure of the items or of the upload is reported with the card's link, and no
 **Implements F§4.** `releasefind.run(project, ask, say)`, under `release/lock`:
 
 1. With a `test_command`, print it and succeed.
-2. **Agent type.** The filter of `teamreview.teammates` becomes `teamreview.unavailable(project, agent_type, facts) -> Optional[str]`, with every reason of today's loop (paused, cost, no command, not installed, logged out, limit, rejected model). `facts` holds what is read once (limits, logged-out and paused harnesses), the key of the setting card for `cost_refused`, and whether a prompt file is used, which `releasefind` always does. `teammates` uses it unchanged in behaviour. `releasefind` takes the first type without a reason among `boardsettings.phase_types(project, "analysis")`, by name. When there is none, it answers `needs_action` with the reasons.
+2. **Agent type.** `teamreview.unavailable(project, agent_type, facts) -> Optional[str]`, the filter of `teamreview.teammates`, gives each reason (paused, cost, no command, not installed, logged out, limit, rejected model). `facts` holds what is read once (limits, logged-out and paused harnesses), the key of the setting card for `cost_refused`, and whether a prompt file is used, which `releasefind` always does. `releasefind` takes the first type without a reason among `boardsettings.phase_types(project, "analysis")`, by name. When there is none, it answers `needs_action` with the reasons.
 3. **Run.** The type's `teamreview` command template, which is read-only where the harness allows it, through `teamreview-run.sh`, in the release folder at the integration tip, with `integrate.run_command` and 600 seconds. That function gets a parameter for the length of the output it returns, here 64,000 characters: the 4,000 of a test tail could cut the answer. Afterwards the folder is reset as in [§4.1](#41-the-folder), whatever the agent did there.
 4. **Answer.** The prompt asks for a last JSON object with `test_command`, `prepare_command` (text or null) and `where`. The parser takes the last object of the output that has the key `test_command`; the example in the prompt is not valid JSON, so an echoed prompt never matches. A command must be one line without control characters, at most 1,000 characters. An answer that is missing or invalid, or a null `test_command`, saves nothing. A failed run is explained with `adapters.partner_failure` when it recognizes a limit or a logout.
-5. **Questions.** On a terminal, after the proposal and the two warnings, `init._Asker` (renamed `Asker`) asks for each command with the proposal as its default (`-` for none), then `[y/N]` to save. `tune.write_value` writes `test_command` and, when given, `release_prepare_command` to `config.local.properties`. Without a terminal or with `--json`, the proposal is the answer.
+5. **Questions.** On a terminal, after the proposal and the two warnings, `init.Asker` asks for each command with the proposal as its default (`-` for none), then `[y/N]` to save. `tune.write_value` writes `test_command` and, when given, `release_prepare_command` to `config.local.properties`. Without a terminal or with `--json`, the proposal is the answer.
 
 The agent reads repository content, so its commands are only a proposal: nothing runs them before the user has seen and accepted them.
 

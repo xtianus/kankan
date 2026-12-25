@@ -1,5 +1,6 @@
 """The suite warden (suite warden T§4–§6): the project's private tickets for full test runs, their runner, logs and
-history, the ways tickets end, and the functions behind ``kankan suite``.
+history, the ways tickets end, and the functions behind ``kankan suite``. A ticket of kind ``release`` (release T§4.3)
+belongs to a process of the user instead of an instance: its ``owner``.
 
 A ticket lives in ``<gcd>/kankan/suite/tickets/<id>/`` (``ticket.json``, ``output.log``, ``runner.log``). Its runner
 (``kankan suite-run <ticket dir>``, detached) waits for its turn in the turn folder (``suiteturns``), runs the suite and
@@ -32,6 +33,7 @@ if TYPE_CHECKING:
     from kankan.agentcmds import AgentContext
     from kankan.config import Paths
     from kankan.project import Project
+    from kankan.tune import Settings
 
 OPEN = ("starting", "waiting", "running", "stopping")
 FINAL = ("passed", "failed", "timeout", "not_run", "stopped", "cancelled", "crashed")
@@ -320,11 +322,16 @@ def _await_end(directory: Path, record: Optional[dict[str, Any]], deadline: floa
     return final
 
 
-def end_tickets(paths: Paths, instance: Optional[str], reason: str, task_id: Optional[str] = None) -> list[str]:
+def end_tickets(paths: Paths, instance: Optional[str], reason: str, task_id: Optional[str] = None,
+                releases: bool = False) -> list[str]:
     """End every open ticket of an instance (of one task, or all; of every instance with None), waiting ``END_SECONDS``
-    in all for their runners. Called wherever the instance's partners are ended (T§5). Returns the tickets ended."""
+    in all for their runners. Called wherever the instance's partners are ended (T§5). A release's ticket belongs to no
+    instance: only ``releases`` with every instance includes it (``kankan destroy``). Returns the tickets ended."""
+    every = releases and instance is None and task_id is None
     asked = []
     for directory, record in tickets(paths):
+        if record.get("kind") == "release" and not every:
+            continue
         if is_open(record) and instance in (None, record.get("instance")) and task_id in (None, record.get("task_id")):
             asked.append((directory, request_stop(directory, "kankan", reason)))
     deadline = time.monotonic() + END_SECONDS
@@ -338,7 +345,7 @@ def end_tickets(paths: Paths, instance: Optional[str], reason: str, task_id: Opt
 def end_orphans(paths: Paths, existing: Sequence[str], reason: str) -> list[str]:
     """``reconcile --fix``: the open tickets of instances that no longer exist are ended. Returns those instances."""
     gone = sorted({str(record.get("instance")) for _, record in tickets(paths)
-                   if is_open(record) and record.get("instance") not in existing})
+                   if is_open(record) and record.get("kind") != "release" and record.get("instance") not in existing})
     for instance in gone:
         end_tickets(paths, instance, reason)
     return gone
@@ -420,25 +427,28 @@ def files_text(names: Sequence[Any]) -> str:
 
 def state_text(directory: Path, record: Mapping[str, Any]) -> str:
     """One paragraph about the ticket for the agent or the user: the queue and estimates (F§3, F§4) or the result."""
+    if not is_open(record):
+        return "\n".join([result_text(directory, record), *map(str, record.get("warnings") or [])])
+    return progress_text(directory, record, messages.SUITE_SUGGESTED.format(seconds=suggested_timeout(record)))
+
+
+def progress_text(directory: Path, record: Mapping[str, Any], suggestion: str = "") -> str:
+    """Where an open ticket is, with its warnings; ``suggestion`` is the time an agent is told to wait."""
     name = str(record.get("id"))
     data = describe(directory, record)
-    if is_open(record):
-        if data["position"] is None:
-            text = messages.SUITE_OPEN_NO_ESTIMATE.format(ticket=name, state=record.get("state"))
-        elif record.get("state") in ("running", "stopping"):
-            text = messages.SUITE_RUNNING.format(ticket=name, end=duration_text(data["end_seconds"]))
-        else:
-            text = messages.SUITE_WAITING.format(ticket=name, position=data["position"],
-                                                 wait=duration_text(data["wait_seconds"]),
-                                                 end=duration_text(data["end_seconds"]))
-        if data["assumed"]:
-            text += messages.SUITE_ASSUMED
-        if data["overdue"]:
-            text += messages.SUITE_OVERDUE
-        text += messages.SUITE_SUGGESTED.format(seconds=data["suggested_timeout_seconds"])
+    if data["position"] is None:
+        text = messages.SUITE_OPEN_NO_ESTIMATE.format(ticket=name, state=record.get("state"))
+    elif record.get("state") in ("running", "stopping"):
+        text = messages.SUITE_RUNNING.format(ticket=name, end=duration_text(data["end_seconds"]))
     else:
-        text = result_text(directory, record)
-    return "\n".join([text, *data["warnings"]])
+        text = messages.SUITE_WAITING.format(ticket=name, position=data["position"],
+                                             wait=duration_text(data["wait_seconds"]),
+                                             end=duration_text(data["end_seconds"]))
+    if data["assumed"]:
+        text += messages.SUITE_ASSUMED
+    if data["overdue"]:
+        text += messages.SUITE_OVERDUE
+    return "\n".join([text + suggestion, *data["warnings"]])
 
 
 def result_text(directory: Path, record: Mapping[str, Any]) -> str:
@@ -532,27 +542,24 @@ def _replace_waiting(paths: Paths, worktree: Path, new: str) -> None:
         end_ticket(directory, "kankan", messages.SUITE_REPLACED.format(ticket=new))
 
 
-def create(ctx: AgentContext, kind: str, command: str, head: str, tree: str,
-           integration: Optional[tuple[str, str]] = None) -> tuple[Path, dict[str, Any]]:
-    """A new ticket with its runner started and, normally, its first estimate (T§5). ``integration`` is the branch and
-    tip a verification depends on."""
-    project, paths = ctx.project, ctx.project.paths
+def _new_ticket(paths: Paths, settings: Settings, worktree: Path, command: str, head: str, tree: str, kind: str,
+                owner_fields: Mapping[str, Any], log: Callable[..., None],
+                before: Optional[Callable[[str], None]] = None) -> tuple[Path, dict[str, Any]]:
+    """What a new ticket needs whoever asks for it: its record, its runner started and, normally, its first estimate
+    (T§5). ``before`` runs under the submit lock with the new ticket's id, before the ticket exists. A record that ends
+    ``crashed`` is for the caller to report."""
     root(paths).mkdir(parents=True, exist_ok=True)
     root(paths).chmod(0o700)
     with file_lock(root(paths) / "submit.lock", LOCK_TIMEOUT + END_SECONDS, what="suite submit lock"):
-        _busy_ticket(paths, ctx.worktree)
         ticket = _new_id(paths)
-        _replace_waiting(paths, ctx.worktree, ticket)
+        if before is not None:
+            before(ticket)
         directory = ticket_dir(paths, ticket)
         directory.mkdir(parents=True, mode=0o700)
-        settings = project.settings
         turn_folder = suiteturns.folder(str(settings.get("suite_turn_folder")))
         record: dict[str, Any] = {
-            "id": ticket, "kind": kind, "instance": ctx.instance, "session": ctx.session,
-            "assignment": ctx.task.get("assignment"), "task_id": str(ctx.task["id"]), "card": ctx.card_id,
-            "short": ctx.short, "integration_branch": integration[0] if integration else None,
-            "integration_tip": integration[1] if integration else None, "command": command,
-            "worktree": str(ctx.worktree), "head": head, "tree": tree, "turn_folder": str(turn_folder),
+            "id": ticket, "kind": kind, **owner_fields, "command": command,
+            "worktree": str(worktree), "head": head, "tree": tree, "turn_folder": str(turn_folder),
             "create_folder": suiteturns.is_default(turn_folder),
             "longest_turn": int(settings.get("suite_longest_turn_minutes")) * 60,
             "limit": int(settings.get("test_timeout")), "expected": expected_seconds(paths, command),
@@ -561,12 +568,48 @@ def create(ctx: AgentContext, kind: str, command: str, head: str, tree: str,
             "estimate": None, "runner": None, "suite": None, "shared": None, "stop": None, "wait": None,
             "notified": False, "used": False, "board": {}}
         atomic_write_json(directory / "ticket.json", record)
-        process = _launch(directory, ctx.worktree)
-    ctx.log("suite_submitted", ticket=ticket, ticket_kind=kind, head=head)
-    record = _first_estimate(directory, record, process)
+        process = _launch(directory, worktree)
+    log("suite_submitted", ticket=ticket, ticket_kind=kind, head=head)
+    return directory, _first_estimate(directory, record, process)
+
+
+def create(ctx: AgentContext, kind: str, command: str, head: str, tree: str,
+           integration: Optional[tuple[str, str]] = None) -> tuple[Path, dict[str, Any]]:
+    """An agent's new ticket (``_new_ticket``), in place of the one still waiting for its worktree. ``integration`` is
+    the branch and tip a verification depends on."""
+    project, paths = ctx.project, ctx.project.paths
+
+    def replace(ticket: str) -> None:
+        _busy_ticket(paths, ctx.worktree)
+        _replace_waiting(paths, ctx.worktree, ticket)
+
+    owner = {"instance": ctx.instance, "session": ctx.session, "assignment": ctx.task.get("assignment"),
+             "task_id": str(ctx.task["id"]), "card": ctx.card_id, "short": ctx.short,
+             "integration_branch": integration[0] if integration else None,
+             "integration_tip": integration[1] if integration else None}
+    directory, record = _new_ticket(paths, project.settings, ctx.worktree, command, head, tree, kind, owner, ctx.log,
+                                    replace)
     if record.get("state") == "crashed":
         raise KankanError(Status.NEEDS_ACTION, messages.SUITE_NOT_STARTED.format(
-            ticket=ticket, log=directory / "runner.log"), {"ticket": ticket})
+            ticket=record["id"], log=directory / "runner.log"), {"ticket": record["id"]})
+    return directory, record
+
+
+def create_release(project: Project, worktree: Path, command: str) -> tuple[Path, dict[str, Any]]:
+    """The ticket of ``kankan release`` for a full run of ``command`` in ``worktree`` (release T§4.3): owned by this
+    process, and waiting for its turn only when the suite warden is on. An earlier pass is never reused."""
+    paths = project.paths
+    head, tree = worktree_state(worktree)
+    pid = os.getpid()
+    owner = {"instance": None, "session": None, "assignment": None, "task_id": None, "card": None, "short": None,
+             "integration_branch": None, "integration_tip": None, "turn": enabled(project),
+             "owner": {"boot_id": procutil.boot_id(), "pid": pid, "start": procutil.start_time(pid)}}
+    directory, record = _new_ticket(paths, project.settings, worktree, command, head, tree, "release", owner,
+                                    project.log)
+    if record.get("state") == "crashed":
+        text = messages.SUITE_RESULTS["crashed"].format(ticket=record["id"], reason=record.get("reason"))
+        raise KankanError(Status.NEEDS_ACTION, f"{text} {messages.SUITE_LOG.format(log=directory / 'runner.log')}",
+                          {"ticket": record["id"]})
     return directory, record
 
 
@@ -750,7 +793,7 @@ def queue(project: Project) -> list[dict[str, Any]]:
         found = suiteturns.estimate(shared.name, snapshot, time.time())
         row = {"position": found.position, "state": shared.state or "unknown", "end_seconds": found.end_seconds,
                "ends_at": _iso(time.time() + found.end_seconds), "ticket": None, "short": None, "instance": None,
-               "warnings": []}
+               "kind": None, "warnings": []}
         if shared.name in own:
             _, record = own[shared.name]
             shown.add(record["id"])
@@ -766,7 +809,8 @@ def queue(project: Project) -> list[dict[str, Any]]:
 
 
 def _own_fields(record: Mapping[str, Any]) -> dict[str, Any]:
-    return {"state": record.get("state"), "ticket": record.get("id"), "short": record.get("short"),
+    return {"state": record.get("state"), "kind": record.get("kind"), "ticket": record.get("id"),
+            "short": record.get("short"),
             "instance": record.get("instance"), "warnings": list(record.get("warnings") or [])}
 
 
@@ -777,8 +821,12 @@ def queue_text(project: Project, rows: Sequence[Mapping[str, Any]]) -> str:
     if not rows:
         return messages.SUITE_QUEUE_EMPTY
     for row in rows:
-        owner = messages.SUITE_QUEUE_OWN.format(ticket=row["ticket"], short=row["short"], instance=row["instance"]) \
-            if row["ticket"] else messages.SUITE_QUEUE_OTHER
+        if not row["ticket"]:
+            owner = messages.SUITE_QUEUE_OTHER
+        elif row.get("kind") == "release":
+            owner = messages.SUITE_QUEUE_RELEASE.format(ticket=row["ticket"])
+        else:
+            owner = messages.SUITE_QUEUE_OWN.format(ticket=row["ticket"], short=row["short"], instance=row["instance"])
         end = time.strftime("%H:%M", time.localtime(time.time() + row["end_seconds"])) \
             if row["end_seconds"] is not None else "?"
         lines.append(messages.SUITE_QUEUE_LINE.format(position=row["position"] or "-", owner=owner,
@@ -826,6 +874,12 @@ class _Owner(threading.Thread):
                 return
 
     def look(self) -> tuple[bool, bool]:
+        """Whether the ticket is still its owner's and the owner lives. A release's owner is its process, without the
+        project: a dead one loses the ticket at once, there being no instance to come back."""
+        if self.record.get("kind") == "release":
+            owner = self.record["owner"]
+            alive = owner["boot_id"] == procutil.boot_id() and procutil.alive(owner["pid"], owner["start"])
+            return alive, alive
         from kankan import agentcmds, instances
         from kankan.project import Project as ProjectClass
         project = ProjectClass.open(str(self.record["worktree"]))
@@ -886,7 +940,8 @@ class _Runner:
         if self.terminated:
             raise _Ended("cancelled", messages.SUITE_RUNNER_TERMINATED)
         if self.owner.lost:
-            raise _Ended("cancelled", messages.SUITE_OWNER_LOST)
+            raise _Ended("cancelled", messages.RELEASE_OWNER_LOST if self.record.get("kind") == "release"
+                         else messages.SUITE_OWNER_LOST)
 
     def pause(self, seconds: float) -> None:
         until = time.monotonic() + seconds
@@ -923,7 +978,10 @@ class _Runner:
         self.running_estimate(self.record.get("expected"), 0)
 
     def take_turn(self) -> None:
-        """Wait for the turn (T§3.5); returns with it, or with the warning of a run that goes without."""
+        """Wait for the turn (T§3.5); returns with it, or with the warning of a run that goes without. A release with
+        the suite warden off takes no turn and no shared ticket (release T§4.3)."""
+        if not self.record.get("turn", True):
+            return self.running_estimate(self.record.get("expected"), 0)
         try:
             self.open_folder()
         except suiteturns.FolderError as err:

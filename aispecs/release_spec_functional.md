@@ -1,4 +1,4 @@
-# `kankan release`: the full suite when the work reaches the user branch — functional specification (not implemented)
+# `kankan release`: the full suite when the work reaches the user branch — functional specification
 
 `kankan release` brings the agents' work into the user branch in one command. It runs the full test suite on the integration branch and, when the suite passes, moves the user branch to the commit that was tested. When the suite fails, it creates a card for the fix. A project can thus let its cards run only focused tests, and run the full suite once, at release.
 
@@ -118,7 +118,7 @@ The card has a `Workflow` checklist with `skip full test suite and kankan verify
 
 ## 6. `kankan reset`
 
-The command that frees a stuck card from its agent, `kankan release <card> --force`, becomes `kankan reset <card>`. It does the same, also when the agent is still working on the card, and needs no confirmation option. The comment on the card and the hints of `kankan reconcile` give the new name.
+`kankan reset <card>` frees a stuck card from its agent, also when the agent is still working on the card, and needs no confirmation option. The comment on the card and the hints of `kankan reconcile` give the new name.
 
 `kankan release` followed by a card frees nothing and releases nothing. It answers: "`kankan release` takes no card. To free a stuck card from its agent, run `kankan reset <card>`."
 

@@ -278,7 +278,7 @@ kankan skill install
 
 ## 9. Releasing
 
-Only the maintainer releases, after merging into `main` and running the full test suite. The design is in the [release-install technical specification](../aispecs/release-install_spec_technical.md).
+Only the maintainer releases, after `kankan release` ([user manual §6](user-manual.md#6-merging-agent-work)), which runs the full test suite on the integration branch and moves `main` to the tested commit. The design is in the [release-install technical specification](../aispecs/release-install_spec_technical.md).
 
 ```bash
 deploy/bin/kkghrelease

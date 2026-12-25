@@ -663,3 +663,29 @@ def test_init_updates_outdated_global_commands(git_repo, env):
     run(git_repo, board, said=said)
     assert card["desc"] == messages.GLOBAL_DESC
     assert messages.GLOBAL_CARD_UPDATED in said
+
+
+def test_init_explains_release_before_the_skip_full_question(git_repo, env):
+    """Release F§8 test 21: the text of F§2 comes right before the question of the item, with the user branch's name."""
+    fake, board = env
+    events: list[str] = []
+    prompt = Answers({"skip full test suite and kankan verify": "y"})
+
+    def ask(question):
+        events.append(question)
+        return prompt(question)
+
+    init.init(git_repo, board["url"], prompt=ask, interactive=True, say=events.append)
+    hint = messages.INIT_SKIP_FULL_HINT.format(user="main")
+    index = events.index(hint)
+    assert events[index + 1] == "skip full test suite and kankan verify [y/N] "
+    assert events.count(hint) == 1
+    assert tune.Settings.load(git_repo).workflow_default("skip full test suite and kankan verify")
+
+
+def test_init_without_terminal_does_not_explain_release(git_repo, env):
+    fake, board = env
+    said: list[str] = []
+    run(git_repo, board, interactive=False, said=said)
+    assert not any("kankan release" in line for line in said)
+

@@ -1,5 +1,5 @@
 """The administration commands of version 0.2 (operations technical §5.2; agents technical §7.5): `instance recover`,
-`release --force`, `claims` and `purge-remote`."""
+`reset`, `claims` and `purge-remote`."""
 import json
 import subprocess
 
@@ -85,19 +85,16 @@ def test_instance_recover_kill_ends_the_processes(project, tmux_server, monkeypa
         stubborn.wait()
 
 
-def test_release_force_rotates_only_when_holder_set(project, fake_trello):
+def test_reset_rotates_only_when_holder_set(project, fake_trello):
     """Operations T§5.2: in one transaction the record loses holder, assignment, held, session and holder type
     (``claim_order`` stays) and the holder's instance ref its session; a record without holder leaves every
-    instance ref alone. The prefix is removed and the card stays in its list. Without ``--force``: usage error."""
+    instance ref alone. The prefix is removed and the card stays in its list."""
     instances.create(project, "impl-claude-1", OPUS)
     instances.create(project, "impl-claude-2", OPUS)
     lease_ref(project, instance_ref("impl-claude-1"))
     other = lease_ref(project, instance_ref("impl-claude-2"))
     card = held(project, fake_trello, "impl-claude-1", claim_order=4)
-    with pytest.raises(KankanError) as err:
-        admin.release_force(project, card["shortLink"], force=False)
-    assert err.value.status == Status.USAGE_ERROR and record_of(project, card["id"]).holder == "impl-claude-1"
-    data = admin.release_force(project, f"https://trello.com/c/{card['shortLink']}/12-task", force=True)
+    data = admin.reset(project, f"https://trello.com/c/{card['shortLink']}/12-task")
     assert data["old_holder"] == "impl-claude-1"
     record = record_of(project, card["id"])
     assert (record.holder, record.assignment, record.held, record.session, record.holder_type) == (None,) * 5
@@ -106,24 +103,24 @@ def test_release_force_rotates_only_when_holder_set(project, fake_trello):
     assert project.refs.read(instance_ref("impl-claude-2")).oid == other
     stored = fake_trello.state["cards"][card["id"]]
     assert stored["name"] == "Task" and stored["idList"] == project.cfg.lists["impl"]
-    assert any("release --force" in c for c in fake_trello.card_comments(card["id"]))
-    assert audit(project, "admin_release")[-1]["old_holder"] == "impl-claude-1"
+    assert any("kankan reset" in c and "admin-reset-" in c for c in fake_trello.card_comments(card["id"]))
+    assert audit(project, "admin_reset")[-1]["old_holder"] == "impl-claude-1"
     # a record without holder: no instance ref changes
     refs = {name: project.refs.read(instance_ref(name)).oid for name in ("impl-claude-1", "impl-claude-2")}
-    admin.release_force(project, card["shortLink"], force=True)
+    admin.reset(project, card["shortLink"])
     assert {name: project.refs.read(instance_ref(name)).oid for name in refs} == refs
     with pytest.raises(KankanError) as err:
-        admin.release_force(project, "Zz99Zz99", force=True)
+        admin.reset(project, "Zz99Zz99")
     assert err.value.status == Status.USAGE_ERROR
 
 
-def test_release_force_detaches_a_clean_worktree_of_a_stopped_instance(project, fake_trello):
+def test_reset_detaches_a_clean_worktree_of_a_stopped_instance(project, fake_trello):
     instances.create(project, "impl-claude-1", OPUS)
     worktree = instances.ensure_worktree(project, "impl-claude-1")
     git(worktree, "checkout", "-q", "-b", "kankan-AbCd1234")
     card = held(project, fake_trello, "impl-claude-1", branch="kankan-AbCd1234", held_as="assigned")
     (worktree / "scratch.txt").write_text("x")
-    assert admin.release_force(project, card["shortLink"], force=True)["detached"] is False  # dirty: kept
+    assert admin.reset(project, card["shortLink"])["detached"] is False  # dirty: kept
     assert git(worktree, "symbolic-ref", "-q", "--short", "HEAD") == "kankan-AbCd1234"
     (worktree / "scratch.txt").unlink()
     record = record_of(project, card["id"]).evolve(holder="impl-claude-1", held="assigned")
@@ -148,7 +145,7 @@ def test_release_force_detaches_a_clean_worktree_of_a_stopped_instance(project, 
     import kankan.admin as admin_module
     admin_module.project_lock = watched
     try:
-        assert admin.release_force(project, card["shortLink"], force=True)["detached"] is True
+        assert admin.reset(project, card["shortLink"])["detached"] is True
     finally:
         admin_module.project_lock = real
     assert held_during[-1] == [""]  # detached before the project lock was released (operations T§5.2)
@@ -189,13 +186,34 @@ def test_purge_remote_deletes_agent_refs(project, tmp_path):
     assert admin.purge_remote(project, "elsewhere")["deleted"] == []
 
 
-def test_cli_release_without_force_is_a_usage_error(project, monkeypatch, capsys):
-    from kankan import cli
+@pytest.mark.parametrize("argv", [["release", "Ab12Cd34"], ["release", "Ab12Cd34", "--force"], ["release", "--force"]])
+def test_cli_release_takes_no_card_and_changes_nothing(project, fake_trello, monkeypatch, capsys, argv):
+    """Release F§6 and F§8 test 20: the former command names ``kankan reset`` and frees nothing."""
+    from kankan import cli, messages
+    instances.create(project, "impl-claude-1", OPUS)
+    lease_ref(project, instance_ref("impl-claude-1"))
+    card = held(project, fake_trello, "impl-claude-1")
+    before = (project.refs.read(card_ref(card["id"])).oid, project.refs.read(instance_ref("impl-claude-1")).oid)
     monkeypatch.chdir(project.paths.repo)
-    assert cli.main(["release", "Ab12Cd34"]) == Status.USAGE_ERROR.exit_code
-    assert "--force" in capsys.readouterr().err
+    argv = [card["shortLink"] if word == "Ab12Cd34" else word for word in argv]
+    assert cli.main(argv) == Status.USAGE_ERROR.exit_code
+    assert messages.RELEASE_NO_CARD in capsys.readouterr().err
+    after = (project.refs.read(card_ref(card["id"])).oid, project.refs.read(instance_ref("impl-claude-1")).oid)
+    assert after == before
+
+
+def test_cli_reset_frees_the_card(project, fake_trello, monkeypatch, capsys):
+    """Release F§6 and F§8 test 20."""
+    from kankan import cli
+    instances.create(project, "impl-claude-1", OPUS)
+    lease_ref(project, instance_ref("impl-claude-1"))
+    card = held(project, fake_trello, "impl-claude-1")
+    monkeypatch.chdir(project.paths.repo)
+    assert cli.main(["reset", card["shortLink"]]) == 0
+    assert f"freed {card['shortLink']} from impl-claude-1" in capsys.readouterr().out
+    assert record_of(project, card["id"]).holder is None
+    assert project.refs.read(instance_ref("impl-claude-1")).meta["session"] is None
     assert cli.main(["claims"]) == 0
-    assert "kankan records no card" in capsys.readouterr().out
 
 
 def test_recover_kill_rechecks_lease_after_resolving_tmux_target(project, tmux_server, monkeypatch):

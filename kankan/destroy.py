@@ -34,6 +34,7 @@ from kankan import (adapters, agents_up, config, init, instances, listnames, mes
 from kankan.instancestate import INSTANCES_DIR
 from kankan.labels import is_agent_label, resume_time
 from kankan.worktrees import worktree_list
+from kankan import release, releasecard
 
 DEFAULT_INTEGRATION_BRANCH = "kankan-agents"
 SEAT_FILE_SUFFIXES = tuple(sorted((".lock", ".state.json", ".proc.json", ".state.lock", ".block.lock"),
@@ -416,6 +417,12 @@ def gate(ctx: Ctx, tmux: Tmux) -> List[dict[str, Any]]:
                 remedies.append(remedy)
         template = messages.DESTROY_GATE_DISPATCHER_UNKNOWN if _unknown(reasons) else messages.DESTROY_GATE_DISPATCHER
         entries.append({"what": template.format(reasons=", ".join(reasons)), "remedy": "; ".join(remedies)})
+    lock = releasecard.state_dir(ctx.paths) / "lock"
+    reasons = instances.running_files(lock, lock.with_name("proc.json"), ())  # the lock only: it records no process
+    if reasons:
+        remedy = _remedy(ctx, reasons[0], lock, lock, False) if _unknown(reasons) \
+            else messages.DESTROY_REMEDY_RELEASE  # `kankan stop` does not end a release
+        entries.append({"what": messages.DESTROY_GATE_RELEASE.format(reasons=", ".join(reasons)), "remedy": remedy})
     resolve = f"{tmux_names.sanitize_project(ctx.paths.project)}-resolve-"
     for name in _project_sessions(ctx, tmux):
         remedy = messages.DESTROY_REMEDY_STOP if ctx.usable and resolve not in name else \
@@ -457,10 +464,11 @@ class Worktree:
     ignored_examples: List[str] = field(default_factory=list)
     submodules: List[str] = field(default_factory=list)  # checked-out submodules: git removes them only by force
     head_rev: Optional[str] = None  # a missing checkout: the commit or branch its HEAD records (display only)
+    disposable: bool = False  # the release folder: only test runs write there, so nothing in it is at risk
 
     @property
     def at_risk(self) -> bool:
-        return bool(self.dirty or self.operation or self.unreachable_total or self.submodules)
+        return not self.disposable and bool(self.dirty or self.operation or self.unreachable_total or self.submodules)
 
 
 @dataclass
@@ -547,6 +555,12 @@ def _target_name(name: str, seat_names: List[str]) -> bool:
     return name in seat_names or is_instance(name) \
         or (name.startswith(teamreview.PREFIX) and is_instance(name.removeprefix(teamreview.PREFIX))) \
         or (name.startswith("blocked-") and _valid_short(name[len("blocked-"):]))
+
+
+def _is_release_folder(admin_dir: Path, entry: dict[str, Any]) -> bool:
+    """Whether the registration is that of ``kankan release``'s folder: detached, with its marker (release T§4.1)."""
+    marker = admin_dir / release.MARKER
+    return bool(entry.get("detached")) and marker.is_file() and not marker.is_symlink()
 
 
 def _git(cwd: Union[str, Path], args: List[str], where: Union[str, Path]) -> bytes:
@@ -719,10 +733,15 @@ def _worktrees(ctx: Ctx, seat_names: List[str]) -> Tuple[List[Worktree], List[Pa
         if index == 0 or not isinstance(path, str) or not path.startswith(root + os.sep):
             continue  # the main worktree, and worktrees outside the root, are never reported
         parent, name = os.path.split(path)
-        if parent != root or not _target_name(name, seat_names) or os.path.islink(path) or path not in admin \
-                or (name.startswith(teamreview.PREFIX) and (not entry.get("detached")
+        disposable = parent == root and name == release.FOLDER and path in admin \
+            and _is_release_folder(admin[path], entry)
+        if parent != root or not (disposable or _target_name(name, seat_names)) or os.path.islink(path) \
+                or path not in admin or (name.startswith(teamreview.PREFIX) and (not entry.get("detached")
                     or not teamreview.is_managed(admin[path], name))):
             kept.add(path)
+        elif disposable and (not os.path.lexists(path) or _same_git_dir(repo, path, admin[path])):
+            targets.append(Worktree(path=Path(path), admin_dir=admin[path], missing=not os.path.lexists(path),
+                                    disposable=True))  # not inspected: its content is never work at risk
         elif not os.path.lexists(path):
             targets.append(_inspect_missing(path, admin[path], repo))
         elif _same_git_dir(repo, path, admin[path]):
@@ -879,6 +898,8 @@ def _is_lock(parts: tuple[str, ...]) -> bool:
     """kankan's own lock files, which destroy keeps: ``*.lock`` directly in ``<gcd>/kankan/``, ``seats/`` and
     ``instances/`` and ``attachment-locks/``, and each conversation lock in both layouts."""
     name = parts[-1]
+    if parts == ("release", "lock"):
+        return True
     if len(parts) == 1 or (len(parts) == 2 and parts[0] in _LOCK_DIRS):
         return name.endswith(".lock")
     return len(parts) == 3 and (parts[0], name) in ((qa.CONVERSATIONS_DIR, "lock"), ("qa", "op.lock"))
@@ -1871,6 +1892,8 @@ def _reinspect(ctx: Ctx, target: Worktree) -> Worktree:
     path = str(target.path)
     if target.path.name.startswith(teamreview.PREFIX) and not teamreview.is_managed(target.admin_dir, target.path.name):
         raise _local_changed(path)
+    if target.disposable:
+        return _reinspect_release(ctx, target)
     if target.missing:
         if os.path.lexists(path):
             raise _local_changed(path)
@@ -1880,6 +1903,19 @@ def _reinspect(ctx: Ctx, target: Worktree) -> Worktree:
     proc = gitutil.run_bytes(path, ["symbolic-ref", "-q", "HEAD"], check=False)
     branch = os.fsdecode(proc.stdout.strip()) if proc.returncode == 0 else None
     return _inspect(path, target.admin_dir, {"branch": branch})
+
+
+def _reinspect_release(ctx: Ctx, target: Worktree) -> Worktree:
+    """The release folder right before its removal: still that folder, detached and marked, or still missing."""
+    path = str(target.path)
+    if target.missing:
+        same = not os.path.lexists(path)
+    else:
+        same = not os.path.islink(path) and _same_git_dir(ctx.paths.repo, path, target.admin_dir) \
+            and gitutil.run_bytes(path, ["symbolic-ref", "-q", "HEAD"], check=False).returncode != 0
+    if not same or not _is_release_folder(target.admin_dir, {"detached": True}):
+        raise _local_changed(path)
+    return target
 
 
 def _local_changed(path: Union[str, Path]) -> KankanError:
@@ -2045,7 +2081,7 @@ def _remove_worktree(ctx: Ctx, target: Worktree, force: bool = False) -> None:
             raise KankanError(Status.NEEDS_ACTION, messages.DESTROY_LOCAL_CHANGED.format(path=_show(target.path)))
         _remove_tree(admin)
         return
-    args = ["worktree", "remove", *(["--force"] if force else []), str(target.path)]
+    args = ["worktree", "remove", *(["--force"] if force or target.disposable else []), str(target.path)]
     proc = gitutil.run_bytes(ctx.paths.repo, args, check=False)
     if proc.returncode != 0:
         raise KankanError(Status.NEEDS_ACTION, proc.stderr.decode("utf-8", "replace").strip())
@@ -2255,7 +2291,7 @@ def _execute(ctx: Ctx, tmux: Tmux, say: Callable[[str], None], local: LocalPlan,
                             if report["board"] else 0, labels=len(report["board"]["labels_deleted"])
                             if report["board"] else 0, worktrees=len(report["worktrees_removed"]),
                             refs=report["refs_deleted"], state=len(local.state), follow=False)
-            suitewarden.end_tickets(ctx.paths, None, messages.SUITE_INSTANCE_ENDED)
+            suitewarden.end_tickets(ctx.paths, None, messages.SUITE_INSTANCE_ENDED, releases=True)
             partners.remove_orphans(ctx.paths, [], strict=True)  # strong-weak T§6.4: keep records for a cleanup retry
             _remove_state(ctx.paths.kankan_dir)
         except OSError as err:

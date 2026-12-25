@@ -88,6 +88,7 @@ Steps 1 and 2 only move or rename existing code. Each later step leaves the prog
 - `kankan/suitewarden.py`
 - `kankan/teamreview.py`
 - `kankan/tune.py`
+- `kankan/worktrees.py`
 - `tests/suite_helpers.py`
 - `tests/test_acceptance_index.py`
 - `tests/test_admin.py`
@@ -105,8 +106,5 @@ Steps 1 and 2 only move or rename existing code. Each later step leaves the prog
 - `tests/test_release_card.py`
 - `tests/test_release_find.py`
 - `tests/test_release_suite.py`
-- `tests/test_stop_start.py`
-- `tests/test_suite_runner.py`
-- `tests/test_suitewarden.py`
 - `tests/test_teamreview.py`
 - `tests/test_tune_settings.py`

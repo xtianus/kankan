@@ -14,7 +14,8 @@ from kankan import messages as trello_messages
 from kankan.config import LIST_NAMES, Paths, REGISTRY_START, write_registry_block
 from kankan.errors import KankanError, Status
 from kankan.trello import TrelloClient
-from kankan import destroy, messages
+from kankan import destroy, messages, release
+from kankan.project import Project
 from tests.conftest import git
 from tests.helpers import bind_project
 from tests.destroy_helpers import (DESC, IMPL, NAME, RESUME, SHORT, SLUG, Script, agent_refs, answers,  # noqa: F401
@@ -1137,3 +1138,66 @@ def test_block_snapshot_files_link_needs_discard_and_is_not_followed(full_projec
     finally:
         os.chmod(outside / "locked", 0o700)
     assert (outside / "locked" / "l.txt").read_text() == "l"
+
+
+# --- The release folder (release F§10) -----------------------------------------------------------------------
+
+def release_folder(full):
+    """The folder of ``kankan release`` with files changed by its suite, and the files of its state."""
+    project = Project.open(full.repo)
+    path = release.folder(project, git(full.repo, "rev-parse", "main"))
+    (path / "README.md").write_text("changed by the suite\n")
+    (path / "new.txt").write_text("left behind\n")
+    state = project.paths.kankan_dir / "release"
+    state.mkdir(exist_ok=True)
+    for name in ("lock", "state.json", "output.log"):
+        (state / name).write_text("{}")
+    return path, state
+
+
+def test_release_folder_removed_without_a_question(full_project):
+    full = full_project
+    path, state = release_folder(full)
+    report = destroy_full(full)  # one question only: the main phrase
+    assert str(path) in report["worktrees_removed"]
+    assert not path.exists()
+    assert str(path) not in git(full.repo, "worktree", "list", "--porcelain")
+    assert sorted(p.name for p in state.iterdir()) == ["lock"]
+
+
+def test_release_folder_missing_is_unregistered(full_project):
+    full = full_project
+    path, _ = release_folder(full)
+    shutil.rmtree(path)
+    report = destroy_full(full)
+    assert str(path) in report["worktrees_removed"]
+    assert str(path) not in git(full.repo, "worktree", "list", "--porcelain")
+
+
+def test_release_folder_marker_lost_during_questions_stops(full_project):
+    full = full_project
+    path, _ = release_folder(full)
+    admin = Path(git(path, "rev-parse", "--absolute-git-dir"))
+
+    def ask(prompt):
+        (admin / release.MARKER).unlink()
+        return board_phrase()
+
+    with pytest.raises(KankanError) as caught:
+        run(full.repo, ask)
+    assert caught.value.status == Status.NEEDS_ACTION
+    assert path.exists()
+
+
+def test_running_release_is_refused(full_project):
+    full = full_project
+    path, state = release_folder(full)
+    before = writes(full.fake)
+    with open(state / "lock", "w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(KankanError) as caught:
+            run(full.repo, confirm=[board_phrase()])
+    assert caught.value.status == Status.NEEDS_ACTION
+    assert "`kankan release`" in caught.value.message
+    assert path.exists() and writes(full.fake) == before
+

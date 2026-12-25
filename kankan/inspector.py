@@ -106,12 +106,18 @@ def _login_values(project: Project) -> list[str]:
     return values
 
 
-def redact(text: str, secrets: Iterable[str] = ()) -> str:
-    """``text`` without terminal controls, credential values and credential-bearing lines (inspector T§1), not
-    truncated. Applied when evidence is captured and again when outputs are rendered."""
+def redact_values(text: str, secrets: Iterable[str] = ()) -> str:
+    """``text`` without terminal controls and the known ``secrets``, leaving every other line as it is."""
     text = clean(text)
     for value in sorted({s for s in secrets if s and len(s) >= 4}, key=len, reverse=True):
         text = text.replace(value, "[redacted]")
+    return text
+
+
+def redact(text: str, secrets: Iterable[str] = ()) -> str:
+    """``text`` without terminal controls, credential values and credential-bearing lines (inspector T§1), not
+    truncated. Applied when evidence is captured and again when outputs are rendered."""
+    text = redact_values(text, secrets)
     text = re.sub(r"(?i)(bearer\s+)\S+", r"\1[redacted]", text)
     text = re.sub(r'(?i)((?:access_token|refresh_token|api_key|apikey|password|token|secret)["\s:=]+)[^\s,"}]+',
                   r"\1[redacted]", text)

@@ -642,7 +642,7 @@ def _repair_lists_and_labels(project: Project, fix: bool, found: Found) -> None:
         snap = project.board.snapshot(LIVE)
         # without a terminal, an open list of the exact name is adopted without a question
         known = listnames.current(project.paths.repo)
-        init.ensure_lists(fresh, project.trello, snap, init._Asker(lambda _question: "", interactive=False),
+        init.ensure_lists(fresh, project.trello, snap, init.Asker(lambda _question: "", interactive=False),
                           list_prefix=known, old_list_prefix=known)
         init.ensure_labels(fresh, project.trello, project.board.snapshot(LIVE))
         config.save_config(project.paths, fresh)

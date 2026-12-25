@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from kankan import agents_up, cli
+from kankan import agents_up, cli, messages
 from tests.helpers import bind_project
 
 
@@ -91,3 +91,28 @@ def test_up_json_unrepresentable_maximum_is_a_usage_error(git_repo, fake_trello,
     assert cli.main(["up", "--json", entry]) == 41
     result = json.loads(capsys.readouterr().out)
     assert result["status"] == "usage_error" and entry in result["message"]
+
+
+@pytest.mark.parametrize("argv", [["--json", "release"], ["release", "--json"]])
+def test_release_receives_json_flag(argv, monkeypatch):
+    received = []
+    monkeypatch.setitem(cli.COMMANDS, "release", lambda args: received.append(args.json) or {})
+    assert cli.main(argv) == 0
+    assert received == [True]
+
+
+@pytest.mark.parametrize("argv", [["release", "Ab12Cd34"], ["release", "Ab12Cd34", "--force"], ["release", "--force"],
+                                  ["release", "--skip-tests", "Ab12Cd34"]])
+def test_release_takes_no_card(argv, monkeypatch, tmp_path, capsys):
+    """Release F§6: the former command is answered before anything else, also outside a project."""
+    monkeypatch.chdir(tmp_path)
+    assert cli.main([*argv, "--json"]) == 41
+    assert json.loads(capsys.readouterr().out)["message"] == messages.RELEASE_NO_CARD
+
+
+def test_release_help_hides_the_former_arguments(capsys):
+    with pytest.raises(SystemExit):
+        cli.main(["release", "--help"])
+    out = capsys.readouterr().out
+    assert "--skip-tests" in out and "--find-test-command" in out
+    assert "--force" not in out and "card" not in out.split("options:")[0]

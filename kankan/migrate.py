@@ -75,7 +75,7 @@ class Migration:
     project: Project
     raw: dict[str, Any] | None
     journal: dict[str, Any]
-    ask: init._Asker
+    ask: init.Asker
     say: init.Say
     tmux: Tmux
 
@@ -189,7 +189,7 @@ class Migration:
         # The existing list IDs are authoritative. Adopt the other phase lists by name, or create them.
         self.cfg.lists = kept
         known = self.list_prefix()
-        init.ensure_lists(self.cfg, self.client, snap, init._Asker(input, False), list_prefix=known,
+        init.ensure_lists(self.cfg, self.client, snap, init.Asker(input, False), list_prefix=known,
                           old_list_prefix=known, exclude_adopt=self.seat_lists())
         if "list_positions" not in self.journal:
             old_ids = set(kept.values()) | set(self.seat_lists())
@@ -555,10 +555,10 @@ def migrate(cwd: str | Path, *, prompt: init.Prompt = input, say: init.Say = ini
         else:
             raise
     with project_lock(paths):
-        return _migrate_locked(paths, adapters, init._Asker(prompt, interactive), say, tmux or Tmux())
+        return _migrate_locked(paths, adapters, init.Asker(prompt, interactive), say, tmux or Tmux())
 
 
-def _migrate_locked(paths: Paths, adapters: dict[str, Adapter], ask: init._Asker, say: init.Say, tmux: Tmux) -> bool:
+def _migrate_locked(paths: Paths, adapters: dict[str, Adapter], ask: init.Asker, say: init.Say, tmux: Tmux) -> bool:
     raw = None
     try:
         cfg = config.load_config(paths)
