@@ -1,6 +1,6 @@
 # Installing and updating kankan from its releases — functional specification (not implemented)
 
-One command installs kankan, `kankan update` updates it, and kankan says when a new version is available. No clone of the kankan repository is needed. The versions users get are the ones published as GitHub releases, which GitHub builds by itself when the maintainer pushes a version tag.
+One command installs kankan, `kankan update` updates it, and kankan says when a new version is available. No clone of the kankan repository is needed. The versions users get are the ones published as GitHub releases, which the maintainer publishes with one command, `kkghrelease`.
 
 Changes [operations F§9.1 and F§9.2](workflowops_spec_functional.md#91-user-commands), [operations F§4](workflowops_spec_functional.md#4-kankan-doctor) and the installation and update sections of the [user manual](../docs/user-manual.md#2-installation).
 
@@ -12,20 +12,30 @@ To install kankan, a user clones its repository and gives the clone to `pipx`. T
 
 A **release** is a version of kankan published on the [releases page](https://github.com/xtianus/kankan/releases) of its GitHub repository: a version tag such as `v0.3.7`, notes on what changed, and the files that install exactly that version.
 
-- **A version tag publishes a release.** When a tag such as `v0.3.7` reaches the repository, GitHub builds and publishes that release by itself within a few minutes. Creating the tag is the maintainer's decision to release: merging into `main` alone publishes nothing.
-- The maintainer creates the tag on `main`, after merging, and pushes both:
-
-  ```bash
-  git tag v0.3.7 && git push origin main v0.3.7
-  ```
-
-  The `kankan release` command proposed in the card [e3rBikc8](https://trello.com/c/e3rBikc8) can later create and push the tag at the end of its merge. Nothing in this specification changes then: a tag publishes a release whoever creates it.
-- Before publishing, GitHub checks that the tag is on `main`, that it names the version kankan has there, that it is higher than the latest release, and, on a clean machine, that the installation script installs it and `kankan --version` then prints it. When a check fails, nothing is published, the previous release remains the latest, and GitHub notifies the maintainer with the reason. The maintainer can start the publication again from the repository's page on GitHub, when the cause was temporary, or correct the problem and tag a new version.
-- The project's test suite is not run by GitHub: it runs before the tag, when the cards are integrated or in the release command of that card.
+- **The maintainer publishes a release with `kkghrelease`** ([§2.1](#21-kkghrelease)), which creates the version tag. When the tag reaches the repository, GitHub builds and publishes the release by itself within a few minutes. Merging into `main` alone publishes nothing.
+- Before publishing, GitHub checks that the tag is on `main`, that it names the version kankan has there, that it is higher than the latest release, and, on a clean machine, that the installation script installs it and `kankan --version` then prints it. When a check fails, nothing is published, the previous release remains the latest, and GitHub notifies the maintainer with the reason. The maintainer can start the publication again from the repository's page on GitHub, when the cause was temporary, or correct the problem and release a new version.
+- The project's test suite is not run by GitHub: it runs before, when the cards are integrated.
 - The notes list what was merged into `main` since the previous release: one line for each card or commit, with its title.
 - A published release never changes. A mistake is corrected by a new version. The latest release is therefore always the highest version.
 
 The first release is the version that brings this feature. Earlier versions have none.
+
+### 2.1 `kkghrelease`
+
+`kkghrelease` releases kankan on GitHub. It is a script of its own, not a `kankan` command: it is in the kankan repository, is run from there and is not installed with kankan.
+
+```bash
+deploy/bin/kkghrelease
+```
+
+It releases the version of kankan committed on the local `main`, whatever branch is checked out. It changes no file, merges nothing and does not run the tests: the maintainer has already merged into `main`. In order, it:
+
+1. **checks**, before changing anything, that it runs in a clone of the kankan repository, that the local `main` contains everything on GitHub's `main`, and that the version has no tag yet and is higher than the latest release. Otherwise it stops with the reason and what to do, for example to pull `main`, or to raise the version because it is already released;
+2. **shows** the version, the commit, the latest release, the notes and how many commits of `main` are still to be pushed, and asks for confirmation (`[y/N]`). Declining changes nothing. `--yes` skips the question, and is required without a terminal;
+3. **creates the tag and pushes it together with `main`**. When the push is refused, neither reaches GitHub and the local tag is removed, so the command can be repeated;
+4. **waits** for GitHub to publish the release, showing that it is waiting, and ends with the address of the release. When the publication fails, or is not over after 15 minutes, it says so, gives the address of the publication on GitHub and ends with an error. Ctrl-C ends only the waiting.
+
+It uses the maintainer's usual Git access to the repository and needs no other GitHub login.
 
 ## 3. Installing
 
@@ -130,11 +140,15 @@ When a release newer than the installed kankan exists, `kankan up`, `kankan star
 11. `kankan update` in an agent's session and from a developer's checkout, and `sudo kankan update`, are refused with the reason.
 12. With a newer release, `kankan status` in a terminal ends with the notice. `kankan status --json` does not contain it. After the update it is gone.
 13. Without a network, `kankan status` takes at most 3 more seconds and shows no notice, and a second `kankan status` right after it takes no extra time.
-14. Pushing the tag of a new version on `main` publishes one release with its notes and files, and the installation command then installs it. A merge into `main` without a tag publishes nothing. A tag that does not match the version of kankan, a tag outside `main`, a version lower than the latest release and a version that the installation script cannot install are not published, and the installation command still installs the previous release.
+14. With a new version merged into the local `main`, `deploy/bin/kkghrelease` shows the version and the notes, and after `y` pushes `main` and the tag, waits and prints the address of the release. The release has its notes and files, and the installation command then installs it. A merge into `main` without `kkghrelease` publishes nothing.
+15. `kkghrelease` changes nothing, locally or on GitHub, when the answer is `n`, when the version is already released or lower than the latest release, when the local `main` lacks commits of GitHub's, and without a terminal and `--yes`. After a refused push, no tag is left and the command can be repeated.
+16. A tag pushed by hand that does not match the version of kankan or is outside `main`, and a version that the installation script cannot install, are not published. The installation command still installs the previous release, and in the last case `kkghrelease` ends with an error and the address of the failed publication.
+17. The installed kankan has no `kkghrelease` command.
 
 ## 8. Out of scope
 
-- The `kankan release` command: running the test suite, merging into the maintainer's branch and creating the tag belong to the card [e3rBikc8](https://trello.com/c/e3rBikc8). Its name is taken today by [the command that releases a card](workflowops_spec_functional.md#52-administration-commands), which that card has to settle.
+- Running the full test suite and merging into the maintainer's branch before a release, which belong to the card [e3rBikc8](https://trello.com/c/e3rBikc8). `kkghrelease` is used after them.
+- Releasing other projects with `kkghrelease`: it is only for kankan on GitHub.
 - An uninstall command, automatic updates, and a setting to turn off the notice.
 - A notice of new versions on the Trello board.
 - macOS and Windows.
@@ -147,10 +161,11 @@ When a release newer than the installed kankan exists, `kankan up`, `kankan star
 | Decision | Source |
 |---|---|
 | Users install version tags, never `main` directly | user, 2026-12-24 |
-| The tag can be created by the release command of the card e3rBikc8 | user, 2026-12-24 |
+| The release is created and published by `kkghrelease`, a script separate from `kankan`, run from the repository and not installed | user, 2026-12-25 |
 | `kankan update` is a new command | user, 2026-12-24 |
 | The notice of a new version is part of this feature | user, 2026-12-24 |
 | GitHub releases are used: they add to a tag a permanent address for the latest version, notes and files, at no cost for a public repository | analyst, on the user's request to investigate them |
 | Requirements are checked and never installed; `pipx` stays; the skills and the PATH are set up; running projects are stopped and started again after a question | recommended by the analyst, accepted by the user, 2026-12-24 |
-| Pushing a version tag is what publishes a release: it works by hand today and with the release command later, and the two cards do not depend on each other | analyst, to be confirmed with this specification |
+| `kkghrelease` creates the tag and GitHub builds the release from it, so that the check on a clean machine always runs and the maintainer needs no GitHub login beyond Git | analyst, to be confirmed with this specification |
+| `kkghrelease` releases what is on `main` and leaves merging and testing to the maintainer | analyst, to be confirmed with this specification |
 | The notice appears in the terminal only: a version may be released every day, and comments on the board would notify its members each time | analyst, to be confirmed with this specification |
