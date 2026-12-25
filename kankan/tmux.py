@@ -73,7 +73,8 @@ class Tmux:
     def sessions_with_option(self, option: str, strict: bool = False) -> Dict[str, str]:
         """Session names with a user option's value ("" if unset), read in one call (atomic w.r.t. renames).
         A failure reads as no session; with ``strict``, only the absence of a server does."""
-        proc = self.run(["list-sessions", "-F", "#{session_name}\t#{" + option + "}"], check=False)
+        # -u: in a non-UTF-8 locale tmux prints the tab and non-ASCII letters as "_"
+        proc = self.run(["-u", "list-sessions", "-F", "#{session_name}\t#{" + option + "}"], check=False)
         if proc.returncode != 0:
             error = proc.stderr.strip()
             if strict and not (error.startswith("no server running on ")

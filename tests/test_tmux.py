@@ -64,6 +64,14 @@ def test_sessions_with_option_in_one_call(tmux_server, tmp_path):
     assert tmux_server.sessions_with_option("@kankan_repo") == {"one": "/x/y", "two": ""}
 
 
+def test_sessions_with_option_reads_non_ascii_values_in_the_c_locale(tmux_server, tmp_path, monkeypatch):
+    tmux_server.new_session("one", str(tmp_path), ["sleep", "60"])
+    tmux_server.set_option("one", "@kankan_repo", "/x/é y")
+    monkeypatch.setenv("LC_ALL", "C")
+    monkeypatch.delenv("TMUX", raising=False)
+    assert tmux_server.sessions_with_option("@kankan_repo") == {"one": "/x/é y"}
+
+
 @pytest.mark.parametrize("error", ["no server running on /tmp/x/default",
                                    "error connecting to /tmp/x/default (No such file or directory)"])
 def test_strict_sessions_with_option_is_empty_without_a_server(monkeypatch, error):

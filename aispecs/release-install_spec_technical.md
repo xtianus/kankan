@@ -91,7 +91,7 @@ The target is the version given or `releases.latest(timeout=10)`. The version is
 
 ### 6.3 Running projects
 
-`Tmux().sessions_with_option("@kankan_repo")` gives the clones. For each, `codecheck.running_identities(config.discover(folder))` lists the live dispatcher and instances, without network, locks or changes. A project is running when the list is not empty; its agents are the entries other than `dispatcher`. A folder that cannot be read is named in a warning and left out. When tmux cannot list its sessions, the running projects are unknown and the command ends with `needs_action` and tmux's error, before stopping or installing anything. Only the absence of a server (`no server running on …`, or a socket reported with `No such file or directory`) means that no project runs. Finding by tmux session needs no register of projects; a project missed this way is reported by the existing version mismatch ([agents T§11](workflowagents_spec_technical.md)).
+`Tmux().sessions_with_option("@kankan_repo", strict=True)` gives the clones. It runs `tmux -u`, because without a UTF-8 locale tmux replaces the separator and the non-ASCII letters of its output. For each, `codecheck.running_identities(config.discover(folder))` lists the live dispatcher and instances, without network, locks or changes. A project is running when the list is not empty; its agents are the entries other than `dispatcher`. A folder that cannot be read is named in a warning and left out. When tmux cannot list its sessions, the running projects are unknown and the command ends with `needs_action` and tmux's error, before stopping or installing anything. Only the absence of a server (`no server running on …`, or a socket reported with `No such file or directory`) means that no project runs. Finding by tmux session needs no register of projects; a project missed this way is reported by the existing version mismatch ([agents T§11](workflowagents_spec_technical.md)).
 
 With a running project, the question of F§4 follows the rules of `cli._confirm`: `--yes` answers it, and without a terminal it is a `usage_error`.
 
@@ -149,6 +149,6 @@ Tests never contact GitHub. A local HTTP server plays the releases (redirect of 
 ## 11. Accepted limitations
 
 - A reboot or `kill -9` during the few seconds in which pipx replaces the files leaves the previous environment under its temporary name and no working kankan. Running the installation command again repairs it.
-- Projects whose agents run on another tmux server than the user's default one are not found.
+- Projects whose agents run on another tmux server than the user's default one are not found. The same holds for a tmux server that still runs after its socket was deleted: tmux reports it like an absent server, and kankan cannot reach its agents either.
 - A project of the seat layout of version 1 is not counted as running by `kankan update`.
 - A project started by the user while an update is installing meets the existing version mismatch.
