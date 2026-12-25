@@ -240,7 +240,7 @@ Reads `dispatcher.state.json`, the instance states and process records, the reco
 
 ### 9.2 Version
 
-**Implements F§9.2.** `kankan/VERSION` holds one line; every commit that changes the installed program or its packaging increments it. The board version is independent.
+**Implements F§9.2.** `kankan/VERSION` holds one line; every commit that changes the installed program or its packaging increments it. The board version is independent. The version is also the name of the release, the tag `v<version>` ([release-install T§2](release-install_spec_technical.md#2-releases-and-versions)).
 
 ## 10. Test strategy
 

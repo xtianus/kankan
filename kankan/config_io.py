@@ -59,11 +59,12 @@ class Paths:
 
     @classmethod
     def discover(cls, cwd: gitutil.PathLike, raw: dict[str, Any] | None = None) -> "Paths":
-        proc = gitutil.run(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"], check=False)
+        # bytes read as file names, so that a non-ASCII folder is found whatever the locale
+        proc = gitutil.run_bytes(cwd, ["rev-parse", "--path-format=absolute", "--git-common-dir"], check=False)
         if proc.returncode != 0:
             raise KankanError(Status.CONFIG_ERROR, f"{cwd} is not inside a Git repository")
-        gcd = Path(proc.stdout.strip())
-        first = gitutil.out(cwd, ["worktree", "list", "--porcelain"]).splitlines()[0]
+        gcd = Path(os.fsdecode(proc.stdout.strip()))
+        first = os.fsdecode(gitutil.run_bytes(cwd, ["worktree", "list", "--porcelain"]).stdout.split(b"\n", 1)[0])
         repo = Path(first.split(" ", 1)[1]) if first.startswith("worktree ") else gcd.parent
         kankan_dir = gcd / "kankan"
         if raw is None:

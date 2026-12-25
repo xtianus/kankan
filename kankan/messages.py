@@ -13,6 +13,53 @@ if TYPE_CHECKING:
 V2_DESCRIPTION = "kankan {version}, the phase workflow."
 V2_NO_COMMAND = "no command given; run `kankan --help`"
 
+# Releases (release-install F§3, F§5).
+INSTALL_COMMAND = "curl -fsSL https://github.com/xtianus/kankan/releases/latest/download/install.sh | bash"
+RELEASES_UNREACHABLE = "cannot read kankan's releases at {url}: {reason}"
+RELEASES_TIMEOUT = "no answer within {seconds} seconds"
+RELEASES_ANSWER = "unexpected answer {code}"
+RELEASES_INCOMPLETE = "the download is incomplete"
+RELEASE_NOTICE = "kankan {new} is available (installed: {installed}). Update with `kankan update`. Changes: {url}"
+
+# kankan update (release-install F§4, T§6).
+UPDATE_HELP = "install the latest release of kankan, stopping and starting the running projects"
+UPDATE_VERSION_HELP = "the version to install, such as 0.3.7 (default: the latest release)"
+UPDATE_YES_HELP = "stop and start the running projects without asking"
+UPDATE_BAD_VERSION = "{version!r} is not a version: give three numbers, such as 0.3.7"
+UPDATE_REFUSED_AGENT = ("an agent cannot run `kankan update`: it would stop the agent that asked for it. Run it "
+                        "in your own terminal")
+UPDATE_REFUSED_SUDO = "do not run `kankan update` through sudo: run it as your normal user"
+UPDATE_REFUSED_NOT_PIPX = ("this kankan was not installed by pipx as a copy: it is at {package}, update it from there")
+UPDATE_BUSY = "another `kankan update` is running: wait for it to end"
+UPDATE_NO_RELEASE = "there is no release of kankan yet"
+UPDATE_ALREADY = "kankan {version} is already installed"
+UPDATE_NEWER = "the installed kankan {installed} is newer than the latest release {latest}"
+UPDATE_NO_VERSION = "version {version} does not exist"
+UPDATE_CHECK_FAILED = "the installation script's check failed with exit code {code}"
+UPDATE_UNREADABLE = "warning: cannot read the project in {folder}, left out: {error}"
+UPDATE_NO_SESSIONS = ("kankan cannot tell which projects are running, so nothing was changed: tmux could not list its "
+                      "sessions: {error}")
+UPDATE_PROJECT = "  {folder} ({agents} agent{s})"
+UPDATE_QUESTION = ("kankan {installed} → {target}\n"
+                   "These projects are running and will be stopped, then started again:\n"
+                   "{projects}\nWork in progress is interrupted and resumes after the update. Go on? [y/N] ")
+UPDATE_DECLINED = ("nothing changed. To let the agents finish first, run `kankan stop --graceful` in each project, "
+                   "then `kankan update`, then `kankan start` in each")
+UPDATE_STOPPING = "stopping {folder}"
+UPDATE_STARTING = "starting {folder}"
+UPDATE_STARTING_ANYWAY = "the stopped projects are being started again"
+UPDATE_STOP_FAILED = "nothing was installed: the project {folder} could not be stopped completely: {reason}"
+UPDATE_INTERRUPTED = "the update was interrupted: nothing was installed, kankan {installed} stays"
+UPDATE_INSTALL_FAILED = "the installation of kankan {target} failed: kankan {installed} stays"
+UPDATE_ERROR = "nothing was installed, kankan {installed} stays: {error}"
+UPDATE_NO_FOLDER = "the folder {folder} is not there"
+UPDATE_NO_ANSWER = "`kankan {command}` gave no answer (exit code {code})"
+UPDATE_DONE = "kankan {version} is installed. Release notes: {url}"
+UPDATE_STATE = {"started": "{folder}: started", "skipped": "{folder}: left as it is, not stopped by an update or handled since",
+                "failed": "{folder}: not started"}
+UPDATE_START_FAILED = "  {reason}\n  run `cd {folder} && kankan start` once this is solved"
+UPDATE_BACK_TO_LATEST = "`kankan update` goes back to the latest version"
+
 # Trello board limits.
 _FREE_LIST_ROOM = ("To free room, use lists outside kankan's workflow. Open the Trello board menu and use "
                    "Archived items → Switch to lists → Delete on archived lists whose cards you can discard. "
@@ -1615,8 +1662,9 @@ DOCTOR_TOO_OLD = "{tool} {version} is too old"
 DOCTOR_INSTALL_GIT = "install Git 2.38 or newer"
 DOCTOR_INSTALL_TMUX = "install tmux 3.2 or newer"
 DOCTOR_KANKAN_NOT_ON_PATH = "kankan is not on your login PATH (Codex runs commands with that PATH)"
-DOCTOR_KANKAN_INSTALL = ("install kankan so that it is on your login PATH: pipx install /path/to/kankan (then `pipx "
-                         "ensurepath`), or link an existing kankan command into ~/.local/bin")
+DOCTOR_KANKAN_INSTALL = f"install kankan: {INSTALL_COMMAND}"
+DOCTOR_KANKAN_ENSUREPATH = ("kankan is installed with pipx: run `pipx ensurepath` to add its folder to your PATH, then "
+                            "log out and in again")
 DOCTOR_ADAPTER_INVALID = "{error} (from {files})"
 DOCTOR_ADAPTER_SHIPPED = "the shipped adapters"
 DOCTOR_FIX_ADAPTER = "fix {files} (kankan keys models by slug: see kankan/adapters_default.json)"

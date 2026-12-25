@@ -106,6 +106,13 @@ KANKAN_PATH_SENTINEL = "kankan-doctor-path:"
 """Starts the line on which the login shell of :func:`check_kankan_path` prints the path of ``kankan``."""
 
 
+def _pipx_has_kankan() -> bool:
+    """Whether pipx has an environment for kankan (release-install T§8)."""
+    proc = _run(["pipx", "environment", "--value", "PIPX_LOCAL_VENVS"])
+    folder = proc.stdout.strip() if proc is not None and proc.returncode == 0 else ""
+    return bool(folder) and (Path(folder) / "kankan").is_dir()
+
+
 def check_kankan_path() -> Check:
     """``kankan`` on the login ``PATH`` (``bash -lc 'command -v kankan'``): Codex runs commands with that ``PATH``.
 
@@ -117,7 +124,8 @@ def check_kankan_path() -> Check:
     marked = [line for line in lines if line.startswith(KANKAN_PATH_SENTINEL)]
     found = marked[-1][len(KANKAN_PATH_SENTINEL):].strip() if marked else ""
     if not found:
-        return Check("kankan-path", MANUAL, messages.DOCTOR_KANKAN_NOT_ON_PATH, messages.DOCTOR_KANKAN_INSTALL)
+        step = messages.DOCTOR_KANKAN_ENSUREPATH if _pipx_has_kankan() else messages.DOCTOR_KANKAN_INSTALL
+        return Check("kankan-path", MANUAL, messages.DOCTOR_KANKAN_NOT_ON_PATH, step)
     return Check("kankan-path", OK, found)
 
 
