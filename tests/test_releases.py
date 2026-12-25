@@ -24,7 +24,8 @@ def server(monkeypatch):
 @pytest.mark.parametrize("text, version", [
     ("0.3.7", (0, 3, 7)), ("v0.3.10", (0, 3, 10)), ("0.3", None), ("0.3.7.1", None), ("0.3.7rc1", None), ("main", None),
     ("0.3.7\n", None), ("", None), ("٠.٣.٧", None),
-    pytest.param("9" * 5000 + ".0.0", None, id="oversized")])
+    ("999999999.999999999.999999999", (999999999,) * 3), ("1000000000.0.0", None), ("0.1000000000.0", None),
+    ("0.0.1000000000", None), pytest.param("9" * 5000 + ".0.0", None, id="oversized")])
 def test_versions_are_three_numbers(text, version):
     assert releases.parse(text) == version
 

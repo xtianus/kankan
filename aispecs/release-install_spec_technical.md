@@ -85,7 +85,7 @@ The maintainer turns on **immutable releases** once in the repository's settings
 
 ### 6.2 Target and requirements
 
-The record of an update that was cut off (T§6.4) is read before anything else. Whenever the command ends without installing (nothing to install, a target that cannot be found, downloaded or checked, or a declined question), the recorded projects are started again (T§6.6) before the command ends with that result.
+The record of an update that was cut off (T§6.4) is read before anything else. Whenever the command ends without installing (nothing to install, a target that cannot be found, downloaded or checked, or a declined question), the recorded projects are started again (T§6.6) before the command ends with that result, or with `needs_action` when one of them does not start.
 
 The target is the version given or `releases.latest(timeout=10)`. The version is compared with `kankan.__version__` as in F§4 step 1. `install.sh` of the target is downloaded to a temporary folder: a 404 means that the version does not exist. It then runs with `--check`, and its output is shown when it fails (`needs_action`).
 
@@ -113,7 +113,7 @@ The downloaded script runs with `KANKAN_UPDATE=1` in the same terminal and proce
 
 Each stopped project that has a `stop.json` is started with `[sys.executable, "-c", build.BOOTSTRAP, "start", "--json"]` in its folder: `sys.executable` is in the same environment, so this is the newly installed kankan, or the previous one when the installation failed. Progress lines on standard error pass through, after a line naming the folder. A failure is collected and does not stop the others.
 
-The command ends with `success`, or with `needs_action` when the installation or a stop failed or a project did not start (also when the target could not be found, downloaded or checked before), naming each folder, the message of `kankan start` and the command to run. `data` holds `from`, `to`, `installed` and `projects` (folder, agents, state, message).
+The command ends with `success`, or with `needs_action` when the installation or a stop failed or a project did not start (also when the command had already ended with an error before the installation), naming each folder, the message of `kankan start` and the command to run. `data` holds `from`, `to`, `installed` and `projects` (folder, agents, state, message).
 
 ## 7. The notice
 

@@ -193,6 +193,12 @@ def test_a_missing_requirement_stops_nothing_and_shows_the_script(server, tmp_pa
     assert world.events == ["check"]
 
 
+def test_a_check_that_cannot_run_is_a_failed_check(monkeypatch, tmp_path):
+    monkeypatch.setenv("PATH", str(tmp_path))  # no bash
+    code, output = update.default_commands(print).check(tmp_path / "install.sh")
+    assert code != 0 and "bash" in output
+
+
 def test_a_project_that_cannot_stop_starts_all_and_installs_nothing(server, tmp_path):
     world = World(tmp_path, agents=(1, 1, 1))
     world.stop_fails.add(world.projects[1].folder)

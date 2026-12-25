@@ -79,8 +79,11 @@ def find_running(say: Say) -> List[Running]:
 
 
 def _check(script: Path) -> Tuple[int, str]:
-    proc = subprocess.run(["bash", str(script), "--check"], capture_output=True, text=True, errors="replace",
-                          stdin=subprocess.DEVNULL)
+    try:
+        proc = subprocess.run(["bash", str(script), "--check"], capture_output=True, text=True, errors="replace",
+                              stdin=subprocess.DEVNULL)
+    except OSError as err:
+        return 1, str(err)
     return proc.returncode, (proc.stdout + proc.stderr).strip()
 
 
