@@ -28,6 +28,7 @@ A trial of steps 2 to 4 in a throwaway copy of 3e2fd37 passed mypy, and tests li
 
 - `aiknowledge/workflow.md`
 - `aiplans/renormalize_plan.md`
+- `aispecs/partner-tests_spec_technical.md`
 - `aispecs/renormalize_spec_functional.md`
 - `aispecs/renormalize_spec_technical.md`
 - `aispecs/strong-weak_spec_functional.md`
