@@ -100,10 +100,10 @@ def _install(script: Path, as_json: bool) -> int:
 def _project_command(folder: str, *args: str) -> Outcome:
     """``kankan <args>`` of the installed kankan in ``folder``, in a session of its own, so that neither Ctrl-C nor a
     closed terminal cuts it halfway. Its progress (standard error) passes through."""
-    # a file, not a pipe: a long-lived child holding a pipe would keep this process waiting. In memory, so that a
-    # project starts also when no temporary file can be created
+    # a file, not a pipe: a long-lived child holding a pipe would keep this process waiting. It is beside
+    # update.lock, so that a project starts also when the system's temporary folder cannot be used
     try:
-        with os.fdopen(os.memfd_create("kankan"), "w+", errors="replace") as out:
+        with tempfile.TemporaryFile("w+", dir=releases.cache_dir(), errors="replace") as out:
             code = subprocess.run(build.command(*args, "--json"), cwd=folder, stdin=subprocess.DEVNULL, stdout=out,
                                   start_new_session=True).returncode
             out.seek(0)

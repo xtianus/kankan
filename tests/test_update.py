@@ -392,11 +392,11 @@ def test_a_cut_off_update_starts_its_projects_without_a_temporary_folder(server,
     assert not record_file().exists()
 
 
-def test_a_project_command_needs_no_temporary_file(monkeypatch, tmp_path):
+def test_a_project_command_does_not_use_the_systems_temporary_folder(monkeypatch, tmp_path):
     answer = """print('{"ok": true, "message": "started"}')"""
     monkeypatch.setattr(update.build, "command", lambda *args, **kwargs: [sys.executable, "-c", answer])
-    for name in ("TemporaryFile", "NamedTemporaryFile", "SpooledTemporaryFile", "mkstemp", "mkdtemp"):
-        monkeypatch.setattr(update.tempfile, name, no_temporary)
+    monkeypatch.setattr(update.tempfile, "gettempdir", no_temporary)
+    releases.cache_dir().mkdir(parents=True, exist_ok=True)
     assert update._project_command(str(tmp_path), "start") == update.Outcome(True, "started")
 
 

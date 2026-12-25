@@ -99,7 +99,7 @@ With a running project, the question of F§4 follows the rules of `cli._confirm`
 
 `~/.cache/kankan/v2/update.json`, written atomically, lists the folders to start again, each with the path of its `stop.json` and, once stopped, the `at` of that file. It is written before the first stop and after each one, and deleted when every folder in it has been started again or reported. `update.lock`, beside it, is held for the whole command, so a second update is refused.
 
-Each project is stopped by a process of its own, `build.command("stop", "--yes", "--json")`, in its folder. Its answer is read from a file in memory, so neither a stop nor a start needs a temporary file. A result other than success ends the stopping and goes to T§6.6 without installing.
+Each project is stopped by a process of its own, `build.command("stop", "--yes", "--json")`, in its folder. Its answer is read from an unnamed file in the folder of `update.lock`, so neither a stop nor a start needs the system's temporary folder. A result other than success ends the stopping and goes to T§6.6 without installing.
 
 **Interruptions.** The processes that stop and start the projects run in a session of their own (`start_new_session`), so neither Ctrl-C nor a closed terminal cuts them halfway. From the first stop to the end, this process has a `SIGINT` handler that only notes the request: during the stops, the running one is completed and the command goes to T§6.6 without installing; during the installation, T§6.5 applies; during the starts, it prints that the projects are being started again and goes on. A closed terminal ends this process, and the record remains.
 
