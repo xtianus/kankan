@@ -73,6 +73,7 @@ class World:
         folder = tmp_path / name
         folder.mkdir()
         git(folder, "init", "-q")
+        stop_file(folder).parent.mkdir()
         return update.Running(str(folder), agents)
 
     def stopped(self, folder):
@@ -254,6 +255,58 @@ def test_an_interrupt_during_the_starts_is_noted_and_they_go_on(server, tmp_path
     data, _ = world.run()
     assert states(data) == {"project0": "started", "project1": "started"}
     assert any("being started" in message for message in world.messages)
+
+
+def test_a_full_disk_during_the_stops_still_starts_the_stopped_projects(server, tmp_path, monkeypatch):
+    world = World(tmp_path, agents=(1, 1))
+    write = update._write_record
+
+    def full(entries):
+        if len(entries) == 2:
+            raise OSError("no space left on device")
+        write(entries)
+
+    monkeypatch.setattr(update, "_write_record", full)
+    with pytest.raises(KankanError) as err:
+        world.run()
+    assert "no space left" in err.value.message and err.value.data["installed"] is False
+    assert world.events == ["check", "confirm", "stop project0", "start project0"]
+
+
+def test_an_error_of_one_start_does_not_stop_the_others_and_the_command_to_run_is_quoted(server, tmp_path):
+    world = World(tmp_path)
+    world.projects = [world.folder(tmp_path, "my shop"), world.folder(tmp_path, "other")]
+
+    def broken(folder):
+        if folder.endswith("shop"):
+            raise OSError("too many open files")
+
+    world.on_start = broken
+    with pytest.raises(KankanError) as err:
+        world.run()
+    assert states(err.value.data) == {"my shop": "failed", "other": "started"}
+    assert "too many open files" in err.value.message and f"cd '{tmp_path}/my shop' && kankan start" in err.value.message
+
+
+def test_a_recorded_project_whose_folder_is_missing_is_reported_not_taken_as_handled(server, tmp_path, monkeypatch):
+    world = World(tmp_path, agents=(1,))
+    cut_off(world, on_install=kill)
+    Path(world.projects[0].folder).rename(tmp_path / "unmounted")
+    monkeypatch.setattr(update, "__version__", NEW)
+    with pytest.raises(KankanError) as err:
+        world.run()
+    assert err.value.status is Status.NEEDS_ACTION and states(err.value.data) == {"project0": "failed"}
+
+
+def test_progress_on_a_closed_terminal_does_not_fail_the_command(monkeypatch):
+    class Closed:
+        def write(self, text):
+            raise OSError(5, "Input/output error")
+
+        flush = write
+
+    monkeypatch.setattr(sys, "stderr", Closed())
+    cli._say("starting")
 
 
 def test_the_record_is_written_before_the_first_stop_and_after_each(server, tmp_path):

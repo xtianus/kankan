@@ -248,14 +248,14 @@ class Release:
 
 def push(root: Path, remote: str, commit: str, tag: str) -> bool:
     """Push ``main`` and the tag together. Git's own messages, and those of hooks, go to the terminal."""
-    return subprocess.run(["git", "-C", str(root), "push", "--atomic", remote, f"{commit}:refs/heads/main",
+    return subprocess.run(["git", "-C", str(root), "push", "--atomic", "--no-follow-tags", remote, f"{commit}:refs/heads/main",
                            f"refs/tags/{tag}"]).returncode == 0
 
 
 def tag_and_push(release: Release, say: Callable[[str], None]) -> None:
     """Create the tag and push it with ``main``; when GitHub did not get the tag, the local one is removed."""
     root, tag = release.root, release.tag
-    git(root, "tag", tag, release.commit)
+    git(root, "tag", "--no-sign", tag, release.commit)  # lightweight, whatever tag.gpgSign says
     pushed = False
     try:
         pushed = push(root, release.remote, release.commit, tag)

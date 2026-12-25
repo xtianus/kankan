@@ -418,7 +418,7 @@ Work in progress is interrupted and resumes after the update. Go on? [y/N]
 
 Cards stay with their agents and resume. If you decline, nothing changes. To let the agents finish first, run `kankan stop --graceful` in each project, then `kankan update`, then `kankan start` in each. Without a terminal, `kankan update` changes nothing while a project is running, unless you pass `--yes`. A project that is only set to start at boot is left as it is. Finish an open `kankan resolve` by hand, as after any `kankan stop`.
 
-When something fails, the previous kankan stays and the stopped projects are started again. A project that cannot start with the new version is named with the reason and the command to run; `kankan update` without a version goes back to the latest release. If the update is cut off, for example by a reboot, run `kankan update` again. Agents cannot run `kankan update`, and it does not update a developer's checkout.
+When a stop or the installation fails, or you interrupt it, the previous kankan stays and the stopped projects are started again with it. When the installation succeeds but a project cannot start with the new version, the new version stays and the project is named with the reason and the command to run; `kankan update` without a version goes back to the latest release. If the update is cut off, for example by a reboot, run `kankan update` again. Agents cannot run `kankan update`, and it does not update a developer's checkout.
 
 When a newer release exists, `kankan up`, `kankan start`, `kankan status` and `kankan doctor` end with a notice in your terminal, such as:
 

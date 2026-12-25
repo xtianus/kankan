@@ -246,7 +246,7 @@ install_release() {  # <environments folder> <bin folder> <python>
 	# from the home folder, so that no project's adapters apply
 	(cd -- "$HOME" && "$ENV_DIR/bin/kankan" skill install </dev/null) || die 1 "The agent skills could not be installed."
 	DONE=1
-	trap '' INT TERM HUP  # the new version is in place: the little that is left cannot make the result a failure
+	trap '' INT TERM HUP PIPE  # the new version is in place: the little that is left cannot make the result a failure
 }
 
 # ------------------------------------------------------------------------------------- PATH
@@ -302,6 +302,7 @@ main() {
 	if [ "${KANKAN_UPDATE:-}" != 1 ]; then
 		say "Next: run \`kankan doctor\`, then \`kankan init <board-url>\` in a project."
 	fi
+	exit 0
 }
 
 main "$@"

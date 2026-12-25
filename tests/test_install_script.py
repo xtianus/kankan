@@ -21,6 +21,7 @@ TOOLS = ("bash", "cat", "chmod", "cp", "dirname", "env", "grep", "ln", "ls", "mk
          "setsid", "sleep")
 
 PIPX = r"""#!/bin/bash
+cat >/dev/null
 echo "pipx $*" >> "$STUB_LOG"
 venvs="$PIPX_HOME/venvs"
 case "$1" in
@@ -38,6 +39,7 @@ mkdir -p "$env/bin" "$PIPX_BIN_DIR"
 echo "new $version" > "$env/marker"
 cat > "$env/bin/kankan" <<EOF
 #!/bin/bash
+cat >/dev/null
 echo "kankan \$* (in \$PWD)" >> "$STUB_LOG"
 case "\$1" in
 --version) [ "$STUB_MODE" = broken ] && exit 1; echo "kankan $version";;
@@ -60,6 +62,7 @@ exit 0
 """
 
 PYTHON = r"""#!/bin/bash
+cat >/dev/null
 case "$*" in
 *version_info*) echo "${STUB_PYTHON-3.12}";;
 *ensurepip*) exit "${STUB_NOVENV:-0}";;
@@ -69,8 +72,9 @@ esac
 STUBS = {
     "pipx": PIPX,
     "python3": PYTHON,
-    "git": '#!/bin/bash\necho "git version ${STUB_GIT-2.43.0}"\n',
+    "git": '#!/bin/bash\ncat >/dev/null\necho "git version ${STUB_GIT-2.43.0}"\n',
     "tmux": r"""#!/bin/bash
+cat >/dev/null
 echo "tmux $*" >> "$STUB_LOG"
 case "$*" in
 *-V*) echo "${STUB_TMUX-tmux 3.4}";;
@@ -453,6 +457,7 @@ def test_a_truncated_script_runs_nothing(machine):
 
 
 def test_the_script_is_read_from_standard_input(machine):
+    """The stand-ins read all their standard input: one that got the script's would swallow the rest of it."""
     done = run_isolated(["bash"], machine.env, input=filled(machine.tmp).read_text(), cwd=machine.tmp)
     assert done.returncode == 0, done.stderr
     assert_installed(machine)

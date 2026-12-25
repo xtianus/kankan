@@ -122,6 +122,15 @@ def test_kkghrelease_shows_version_and_notes_then_pushes_main_and_tag_and_prints
     assert f"{server.base}/tag/v0.3.9" in run.output[-1]
 
 
+def test_the_maintainers_git_settings_for_tags_do_not_matter(github, server):
+    git(github.clone, "tag", "-a", "-m", "mine", "private")
+    git(github.clone, "config", "tag.gpgSign", "true")
+    git(github.clone, "config", "push.followTags", "true")
+    run = Run(github, server, on_sleep=publishes(20))
+    assert run.code == 0, run.text
+    assert "refs/tags/v0.3.9" in github.refs() and "private" not in github.refs()
+
+
 def test_the_notes_list_the_first_parent_commits_since_the_latest_release(github, server):
     git(github.clone, "tag", "v0.3.8")
     git(github.clone, "push", "-q", "origin", "v0.3.8")

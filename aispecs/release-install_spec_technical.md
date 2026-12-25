@@ -97,7 +97,7 @@ With a running project, the question of F§4 follows the rules of `cli._confirm`
 
 ### 6.4 Stopping, and the record of the update
 
-`~/.cache/kankan/v2/update.json`, written atomically, lists the folders to start again, each with the `at` of its `stop.json` once stopped. It is written before the first stop and after each one, and deleted when every folder in it has been started again or reported. `update.lock`, beside it, is held for the whole command, so a second update is refused.
+`~/.cache/kankan/v2/update.json`, written atomically, lists the folders to start again, each with the path of its `stop.json` and, once stopped, the `at` of that file. It is written before the first stop and after each one, and deleted when every folder in it has been started again or reported. `update.lock`, beside it, is held for the whole command, so a second update is refused.
 
 Each project is stopped by a process of its own, `build.command("stop", "--yes", "--json")`, in its folder. A result other than success ends the stopping and goes to T§6.6 without installing.
 

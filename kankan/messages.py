@@ -49,9 +49,11 @@ UPDATE_STARTING_ANYWAY = "the stopped projects are being started again"
 UPDATE_STOP_FAILED = "nothing was installed: the project {folder} could not be stopped completely: {reason}"
 UPDATE_INTERRUPTED = "the update was interrupted: nothing was installed, kankan {installed} stays"
 UPDATE_INSTALL_FAILED = "the installation of kankan {target} failed: kankan {installed} stays"
+UPDATE_ERROR = "nothing was installed, kankan {installed} stays: {error}"
+UPDATE_NO_FOLDER = "the folder {folder} is not there"
 UPDATE_NO_ANSWER = "`kankan {command}` gave no answer (exit code {code})"
 UPDATE_DONE = "kankan {version} is installed. Release notes: {url}"
-UPDATE_STATE = {"started": "{folder}: started", "skipped": "{folder}: left as it is, handled since it was stopped",
+UPDATE_STATE = {"started": "{folder}: started", "skipped": "{folder}: left as it is, not stopped by an update or handled since",
                 "failed": "{folder}: not started"}
 UPDATE_START_FAILED = "  {reason}\n  run `cd {folder} && kankan start` once this is solved"
 UPDATE_BACK_TO_LATEST = "`kankan update` goes back to the latest version"

@@ -9,6 +9,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
@@ -30,7 +31,8 @@ DOWNLOAD_TIMEOUT = 60.0
 
 Say = Callable[[str], None]
 Confirm = Callable[[str], bool]
-Entry = Dict[str, Optional[str]]  # {"folder", "at"}: a project of the record, ``at`` of its stop.json once stopped
+# {"folder", "file", "at"}: a project of the record, its stop.json and the ``at`` of that file once stopped
+Entry = Dict[str, Optional[str]]
 
 
 @dataclass
@@ -95,14 +97,14 @@ def _project_command(folder: str, *args: str) -> Outcome:
     """``kankan <args>`` of the installed kankan in ``folder``, in a session of its own, so that neither Ctrl-C nor a
     closed terminal cuts it halfway. Its progress (standard error) passes through."""
     # a file, not a pipe: a long-lived child holding a pipe would keep this process waiting
-    with tempfile.TemporaryFile("w+") as out:
-        try:
+    try:
+        with tempfile.TemporaryFile("w+") as out:
             code = subprocess.run(build.command(*args, "--json"), cwd=folder, stdin=subprocess.DEVNULL, stdout=out,
                                   start_new_session=True).returncode
-        except OSError as err:
-            return Outcome(False, str(err))
-        out.seek(0)
-        lines = out.read().strip().splitlines()
+            out.seek(0)
+            lines = out.read().strip().splitlines()
+    except OSError as err:
+        return Outcome(False, str(err))
     try:
         answer = json.loads(lines[-1])
         return Outcome(bool(answer["ok"]), str(answer["message"]))
@@ -129,26 +131,27 @@ def _read_record() -> List[Entry]:
     projects = data.get("projects") if isinstance(data, dict) else None
     if not isinstance(projects, list):
         return []
-    return [{"folder": entry["folder"], "at": entry.get("at")} for entry in projects
-            if isinstance(entry, dict) and isinstance(entry.get("folder"), str)]
+    return [{"folder": entry["folder"], "file": entry["file"], "at": entry.get("at")} for entry in projects
+            if isinstance(entry, dict) and isinstance(entry.get("folder"), str) and isinstance(entry.get("file"), str)]
 
 
 def _write_record(entries: Dict[str, Entry]) -> None:
     atomic_write_json(_record_file(), {"projects": list(entries.values())})
 
 
-def _stop_at(folder: str) -> Optional[str]:
-    """The ``at`` of the project's ``stop.json``; None without one."""
-    try:
-        data = read_json(record_path(Paths.discover(folder, raw={})), None)
-    except (KankanError, OSError, ValueError):
-        return None
+def _stop_at(entry: Entry) -> Optional[str]:
+    """The ``at`` of the project's ``stop.json``; None without one. ``OSError`` or ``ValueError`` when it cannot be
+    known, also when its folder is not there (a disk not mounted yet). No Git command, which Ctrl-C would end."""
+    file = Path(str(entry["file"]))
+    data = read_json(file, None)
+    if data is None and not file.parent.is_dir():
+        raise FileNotFoundError(messages.UPDATE_NO_FOLDER.format(folder=file.parent))
     return str(data.get("at") or "") if isinstance(data, dict) else None
 
 
 def _due(entry: Entry) -> bool:
     """Whether the project is still as the update left it: otherwise the user has handled it since."""
-    at = _stop_at(str(entry["folder"]))
+    at = _stop_at(entry)
     return at is not None and (entry["at"] is None or at == entry["at"])
 
 
@@ -192,6 +195,7 @@ class _Update:
         self.entries: Dict[str, Entry] = {str(entry["folder"]): entry for entry in _read_record()}
         self.results: List[Dict[str, Any]] = []
         self.agents: Dict[str, int] = {}
+        self.files: Dict[str, str] = {}  # the stop.json of each running project
         self.target: Optional[str] = None
 
     def start_recorded(self) -> None:
@@ -199,9 +203,12 @@ class _Update:
         self.interrupts.starting = True
         for folder, entry in list(self.entries.items()):
             outcome = None
-            if _due(entry):
-                self.say(messages.UPDATE_STARTING.format(folder=folder))
-                outcome = self.commands.start(folder)
+            try:
+                if _due(entry):
+                    self.say(messages.UPDATE_STARTING.format(folder=folder))
+                    outcome = self.commands.start(folder)
+            except (OSError, ValueError) as err:  # the others are started all the same
+                outcome = Outcome(False, str(err))
             state = "skipped" if outcome is None else "started" if outcome.ok else "failed"
             self.results.append({"folder": folder, "agents": self.agents.get(folder), "state": state,
                                  "message": "" if outcome is None else outcome.message})
@@ -216,7 +223,8 @@ class _Update:
         for result in self.results:
             lines.append(messages.UPDATE_STATE[result["state"]].format(folder=result["folder"]))
             if result["state"] == "failed":
-                lines.append(messages.UPDATE_START_FAILED.format(reason=result["message"], folder=result["folder"]))
+                lines.append(messages.UPDATE_START_FAILED.format(reason=result["message"],
+                                                                folder=shlex.quote(result["folder"])))
         return lines
 
     def finish(self, lines: List[str], installed: bool, failed: bool) -> Tuple[Dict[str, Any], str]:
@@ -250,6 +258,7 @@ class _Update:
             raise KankanError(Status.NEEDS_ACTION, output or messages.UPDATE_CHECK_FAILED.format(code=code))
         running = self.commands.find(self.say)
         self.agents = {project.folder: project.agents for project in running}
+        self.files = {project.folder: str(record_path(Paths.discover(project.folder, raw={}))) for project in running}
         if running:
             listed = "\n".join(messages.UPDATE_PROJECT.format(
                 folder=project.folder, agents=project.agents, s="" if project.agents == 1 else "s")
@@ -261,34 +270,36 @@ class _Update:
 
     # ------------------------------------------------------------------ stop, install, start (T§6.4 to §6.6)
 
+    def stop_and_install(self, plan: _Plan, as_json: bool) -> Optional[str]:
+        """Stop the running projects and install; None when done, otherwise why nothing was installed."""
+        for project in plan.running:
+            if self.interrupts.requested:
+                break
+            entry: Entry = {"folder": project.folder, "file": self.files[project.folder], "at": None}
+            self.entries[project.folder] = entry
+            _write_record(self.entries)
+            self.say(messages.UPDATE_STOPPING.format(folder=project.folder))
+            outcome = self.commands.stop(project.folder)
+            entry["at"] = _stop_at(entry)
+            _write_record(self.entries)
+            if not outcome.ok:
+                return messages.UPDATE_STOP_FAILED.format(folder=project.folder, reason=outcome.message)
+        if self.interrupts.requested:
+            return messages.UPDATE_INTERRUPTED.format(installed=__version__)
+        if self.commands.install(plan.script, as_json) != 0:
+            return messages.UPDATE_INSTALL_FAILED.format(target=plan.target, installed=__version__)
+        return None
+
     def apply(self, plan: _Plan, as_json: bool) -> Tuple[Dict[str, Any], str]:
-        failure = None
-        installed = False
         with self.interrupts.held():
-            for project in plan.running:
-                if self.interrupts.requested:
-                    break
-                entry: Entry = {"folder": project.folder, "at": None}
-                self.entries[project.folder] = entry
-                _write_record(self.entries)
-                self.say(messages.UPDATE_STOPPING.format(folder=project.folder))
-                outcome = self.commands.stop(project.folder)
-                entry["at"] = _stop_at(project.folder)
-                _write_record(self.entries)
-                if not outcome.ok:
-                    failure = messages.UPDATE_STOP_FAILED.format(folder=project.folder, reason=outcome.message)
-                    break
-            if failure is None and self.interrupts.requested:
-                failure = messages.UPDATE_INTERRUPTED.format(installed=__version__)
-            if failure is None:
-                code = self.commands.install(plan.script, as_json)
-                installed = code == 0
-                if not installed:
-                    failure = messages.UPDATE_INSTALL_FAILED.format(target=plan.target, installed=__version__)
+            try:
+                failure = self.stop_and_install(plan, as_json)
+            except (OSError, ValueError) as err:  # such as a full disk: the stopped projects still start again
+                failure = messages.UPDATE_ERROR.format(error=err, installed=__version__)
             self.start_recorded()
         lines = [failure] if failure else [messages.UPDATE_DONE.format(
             version=plan.target, url=releases.notes_url(_version(plan.target)))]
-        return self.finish(lines, installed, failure is not None)
+        return self.finish(lines, failure is None, failure is not None)
 
     def recover(self) -> None:
         if self.entries:

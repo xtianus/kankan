@@ -344,7 +344,11 @@ COMMANDS["migrate"] = _cmd_migrate
 
 
 def _say(text: str) -> None:
-    print(text, file=sys.stderr, flush=True)
+    """Progress, on standard error. A closed terminal does not stop the command."""
+    try:
+        print(text, file=sys.stderr, flush=True)
+    except OSError:
+        pass
 
 
 def _confirm(args: argparse.Namespace, command: str) -> Callable[[str], bool]:
