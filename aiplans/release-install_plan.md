@@ -51,6 +51,7 @@ After the card is integrated, the maintainer merges into `main`, turns on immuta
 - `tests/conftest.py`
 - `tests/release_helpers.py`
 - `tests/test_acceptance_index.py`
+- `tests/test_admin.py`
 - `tests/test_doctor.py`
 - `tests/test_install_script.py`
 - `tests/test_kkghrelease.py`
