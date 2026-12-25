@@ -71,7 +71,7 @@ A creation that fails removes the folder. These commands run with hooks disabled
 
 Before the folder is prepared, a release ends the open ticket of an earlier release that was killed, since the runner's owner check may take ten seconds.
 
-New setting `release_prepare_command` (section `Tests`, text, default empty, not local), described in `messages.TUNE_DESCRIPTIONS`. When it is set, it runs with `bash -c` in the folder, with the limit `test_timeout`, through `integrate.run_command`, which kills the process group in a `finally`, so that an interruption also ends it. A failure or a timeout gives `needs_action` with the output tail. After a success, `git reset --hard` undoes what the command changed in tracked files, such as a rewritten lock file, so that the suite tests exactly the commit.
+New setting `release_prepare_command` (section `Tests`, text, default empty, not local), described in `messages.TUNE_DESCRIPTIONS`. When it is set, it runs with `bash -c` in the folder, with the limit `test_timeout`, through `integrate.run_command`, which kills the process group in a `finally`, so that an interruption also ends it. A failure or a timeout gives `needs_action` with the output tail. After a success, `git checkout -f --detach <commit>` undoes what the command changed in tracked files, such as a rewritten lock file, or checked out, so that the suite tests exactly the commit.
 
 ### 4.3 The ticket
 
@@ -105,8 +105,8 @@ The suite always runs through a runner of [suite warden T§5](suitewarden_spec_t
 
 1. `is_ancestor(tested, now)`: the user merged by hand meanwhile. Success.
 2. Not `is_ancestor(now, tested)`: the message of the check "user branch ahead".
-3. Checked out somewhere: `checkout_obstacle`; without one, `git merge --ff-only --no-overwrite-ignore <tested>` in that checkout, under `gitutil.uninterrupted()`. The repository's own Git hooks run, as in a merge by hand (Git LFS relies on `post-merge`). An obstacle, or a refusal by Git (its text is included), gives `needs_action` with the merge command to run afterwards: after a stash for changed files, after moving the named files away for files Git does not track.
-4. Not checked out: `git update-ref refs/heads/<user> <tested> <now>`. A failed compare-and-swap repeats from the top, once.
+3. Checked out somewhere: `checkout_obstacle`; without one, `git merge --ff-only --no-overwrite-ignore <tested>` in that checkout, with `SIGINT`, `SIGTERM` and `SIGHUP` blocked, for Git too: an interruption waits for the end of the merge, which would otherwise leave a part of the new files in the checkout. The repository's own Git hooks run, as in a merge by hand (Git LFS relies on `post-merge`). An obstacle, or a refusal by Git (its text is included), gives `needs_action` with the merge command to run afterwards: after a stash for changed files, after moving the named files away for files Git does not track.
+4. Not checked out: `git update-ref refs/heads/<user> <tested> <now>`. A failed compare-and-swap repeats from the top, once. When the branch had not moved, Git's error is given instead.
 
 `release.cards_between(repo, old, new)` lists the first-parent commits of `old..new` that have a `Kankan-Card` trailer, oldest first, with their subjects. It gives the cards released (`old..tested`) and the count of newer ones (`tested..` the integration branch's tip now). When a release holds no card, the report gives only the commit.
 
@@ -114,7 +114,7 @@ The audit log records `release` with `commit`, `old`, `tests` and `outcome`, for
 
 ## 6. The fix card
 
-**Implements F§5.** `releasecard.report(project, failure) -> Reported`; `failure` holds the commit, the branch, the command, the state, the exit code, the seconds and the log's path. A `KankanError` never hides the test failure: it becomes `card_error` in the answer.
+**Implements F§5.** `releasecard.report(project, failure) -> Reported`; `failure` holds the commit, the branch, the command, the state, the exit code, the seconds and the log's path. A `KankanError` never hides the test failure: it becomes `card_error` in the answer. So does an interruption at this point, with the "uncertain" text of F§5.
 
 1. **Text.** `inspector.redact` is split: `redact_values(text, secrets)` removes terminal controls and the known credential values, and `redact` goes on with its patterns. The log and the tail use only `redact_values` with `inspector.known_secrets(project)`, because the patterns would delete ordinary lines of a test log. The tail is the last 4,000 characters, in a fence longer than any run of backticks in it, so that `cardsections` reads no heading in it.
 2. **Binding.** A live snapshot and `check_registry`.

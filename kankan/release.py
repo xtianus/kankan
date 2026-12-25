@@ -11,6 +11,7 @@ from __future__ import annotations
 import contextlib
 import os
 import shutil
+import signal
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -258,7 +259,8 @@ class _Release:
         if not ok:
             raise refusal("prepare_failed", messages.RELEASE_PREPARE_FAILED.format(
                 how=_how(None if timed_out else code, limit), output=inspector.redact_values(output)))
-        gitutil.run(path, [*_NO_HOOKS, "reset", "-q", "--hard"])  # the suite tests exactly the commit
+        # the suite tests exactly the commit, whatever the command changed or checked out
+        gitutil.run(path, [*_NO_HOOKS, "checkout", "-q", "-f", "--detach", self.tested])
 
     def run_suite(self, path: Path) -> tuple[Path, dict[str, Any]]:
         """The ticket's directory and its final record; an interruption ends the ticket and all it runs."""
@@ -297,9 +299,15 @@ class _Release:
             commit=_short(self.tested), branch=self.branch, how=how, seconds=seconds, user=self.user, log=log,
             output=inspector.redact_values(suitewarden.output_tail(directory, integrate.OUTPUT_TAIL)))
         self.say(text)  # at once: the board may take a while to answer, or not answer
-        reported = releasecard.report(self.project, releasecard.Failure(
-            commit=self.tested, branch=self.branch, command=self.command, how=how, seconds=seconds, log=log,
-            ticket=directory.name))
+        failure = releasecard.Failure(commit=self.tested, branch=self.branch, command=self.command, how=how,
+                                      seconds=seconds, log=log, ticket=directory.name)
+        try:
+            reported = releasecard.report(self.project, failure)
+        except KeyboardInterrupt:  # the failure is still told
+            error = messages.RELEASE_CARD_INTERRUPTED
+            title = messages.RELEASE_CARD_TITLE.format(commit=_short(self.tested))
+            reported = releasecard.Reported(messages.RELEASE_CARD_UNCERTAIN.format(error=error, title=title),
+                                            error=error)
         data: dict[str, Any] = {"test_failed": True, "commit": self.tested, "log": str(log)}
         if reported.card is not None:
             data["card"] = reported.card
@@ -321,14 +329,16 @@ class _Release:
                 return self.ahead_text(now)
             checkout = checkout_of(self.repo, self.user)
             if checkout is None:
-                gitutil.run(self.repo, ["update-ref", "-m", "kankan release", f"refs/heads/{self.user}", self.tested,
-                                        now], check=False)
+                updated = gitutil.run(self.repo, ["update-ref", "-m", "kankan release", f"refs/heads/{self.user}",
+                                                  self.tested, now], check=False)
+                if updated.returncode != 0 and _tip(self.repo, self.user) == now:  # not a branch that moved
+                    return messages.RELEASE_BLOCKED_UPDATE.format(error=updated.stderr.strip())
                 continue
             obstacle = checkout_obstacle(checkout, now, self.tested)
             if obstacle is not None:
                 text = messages.RELEASE_BLOCKED_IN_THE_WAY if obstacle.untracked else messages.RELEASE_BLOCKED_CHANGED
                 return text.format(folder=checkout, files=obstacle.text(), commit=self.tested)
-            with gitutil.uninterrupted():  # the repository's own hooks run, as in a merge by hand
+            with _signals_held():  # the repository's own hooks run, as in a merge by hand
                 merged = gitutil.run(checkout, ["merge", "--ff-only", "--no-overwrite-ignore", self.tested],
                                      check=False)
             if merged.returncode != 0:
@@ -358,6 +368,17 @@ class _Release:
     def log(self, outcome: str) -> None:
         self.project.log("release", commit=self.tested, old=self.old,
                          tests="skipped" if self.skip_tests else "suite", outcome=outcome)
+
+
+@contextlib.contextmanager
+def _signals_held() -> Iterator[None]:
+    """Within the block, an interruption waits, also for the Git commands started there, which inherit the mask: a merge
+    cut off half-way would leave a part of the new files in the user's checkout."""
+    previous = signal.pthread_sigmask(signal.SIG_BLOCK, (signal.SIGINT, signal.SIGTERM, signal.SIGHUP))
+    try:
+        yield
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, previous)
 
 
 def _how(code: Optional[int], limit: float) -> str:

@@ -4,6 +4,7 @@ preparation, and both ways of moving the user branch. The fix card is replaced b
 from __future__ import annotations
 
 import json
+import os
 import shutil
 import subprocess
 import sys
@@ -450,3 +451,45 @@ def test_a_documentation_change_and_an_already_passed_commit_both_run(project, c
     git(project, "reset", "-q", "--hard", old)
     released(cli())
     assert runs() == 2
+
+
+def test_an_interruption_waits_for_the_end_of_the_merge(project, cli, tmp_path):
+    """A signal to kankan and to Git while the checkout is updated: the files and the branch are never half-way."""
+    done = tmp_path / "hook-done"
+    hook = project.paths.gcd / "hooks" / "post-merge"
+    hook.parent.mkdir(exist_ok=True)
+    hook.write_text(f"#!/bin/sh\nkill -INT {os.getpid()} $PPID\nsleep 0.2\ntouch '{done}'\n")
+    hook.chmod(0o755)
+    merge = integrate_card(project)
+    refused(cli(), "interrupted")
+    assert done.exists() and tip(project, "main") == merge
+    assert (project.main_checkout / "Ab12Cd34.txt").exists() and not git(project, "status", "--porcelain", "-uno")
+
+
+def test_a_preparation_that_moves_the_folder_does_not_change_the_commit_tested(project, cli, tmp_path):
+    seen = tmp_path / "tested"
+    set_local(project, release_prepare_command="git checkout -q --detach HEAD~1",
+              test_command=f"git rev-parse HEAD > '{seen}'")
+    merge = integrate_card(project)
+    assert cli()[0] == 0
+    assert seen.read_text().strip() == merge == tip(project, "main")
+
+
+def test_a_branch_git_refuses_to_move_gives_its_error(project, cli):
+    git(project, "checkout", "-q", "--detach")
+    integrate_card(project)
+    lock = project.paths.gcd / "refs" / "heads" / "main.lock"
+    lock.touch()
+    assert "main.lock" in refused(cli(), "cannot_move")
+
+
+def test_an_interruption_while_the_card_is_written_still_tells_the_failure(project, cli, monkeypatch):
+    def interrupted(*_: Any) -> releasecard.Reported:
+        raise KeyboardInterrupt
+    monkeypatch.setattr(releasecard, "report", interrupted)
+    set_local(project, test_command="false")
+    merge = integrate_card(project)
+    code, envelope, _ = cli()
+    assert code == NEEDS_ACTION and envelope["data"]["test_failed"] and envelope["data"]["card_error"]
+    message = envelope["message"]
+    assert messages.RELEASE_CARD_TITLE.format(commit=merge[:7]) in message

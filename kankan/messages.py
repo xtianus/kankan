@@ -2263,6 +2263,7 @@ RELEASE_BLOCKED_CHANGED = ("{folder} has uncommitted changes ({files}): stash th
 RELEASE_BLOCKED_IN_THE_WAY = ("The release brings files with the same path as files of {folder} that Git does not track "
                               "({files}): move them away, then run there `git merge --ff-only {commit}`.")
 RELEASE_BLOCKED_GIT = "Git refused in {folder}: {error}\nWhen that is solved, run there `git merge --ff-only {commit}`."
+RELEASE_BLOCKED_UPDATE = "Git refused to move it: {error}"
 RELEASE_BLOCKED_REF = "The branch kept changing: run `kankan release` again."
 
 # the fix card (T§6)
@@ -2286,6 +2287,7 @@ RELEASE_CARD_COMMENTED = "The fix card is still open and got a comment: {url}"
 RELEASE_CARD_INCOMPLETE = "The card is not complete: {error}"
 RELEASE_CARD_FAILED = "No card was created: {error}"
 RELEASE_CARD_UNREPORTED = "No card was created, and the open fix card could not be updated: {error}"
+RELEASE_CARD_INTERRUPTED = "interrupted"
 RELEASE_CARD_UNCERTAIN = "Whether the card was created is uncertain ({error}): look on the board for `{title}`."
 
 # finding the test command (T§7)
