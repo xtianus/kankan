@@ -370,6 +370,18 @@ def test_a_cut_off_update_starts_its_projects_without_a_network(server, tmp_path
     assert not record_file().exists()
 
 
+def test_a_failed_start_after_an_early_error_needs_action(server, tmp_path):
+    world = World(tmp_path, agents=(1,))
+    cut_off(world, on_install=kill)
+    server.status = 500
+    world.start_fails[world.projects[0].folder] = "the board needs a newer kankan"
+    with pytest.raises(KankanError) as err:
+        world.run()
+    assert err.value.status is Status.NEEDS_ACTION and err.value.data["installed"] is False
+    assert "500" in err.value.message and "the board needs a newer kankan" in err.value.message
+    assert states(err.value.data) == {"project0": "failed"}
+
+
 def test_declining_after_a_cut_off_still_starts_the_recorded_projects(server, tmp_path):
     world = World(tmp_path, agents=(1, 1))
     cut_off(world, on_stop=lambda folder: kill() if folder == world.projects[1].folder else None)
@@ -444,9 +456,10 @@ def test_update_in_an_agents_tmux_session_is_refused(server, tmux_server, monkey
     assert "agent" in err.value.message
 
 
-def test_an_invalid_version_is_a_usage_error(server, tmp_path):
+@pytest.mark.parametrize("version", ["main", "9" * 5000 + ".0.0"], ids=["name", "oversized"])
+def test_an_invalid_version_is_a_usage_error(server, tmp_path, version):
     with pytest.raises(KankanError) as err:
-        World(tmp_path).run("main")
+        World(tmp_path).run(version)
     assert err.value.status is Status.USAGE_ERROR
 
 

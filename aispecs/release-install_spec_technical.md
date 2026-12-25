@@ -21,7 +21,7 @@ Implements the [functional specification](release-install_spec_functional.md) (F
 - **Files of a release** `vX.Y.Z`: `kankan-X.Y.Z-py3-none-any.whl` and `install.sh`. GitHub adds the source archives by itself.
 - **Addresses**, from the base `https://github.com/xtianus/kankan/releases`, which the environment variable `KANKAN_RELEASES` replaces (tests, and the check of T§5): `<base>/download/vX.Y.Z/<file>`, `<base>/latest/download/<file>`, `<base>/tag/vX.Y.Z`, `<base>/latest`.
 - **Published or not:** `<base>/download/vX.Y.Z/install.sh` answers 302 once the release is published and 404 before. `<base>/tag/vX.Y.Z` cannot be used for this, since GitHub answers 200 for a tag without a release.
-- **Version:** three dot-separated numbers, with an optional leading `v`, compared as a tuple of integers. `parse` returns nothing for anything else.
+- **Version:** three dot-separated numbers of at most nine digits each, with an optional leading `v`, compared as a tuple of integers. `parse` returns nothing for anything else.
 - **Latest release:** `releases.latest(timeout)` sends a `HEAD` request to `<base>/latest` without following the redirect. `Location: …/releases/tag/vX.Y.Z` gives the version, and `…/releases` means that there is no release. This page is not subject to the 60 requests per hour of GitHub's API. A `301` to another address (a rename of the repository) is followed, at most three times, as `curl -L` does for the installation command itself. The `User-Agent` is `kankan`, without version or other data. The request runs in a daemon thread joined for `timeout` seconds, because a socket timeout does not limit the name resolution (F§5: 3 seconds). Any failure is a `network_error`.
 
 A wheel is used rather than the source archive: it is about 0.8 MB instead of 3 MB, and its installation builds nothing and downloads nothing else. pipx records the wheel's address, so `pipx reinstall` keeps working after an upgrade of Python.
@@ -113,7 +113,7 @@ The downloaded script runs with `KANKAN_UPDATE=1` in the same terminal and proce
 
 Each stopped project that has a `stop.json` is started with `[sys.executable, "-c", build.BOOTSTRAP, "start", "--json"]` in its folder: `sys.executable` is in the same environment, so this is the newly installed kankan, or the previous one when the installation failed. Progress lines on standard error pass through, after a line naming the folder. A failure is collected and does not stop the others.
 
-The command ends with `success`, or with `needs_action` when the installation or a stop failed or a project did not start, naming each folder, the message of `kankan start` and the command to run. `data` holds `from`, `to`, `installed` and `projects` (folder, agents, state, message).
+The command ends with `success`, or with `needs_action` when the installation or a stop failed or a project did not start (also when the target could not be found, downloaded or checked before), naming each folder, the message of `kankan start` and the command to run. `data` holds `from`, `to`, `installed` and `projects` (folder, agents, state, message).
 
 ## 7. The notice
 

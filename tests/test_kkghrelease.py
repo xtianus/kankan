@@ -177,6 +177,11 @@ def test_a_released_version_is_refused(github, server):
     assert_refused(github, server, "already released", "kankan/VERSION")
 
 
+def test_an_oversized_version_is_refused(github, server):
+    commit(github.clone, "Oversized", {"kankan/VERSION": "9" * 5000 + ".0.0\n"})
+    assert_refused(github, server, "which is not a version")
+
+
 def test_a_version_lower_than_the_latest_release_is_refused(github, server):
     server.add("0.4.0")
     assert_refused(github, server, "0.4.0", "higher")

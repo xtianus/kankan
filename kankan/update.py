@@ -227,9 +227,12 @@ class _Update:
                                                                 folder=shlex.quote(result["folder"])))
         return lines
 
+    def start_failed(self) -> bool:
+        return any(result["state"] == "failed" for result in self.results)
+
     def finish(self, lines: List[str], installed: bool, failed: bool) -> Tuple[Dict[str, Any], str]:
         """The result of the command: ``needs_action`` when something failed or a project did not start."""
-        start_failed = any(result["state"] == "failed" for result in self.results)
+        start_failed = self.start_failed()
         if start_failed and installed and _version(str(self.target)) < _version(__version__):
             lines.append(messages.UPDATE_BACK_TO_LATEST)
         text = "\n".join(lines + self.project_lines())
@@ -341,6 +344,8 @@ def run(version: Optional[str], *, confirm: Confirm, say: Say, commands: Command
                 Status.NEEDS_ACTION, messages.UPDATE_INTERRUPTED.format(installed=__version__), None)
             if not update.results:
                 raise KankanError(status, text, data) from None
+            if update.start_failed():
+                status = Status.NEEDS_ACTION
             raise KankanError(status, "\n".join([text, *update.project_lines()]), update.data(False)) from None
         if plan is None:
             update.recover()

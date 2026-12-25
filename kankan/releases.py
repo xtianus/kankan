@@ -34,7 +34,7 @@ DAILY, ALWAYS, NEVER = "daily", "always", "never"  # when ``notice`` asks GitHub
 
 Version = Tuple[int, int, int]
 T = TypeVar("T")
-_VERSION = re.compile(r"v?([0-9]+)\.([0-9]+)\.([0-9]+)")
+_VERSION = re.compile(r"v?([0-9]{1,9})\.([0-9]{1,9})\.([0-9]{1,9})")
 
 
 # ---------------------------------------------------------------------- versions and addresses (T§2)
