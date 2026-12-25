@@ -63,9 +63,10 @@ class Commands:
 def find_running(say: Say) -> List[Running]:
     """The projects whose dispatcher or an agent runs, found by the tmux sessions of kankan (T§6.3)."""
     try:
-        options = Tmux().sessions_with_option("@kankan_repo")
-    except OSError:
-        return []
+        options = Tmux().sessions_with_option("@kankan_repo", strict=True)
+    except (KankanError, OSError) as err:
+        raise KankanError(Status.NEEDS_ACTION, messages.UPDATE_NO_SESSIONS.format(
+            error=getattr(err, "message", err))) from None
     found: List[Running] = []
     for folder in sorted({value for value in options.values() if value}):
         try:
@@ -333,13 +334,14 @@ def _refuse() -> None:
 def run(version: Optional[str], *, confirm: Confirm, say: Say, commands: Commands,
         as_json: bool = False) -> Tuple[Dict[str, Any], str]:
     """``kankan update [<version>]`` (F§4): the data and the text of the result."""
-    wanted = None if version is None else releases.parse(version)
-    if version is not None and wanted is None:
-        raise KankanError(Status.USAGE_ERROR, messages.UPDATE_BAD_VERSION.format(version=version))
     _refuse()
+    wanted = None if version is None else releases.parse(version)
     with _single_update(), tempfile.TemporaryDirectory(prefix="kankan-update-") as folder:
         update = _Update(commands, say, confirm)
         try:
+            # inside the try: a cut-off update's projects start also with an invalid version (T§6.2)
+            if version is not None and wanted is None:
+                raise KankanError(Status.USAGE_ERROR, messages.UPDATE_BAD_VERSION.format(version=version))
             plan, message = update.prepare(wanted, Path(folder))
         except (KankanError, KeyboardInterrupt) as err:
             update.recover()

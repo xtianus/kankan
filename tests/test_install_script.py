@@ -78,7 +78,10 @@ cat >/dev/null
 echo "tmux $*" >> "$STUB_LOG"
 case "$*" in
 *-V*) echo "${STUB_TMUX-tmux 3.4}";;
-*list-sessions*) [ -n "$STUB_SESSIONS" ] || exit 1; printf '%s\n' "$STUB_SESSIONS";;
+*list-sessions*)
+	[ -z "$STUB_TMUX_ERROR" ] || { echo "$STUB_TMUX_ERROR" >&2; exit 1; }
+	[ -n "$STUB_SESSIONS" ] || { echo "no server running on /tmp/tmux-1000/default" >&2; exit 1; }
+	printf '%s\n' "$STUB_SESSIONS";;
 esac
 """,
     "apt-get": "#!/bin/bash\nexit 0\n",
@@ -326,6 +329,25 @@ def test_without_a_session_of_a_project_an_old_kankan_is_replaced(machine, sessi
     machine.previous(running=None)
     assert machine.run(STUB_SESSIONS=sessions).returncode == 0
     assert_installed(machine)
+
+
+def test_a_missing_tmux_socket_lets_an_old_kankan_be_replaced(machine):
+    machine.previous(running=None)
+    error = "error connecting to /tmp/tmux-1000/default (No such file or directory)"
+    assert machine.run(STUB_TMUX_ERROR=error).returncode == 0
+    assert_installed(machine)
+
+
+@pytest.mark.parametrize("code", [None, 14], ids=["without update", "update --running fails"])
+def test_a_tmux_that_cannot_list_its_sessions_changes_nothing(machine, code):
+    machine.previous(running=None)
+    if code:
+        write_stub(machine.kankan_env / "bin" / "kankan", f"#!/bin/bash\necho 'cannot tell' >&2\nexit {code}\n")
+    before = machine.snapshot()
+    done = machine.run(STUB_TMUX_ERROR="error connecting to /tmp/tmux-1000/default (Permission denied)")
+    assert done.returncode == 1, done.stderr
+    assert "Permission denied" in done.stderr and "nothing was changed" in done.stderr
+    assert machine.snapshot() == before and not machine.installs()
 
 
 def test_an_update_skips_the_running_projects_and_the_advice(machine):

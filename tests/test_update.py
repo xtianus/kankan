@@ -13,6 +13,7 @@ import pytest
 
 from kankan import cli, procutil, releases, update
 from kankan.errors import KankanError, Status
+from kankan.tmux import Tmux
 from tests.conftest import ROOT, git
 from tests.release_helpers import Releases, isolated_env, popen_isolated
 
@@ -467,6 +468,62 @@ def test_an_invalid_version_is_a_usage_error(server, tmp_path, version):
     with pytest.raises(KankanError) as err:
         World(tmp_path).run(version)
     assert err.value.status is Status.USAGE_ERROR
+
+
+def cannot_run(self, args, **kwargs):
+    raise OSError("tmux is not there")
+
+
+def refused(self, args, **kwargs):
+    return subprocess.CompletedProcess(args, 1, "", "error connecting to /tmp/x (Permission denied)\n")
+
+
+@pytest.mark.parametrize("run, error", [(refused, "Permission denied"), (cannot_run, "tmux is not there")])
+def test_a_tmux_that_cannot_answer_is_not_no_project_running(monkeypatch, run, error):
+    monkeypatch.setattr(Tmux, "run", run)
+    with pytest.raises(KankanError) as err:
+        update.find_running(print)
+    assert err.value.status is Status.NEEDS_ACTION and error in err.value.message
+    assert "nothing was changed" in err.value.message
+
+
+def test_unknown_running_projects_stop_and_install_nothing_but_start_the_recorded_ones(server, tmp_path, monkeypatch):
+    world = World(tmp_path, agents=(1,))
+    cut_off(world, on_install=kill)
+    monkeypatch.setattr(Tmux, "run", refused)
+    commands = world.commands()
+    commands.find = update.find_running
+    with pytest.raises(KankanError) as err:
+        update.run(None, confirm=lambda text: pytest.fail("asked"), say=world.messages.append, commands=commands)
+    assert world.events == ["check", "start project0"]
+    assert err.value.status is Status.NEEDS_ACTION and "Permission denied" in err.value.message
+    assert err.value.data["installed"] is False and states(err.value.data) == {"project0": "started"}
+    assert not record_file().exists()
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_an_invalid_version_still_starts_the_projects_of_a_cut_off_update(server, tmp_path, fails):
+    world = World(tmp_path, agents=(1,))
+    cut_off(world, on_install=kill)
+    if fails:
+        world.start_fails[world.projects[0].folder] = "the board needs a newer kankan"
+    with pytest.raises(KankanError) as err:
+        world.run("main")
+    assert world.events == ["start project0"]
+    assert err.value.status is (Status.NEEDS_ACTION if fails else Status.USAGE_ERROR)
+    assert "'main' is not a version" in err.value.message
+    assert states(err.value.data) == {"project0": "failed" if fails else "started"}
+    assert not record_file().exists()
+
+
+def test_an_agents_invalid_version_starts_nothing(server, tmp_path, monkeypatch):
+    world = World(tmp_path, agents=(1,))
+    cut_off(world, on_install=kill)
+    monkeypatch.setenv("KANKAN_INSTANCE", "impl-claude-1")
+    with pytest.raises(KankanError) as err:
+        world.run("main")
+    assert world.events == [] and "agent" in err.value.message
+    assert record_file().exists()
 
 
 # ---------------------------------------------------------------------- the command line

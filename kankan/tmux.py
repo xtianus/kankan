@@ -70,10 +70,15 @@ class Tmux:
         proc = self.run(["list-sessions", "-F", "#{session_name}"], check=False)
         return proc.stdout.split() if proc.returncode == 0 else []
 
-    def sessions_with_option(self, option: str) -> Dict[str, str]:
-        """Session names with a user option's value ("" if unset), read in one call (atomic w.r.t. renames)."""
+    def sessions_with_option(self, option: str, strict: bool = False) -> Dict[str, str]:
+        """Session names with a user option's value ("" if unset), read in one call (atomic w.r.t. renames).
+        A failure reads as no session; with ``strict``, only the absence of a server does."""
         proc = self.run(["list-sessions", "-F", "#{session_name}\t#{" + option + "}"], check=False)
         if proc.returncode != 0:
+            error = proc.stderr.strip()
+            if strict and not (error.startswith("no server running on ")
+                               or error.endswith("(No such file or directory)")):
+                raise KankanError(Status.NEEDS_ACTION, error or f"tmux failed with exit code {proc.returncode}")
             return {}
         return dict((line.split("\t", 1) + [""])[:2] for line in proc.stdout.splitlines() if line)
 

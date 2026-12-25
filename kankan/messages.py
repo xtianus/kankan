@@ -37,6 +37,8 @@ UPDATE_NEWER = "the installed kankan {installed} is newer than the latest releas
 UPDATE_NO_VERSION = "version {version} does not exist"
 UPDATE_CHECK_FAILED = "the installation script's check failed with exit code {code}"
 UPDATE_UNREADABLE = "warning: cannot read the project in {folder}, left out: {error}"
+UPDATE_NO_SESSIONS = ("kankan cannot tell which projects are running, so nothing was changed: tmux could not list its "
+                      "sessions: {error}")
 UPDATE_PROJECT = "  {folder} ({agents} agent{s})"
 UPDATE_QUESTION = ("kankan {installed} → {target}\n"
                    "These projects are running and will be stopped, then started again:\n"

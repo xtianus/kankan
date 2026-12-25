@@ -45,6 +45,7 @@ After the card is integrated, the maintainer merges into `main`, turns on immuta
 - `kankan/doctor.py`
 - `kankan/messages.py`
 - `kankan/releases.py`
+- `kankan/tmux.py`
 - `kankan/update.py`
 - `tests/conftest.py`
 - `tests/release_helpers.py`
@@ -54,4 +55,5 @@ After the card is integrated, the maintainer merges into `main`, turns on immuta
 - `tests/test_kkghrelease.py`
 - `tests/test_packaging.py`
 - `tests/test_releases.py`
+- `tests/test_tmux.py`
 - `tests/test_update.py`

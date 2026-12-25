@@ -146,8 +146,20 @@ check_editable() {
 }
 
 tmux_projects() {  # the folders of the sessions that kankan marked, without those of `kankan resolve`
-	local socket=() line name folder seen=$'\n'
+	local socket=() line name folder seen=$'\n' sessions errors error status
 	[ -n "${KANKAN_TMUX_SOCKET:-}" ] && socket=(-L "$KANKAN_TMUX_SOCKET")
+	errors=$(mktemp) || die 1 "Cannot create a temporary file."
+	sessions=$(tmux "${socket[@]}" list-sessions -F '#{session_name}:#{@kankan_repo}' </dev/null 2>"$errors") &&
+		status=0 || status=$?
+	error=$(cat -- "$errors")
+	rm -f -- "$errors"
+	if [ "$status" != 0 ]; then
+		# only the absence of a server means that no project runs
+		case "$error" in
+		"no server running on "* | *"(No such file or directory)") return 0 ;;
+		esac
+		die 1 "tmux could not list its sessions (${error:-exit code $status}): the running projects are unknown, so nothing was changed."
+	fi
 	# a session name never holds ":"
 	while IFS= read -r line; do
 		name=${line%%:*}
@@ -157,7 +169,7 @@ tmux_projects() {  # the folders of the sessions that kankan marked, without tho
 		case "$seen" in *$'\n'"$folder"$'\n'*) continue ;; esac
 		seen+="$folder"$'\n'
 		printf '%s\n' "$folder"
-	done < <(tmux "${socket[@]}" list-sessions -F '#{session_name}:#{@kankan_repo}' </dev/null 2>/dev/null)
+	done <<<"$sessions"
 }
 
 check_running() {
@@ -172,7 +184,8 @@ check_running() {
 		[ "$status" = 0 ] || known=0
 		rm -f -- "$errors"
 	fi
-	[ "$known" = 1 ] || folders=$(tmux_projects)
+	# die inside $(…) ends only the subshell
+	[ "$known" = 1 ] || folders=$(tmux_projects) || exit $?
 	[ -n "$folders" ] || return 0
 	warn "kankan is running in these projects, so nothing was changed:"
 	while IFS= read -r folder; do

@@ -96,6 +96,7 @@ The command takes no notice of a `kankan resolve` that is open: as after any `ka
 |---|---|
 | GitHub cannot be reached, or the version does not exist | nothing is stopped or changed |
 | a requirement of the new version is missing or too old | nothing is stopped or changed; the message is the one of [§3](#3-installing) |
+| tmux cannot tell which projects are running | nothing is stopped or changed; the message gives tmux's error. The script of [§3](#3-installing) does the same |
 | a project cannot be stopped completely | nothing is installed; all the projects stopped so far, this one included, are started again, and the command says what could not be stopped |
 | the installation fails or the user interrupts it | the previous kankan stays, and the stopped projects are started again with it |
 | a project cannot be started again, for example because the new version needs `kankan migrate`, or because an older version was asked for and the board needs a newer one | the other projects are started; the command ends asking for action, with the folder, the reason and the command to run (`kankan update` to go back to the latest version) |
