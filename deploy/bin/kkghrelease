@@ -1,0 +1,22 @@
+#!/usr/bin/env python3
+"""Release the version of kankan committed on the local ``main`` of this clone on GitHub (release-install functional
+§2.1). Run it from a clone of the kankan repository; it is not installed with kankan."""
+
+import argparse
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import ghrelease  # noqa: E402
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(prog="kkghrelease", description="Release kankan on GitHub: check the local "
+                                     "`main`, tag its version, push both and wait for the release.")
+    parser.add_argument("--yes", action="store_true", help="release without asking; required without a terminal")
+    return ghrelease.release(ghrelease.ROOT, yes=parser.parse_args().yes)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,4 +1,4 @@
-# Installing and updating kankan from its releases — technical specification (not implemented)
+# Installing and updating kankan from its releases — technical specification
 
 Implements the [functional specification](release-install_spec_functional.md) (F). Section numbers of this file are cited as T.
 
@@ -41,8 +41,8 @@ The only option is `--check`, which stops after step 1 and is used by `kankan up
    - `<environment>/bin/kankan --version` prints `kankan <VERSION>`;
    - `<environment>/bin/kankan skill install`, from the home folder, so that no project's adapters apply.
 
-   An `EXIT` trap, reached also from `INT`, `TERM` and `HUP`, first ignores further signals. When the step did not finish, it deletes the new environment and renames the previous one back; when it did, it deletes the previous one. This also undoes a version that installs but does not start, which pipx considers a success. The path does not change, so the links in `~/.local/bin` and in the skill folders stay valid.
-4. **PATH.** A login shell looks for `kankan` as `doctor.check_kankan_path` does, in a new session and with a marker line. When it is not found, `pipx ensurepath` runs and the script says that a new login is needed.
+   An `EXIT` trap, reached also from `INT`, `TERM` and `HUP`, first ignores further signals. When the step did not finish, it deletes the new environment and renames the previous one back; when it did, it deletes the previous one. This also undoes a version that installs but does not start, which pipx considers a success. The path does not change, so the links in `~/.local/bin` and in the skill folders stay valid. The entry `kankan` of `PIPX_BIN_DIR` is saved and restored too, because `pipx install --force` replaces it, also when the user made it. Once the step has finished, further signals are ignored and nothing makes the script fail, so an exit code other than 0 always means that the previous version is in place.
+4. **PATH.** A login shell looks for `kankan` as `doctor.check_kankan_path` does, in a new session and with a marker line. When it is not found, `pipx ensurepath` runs and the script says that a new login is needed. The shell has 10 seconds, and a failure of `pipx ensurepath` is only reported.
 5. **End** (F§3 step 6).
 
 Exit codes: 0 done, 1 failed, 2 requirements not met or refused, 130 interrupted.
@@ -55,7 +55,7 @@ An executable Python script that calls `ghrelease.release()`. It works on the re
 2. **Checks:** `git fetch <remote> refs/heads/main`, whose `FETCH_HEAD` must be an ancestor of `main` or equal to it; the version is `git show main:kankan/VERSION`; `main` contains `.github/workflows/release.yml`; the tag exists neither locally nor in `git ls-remote --tags <remote>`; the version is higher than `releases.latest()`. For a tag that exists on GitHub without a release, the message gives the address of the workflow's page, from which a failed run is started again.
 3. **Summary** (F§2.1 step 2) with the notes of `ghrelease.notes()`: `git log --first-parent --format='- %s'` from the tag of the latest release to the commit. For the first release, a single fixed line, since there is no earlier release to compare with.
 4. **Push:** a lightweight tag on the commit shown, then `git push --atomic <remote> <commit>:refs/heads/main refs/tags/vX.Y.Z`. After a failure, `git ls-remote` decides: when the tag is not on GitHub, the local tag is deleted; when GitHub cannot be asked, the tag is kept and the message says how to delete it. This covers a refusal by GitHub and one by the clone's own `pre-push` hook.
-5. **Wait**, at most 15 minutes. Every 10 seconds, a `HEAD` request asks whether the release is published (T§2). Every 60 seconds, GitHub's API, without a login, is asked for the runs of `release.yml` for that commit (`actions/workflows/release.yml/runs?event=push&head_sha=…`): one that completed without success ends the wait with its `html_url`. These are at most 15 of the 60 requests per hour allowed. When the API does not answer, only the release's page is used, and the final message gives the address of the workflow's page.
+5. **Wait**, at most 15 minutes. Every 10 seconds, a `HEAD` request asks whether the release is published (T§2). Every 60 seconds, GitHub's API, without a login, is asked for the runs of `release.yml` for that commit (`actions/workflows/release.yml/runs?event=push&head_sha=…`): one that completed without success ends the wait with its `html_url`. Only the newest run of this tag counts. These are at most 15 of the 60 requests per hour allowed. `KANKAN_GITHUB_API` replaces the API's address in tests. When the API does not answer, only the release's page is used, and the final message gives the address of the workflow's page.
 
 Exit codes: 0 published, 1 refused or failed, 130 when the waiting is interrupted.
 

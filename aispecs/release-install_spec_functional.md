@@ -1,4 +1,4 @@
-# Installing and updating kankan from its releases — functional specification (not implemented)
+# Installing and updating kankan from its releases — functional specification
 
 One command installs kankan, `kankan update` updates it, and kankan says when a new version is available. No clone of the kankan repository is needed. The versions users get are the ones published as GitHub releases, which the maintainer publishes with one command, `kkghrelease`.
 

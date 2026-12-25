@@ -88,6 +88,8 @@ def isolated_home(tmp_path, monkeypatch, request):
     monkeypatch.setenv("PATH", os.pathsep.join(
         entry for entry in os.environ.get("PATH", "").split(os.pathsep)
         if entry and not os.access(os.path.join(entry, "devin"), os.X_OK)))
+    # no test asks GitHub for a release: a closed local address refuses at once (tests/release_helpers.py serves one)
+    monkeypatch.setenv("KANKAN_RELEASES", "http://127.0.0.1:9/releases")
     monkeypatch.setenv("KANKAN_SKIP_PREFLIGHT", "1")  # tests/test_doctor.py unsets it where it matters
     # launchers started by tests (real processes in private tmux servers) step every 0.5 s instead of 1 s;
     # tests/test_e2e.py::test_card_goes_from_backlog_to_done keeps the real pace

@@ -1,0 +1,544 @@
+"""``deploy/bin/install.sh`` (release-install functional §3, technical §3), run for real with stand-ins for pipx, tmux,
+git, python3 and apt-get first on ``PATH``. Every run goes through the isolation helpers of ``release_helpers``."""
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+from tests.conftest import ROOT
+from tests.release_helpers import Releases, isolated_env, popen_isolated, run_isolated
+
+SCRIPT = ROOT / "deploy" / "bin" / "install.sh"
+VERSION = "0.3.9"
+TOOLS = ("bash", "cat", "chmod", "cp", "dirname", "env", "grep", "ln", "ls", "mkdir", "mktemp", "mv", "readlink", "rm",
+         "setsid", "sleep")
+
+PIPX = r"""#!/bin/bash
+echo "pipx $*" >> "$STUB_LOG"
+venvs="$PIPX_HOME/venvs"
+case "$1" in
+--version) echo "${STUB_PIPX_VERSION-1.4.3}"; exit 0;;
+environment) [ "$3" = PIPX_LOCAL_VENVS ] && echo "$venvs" || echo "$PIPX_BIN_DIR"; exit 0;;
+ensurepath) exit "${STUB_ENSUREPATH:-0}";;
+install) ;;
+*) exit 9;;
+esac
+url="${!#}"
+version="${url##*/kankan-}"; version="${version%%-py3*}"
+env="$venvs/kankan"
+[ -e "$env" ] && echo "environment already there" >> "$STUB_LOG"
+mkdir -p "$env/bin" "$PIPX_BIN_DIR"
+echo "new $version" > "$env/marker"
+cat > "$env/bin/kankan" <<EOF
+#!/bin/bash
+echo "kankan \$* (in \$PWD)" >> "$STUB_LOG"
+case "\$1" in
+--version) [ "$STUB_MODE" = broken ] && exit 1; echo "kankan $version";;
+skill) [ "$STUB_MODE" = skillfail ] && exit 1; echo "skills installed";;
+esac
+EOF
+chmod +x "$env/bin/kankan"
+rm -f "$PIPX_BIN_DIR/kankan"
+ln -s "$env/bin/kankan" "$PIPX_BIN_DIR/kankan"
+case "$STUB_MODE" in
+fail) echo "pip failed" >&2; exit 1;;
+wait)
+    count=0
+    trap 'count=$((count + 1)); echo "$count" > "$STUB_DIR/got"' INT TERM HUP
+    echo ready > "$STUB_DIR/ready"
+    while [ "$count" -lt "${STUB_SIGNALS:-1}" ]; do sleep 0.02; done
+    exit "${STUB_AFTER:-1}";;
+esac
+exit 0
+"""
+
+PYTHON = r"""#!/bin/bash
+case "$*" in
+*version_info*) echo "${STUB_PYTHON-3.12}";;
+*ensurepip*) exit "${STUB_NOVENV:-0}";;
+esac
+"""
+
+STUBS = {
+    "pipx": PIPX,
+    "python3": PYTHON,
+    "git": '#!/bin/bash\necho "git version ${STUB_GIT-2.43.0}"\n',
+    "tmux": r"""#!/bin/bash
+echo "tmux $*" >> "$STUB_LOG"
+case "$*" in
+*-V*) echo "${STUB_TMUX-tmux 3.4}";;
+*list-sessions*) [ -n "$STUB_SESSIONS" ] || exit 1; printf '%s\n' "$STUB_SESSIONS";;
+esac
+""",
+    "apt-get": "#!/bin/bash\nexit 0\n",
+    "id": '#!/bin/bash\necho "${STUB_UID:-1000}"\n',
+    "uname": '#!/bin/bash\necho "${STUB_UNAME:-Linux}"\n',
+}
+
+
+def filled(tmp_path, version=VERSION):
+    script = tmp_path / f"install-{version}.sh"
+    text = SCRIPT.read_text()
+    assert 'VERSION="@VERSION@"' in text
+    script.write_text(text.replace('VERSION="@VERSION@"', f'VERSION="{version}"'))
+    return script
+
+
+def write_stub(path, text):
+    path.write_text(text)
+    path.chmod(0o755)
+
+
+class Machine:
+    """The isolated user of a test: its home, its pipx folders, the stand-ins and what they logged."""
+
+    def __init__(self, tmp_path, on_login_path=True):
+        self.tmp = tmp_path
+        self.stubs = tmp_path / "stubs"
+        self.tools = tmp_path / "tools"
+        self.state = tmp_path / "state"
+        for folder in (self.stubs, self.tools, self.state):
+            folder.mkdir()
+        for name, text in STUBS.items():
+            write_stub(self.stubs / name, text)
+        for tool in TOOLS:
+            found = shutil.which(tool)
+            assert found, tool
+            (self.tools / tool).symlink_to(found)
+        self.log = self.state / "log"
+        self.path = f"{self.stubs}:{self.tools}"
+        self.env = isolated_env(tmp_path, PATH=self.path, STUB_LOG=self.log, STUB_DIR=self.state)
+        self.home = Path(self.env["HOME"])
+        self.venvs = Path(self.env["PIPX_HOME"]) / "venvs"
+        self.kankan_env = self.venvs / "kankan"
+        self.link = Path(self.env["PIPX_BIN_DIR"]) / "kankan"
+        self.login_path(on_login_path)
+
+    def login_path(self, with_bin):
+        folders = self.path + (f":{self.env['PIPX_BIN_DIR']}" if with_bin else "")
+        (self.home / ".profile").write_text(f'export PATH="{folders}"\n')
+
+    def run(self, *args, script=None, **env):
+        return run_isolated(["bash", script or filled(self.tmp), *args], {**self.env, **env}, cwd=self.tmp)
+
+    def logged(self):
+        return self.log.read_text().splitlines() if self.log.exists() else []
+
+    def installs(self):
+        return [line for line in self.logged() if line.startswith("pipx install")]
+
+    def previous(self, imports=None, running=None, version="0.3.6"):
+        """A kankan installed before: its environment, with ``python``, ``kankan`` and a link on the PATH. ``running``
+        are the folders ``kankan update --running`` prints; None for a kankan without that option."""
+        bin_ = self.kankan_env / "bin"
+        (self.kankan_env / "lib").mkdir(parents=True)
+        bin_.mkdir()
+        (self.kankan_env / "lib" / "module.py").write_text("old\n")
+        imports = imports if imports is not None else f"{self.kankan_env}/lib/kankan/__init__.py"
+        write_stub(bin_ / "python", f"#!/bin/bash\n[ -n '{imports}' ] || exit 1\necho '{imports}'\n")
+        update = ("echo 'usage_error: unrecognized arguments' >&2; exit 41" if running is None else
+                  "printf '%s' '{}'; echo 'warning: cannot read /x' >&2".format("".join(f"{f}\n" for f in running)))
+        write_stub(bin_ / "kankan", f'#!/bin/bash\necho "old kankan $*" >> "{self.log}"\n'
+                                    f'case "$1" in\n--version) echo "kankan {version}";;\nupdate) {update};;\nesac\n')
+        self.link.parent.mkdir(parents=True, exist_ok=True)
+        self.link.symlink_to(bin_ / "kankan")
+
+    def snapshot(self):
+        """Every file and link of the environments, of the pipx home beside them and of the bin folder."""
+        found = {}
+        for root in (Path(self.env["PIPX_HOME"]), Path(self.env["PIPX_BIN_DIR"])):
+            for path in sorted(root.rglob("*")) if root.exists() else []:
+                if path.is_symlink():
+                    found[str(path)] = ("link", os.readlink(path))
+                elif path.is_file():
+                    found[str(path)] = ("file", path.read_bytes())
+                else:
+                    found[str(path)] = ("folder",)
+        return found
+
+
+@pytest.fixture
+def machine(tmp_path):
+    return Machine(tmp_path)
+
+
+def assert_installed(machine, version=VERSION):
+    assert (machine.kankan_env / "marker").read_text() == f"new {version}\n"
+    assert os.readlink(machine.link) == str(machine.kankan_env / "bin" / "kankan")
+    assert sorted(path.name for path in machine.venvs.parent.iterdir()) == ["venvs"]  # nothing left aside
+
+
+# ---------------------------------------------------------------------- the previous version is kept (T§3 step 3)
+
+@pytest.mark.parametrize("mode", ["fail", "broken", "skillfail"])
+def test_a_failed_installation_restores_exactly_the_previous_version(machine, mode):
+    machine.previous(running=[])
+    before = machine.snapshot()
+    done = machine.run(STUB_MODE=mode)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert machine.snapshot() == before
+    assert "previous" in done.stderr
+
+
+@pytest.mark.parametrize("mode", ["fail", "broken", "skillfail"])
+def test_a_failed_first_installation_leaves_no_environment_and_no_link(machine, mode):
+    done = machine.run(STUB_MODE=mode)
+    assert done.returncode == 1
+    assert not machine.kankan_env.exists() and not os.path.lexists(machine.link)
+    assert sorted(path.name for path in machine.venvs.parent.iterdir()) == ["venvs"]
+
+
+def test_a_failed_first_installation_keeps_a_link_the_user_made(machine):
+    machine.link.parent.mkdir(parents=True)
+    machine.link.symlink_to("/opt/my/kankan")
+    assert machine.run(STUB_MODE="fail").returncode == 1
+    assert os.readlink(machine.link) == "/opt/my/kankan"
+
+
+def wait_for(path, text=None, timeout=30):
+    deadline = time.monotonic() + timeout
+    while not (path.exists() and (text is None or path.read_text() == text)):
+        assert time.monotonic() < deadline, f"{path} not written"
+        time.sleep(0.01)
+
+
+def interrupted(machine, signals, after=1, number=signal.SIGINT, **env):
+    process = popen_isolated(["bash", filled(machine.tmp)],
+                             {**machine.env, "STUB_MODE": "wait", "STUB_SIGNALS": str(signals),
+                              "STUB_AFTER": str(after), **env},
+                             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             start_new_session=True,
+                             preexec_fn=lambda: [signal.signal(n, signal.SIG_DFL)
+                                                 for n in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)])
+    try:
+        wait_for(machine.state / "ready")
+        for count in range(1, signals + 1):
+            os.killpg(process.pid, number)
+            wait_for(machine.state / "got", f"{count}\n")
+        out, err = process.communicate(timeout=60)
+    finally:
+        if process.poll() is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    return process.returncode, out + err
+
+
+@pytest.mark.parametrize("signals, after, number", [(1, 1, signal.SIGINT), (1, 0, signal.SIGINT),
+                                                    (2, 1, signal.SIGINT), (1, 1, signal.SIGTERM),
+                                                    (1, 1, signal.SIGHUP)])
+def test_an_interrupted_installation_restores_the_previous_version(machine, signals, after, number):
+    machine.previous(running=[])
+    before = machine.snapshot()
+    code, output = interrupted(machine, signals, after, number)
+    assert code == 130, output
+    assert machine.snapshot() == before
+
+
+def test_an_interrupted_first_installation_leaves_nothing(machine):
+    code, output = interrupted(machine, 1)
+    assert code == 130, output
+    assert not machine.kankan_env.exists() and not os.path.lexists(machine.link)
+
+
+# ---------------------------------------------------------------------- installing
+
+def test_a_first_installation_installs_the_wheel_the_skills_and_says_what_next(machine):
+    done = machine.run()
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert_installed(machine)
+    url = f"https://github.com/xtianus/kankan/releases/download/v{VERSION}/kankan-{VERSION}-py3-none-any.whl"
+    assert machine.installs() == [f"pipx install --force --python {machine.stubs}/python3 {url}"]
+    assert f"kankan skill install (in {machine.home})" in machine.logged()
+    assert f"kankan {VERSION}" in done.stdout
+    assert "kankan doctor" in done.stdout and "kankan init <board-url>" in done.stdout
+
+
+def test_the_script_of_an_older_release_installs_that_release(machine):
+    machine.previous(running=[], version="0.3.9")
+    done = machine.run(script=filled(machine.tmp, "0.3.7"), KANKAN_RELEASES="http://127.0.0.1:9/r/")
+    assert done.returncode == 0, done.stderr
+    assert_installed(machine, "0.3.7")
+    assert machine.installs()[0].endswith("http://127.0.0.1:9/r/download/v0.3.7/kankan-0.3.7-py3-none-any.whl")
+
+
+def test_an_installed_kankan_is_replaced_from_a_clean_environment(machine):
+    machine.previous(running=[])
+    assert machine.run().returncode == 0
+    assert_installed(machine)
+    assert not (machine.kankan_env / "lib" / "module.py").exists()
+    assert "environment already there" not in machine.logged()
+
+
+def test_a_broken_installation_is_replaced(machine):
+    machine.previous(imports="", running=None)
+    done = machine.run()
+    assert done.returncode == 0, done.stderr
+    assert_installed(machine)
+
+
+def test_an_editable_installation_is_not_replaced(machine):
+    machine.previous(imports="/home/dev/kankan/kankan/__init__.py", running=[])
+    before = machine.snapshot()
+    done = machine.run()
+    assert done.returncode == 2 and "editable" in done.stderr and "pipx uninstall kankan" in done.stderr
+    assert machine.snapshot() == before and not machine.installs()
+
+
+def test_with_a_project_running_nothing_changes_and_its_folder_is_named(machine):
+    machine.previous(running=["/home/me/coding/shop", "/home/me/coding/my blog"])
+    before = machine.snapshot()
+    done = machine.run()
+    assert done.returncode == 2
+    assert "/home/me/coding/shop" in done.stderr and "/home/me/coding/my blog" in done.stderr
+    assert "kankan update" in done.stderr and "kankan stop" not in done.stderr
+    assert "warning: cannot read /x" in done.stderr
+    assert machine.snapshot() == before and not machine.installs()
+
+
+def test_a_kankan_without_update_counts_the_tmux_sessions_of_projects(machine):
+    machine.previous(running=None)
+    sessions = "\n".join(["a:/home/me/shop", "b:/home/me/shop", "c:/home/me/blog", "mine:",
+                          "shop-resolve-abc:/home/me/other"])
+    done = machine.run(STUB_SESSIONS=sessions)
+    assert done.returncode == 2
+    assert done.stderr.count("/home/me/shop") == 1 and "/home/me/blog" in done.stderr
+    assert "/home/me/other" not in done.stderr
+    for command in ("kankan stop", "kankan start"):
+        assert command in done.stderr
+    assert "usage_error" not in done.stderr
+    assert any(f"-L {machine.env['KANKAN_TMUX_SOCKET']} list-sessions" in line for line in machine.logged())
+    assert not machine.installs()
+
+
+@pytest.mark.parametrize("sessions", ["", "mine:\nshop-resolve-x:/home/me/shop"])
+def test_without_a_session_of_a_project_an_old_kankan_is_replaced(machine, sessions):
+    machine.previous(running=None)
+    assert machine.run(STUB_SESSIONS=sessions).returncode == 0
+    assert_installed(machine)
+
+
+def test_an_update_skips_the_running_projects_and_the_advice(machine):
+    machine.previous(running=["/home/me/coding/shop"])
+    done = machine.run(KANKAN_UPDATE="1")
+    assert done.returncode == 0, done.stderr
+    assert_installed(machine)
+    assert "kankan doctor" not in done.stdout
+    assert not any("update --running" in line for line in machine.logged())
+
+
+def test_the_path_is_added_when_a_login_shell_does_not_find_kankan(machine):
+    machine.login_path(False)
+    done = machine.run()
+    assert done.returncode == 0, done.stderr
+    assert "pipx ensurepath" in machine.logged() and "log in again" in done.stdout.lower()
+
+
+def test_a_path_that_cannot_be_changed_does_not_make_a_finished_installation_fail(machine):
+    machine.login_path(False)
+    done = machine.run(STUB_ENSUREPATH="1")
+    assert done.returncode == 0 and f"add {machine.env['PIPX_BIN_DIR']} to your PATH" in done.stderr
+    assert_installed(machine)
+
+
+def test_the_path_is_left_alone_when_a_login_shell_finds_kankan(machine):
+    done = machine.run()
+    assert done.returncode == 0 and "pipx ensurepath" not in machine.logged()
+    assert "log in again" not in done.stdout.lower()
+
+
+# ---------------------------------------------------------------------- the requirements (T§3 step 1)
+
+def check(machine, **env):
+    done = machine.run("--check", **env)
+    assert not machine.installs() and not machine.kankan_env.exists()
+    return done
+
+
+def test_a_machine_with_the_requirements_passes_the_check(machine):
+    done = check(machine)
+    assert done.returncode == 0, done.stderr
+    assert not any(line.startswith("pipx environment") for line in machine.logged())
+
+
+@pytest.mark.parametrize("tmux", ["tmux 3.2a", "tmux next-3.5", "tmux 3.10"])
+def test_versions_are_read_from_the_usual_forms(machine, tmux):
+    assert check(machine, STUB_TMUX=tmux).returncode == 0
+
+
+def test_a_missing_tmux_and_an_old_git_are_named_together_with_the_apt_command_for_tmux(machine):
+    (machine.stubs / "tmux").unlink()
+    done = check(machine, STUB_GIT="2.30.2")
+    assert done.returncode == 2
+    assert "tmux is not installed" in done.stderr
+    assert "git 2.30 is too old" in done.stderr and "2.38" in done.stderr
+    assert "sudo apt install tmux\n" in done.stderr
+    assert "upgrade" in done.stderr.lower()
+
+
+def test_every_problem_is_listed_at_once(machine):
+    for name in ("tmux", "git", "pipx"):
+        (machine.stubs / name).unlink()
+    done = check(machine, STUB_PYTHON="3.8", STUB_NOVENV="1", STUB_UNAME="Darwin")
+    assert done.returncode == 2
+    for text in ("Linux", "python3 3.8 is too old", "3.10", "venv", "git is not installed", "tmux is not installed",
+                 "pipx is not installed"):
+        assert text in done.stderr
+    assert "sudo apt install python3-venv git tmux pipx\n" in done.stderr
+
+
+def test_python_that_is_missing_needs_both_packages(machine):
+    (machine.stubs / "python3").unlink()
+    done = check(machine)
+    assert done.returncode == 2 and "sudo apt install python3 python3-venv\n" in done.stderr
+
+
+@pytest.mark.parametrize("name, env, found, needed", [
+    ("tmux", "STUB_TMUX", "tmux 3.1c", "3.2"), ("git", "STUB_GIT", "2.37.0", "2.38"),
+    ("pipx", "STUB_PIPX_VERSION", "1.0.0", "1.1")])
+def test_a_tool_too_old_is_named_with_the_version_needed(machine, name, env, found, needed):
+    done = check(machine, **{env: found})
+    assert done.returncode == 2
+    assert f"{name} " in done.stderr and "too old" in done.stderr and needed in done.stderr
+    assert "apt install" not in done.stderr
+
+
+@pytest.mark.parametrize("env", ["STUB_TMUX", "STUB_GIT", "STUB_PIPX_VERSION"])
+def test_a_tool_that_prints_no_version_is_a_problem(machine, env):
+    done = check(machine, **{env: ""})
+    assert done.returncode == 2 and "version" in done.stderr
+
+
+def test_without_apt_get_no_apt_command_is_printed(machine):
+    (machine.stubs / "apt-get").unlink()
+    (machine.stubs / "tmux").unlink()
+    done = check(machine)
+    assert done.returncode == 2 and "tmux is not installed" in done.stderr and "apt" not in done.stderr
+
+
+def test_run_through_sudo_the_script_refuses(machine):
+    done = check(machine, STUB_UID="0", SUDO_USER="me")
+    assert done.returncode == 2 and "sudo" in done.stderr and "normal user" in done.stderr
+    assert not machine.logged()
+
+
+@pytest.mark.parametrize("sudo_user", ["", "root"])
+def test_the_root_user_may_install(machine, sudo_user):
+    assert check(machine, STUB_UID="0", SUDO_USER=sudo_user).returncode == 0
+
+
+# ---------------------------------------------------------------------- the script itself
+
+def test_an_unfilled_script_names_the_installation_command(machine):
+    done = machine.run(script=SCRIPT)
+    assert done.returncode == 2
+    assert "curl -fsSL https://github.com/xtianus/kankan/releases/latest/download/install.sh | bash" in done.stderr
+    assert not machine.logged()
+
+
+def test_a_truncated_script_runs_nothing(machine):
+    lines = filled(machine.tmp).read_text().splitlines(keepends=True)
+    assert lines[-1].strip() == 'main "$@"'
+    for length in (len(lines) - 1, len(lines) * 3 // 4, len(lines) // 2, len(lines) // 4):
+        script = machine.tmp / "cut.sh"
+        script.write_text("".join(lines[:length]))
+        machine.run(script=script)
+    assert not machine.logged() and not machine.venvs.exists()
+
+
+def test_the_script_is_read_from_standard_input(machine):
+    done = run_isolated(["bash"], machine.env, input=filled(machine.tmp).read_text(), cwd=machine.tmp)
+    assert done.returncode == 0, done.stderr
+    assert_installed(machine)
+
+
+def test_the_script_is_executable_and_parses():
+    assert os.access(SCRIPT, os.X_OK)
+    assert subprocess.run(["bash", "-n", str(SCRIPT)], capture_output=True).returncode == 0
+
+
+def test_an_unknown_option_is_refused(machine):
+    done = machine.run("--force")
+    assert done.returncode == 2 and not machine.installs()
+
+
+# ---------------------------------------------------------------------- with the real pipx
+
+def build_wheel(tmp_path, version=None):
+    """The wheel of this checkout, also under another version."""
+    source = tmp_path / f"source-{version}"
+    shutil.copytree(ROOT / "kankan", source / "kankan", ignore=shutil.ignore_patterns("__pycache__"))
+    if version is not None:
+        (source / "kankan" / "VERSION").write_text(f"{version}\n")
+    for name in ("pyproject.toml", "README.md", "LICENSE", "NOTICE"):
+        shutil.copyfile(ROOT / name, source / name)
+    dist = tmp_path / f"dist-{version}"
+    build = subprocess.run([sys.executable, "-m", "pip", "wheel", str(source), "-w", str(dist), "--no-deps",
+                            "--no-build-isolation", "-q"], capture_output=True, text=True, cwd=tmp_path)
+    assert build.returncode == 0, build.stderr
+    return next(dist.glob("kankan-*.whl"))
+
+
+@pytest.fixture
+def real_pipx():
+    """Skip where the real pipx is missing or needs a network."""
+    pytest.importorskip("setuptools")
+    if not shutil.which("pipx"):
+        pytest.skip("pipx is not installed")
+    # without an index, pipx's shared pip stays the one ensurepip bundles, which pipx accepts from 23.1
+    bundled = subprocess.run(["python3", "-I", "-c", "import ensurepip; print(ensurepip.version())"],
+                             capture_output=True, text=True)
+    if bundled.returncode or tuple(map(int, bundled.stdout.split(".")[:2])) < (23, 1):
+        pytest.skip("pipx cannot work offline with this python3")
+
+
+@pytest.mark.slow
+def test_the_real_pipx_installs_and_replaces_the_wheel_of_a_release(tmp_path, real_pipx):
+    version = (ROOT / "kankan" / "VERSION").read_text().strip()
+    wheel = build_wheel(tmp_path)
+    server = Releases()
+    try:
+        server.add(version, {wheel.name: wheel.read_bytes()})
+        env = isolated_env(tmp_path, KANKAN_RELEASES=server.base, PIP_NO_INDEX="1", PIP_DISABLE_PIP_VERSION_CHECK="1")
+        script = filled(tmp_path, version)
+        for attempt in (1, 2):
+            done = run_isolated(["bash", script], env, cwd=tmp_path, timeout=300)
+            assert done.returncode == 0, done.stdout + done.stderr
+        kankan = Path(env["PIPX_BIN_DIR"]) / "kankan"
+        out = run_isolated([kankan, "--version"], env, cwd=tmp_path)
+        assert out.stdout == f"kankan {version}\n"
+        assert sorted(p.name for p in Path(env["PIPX_HOME"]).glob("kankan-previous*")) == []
+    finally:
+        server.close()
+
+
+@pytest.mark.slow
+def test_an_installed_kankan_updates_itself_with_the_real_script(tmp_path, real_pipx):
+    """The whole of `kankan update` with nothing running: the installed command, the release's script and pipx."""
+    server = Releases()
+    try:
+        for version in ("98.0.0", "98.0.1"):
+            wheel = build_wheel(tmp_path, version)
+            server.add(version, {wheel.name: wheel.read_bytes(), "install.sh": filled(tmp_path, version).read_bytes()})
+        env = isolated_env(tmp_path, KANKAN_RELEASES=server.base, PIP_NO_INDEX="1", PIP_DISABLE_PIP_VERSION_CHECK="1")
+        done = run_isolated(["bash", filled(tmp_path, "98.0.0")], env, cwd=tmp_path, timeout=300)
+        assert done.returncode == 0, done.stdout + done.stderr
+        kankan = Path(env["PIPX_BIN_DIR"]) / "kankan"
+        done = run_isolated([kankan, "update"], env, cwd=tmp_path, timeout=300)
+        assert done.returncode == 0, done.stdout + done.stderr
+        assert "98.0.1 is installed" in done.stdout
+        assert run_isolated([kankan, "--version"], env, cwd=tmp_path).stdout == "kankan 98.0.1\n"
+        again = run_isolated([kankan, "update"], env, cwd=tmp_path)
+        assert again.returncode == 0 and "already installed" in again.stdout
+        back = run_isolated([kankan, "update", "98.0.0", "--json"], env, cwd=tmp_path, timeout=300)
+        assert back.returncode == 0, back.stdout + back.stderr
+        assert json.loads(back.stdout)["data"] == {"from": "98.0.1", "to": "98.0.0", "installed": True, "projects": []}
+        assert run_isolated([kankan, "--version"], env, cwd=tmp_path).stdout == "kankan 98.0.0\n"
+    finally:
+        server.close()

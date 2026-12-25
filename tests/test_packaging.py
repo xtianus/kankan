@@ -17,6 +17,7 @@ def test_wheel_installs_and_runs_outside_source_tree(tmp_path, isolated_home, mo
     monkeypatch.delenv("PYTHONPATH", raising=False)
     source = tmp_path / "source"
     shutil.copytree(ROOT / "kankan", source / "kankan", ignore=shutil.ignore_patterns("__pycache__"))
+    shutil.copytree(ROOT / "deploy", source / "deploy", ignore=shutil.ignore_patterns("__pycache__"))
     for name in ("pyproject.toml", "README.md", "LICENSE", "NOTICE"):
         shutil.copyfile(ROOT / name, source / name)
     dist = tmp_path / "dist"
@@ -33,6 +34,8 @@ def test_wheel_installs_and_runs_outside_source_tree(tmp_path, isolated_home, mo
         for resource in ("adapters_default.json", "hooks/pre-push", "scripts/teamreview-run.sh", "systemd/kankan-up@.service"):
             assert f"kankan/{resource}" in names
         assert not any(name.startswith("kankan/v2/") for name in names)
+        # release-install F§7 test 17: releasing stays in the repository
+        assert not any("deploy" in name or "kkghrelease" in name or "ghrelease" in name for name in names)
     env_dir = tmp_path / "venv"
     venv.create(env_dir, with_pip=True)
     python = env_dir / "bin" / "python"
@@ -40,6 +43,7 @@ def test_wheel_installs_and_runs_outside_source_tree(tmp_path, isolated_home, mo
                              capture_output=True, text=True, cwd=tmp_path)
     assert install.returncode == 0, install.stderr
     kankan = env_dir / "bin" / "kankan"
+    assert not (env_dir / "bin" / "kkghrelease").exists()
     version_out = subprocess.run([str(kankan), "--version"], capture_output=True, text=True, cwd=tmp_path)
     assert version_out.returncode == 0, version_out.stderr
     version = (ROOT / "kankan" / "VERSION").read_text().strip()

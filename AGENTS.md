@@ -5,6 +5,7 @@
 - The implemented set supersedes the earlier specifications (the v1 functional and technical files and the per-feature technical files implemented before it), which were deleted with the user's approval and remain available in Git history. Unimplemented proposals remain in [`aispecs/proposals/`](aispecs/proposals/).
 - To add, read or edit a card on the board at the user's request, use `kankan card add`, `kankan card read` and `kankan card edit` (see `kankan card --help`).
 - The [live release check](docs/developer-manual.md#35-live-run-with-real-agents) uses a real test board and harnesses.
+- `deploy/` holds what installs and releases kankan: the installation script, `kkghrelease`, `ghrelease.py` and the check run by `.github/workflows/release.yml`. It is not part of the installed package. Only the maintainer runs `deploy/bin/kkghrelease`, which tags and publishes a release: agents never run it and never push a tag ([developer manual §9](docs/developer-manual.md#9-releasing)).
 - Kanban backend requirements: `aispecs/kanban_requirements.md`.
 - Implementation plans: `aiplans/`. Project knowledge base: `aiknowledge/index.md`, which lists its topic files.
 - Python code uses 4-space indentation (PEP 8), overriding the global tabs rule (see `.editorconfig`).

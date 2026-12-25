@@ -12,6 +12,7 @@
 - Python code uses 4-space indentation (PEP 8), overriding the global tabs rule.
 - Everything is in English: code, comments, specs, plans, user manual and user-facing messages. User-facing texts live in `kankan/messages.py`.
 - Runtime code is standard library only, Python ≥ 3.10 (no `datetime.UTC`, `StrEnum`, `tomllib`...).
+- `deploy/` holds the installation script, `kkghrelease`, `ghrelease.py` and `check-install.sh`; it is not packaged. Releases are GitHub releases tagged `v<version>`, published by `.github/workflows/release.yml` when the maintainer runs `deploy/bin/kkghrelease` ([developer manual §9](../docs/developer-manual.md#9-releasing)). No one else runs it or pushes tags.
 
 ## Rules
 

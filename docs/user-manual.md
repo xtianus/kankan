@@ -4,14 +4,14 @@ kankan coordinates Claude Code and Codex agents on a shared Trello board. An ana
 
 ## 1. Requirements
 
-- Linux, Python ≥ 3.10, Git ≥ 2.38, tmux ≥ 3.2 and pipx; Claude Code and/or Codex CLI installed and logged in. Install both agent CLIs for the workflow where an agent of the other type reviews each implementation.
+- Linux, Python ≥ 3.10 with virtual environments, Git ≥ 2.38, tmux ≥ 3.2 and pipx ≥ 1.1; Claude Code and/or Codex CLI installed and logged in. Install both agent CLIs for the workflow where an agent of the other type reviews each implementation.
 - A Trello account, an API key and a token (see [section 3](#3-binding-a-project-to-a-board)).
 - For the Inspector ([section 5.7](#57-inspector-fix-cards)), bubblewrap (`bwrap`) able to create unprivileged sandboxes; see [Bubblewrap for the Inspector](#bubblewrap-for-the-inspector).
 - On systems using systemd, `KillUserProcesses=no` in logind lets tmux sessions survive logout. Enable lingering if agents must start at boot before you log in (see [section 9.1](#91-starting-at-boot)).
 
 ### 1.1 Install the required software
 
-On **Ubuntu 24.04 LTS**, install the system packages below. `python3-venv` supports pipx's isolated environments; `curl` and CA certificates are used to download the agent CLIs. Other Linux distributions need equivalent packages meeting the minimum versions above; older Ubuntu releases may ship an older Git.
+On **Ubuntu 24.04 LTS**, install the system packages below. kankan is installed with pipx, which keeps it in an isolated environment of its own, separate from your other Python programs; `python3-venv` supports those environments. `curl` and CA certificates are used to install kankan and to download the agent CLIs. Other Linux distributions need equivalent packages meeting the minimum versions above; older Ubuntu releases may ship an older Git.
 
 ```bash
 sudo apt update
@@ -73,7 +73,7 @@ Outside a container, on Ubuntu 23.10 and later, the same check can fail with `Pe
 
 ### 1.2 Check and configure the login PATH
 
-For the default per-user installers, `~/.local/bin` must be on your login PATH. After installing kankan in section 2, check it from a login shell:
+For the default per-user installers, `~/.local/bin` must be on your login PATH. The installation command of [section 2](#2-installation) adds it when `kankan` is not found, and then you need a new login. Check the agent CLIs from a login shell:
 
 ```bash
 bash -lc 'command -v claude; command -v codex'
@@ -110,22 +110,27 @@ To change the token use `kankan init --reauth`.
 
 If you already have kankan installed, see [section 8, Updating kankan](#8-updating-kankan) to get the latest version.
 
-First clone the kankan repository. You can put the clone in any writable folder; no specific location or folder name is required. For example, to use `~/tools/kankan`:
+Install the software of [section 1](#1-requirements), then run this command as your normal user, in any folder:
 
 ```bash
-mkdir -p ~/tools
-git clone https://github.com/xtianus/kankan.git ~/tools/kankan
+curl -fsSL https://github.com/xtianus/kankan/releases/latest/download/install.sh | bash
 ```
 
-Install from that clone, then install the bundled agent skills and check the setup:
+It installs the latest [release](https://github.com/xtianus/kankan/releases) of kankan. To install a particular version, use the address of its release, for example for `v0.3.7`:
 
 ```bash
-pipx install ~/tools/kankan            # puts kankan in ~/.local/bin; then `pipx ensurepath` if needed
-kankan skill install                   # installs the bundled skill loaders for the harnesses
+curl -fsSL https://github.com/xtianus/kankan/releases/download/v0.3.7/install.sh | bash
+```
+
+The script asks nothing. It first checks your system tools and lists everything missing or too old, with the `apt` command that installs what is missing; it installs none of them itself and never uses `sudo`. It then installs kankan with pipx, installs the bundled agent skills, adds `~/.local/bin` to your PATH if `kankan` is not found, and prints the installed version and the next steps. Claude Code, Codex and Devin are not installed by it. If it fails or you interrupt it, a kankan that was already installed keeps working. It refuses while projects are running, and it does not replace an editable installation of a developer's checkout.
+
+Log out and back in if the script says so, then check the setup:
+
+```bash
 kankan doctor                          # checks git, tmux, the agents and their login, skill links and PATH
 ```
 
-Replace `~/tools/kankan` with your chosen clone path if different. This is the source of the kankan tool, separate from the project repository you want the agents to work on. That project can also live anywhere; run `kankan init` inside its clone (for example `~/work/myproject`, as in [section 3.1](#31-kankan-init)).
+kankan is installed for your user, separate from the project repository you want the agents to work on. That project can live anywhere; run `kankan init` inside its clone (for example `~/work/myproject`, as in [section 3.1](#31-kankan-init)).
 
 `kankan doctor` is the first thing to run when something does not start. It fixes what is safe (skill links, the `pre-push` hook, missing labels, the PATH of a generated autostart unit) and reports the rest. Findings appear as they are found. Numbered manual steps and suggestions come last (exit 14 while any manual step remains). `kankan up` refuses to start an agent type whose CLI is missing. `kankan skill install` and `kankan doctor` create missing skill loaders and replace kankan's own outdated links; any other file or folder in the way is reported and left alone, unless you run `kankan skill install --force`, which renames it to `<skill>.kankan-backup-<timestamp>`. A failed login check is only a warning.
 
@@ -395,9 +400,41 @@ The request pins the source commit when it creates the card. Use `--remote` to t
 
 ## 8. Updating kankan
 
-Pull the kankan source clone and compare its `kankan/VERSION` with `kankan --version`. If they differ, stop the agents in each project before reinstalling. Run `pipx install --force ~/tools/kankan` from any directory, check the installed version, then run `kankan skill install`.
+Run, in any folder:
 
-For a board already on the phase workflow, run `kankan start` from each stopped project. To upgrade a seat-based board, finish or stop the old work with `kankan stop --graceful` and run `kankan migrate` in its bound clone after installing the update. Migration converts the old list and label layout, preserves blocked work and moves the configured test command into `kankan.tune`. Rerun `migrate` if it is interrupted. Then run [`kankan up` with a shared list of types or the four phase configurations](#41-starting-agents). `kankan status` reports the board version independently of the installed version.
+```bash
+kankan update
+```
+
+It installs the latest release. `kankan update 0.3.7` installs that version, also when it is older than the installed one. All your projects share one kankan, so the update concerns the whole machine. When projects are running, the command lists them and asks before stopping them, updating and starting them again:
+
+```text
+kankan 0.3.6 → 0.3.9
+These projects are running and will be stopped, then started again:
+  /home/me/coding/shop (3 agents)
+  /home/me/coding/blog (1 agent)
+Work in progress is interrupted and resumes after the update. Go on? [y/N]
+```
+
+Cards stay with their agents and resume. If you decline, nothing changes. To let the agents finish first, run `kankan stop --graceful` in each project, then `kankan update`, then `kankan start` in each. Without a terminal, `kankan update` changes nothing while a project is running, unless you pass `--yes`. A project that is only set to start at boot is left as it is. Finish an open `kankan resolve` by hand, as after any `kankan stop`.
+
+When something fails, the previous kankan stays and the stopped projects are started again. A project that cannot start with the new version is named with the reason and the command to run; `kankan update` without a version goes back to the latest release. If the update is cut off, for example by a reboot, run `kankan update` again. Agents cannot run `kankan update`, and it does not update a developer's checkout.
+
+When a newer release exists, `kankan up`, `kankan start`, `kankan status` and `kankan doctor` end with a notice in your terminal, such as:
+
+```text
+kankan 0.3.9 is available (installed: 0.3.6). Update with `kankan update`. Changes: https://github.com/xtianus/kankan/releases/tag/v0.3.9
+```
+
+kankan looks for a new release at most once a day, `kankan doctor` every time (not with `--offline`), and it never updates itself.
+
+**Updating from a version without `kankan update`** (installed from a clone): run `kankan stop` in each project, then the installation command, then `kankan start` in each. The clone is no longer needed.
+
+```bash
+curl -fsSL https://github.com/xtianus/kankan/releases/latest/download/install.sh | bash
+```
+
+After an update, a board already on the phase workflow needs nothing else: `kankan update` starts again the projects it stopped, and you run `kankan start` in any project you stopped yourself. To upgrade a seat-based board, finish or stop the old work with `kankan stop --graceful` and run `kankan migrate` in its bound clone after installing the update. Migration converts the old list and label layout, preserves blocked work and moves the configured test command into `kankan.tune`. Rerun `migrate` if it is interrupted. Then run [`kankan up` with a shared list of types or the four phase configurations](#41-starting-agents). `kankan status` reports the board version independently of the installed version.
 
 If you are not sure that everything was stopped before the update, run `kankan doctor` in the project: it says whether an old kankan is still running. To restart it, run `kankan stop` without `--graceful` and then `kankan start`, with the same kankan that ran `doctor`; the agents resume their work with it.
 
@@ -451,6 +488,7 @@ While a card's fast-poll window is open, kankan puts `🔥 ` at the front of tha
 |---|---|
 | `kankan --version` | Print the installed version. |
 | `kankan init [<board-url>] [--credentials <file>] [--takeover] [--reauth]` | Bind or configure a project. |
+| `kankan update [<version>] [--yes]` | Install the latest release, or a given one ([section 8](#8-updating-kankan)). |
 | `kankan migrate` | Convert a stopped version-1 board. |
 | `kankan up [<type>[:<max>][,...] ...] [<phase>=<type>[:<max>][,...] ...] [teamreview=[<type>,...]] [partners=[<type>,...]]` | Save the phase configuration (a shared list for all phases, phase overrides, teammates, partners) and start the dispatcher. |
 | `kankan stop [--graceful] [--yes]` and `kankan start` | Stop or resume the project. |

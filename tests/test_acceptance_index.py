@@ -12,6 +12,43 @@ from kankan import tune
 ROOT = Path(__file__).resolve().parents[1]
 # Targets are module stems and test names without the test_ prefix.
 ACCEPTANCE = {
+    "release-install": {  # tests 1, 14 and 16 are also checked by hand on GitHub (developer manual §9.1)
+        1: ("install_script:a_first_installation_installs_the_wheel_the_skills_and_says_what_next",
+            "install_script:the_real_pipx_installs_and_replaces_the_wheel_of_a_release"),
+        2: ("install_script:the_script_of_an_older_release_installs_that_release",),
+        3: ("install_script:a_missing_tmux_and_an_old_git_are_named_together_with_the_apt_command_for_tmux",
+            "install_script:run_through_sudo_the_script_refuses"),
+        4: ("install_script:an_installed_kankan_is_replaced_from_a_clean_environment",
+            "install_script:with_a_project_running_nothing_changes_and_its_folder_is_named",
+            "install_script:an_editable_installation_is_not_replaced"),
+        5: ("install_script:the_path_is_added_when_a_login_shell_does_not_find_kankan",),
+        6: ("update:update_stops_installs_and_starts_in_order_and_lists_the_agents",
+            "update:answering_no_changes_nothing_and_says_how_to_let_agents_finish",
+            "update:a_running_project_is_found_with_its_agents"),
+        7: ("update:nothing_to_install_leaves_running_projects_alone",),
+        8: ("update:an_older_version_can_be_asked_for", "update:a_version_that_does_not_exist_stops_nothing"),
+        9: ("update:without_a_terminal_a_running_project_needs_yes",),
+        10: ("install_script:a_failed_installation_restores_exactly_the_previous_version",
+             "install_script:an_interrupted_installation_restores_the_previous_version",
+             "update:a_failed_installation_starts_the_stopped_projects_with_the_previous_kankan",
+             "update:ctrl_c_during_the_installation_reaches_the_script_and_restarts",
+             "update:an_update_killed_after_a_stop_is_completed_by_the_next",
+             "update:a_project_that_cannot_start_does_not_stop_the_others"),
+        11: ("update:update_is_refused", "update:update_in_an_agents_tmux_session_is_refused"),
+        12: ("releases:the_notice_names_both_versions_and_the_notes",
+             "releases:which_commands_end_with_the_notice", "releases:github_is_asked_once_a_day"),
+        13: ("releases:a_silent_github_costs_the_time_limit_once_an_hour",),
+        14: ("kkghrelease:kkghrelease_shows_version_and_notes_then_pushes_main_and_tag_and_prints_the_address",
+             "kkghrelease:build_lays_out_the_wheel_the_filled_script_and_the_notes"),
+        15: ("kkghrelease:answering_n_changes_nothing", "kkghrelease:a_released_version_is_refused",
+             "kkghrelease:a_version_lower_than_the_latest_release_is_refused",
+             "kkghrelease:a_main_that_lacks_commits_of_github_is_refused",
+             "kkghrelease:without_a_terminal_and_without_yes_nothing_changes",
+             "kkghrelease:a_refused_push_leaves_no_tag_and_can_be_repeated"),
+        16: ("kkghrelease:check_refuses_a_tag_that_must_not_be_published",
+             "kkghrelease:a_failed_publication_ends_with_its_address"),
+        17: ("packaging:wheel_installs_and_runs_outside_source_tree",),
+    },
     "done-prefix": {
         1: ("launcher_delivery:a_card_moved_to_done_by_the_launcher_loses_its_prefix_when_the_task_is_lost",),
         2: ("launcher_delivery:a_card_the_user_moved_from_done_loses_its_prefix_when_the_task_is_lost",),
@@ -1326,7 +1363,7 @@ SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflow
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
             'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11,
             'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4,
-            'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'renormalize': 6}
+            'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'release-install': 7, 'renormalize': 6}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

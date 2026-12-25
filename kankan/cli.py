@@ -16,7 +16,7 @@ from kankan import __version__, auditlog
 from kankan.boardreader import LIVE
 from kankan.config import Paths
 from kankan.errors import KankanError, Status, envelope
-from kankan import adapters, messages, skill_install, tune
+from kankan import adapters, messages, releases, skill_install, tune
 from kankan.config import check_registry
 from kankan.project import Project
 
@@ -36,7 +36,7 @@ COMMANDS: dict[str, CommandHandler] = {}
 # ``statusline`` are offline machine commands (``--version`` is answered by the parser, and `adapter check` on a saved
 # screen by ``is_exempt``). Every other command is checked first: a command added later is refused on a board of
 # another version unless it is listed here.
-EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "skill", "statusline", "partner-run", "inspector-run", "suite-run"})
+EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "skill", "statusline", "partner-run", "inspector-run", "suite-run", "update"})
 # ``init`` binds the clone and reads the registry block of the board it is given itself (operations technical §2.3):
 # there is no binding to check before it runs, and a clone whose board another clone took over must still reach it.
 # The hidden ``dispatcher`` and ``supervisor`` check the board themselves at every cycle and stop with ``FATAL_EXIT``
@@ -102,6 +102,10 @@ def build_parser() -> argparse.ArgumentParser:
     adapter.add_argument("target", metavar="<instance>|<file>")
     adapter.add_argument("--harness", help=messages.ADAPTER_HARNESS_HELP)
     adapter.add_argument("--free", action="store_true", help=messages.MODELS_FREE_HELP)
+    update = sub.add_parser("update", parents=[_common()], help=messages.UPDATE_HELP)
+    update.add_argument("version", nargs="?", metavar="<version>", help=messages.UPDATE_VERSION_HELP)
+    update.add_argument("--yes", action="store_true", help=messages.UPDATE_YES_HELP)
+    update.add_argument("--running", action="store_true", help=argparse.SUPPRESS)  # for install.sh (T§3 step 2)
     sub.add_parser("statusline", parents=[_common()])  # hidden: Claude Code's status line (agents technical §5.7)
     sub.add_parser("partner-run", parents=[_common()]).add_argument("directory")  # hidden: strong-weak T§6.3
     sub.add_parser("inspector-run", parents=[_common()]).add_argument("directory")  # hidden: inspector T§2
@@ -429,6 +433,23 @@ def _cmd_start(args: argparse.Namespace) -> CommandResult:
 
 
 COMMANDS["start"] = _cmd_start
+
+
+def _cmd_update(args: argparse.Namespace) -> CommandResult:
+    """``kankan update [<version>] [--yes]`` and the hidden ``--running`` (release-install technical §6)."""
+    from kankan import update
+    commands = update.default_commands(_say)
+    if args.running:  # for install.sh: no refusal, no question
+        folders = [project.folder for project in commands.find(_say)]
+        if folders and not getattr(args, "json", False):
+            print("\n".join(folders))
+        return {"projects": folders}, None
+    data, text = update.run(args.version, confirm=_confirm(args, "kankan update"), say=_say, commands=commands,
+                            as_json=getattr(args, "json", False))
+    return data, text
+
+
+COMMANDS["update"] = _cmd_update
 
 
 def _cmd_instance(args: argparse.Namespace) -> CommandResult:
@@ -1030,7 +1051,7 @@ def _log_internal(err: BaseException) -> None:
 def main(argv: list[str] | None = None) -> int:
     """Run ``kankan <argv>``: the exit code of the command, its text or JSON envelope printed."""
     argv = sys.argv[1:] if argv is None else argv
-    command = None
+    command, args = None, None
     already_printed = False
     as_json = "--json" in argv
     try:
@@ -1091,4 +1112,9 @@ def main(argv: list[str] | None = None) -> int:
             _doctor_print(message, sys.stderr)
         else:
             print(message, file=sys.stderr)
+    if command in releases.NOTICE_COMMANDS and not as_json:
+        refresh = releases.DAILY
+        if command == "doctor":
+            refresh = releases.NEVER if getattr(args, "offline", False) else releases.ALWAYS
+        releases.notice(refresh)
     return code

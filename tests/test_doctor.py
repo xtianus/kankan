@@ -695,6 +695,22 @@ def test_kankan_path_without_a_path_after_the_sentinel_is_manual(monkeypatch, st
     assert (check.status, check.detail) == (doctor.MANUAL, messages.DOCTOR_KANKAN_NOT_ON_PATH)
 
 
+@pytest.mark.parametrize("installed", [True, False])
+def test_kankan_path_step_depends_on_pipx_having_kankan(monkeypatch, tmp_path, installed):
+    """release-install F§6: `pipx ensurepath` when pipx has kankan, otherwise the installation command."""
+    if installed:
+        (tmp_path / "kankan").mkdir()
+
+    def run(argv, *args, **kwargs):
+        return subprocess.CompletedProcess(argv, 0, f"{tmp_path}\n" if argv[0] == "pipx" else "", "")
+
+    monkeypatch.setattr(doctor, "_run", run)
+    check = doctor.check_kankan_path()
+    assert check.action == (messages.DOCTOR_KANKAN_ENSUREPATH if installed else messages.DOCTOR_KANKAN_INSTALL)
+    assert ("pipx ensurepath" in check.action) is installed
+    assert (messages.INSTALL_COMMAND in check.action) is not installed
+
+
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 def test_kankan_path_with_a_real_login_shell_whose_profile_prints(monkeypatch, tmp_path):
     """doctor-profile T§3: a real `bash -l` reading a `.profile` that prints a banner reports the path alone."""
