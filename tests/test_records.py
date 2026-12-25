@@ -22,11 +22,11 @@ def test_the_fields_are_those_of_the_specification():
         "integration_branch", "label_snapshot", "implementer_type", "claim_order", "claim_assignment", "review_cycle",
         "review_seq",
         "test_failures", "analysis", "plan", "conversation", "handoff", "merge_request", "target_list", "from_list",
-        "pending_comment", "merge", "tested", "cause", "block", "pos", "normalization_stay", "limit_reassign",
+        "pending_comment", "merge", "tested", "cause", "block", "pos", "limit_reassign",
         "qa_reassigned", "created", "updated",
         "schema", "nonce"]
     record = make()
-    assert (record.schema, record.kind, record.normalization_stay) == (2, "task", None)
+    assert (record.schema, record.kind) == (2, "task")
     assert (record.review_cycle, record.review_seq, record.test_failures) == (0, 0, 0)
     assert record.label_snapshot is None  # no card branch yet: nothing recorded
 
@@ -35,13 +35,19 @@ def test_a_record_round_trips_through_its_blob(git_repo):
     store = RefStore(git_repo, "main", schema=2)
     record = make(holder="impl-claude-1", held="active", branch="26kankan-Ab12Cd34", integration_branch="cms-rework",
                   label_snapshot=["integration:cms-rework"], claim_order=3, review_seq=2, pos=16384.5,
-                  analysis={"approval_requested_at": "2026-12-06T10:00:00Z"}, normalization_stay=1,
+                  analysis={"approval_requested_at": "2026-12-06T10:00:00Z"},
                   pending_comment={"op_id": "done-0123456789abcdef", "text": "kankan: done"}, block={"comment": "c"})
     blob = store.write_blob(record.to_dict())
     back = Record.from_blob(store.read_blob(blob).meta)
     assert dataclasses.replace(back, nonce=None) == record
     assert back.nonce is not None
     assert Record.from_blob(back.to_dict()) == back
+
+
+def test_a_record_still_holding_the_removed_stay_counter_is_read():
+    """Renormalize T§2: unknown keys are ignored, so a record of the earlier version is read."""
+    data = {**make().to_dict(), "normalization_stay": 3}
+    assert "normalization_stay" not in Record.from_blob(data).to_dict()
 
 
 def test_empty_fields_are_left_out_but_an_empty_label_snapshot_is_kept():

@@ -44,7 +44,7 @@ WORKFLOW_ITEMS: tuple[str, ...] = (
 # workflow default's former key stays an alias (settings).
 FORMER_NAMES: dict[str, str] = {"skip partner in implementation": "skip strong-weak collaboration in implementation"}
 
-_PHASES = ("analysis", "impl", "review")  # the phases that have ``only use`` items, in the order they are offered
+_PHASES = ("analysis", "impl", "review")  # the phases that have agent items, in the order they are offered
 _PHASE_NAMES = {"analysis": "analysis", "impl": "implementation", "review": "review"}
 
 
@@ -89,11 +89,11 @@ def option(card: Card, item: str, settings: Settings) -> bool:
     return settings.workflow_default(item)
 
 
-def only_use_items(phase_harnesses: dict[str, list[str]]) -> list[str]:
-    """The ``only use`` items normalization offers (workflow technical §4.3), from the harnesses serving each phase
+def do_not_use_items(phase_harnesses: dict[str, list[str]]) -> list[str]:
+    """The ``do not use`` items normalization offers (workflow technical §4.3), from the harnesses serving each phase
     (keys ``analysis``, ``impl``, ``review``; a missing phase has none): one item per harness of each phase. Phases go
     in the order analysis, implementation, review; the phase ``impl`` is named ``implementation`` in the items."""
-    return [f"only use {harness} for {_PHASE_NAMES[phase]}"
+    return [f"do not use {harness} for {_PHASE_NAMES[phase]}"
             for phase in _PHASES for harness in phase_harnesses.get(phase, [])]
 
 

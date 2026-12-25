@@ -2,23 +2,27 @@
 ``normalization`` is true and the `Normalization` list is open.
 
 Each open card of the list, from the cycle's snapshot: a card an instance holds is skipped (convergence releases it);
-a normalized card (title starting with `✅ `) with `HOLD` waits; a normalized card without `HOLD` is routed; any other
-card is normalized under the project lock from a live read, in the order `HOLD`, the `Workflow` checklist and its
-items, the members, the prefix and the comment, so that the prefix appears only once everything else is on the card.
+a card normalized in its current stay (title starting with `✅ ` and entry ``commented``) with `HOLD` waits; one without
+`HOLD` is routed; any other card, also one that comes back with the `✅ ` of an earlier stay, is normalized under the
+project lock from a live read, in the order `HOLD`, the `Workflow` checklist and its items, the members, the prefix and
+the comment. What the card already has is left alone, so an interrupted run is simply repeated; only the entry, written
+last, shows that the work is complete.
 The Trello writes of normalizing are made under the project lock (WT§6 step 4): they are a few quick requests, and the
 lock keeps a launcher's activation from seeing a half-normalized card.
 
-``normalization.json`` maps card IDs to ``{"stay": <n>, "commented": true}``: one comment per stay, op-id
-``normalized-<cardId>-<stay>``; an entry is removed when the card is seen out of the list."""
+``normalization.json`` maps card IDs to ``{"stay": <identifier>, "commented": true}``: one comment per stay, op-id
+``normalized-<cardId>-<stay>``; an entry is removed when kankan routes the card or sees it out
+of the list. The identifier is random text (a number in the entries of earlier versions)."""
 
 from __future__ import annotations
 
+import secrets
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from kankan.boardreader import LIVE
 from kankan.config import Paths, atomic_write_json, project_lock, read_json
-from kankan.errors import KankanError, Status
-from kankan.refstore import RefValue, Update, card_ref
+from kankan.errors import KankanError
+from kankan.refstore import RefValue, card_ref
 from kankan.trello import Card, Snapshot
 from kankan import fastpoll_titles
 from kankan import boardsettings, cards, checklists, inspector_publish, messages, notify, prefix, workflow
@@ -55,17 +59,18 @@ def merge_request(card: Card, record: Optional[Record]) -> bool:
 
 
 def offered_items(project: Project) -> list[str]:
-    """The `only use` items offered now (workflow T§4.3): one per harness serving each phase."""
-    return checklists.only_use_items({phase: boardsettings.serving(project, phase)
-                                      for phase in ("analysis", "impl", "review")})
+    """The `do not use` items offered now (workflow T§4.3): one per harness serving each phase."""
+    return checklists.do_not_use_items({phase: boardsettings.serving(project, phase)
+                                        for phase in ("analysis", "impl", "review")})
 
 
 def wanted_items(project: Project, card: Card, record: Optional[Record], offered: list[str]) -> list[tuple[str, bool]]:
-    """The `Workflow` items normalization adds when missing, each ticked as the workflow defaults say, except the two
-    phase skips of a merge request, ticked; the `only use` items unticked (they have no default)."""
+    """The `Workflow` items normalization adds when missing, each with the value the option has without it (the tick of
+    the item under its former name, else the workflow default), except the two phase skips of a merge request, ticked;
+    the `do not use` items unticked (they have no default)."""
     settings = project.settings
     mr = merge_request(card, record)
-    fixed = [(item, True if mr and item in MERGE_REQUEST_TICKED else settings.workflow_default(item))
+    fixed = [(item, True if mr and item in MERGE_REQUEST_TICKED else checklists.option(card, item, settings))
              for item in checklists.WORKFLOW_ITEMS]
     return fixed + [(item, False) for item in offered]
 
@@ -86,6 +91,10 @@ class Normalizer:
     def _normalized(self, card: Card) -> bool:
         name = fastpoll_titles.effective_name(card, fastpoll_titles.view(self.project))
         return name.startswith(NORMALIZED)
+
+    def _complete(self, card: Card, entries: Mapping[str, Mapping[str, Any]]) -> bool:
+        """Whether the card was normalized in its current stay: the title alone may keep the mark of an earlier one."""
+        return self._normalized(card) and entries.get(card.id, {}).get("commented") is True
 
     @property
     def offered(self) -> list[str]:
@@ -112,15 +121,21 @@ class Normalizer:
                     self.project.log("normalization_failed", card=card.id, error=err.message)
         elif cfg.normalization:
             self.project.log("normalization_paused", list=list_id)
+            # stays still end, but only for a card seen elsewhere: a board read may leave out those of an archived list
+            self._forget([card_id for card_id in entries
+                          if card_id in self.snapshot.cards and self._left(card_id, list_id)])
             return self.done
-        gone = [card_id for card_id in entries if card_id not in seen and self._left(card_id, list_id)]
-        if gone:
-            entries = load(self.project.paths)
-            for card_id in gone:
-                entries.pop(card_id, None)
-            save(self.project.paths, entries)
+        self._forget([card_id for card_id in entries if card_id not in seen and self._left(card_id, list_id)])
         self._strip_outside(list_id)
         return self.done
+
+    def _forget(self, card_ids: list[str]) -> None:
+        """The stays of these cards are over: their entries go."""
+        if card_ids:
+            current = load(self.project.paths)
+            for card_id in card_ids:
+                current.pop(card_id, None)
+            save(self.project.paths, current)
 
     def _left(self, card_id: str, list_id: Optional[str]) -> bool:
         card = self.snapshot.cards.get(card_id)
@@ -131,7 +146,7 @@ class Normalizer:
         if record is not None and record.holder is not None:
             return  # step 1: convergence releases it first
         hold = self.project.cfg.labels["hold"] in card.label_ids
-        if self._normalized(card):
+        if self._complete(card, entries):
             if not hold:
                 self.route(card)
             return
@@ -139,20 +154,13 @@ class Normalizer:
 
     # ------------------------------------------------------------------ step 4
 
-    def _stay(self, card_id: str, entries: dict[str, dict[str, Any]]) -> int:
-        """The card's stay: its entry's, or one more than the last recorded in its record (1 without a record), the
-        entry written now (with the record's ``normalization_stay``, verifying the dispatcher's lease)."""
+    def _stay(self, card_id: str, entries: dict[str, dict[str, Any]]) -> str:
+        """The identifier of the card's stay: its entry's, or a new random one, saved before the first board write so
+        that a repeated attempt finds its own comment."""
         entry = entries.get(card_id)
-        if entry is not None and isinstance(entry.get("stay"), int):
-            return int(entry["stay"])
-        value = self.project.refs.read(card_ref(card_id))
-        record = Record.from_blob(value.meta) if value is not None else None
-        stay = (record.normalization_stay or 0) + 1 if record is not None else 1
-        if record is not None and value is not None:
-            oid = self.project.refs.write_blob(record.evolve(normalization_stay=stay).to_dict())
-            if not self.project.refs.transaction([*cards._verify(self.actor),
-                                                  Update(card_ref(card_id), oid, value.oid)]):
-                raise KankanError(Status.NEEDS_RECONCILIATION, f"record of {card_id} changed")
+        if entry is not None and isinstance(entry.get("stay"), (int, str)):
+            return str(entry["stay"])
+        stay = secrets.token_hex(4)
         entries[card_id] = {"stay": stay, "commented": False}
         current = load(self.project.paths)
         current[card_id] = entries[card_id]
@@ -164,7 +172,8 @@ class Normalizer:
         cfg = project.cfg
         with project_lock(project.paths):
             fresh = project.board.card(card.id, LIVE)
-            if fresh is None or fresh.closed or fresh.list_id != cfg.lists.get("normalization") or self._normalized(fresh):
+            if fresh is None or fresh.closed or fresh.list_id != cfg.lists.get("normalization") \
+                    or self._complete(fresh, entries):
                 return
             value = project.refs.read(card_ref(card.id))
             record = Record.from_blob(value.meta) if value is not None else None
@@ -219,6 +228,7 @@ class Normalizer:
             fresh = fastpoll_titles.mutate_workflow_title(
                 project, card.id, lambda eff: prefix.plain_title(eff) if eff.startswith(NORMALIZED) else None) or fresh
             route_card(project, self.actor, fresh, value, record, stage)
+            self._forget([card.id])  # kankan ended the stay: a return before the next board read is a new one
         project.log("card_routed", card=card.id, stage=stage)
         self.done.append((card.id, f"routed:{stage}"))
 

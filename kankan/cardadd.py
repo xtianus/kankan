@@ -36,14 +36,19 @@ def parse_position(text: str) -> Position:
     raise KankanError(Status.USAGE_ERROR, messages.CARD_POS_INVALID.format(value=text))
 
 
+def check_description(description: str) -> None:
+    """``usage_error`` for a blank description."""
+    if not description.strip():
+        raise KankanError(Status.USAGE_ERROR, messages.CARD_DESCRIPTION_BLANK)
+
+
 def check_content(title: str, description: str) -> None:
     """``usage_error`` for a blank title or description, or a title of more than one line."""
     if not title.strip():
         raise KankanError(Status.USAGE_ERROR, messages.CARD_TITLE_BLANK)
     if title.splitlines() != [title]:
         raise KankanError(Status.USAGE_ERROR, messages.CARD_TITLE_MULTILINE)
-    if not description.strip():
-        raise KankanError(Status.USAGE_ERROR, messages.CARD_DESCRIPTION_BLANK)
+    check_description(description)
 
 
 def _entries(lists: list[TList]) -> list[dict[str, str]]:

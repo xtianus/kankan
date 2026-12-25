@@ -54,7 +54,7 @@ While a harness is paused:
 
 **Cards that another harness may take** go to that harness, as if the paused one did not serve the phase. **Cards that only paused harnesses may take** wait, without comments or labels, and `kankan status` shows the reason `claude paused`, or `claude paused until 2026-12-24 00:10`. When more than one harness is paused, the reason names the one whose pause ends first.
 
-**The implementer label.** A task card that no instance holds in `Implementation`, with the implementer label of a paused harness, loses the label, as when the type no longer serves the phase. This applies to a card that comes back from a review and to one already waiting there. Any implementer allowed by the card can then take it, and gives it its own label. When the card's `only use` items leave only the paused harness, the card waits for the end of the pause.
+**The implementer label.** A task card that no instance holds in `Implementation`, with the implementer label of a paused harness, loses the label, as when the type no longer serves the phase. This applies to a card that comes back from a review and to one already waiting there. Any implementer allowed by the card can then take it, and gives it its own label. When the card's [agent items](excluded-agents_spec_functional.md#3-what-a-tick-means) leave only the paused harness, the card waits for the end of the pause.
 
 **The end of a pause.** Once the tick is removed, by the user or by kankan, the harness is used as before, and the waiting cards are taken by the usual rules. Labels removed meanwhile do not come back.
 

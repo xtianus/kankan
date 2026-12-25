@@ -17,7 +17,7 @@ The card's author accepted these decisions:
 
 `devin` is a harness like `claude` and `codex` ([agents F§2](workflowagents_spec_functional.md#2-harnesses-and-adapters)), with an adapter shipped with kankan and overridable in the same layers. Its agents run with full access (`devin --permission-mode dangerous`), start a new conversation with `/clear` and exit with `/exit`. kankan installs its skills into Devin's user skill folder, as for the other harnesses.
 
-**An optional harness.** kankan knows the `devin` harness only on a machine where the `devin` command is installed. Without it, nothing changes on the board: no `devin` checklist on any setting card, no `only use devin…` items, and no warning from `kankan doctor`. A `kankan up` naming a `devin-…` type there is refused with `config_error` and "the devin harness is not installed". Once installed, `kankan doctor` or the next `kankan up` adds the `devin` checklist to every setting card, the four phase cards included, with the switch `devin enabled` unticked unless `kankan up` assigns `devin` there ([harness-enable F§2](harness-enable_spec_functional.md#2-the-checklists)).
+**An optional harness.** kankan knows the `devin` harness only on a machine where the `devin` command is installed. Without it, nothing changes on the board: no `devin` checklist on any setting card, no `do not use devin…` items, and no warning from `kankan doctor`. A `kankan up` naming a `devin-…` type there is refused with `config_error` and "the devin harness is not installed". Once installed, `kankan doctor` or the next `kankan up` adds the `devin` checklist to every setting card, the four phase cards included, with the switch `devin enabled` unticked unless `kankan up` assigns `devin` there ([harness-enable F§2](harness-enable_spec_functional.md#2-the-checklists)).
 
 **Labels.** The implementer labels of Devin types have a colour of their own (purple), distinct from Claude's orange and Codex's green.
 
@@ -116,7 +116,7 @@ Devin can run the models Claude Code and Codex run. kankan's rules that compare 
 
 The help text of a card with a `devin` checklist explains the first two levels in one line.
 
-**`kankan up` and the `Workflow` checklist.** `kankan up` accepts Devin types like the others, for example `kankan up analysis=claude-opus55-medium:2,devin-swe21-high:1`, and writes their complete paths ([setting-tree F§7](setting-tree_spec_functional.md#7-paths-written-by-kankan)). A phase served by `devin` adds `only use devin for <phase>` to the `Workflow` checklist of newly normalized cards, like the other harnesses' items ([workflow F§4.3](workflow_spec_functional.md#43-card-checklists)).
+**`kankan up` and the `Workflow` checklist.** `kankan up` accepts Devin types like the others, for example `kankan up analysis=claude-opus55-medium:2,devin-swe21-high:1`, and writes their complete paths ([setting-tree F§7](setting-tree_spec_functional.md#7-paths-written-by-kankan)). A phase served by `devin` adds `do not use devin for <phase>` ([excluded-agents F§2](excluded-agents_spec_functional.md#2-the-items-kankan-offers)) to the `Workflow` checklist of newly normalized cards, like the other harnesses' items ([workflow F§4.3](workflow_spec_functional.md#43-card-checklists)).
 
 ## 9. Model checks
 

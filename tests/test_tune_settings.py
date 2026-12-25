@@ -102,7 +102,7 @@ def test_defaults_resolve_to_typed_values_without_files(tmp_path):
     assert settings.get("list_prefix") == "kk:"
     assert settings.get("worktree_root") == "~/coding/.kankan" and settings.get("project_name") == ""
     assert settings.workflow_default("skip review phase") is False
-    assert settings.workflow_default("only use claude for analysis") is False
+    assert settings.workflow_default("do not use claude for analysis") is False
     with pytest.raises(KeyError):
         settings.get("no_such_setting")
 

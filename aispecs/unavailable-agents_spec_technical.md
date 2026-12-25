@@ -12,18 +12,19 @@ A new module `kankan/agentreports.py` holds the decision, the texts and the step
 
 1. `_allowed` returns a list or `NO_TYPE` → `None`. Integration has no items and no label rule, so it is never stuck.
 2. `configured` is, for each harness of `boardsettings.serving(project, phase)` in its order, its type in `ctx.phase_types[phase]`, or the harness name marked as without a usable type when the type could not be resolved.
-3. `items` are the ticked items rebuilt from `workflow.only_use` as `only use <who> for <phase name>`. `labels` are the card's label names whose type is in `dispatcher.label_types`, on `impl` cards that are not questions, otherwise empty.
-4. `case` is the first that applies, in the order of the table of F§3, where `alone = static_types(card, phase, types, None)` is the result of the items without the label:
+3. `items` are the names of the ticked [agent items](excluded-agents_spec_technical.md#2-reading-the-items) returned by `workflow.agent_items` that the comment names, as the table below says. `labels` are the card's label names whose type is in `dispatcher.label_types`, on `impl` cards that are not questions, otherwise empty.
+4. `case` is the first that applies, in the order of the table of F§3, where `alone = static_types(card, phase, types, None)` is the result of the items without the label ([excluded-agents T§4](excluded-agents_spec_technical.md#4-the-report-of-a-stuck-card)):
 
-| `case` | Condition |
-|---|---|
-| `items_conflict` | `alone == CONFLICT` |
-| `items_unavailable` | `alone == UNAVAILABLE` and the card has ticked items (without them it only means that no type of the phase was resolved) |
-| `labels_conflict` | more than one label type |
-| `label_items` | `_allowed` gives `CONFLICT` |
-| `label_unavailable` | `_allowed` gives `UNAVAILABLE` |
+| `case` | Condition | `items` |
+|---|---|---|
+| `items_conflict` | `alone == CONFLICT` | the `only use` items |
+| `items_unavailable` | `alone == UNAVAILABLE`, and the card has `only use` items that by themselves accept none of the phase's types | the `only use` items |
+| `items_excluded` | `alone == UNAVAILABLE` and the card has agent items (without them it only means that no type of the phase was resolved) | all the agent items |
+| `labels_conflict` | more than one label type | all the agent items (in the key only) |
+| `label_items` | `_allowed` gives `CONFLICT` | the items that do not accept the label's type |
+| `label_unavailable` | `_allowed` gives `UNAVAILABLE` | all the agent items (in the key only) |
 
-`UNKNOWN` protects from reporting on incomplete facts. `boardsettings.phase_types` leaves out, with a log entry, a serving harness whose type cannot be resolved (an unreadable adapter list, for example). When the case is `items_unavailable` or `label_unavailable` and a harness the items or the label name (any harness, when the card has neither) serves the phase without a resolved type, the card is neither reported nor cleared in this cycle.
+`UNKNOWN` protects from reporting on incomplete facts. `boardsettings.phase_types` leaves out, with a log entry, a serving harness whose type cannot be resolved (an unreadable adapter list, for example). When the case is `items_unavailable` or `label_unavailable` and a harness the `only use` items or the label name (any harness, when the card has neither) serves the phase without a resolved type, the card is neither reported nor cleared in this cycle. The same holds for `items_excluded` when a harness without a resolved type is named by no `do not use` item and, if the card has `only use` items, one of them names it or one of its types; an excluded harness is excluded whatever its type, so it never delays the report.
 
 `Stuck.key` is `<phase>-<sha1[:8]>` over the case and the sorted items, label types and configured types. A changed order of the configured types is therefore not a new problem, while a changed type is (F§3 "One comment per problem").
 
@@ -39,7 +40,7 @@ A new module `kankan/agentreports.py` holds the decision, the texts and the step
 For each card of `_phase_cards`:
 
 1. Skip a card whose record is `held`; it counts as not stuck.
-2. Skip a card without a ticked item for its phase and, in `impl`, without a label that `labels.implementer_label_type` and `model_catalog.TYPE_PATTERN` read as a type. The labels of the other phases (`analysis: `, `review: `, `integ: `, [phase-labels T§1](phase-labels_spec_technical.md)) show who worked on the card and never restrict it. A skipped card counts as not stuck. When no card is left and nothing is recorded as reported, the step ends without building a context: `dispatcher.context` is only built here when needed.
+2. Skip a card without a ticked agent item for its phase and, in `impl`, without a label that `labels.implementer_label_type` and `model_catalog.TYPE_PATTERN` read as a type. The labels of the other phases (`analysis: `, `review: `, `integ: `, [phase-labels T§1](phase-labels_spec_technical.md)) show who worked on the card and never restrict it. A skipped card counts as not stuck. When no card is left and nothing is recorded as reported, the step ends without building a context: `dispatcher.context` is only built here when needed.
 3. Evaluate `stuck`. `None`: not stuck. `UNKNOWN`: left as it is.
 4. Stuck and recorded as posted with the same key: nothing to do.
 5. `inspector_publish.gated` (which `dispatcher.decide` checks first) or `workflow.eligibility` other than `ELIGIBLE`: nothing is posted now, and an earlier report is kept (F§3 "Other reasons come first", F§4 on `HOLD`).

@@ -184,6 +184,8 @@ def launched(project, fake, agents, monkeypatch, tmp_path, **changes):
     ["note", "hello", "--json"],
     ["skill", "show", "kankan-review"],
     ["card", "add", "Analysis", "Title", "Description"],
+    ["card", "read", "Ab12Cd34"],
+    ["card", "edit", "Ab12Cd34", "Description"],
     ["suite", "status"],
     ["suite", "submit", "--", "make", "test"],
 ])
