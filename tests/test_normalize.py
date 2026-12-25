@@ -619,3 +619,33 @@ def test_entries_of_the_earlier_version(project, fake):
     assert entry(project, current["id"]) == {"stay": 1, "commented": True}
     assert set(checklists.WORKFLOW_ITEMS) <= set(workflow_items(fake, came_back["id"]))
     assert comment_count(fake, came_back["id"]) == 1
+
+
+def test_card_back_right_after_its_routing_is_a_new_stay(project, fake):
+    """Renormalize T§1: kankan's own routing ends the stay, also when the user moves the card back before another
+    board read."""
+    card_id = normalized_card(project, fake, desc="")  # no description: no agent takes it in `Analysis`
+    fake.user_label(card_id, project.cfg.labels["hold"], add=False)
+    assert (card_id, "routed:analysis") in run(project).normalized
+    assert entry(project, card_id) is None
+    move_back(project, fake, card_id)
+    assert has_hold(project, fake, card_id)
+    assert comment_count(fake, card_id) == 2
+
+
+def test_stays_end_while_the_list_is_archived(project, fake):
+    """Renormalize T§1: with the list archived, a card seen in another list ends its stay; one that is in the archived
+    list, or absent from the board read, keeps it."""
+    norm = project.cfg.lists["normalization"]
+    moved, waiting = normalized_card(project, fake, "Moved"), normalized_card(project, fake, "Waiting")
+    absent = {"stay": "0a1b2c3d", "commented": True}
+    entries = read_json(project.paths.kankan_dir / normalize.FILE, {})
+    normalize.save(project.paths, {**entries, "f" * 24: absent})
+    fake.state["lists"][norm]["closed"] = True
+    fake.user_label(moved, project.cfg.labels["hold"], add=False)
+    move_away(project, fake, moved)
+    assert entry(project, waiting) == entries[waiting] and entry(project, "f" * 24) == absent
+    fake.state["lists"][norm]["closed"] = False
+    move_back(project, fake, moved)
+    assert has_hold(project, fake, moved) and card_of(fake, moved)["idList"] == norm
+    assert (comment_count(fake, moved), comment_count(fake, waiting)) == (2, 1)

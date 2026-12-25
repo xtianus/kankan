@@ -6,7 +6,7 @@ Implements the [functional specification](renormalize_spec_functional.md) (`F§`
 
 ## 1. When a card is normalized
 
-**Implements F§2, F§4.** `normalization.json` has one entry for each card kankan has seen in `Normalization`, removed when the card is seen elsewhere. The entry, not the title, tells the current stay from an earlier one. A card is normalized when both hold:
+**Implements F§2, F§4.** `normalization.json` has one entry for each card kankan has seen in `Normalization`, removed when kankan routes the card out (`route`) or sees it elsewhere, also while normalization is paused because the list is archived or missing; in that case a card absent from the board read keeps its entry, because the read may leave out the cards of an archived list. The entry, not the title, tells the current stay from an earlier one. A card is normalized when both hold:
 
 - its effective title starts with `✅ ` (`Normalizer._normalized`, as today);
 - its entry has `commented` true, which is written after the last step.
@@ -58,7 +58,7 @@ In `tests/test_normalize.py`, on the fake board, with whole dispatcher cycles:
 - test 8: a card waiting with a deleted box, over more than one poll, then without `✅ `;
 - test 9: a refused request at the label, at a box in the middle of the list and at the comment, on a card that comes back with `✅ ` and lacks `HOLD` and some boxes. Each case checks that the refused request was made. The title is not among them, since a title that has the mark is not written.
 
-Also a merge request that comes back with `✅ ` and without its `skip analysis phase` box, which is added ticked, while its `skip review phase` box, unticked by the user, stays unticked (F§3). Also an entry of the earlier version (`{"stay": 1, "commented": true}`) with a `✅ ` title, which is left alone, and the same title without an entry, which is normalized (F§4).
+Also a card that comes back right after kankan routed it, before another board read, and one seen elsewhere while the list is archived (§1). Also a merge request that comes back with `✅ ` and without its `skip analysis phase` box, which is added ticked, while its `skip review phase` box, unticked by the user, stays unticked (F§3). Also an entry of the earlier version (`{"stay": 1, "commented": true}`) with a `✅ ` title, which is left alone, and the same title without an entry, which is normalized (F§4).
 
 `tests/test_records.py` loses the removed field, and a record that still has it is read (this passes before the change too). The nine acceptance tests are registered in `tests/test_acceptance_index.py` under `renormalize`, section 6.
 

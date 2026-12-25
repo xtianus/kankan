@@ -42,7 +42,7 @@ When kankan is updated to this version, the cards it normalized in their current
 
 ## 5. Limits
 
-- kankan notices that a card left `Normalization` when it reads the board. A card moved out and back between two reads, or while kankan is stopped, counts as never having left: it gets no missing boxes and no new comment, and if `HOLD` was removed meanwhile, kankan sends it on at once. To have such a card normalized, remove the `✅ ` from its title before or while moving it back.
+- kankan notices that a card left `Normalization` when it reads the board. A card that the user moves out and back between two reads, or while kankan is stopped, counts as never having left: it gets no missing boxes and no new comment, and if `HOLD` was removed meanwhile, kankan sends it on at once. To have such a card normalized, remove the `✅ ` from its title before or while moving it back: it gets `HOLD` and the missing boxes, without a new comment. While the `Normalization` list is archived or deleted, kankan still notices the cards it sees in other lists.
 - If kankan loses its memory of the current stays, it normalizes the cards in `Normalization` once more: they get `HOLD` and the missing boxes, and a new comment. Existing ticks are kept in this case too.
 
 ## 6. Acceptance tests

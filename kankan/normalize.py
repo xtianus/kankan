@@ -11,8 +11,8 @@ The Trello writes of normalizing are made under the project lock (WT§6 step 4):
 lock keeps a launcher's activation from seeing a half-normalized card.
 
 ``normalization.json`` maps card IDs to ``{"stay": <identifier>, "commented": true}``: one comment per stay, op-id
-``normalized-<cardId>-<stay>``; an entry is removed when the card is seen out of the list. The identifier is random
-text (a number in the entries of earlier versions)."""
+``normalized-<cardId>-<stay>``; an entry is removed when kankan routes the card or sees it out
+of the list. The identifier is random text (a number in the entries of earlier versions)."""
 
 from __future__ import annotations
 
@@ -121,15 +121,21 @@ class Normalizer:
                     self.project.log("normalization_failed", card=card.id, error=err.message)
         elif cfg.normalization:
             self.project.log("normalization_paused", list=list_id)
+            # stays still end, but only for a card seen elsewhere: a board read may leave out those of an archived list
+            self._forget([card_id for card_id in entries
+                          if card_id in self.snapshot.cards and self._left(card_id, list_id)])
             return self.done
-        gone = [card_id for card_id in entries if card_id not in seen and self._left(card_id, list_id)]
-        if gone:
-            entries = load(self.project.paths)
-            for card_id in gone:
-                entries.pop(card_id, None)
-            save(self.project.paths, entries)
+        self._forget([card_id for card_id in entries if card_id not in seen and self._left(card_id, list_id)])
         self._strip_outside(list_id)
         return self.done
+
+    def _forget(self, card_ids: list[str]) -> None:
+        """The stays of these cards are over: their entries go."""
+        if card_ids:
+            current = load(self.project.paths)
+            for card_id in card_ids:
+                current.pop(card_id, None)
+            save(self.project.paths, current)
 
     def _left(self, card_id: str, list_id: Optional[str]) -> bool:
         card = self.snapshot.cards.get(card_id)
@@ -222,6 +228,7 @@ class Normalizer:
             fresh = fastpoll_titles.mutate_workflow_title(
                 project, card.id, lambda eff: prefix.plain_title(eff) if eff.startswith(NORMALIZED) else None) or fresh
             route_card(project, self.actor, fresh, value, record, stage)
+            self._forget([card.id])  # kankan ended the stay: a return before the next board read is a new one
         project.log("card_routed", card=card.id, stage=stage)
         self.done.append((card.id, f"routed:{stage}"))
 
