@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 import subprocess
+import sys
 import uuid
 from typing import Dict, List, Optional
 
@@ -38,7 +39,9 @@ class Tmux:
         return ["tmux"] + (["-L", self.socket] if self.socket else []) + (["-f", self.config] if self.config else [])
 
     def run(self, args: List[str], input: Optional[str] = None, check: bool = True) -> subprocess.CompletedProcess[str]:
-        proc = subprocess.run(self._base() + args, input=input, capture_output=True, text=True)
+        # as Python reads file names: whatever the locale, a folder keeps its bytes and nothing fails to decode
+        proc = subprocess.run(self._base() + args, input=input, capture_output=True,
+                              encoding=sys.getfilesystemencoding(), errors=sys.getfilesystemencodeerrors())
         if check and proc.returncode != 0:
             raise KankanError(Status.INTERNAL_ERROR, f"tmux {args[0]} failed: {proc.stderr.strip()}")
         return proc
@@ -81,7 +84,8 @@ class Tmux:
                                or error.endswith("(No such file or directory)")):
                 raise KankanError(Status.NEEDS_ACTION, error or f"tmux failed with exit code {proc.returncode}")
             return {}
-        return dict((line.split("\t", 1) + [""])[:2] for line in proc.stdout.splitlines() if line)
+        # not splitlines(), which also cuts at a byte of some letters read in a single-byte locale
+        return dict((line.split("\t", 1) + [""])[:2] for line in proc.stdout.split("\n") if line)
 
     def session_targets_with_option(self, option: str) -> Dict[str, tuple[str, str]]:
         """Read each session name, stable session ID and option together."""

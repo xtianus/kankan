@@ -377,6 +377,29 @@ def test_a_cut_off_update_starts_its_projects_without_a_network(server, tmp_path
     assert not record_file().exists()
 
 
+def no_temporary(*args, **kwargs):
+    raise OSError("No usable temporary directory")
+
+
+def test_a_cut_off_update_starts_its_projects_without_a_temporary_folder(server, tmp_path, monkeypatch):
+    world = World(tmp_path, agents=(1,))
+    cut_off(world, on_install=kill)
+    monkeypatch.setattr(update.tempfile, "TemporaryDirectory", no_temporary)
+    with pytest.raises(KankanError) as err:
+        world.run()
+    assert world.events == ["start project0"] and states(err.value.data) == {"project0": "started"}
+    assert err.value.status is Status.NEEDS_ACTION and "No usable temporary directory" in err.value.message
+    assert not record_file().exists()
+
+
+def test_a_project_command_needs_no_temporary_file(monkeypatch, tmp_path):
+    answer = """print('{"ok": true, "message": "started"}')"""
+    monkeypatch.setattr(update.build, "command", lambda *args, **kwargs: [sys.executable, "-c", answer])
+    for name in ("TemporaryFile", "NamedTemporaryFile", "SpooledTemporaryFile", "mkstemp", "mkdtemp"):
+        monkeypatch.setattr(update.tempfile, name, no_temporary)
+    assert update._project_command(str(tmp_path), "start") == update.Outcome(True, "started")
+
+
 def test_a_failed_start_after_an_early_error_needs_action(server, tmp_path):
     world = World(tmp_path, agents=(1,))
     cut_off(world, on_install=kill)
@@ -607,6 +630,36 @@ def test_a_running_project_is_found_with_its_agents(tmux_server, monkeypatch, tm
         for process in processes:
             process.kill()
             process.wait()
+
+
+STRICT_FIND = """import json, os
+from kankan import update
+warnings = []
+found = update.find_running(warnings.append)
+print(json.dumps([[os.fsencode(p.folder).hex() for p in found], [p.agents for p in found], warnings]))
+"""
+
+
+@pytest.mark.tmux
+def test_a_running_project_in_a_non_ascii_folder_is_found_in_a_strict_c_locale(tmux_server, tmp_path):
+    process = subprocess.Popen(["sleep", "60"])
+    try:
+        folder = World(tmp_path).folder(tmp_path, "\u00c5\u00e9 p").folder
+        (Path(folder) / ".git" / "kankan" / "dispatcher.proc.json").write_text(json.dumps(
+            {"boot_id": procutil.boot_id(), "identity": {"code": "abc"},
+             "dispatcher": {"pid": process.pid, "start": procutil.start_time(process.pid)}}))
+        tmux_server.new_session("one", str(tmp_path), ["sleep", "60"])
+        tmux_server.set_option("one", "@kankan_repo", folder)
+        env = {key: value for key, value in os.environ.items() if key != "TMUX"}
+        env.update(LC_ALL="C", PYTHONCOERCECLOCALE="0", PYTHONUTF8="0", PYTHONPATH=str(ROOT),
+                   KANKAN_TMUX_SOCKET=tmux_server.socket)
+        done = subprocess.run([sys.executable, "-c", STRICT_FIND], env=env, cwd=tmp_path, capture_output=True,
+                              text=True, timeout=60)
+        assert done.returncode == 0, done.stderr
+        assert json.loads(done.stdout) == [[os.fsencode(folder).hex()], [0], []]
+    finally:
+        process.kill()
+        process.wait()
 
 
 # ---------------------------------------------------------------------- Ctrl-C to the whole process group

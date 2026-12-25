@@ -42,6 +42,7 @@ After the card is integrated, the maintainer merges into `main`, turns on immuta
 - `docs/user-manual.md`
 - `kankan/VERSION`
 - `kankan/cli.py`
+- `kankan/config_io.py`
 - `kankan/doctor.py`
 - `kankan/messages.py`
 - `kankan/releases.py`

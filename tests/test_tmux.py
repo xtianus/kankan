@@ -72,6 +72,14 @@ def test_sessions_with_option_reads_non_ascii_values_in_the_c_locale(tmux_server
     assert tmux_server.sessions_with_option("@kankan_repo") == {"one": "/x/é y"}
 
 
+def test_sessions_with_option_does_not_cut_a_value_at_a_next_line_character(monkeypatch):
+    """U+0085 is how a byte of ``Å`` reads in ISO-8859-1, and ``splitlines`` would cut there."""
+    tmux = Tmux()
+    output = "one\t/x/\u00c3\x85 y\ntwo\t\n"
+    monkeypatch.setattr(tmux, "run", lambda args, **kwargs: subprocess.CompletedProcess(args, 0, output, ""))
+    assert tmux.sessions_with_option("@kankan_repo") == {"one": "/x/\u00c3\x85 y", "two": ""}
+
+
 @pytest.mark.parametrize("error", ["no server running on /tmp/x/default",
                                    "error connecting to /tmp/x/default (No such file or directory)"])
 def test_strict_sessions_with_option_is_empty_without_a_server(monkeypatch, error):

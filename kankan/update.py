@@ -100,9 +100,10 @@ def _install(script: Path, as_json: bool) -> int:
 def _project_command(folder: str, *args: str) -> Outcome:
     """``kankan <args>`` of the installed kankan in ``folder``, in a session of its own, so that neither Ctrl-C nor a
     closed terminal cuts it halfway. Its progress (standard error) passes through."""
-    # a file, not a pipe: a long-lived child holding a pipe would keep this process waiting
+    # a file, not a pipe: a long-lived child holding a pipe would keep this process waiting. In memory, so that a
+    # project starts also when no temporary file can be created
     try:
-        with tempfile.TemporaryFile("w+") as out:
+        with os.fdopen(os.memfd_create("kankan"), "w+", errors="replace") as out:
             code = subprocess.run(build.command(*args, "--json"), cwd=folder, stdin=subprocess.DEVNULL, stdout=out,
                                   start_new_session=True).returncode
             out.seek(0)
@@ -336,17 +337,19 @@ def run(version: Optional[str], *, confirm: Confirm, say: Say, commands: Command
     """``kankan update [<version>]`` (F§4): the data and the text of the result."""
     _refuse()
     wanted = None if version is None else releases.parse(version)
-    with _single_update(), tempfile.TemporaryDirectory(prefix="kankan-update-") as folder:
+    with _single_update(), contextlib.ExitStack() as stack:
         update = _Update(commands, say, confirm)
         try:
             # inside the try: a cut-off update's projects start also with an invalid version (T§6.2)
             if version is not None and wanted is None:
                 raise KankanError(Status.USAGE_ERROR, messages.UPDATE_BAD_VERSION.format(version=version))
+            folder = stack.enter_context(tempfile.TemporaryDirectory(prefix="kankan-update-"))
             plan, message = update.prepare(wanted, Path(folder))
-        except (KankanError, KeyboardInterrupt) as err:
+        except (KankanError, OSError, KeyboardInterrupt) as err:
             update.recover()
             status, text, data = (err.status, err.message, err.data) if isinstance(err, KankanError) else (
-                Status.NEEDS_ACTION, messages.UPDATE_INTERRUPTED.format(installed=__version__), None)
+                Status.NEEDS_ACTION, messages.UPDATE_ERROR.format(error=err, installed=__version__)
+                if isinstance(err, OSError) else messages.UPDATE_INTERRUPTED.format(installed=__version__), None)
             if not update.results:
                 raise KankanError(status, text, data) from None
             if update.start_failed():
