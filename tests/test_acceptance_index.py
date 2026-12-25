@@ -1306,6 +1306,17 @@ ACCEPTANCE = {
         12: ("choose_type:do_not_use_items_exclude_their_harness",),
         13: ("agent_reports:items_named_in_each_case",),
     },
+    "renormalize": {
+        1: ("normalize:returning_card_gets_the_deleted_boxes_and_keeps_the_ticks",),
+        2: ("normalize:returning_card_without_hold_waits_then_goes_on_as_its_boxes_say",),
+        3: ("normalize:changed_defaults_change_no_box_of_a_returning_card",),
+        4: ("normalize:card_coming_back_from_anywhere_is_normalized_with_a_new_comment",),
+        5: ("normalize:returning_card_gets_the_boxes_of_a_harness_enabled_meanwhile",),
+        6: ("normalize:copy_of_a_normalized_card_is_normalized_and_keeps_its_ticks",),
+        7: ("normalize:renamed_option_keeps_the_tick_of_the_former_box",),
+        8: ("normalize:waiting_card_is_left_alone_until_the_prefix_is_removed",),
+        9: ("normalize:interrupted_normalization_of_a_returning_card_finishes",),
+    },
 }
 
 SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
@@ -1315,7 +1326,7 @@ SECTIONS = {'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflow
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
             'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11,
             'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4,
-            'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8}
+            'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'renormalize': 6}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

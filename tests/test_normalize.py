@@ -1,4 +1,7 @@
-"""Normalization (workflow functional §5.1, technical §6; WF§15 tests 35–38, 44, 46)."""
+"""Normalization (workflow functional §5.1, technical §6; WF§15 tests 35–38, 44, 46), and normalizing a card again
+(renormalize F§6 tests 1–9, T§6)."""
+import re
+
 import pytest
 
 from kankan.config import read_json
@@ -77,7 +80,8 @@ def test_normalization_steps_and_stays(project, fake, add):
     normalized = [c for c in fake.card_comments(raw["id"]) if "this card is normalized" in c]
     assert len(normalized) == 1
     assert normalized[0].count("@boardowner") == (0 if add else 1)
-    assert read_json(project.paths.kankan_dir / normalize.FILE, {})[raw["id"]] == {"stay": 1, "commented": True}
+    stay = entry(project, raw["id"])["stay"]
+    assert isinstance(stay, str) and stay and entry(project, raw["id"])["commented"] is True
     # nothing more while normalized and held
     run(project)
     assert len([c for c in fake.card_comments(raw["id"]) if "this card is normalized" in c]) == 1
@@ -86,18 +90,17 @@ def test_normalization_steps_and_stays(project, fake, add):
     run(project)
     assert card_of(fake, raw["id"])["name"] == NORMALIZED + "Task"
     assert len([c for c in fake.card_comments(raw["id"]) if "this card is normalized" in c]) == 1
+    assert entry(project, raw["id"]) == {"stay": stay, "commented": True}
     # leaving by hand: the prefix goes once seen in a kankan list, the entry too
     fake.user_move(raw["id"], project.cfg.lists["blocked"])
     run(project)
     assert card_of(fake, raw["id"])["name"] == "Task"
     assert raw["id"] not in read_json(project.paths.kankan_dir / normalize.FILE, {})
-    # a record keeps the stay count: the next stay comments again
-    record = Record(card=raw["id"], short=raw["shortLink"], stage="normalization", normalization_stay=1)
-    project.refs.create(card_ref(raw["id"]), project.refs.write_blob(record.to_dict()))
+    # a later stay, also of a card without a record, has another identifier and comments again
     fake.user_move(raw["id"], norm)
     run(project)
-    assert len([c for c in fake.card_comments(raw["id"]) if "this card is normalized" in c]) == 2
-    assert Record.from_blob(project.refs.read(card_ref(raw["id"])).meta).normalization_stay == 2
+    assert comment_count(fake, raw["id"]) == 2
+    assert entry(project, raw["id"])["stay"] != stay
 
 
 def test_normalized_card_moved_to_implementation_by_hand_is_any_card_there(project, fake):
@@ -364,3 +367,285 @@ def test_normalizing_adds_exclusions_beside_the_only_use_items(project, fake):
     assert card_of(fake, raw["id"])["name"] == NORMALIZED + "Task"
     assert agent_items(fake, raw["id"]) == earlier + [
         (f"do not use claude for {phase}", False) for phase in ("analysis", "implementation", "review")]
+
+
+# ------------------------------------------------------------------ normalizing a card again (renormalize F§6)
+
+
+def comment_count(fake, card_id):
+    return len([c for c in fake.card_comments(card_id) if "this card is normalized" in c])
+
+
+def entry(project, card_id):
+    return read_json(project.paths.kankan_dir / normalize.FILE, {}).get(card_id)
+
+
+def workflow_items(fake, card_id):
+    return items(fake, card_id, checklists.WORKFLOW)
+
+
+def item_names(fake, card_id):
+    """Every `Workflow` item name of the card, duplicates included."""
+    return [item["name"] for c in fake.state["checklists"].values()
+            if c["idCard"] == card_id and c["name"] == checklists.WORKFLOW for item in c["checkItems"]]
+
+
+def delete_boxes(fake, card_id, *names):
+    """The user deletes these `Workflow` boxes."""
+    for checklist in fake.state["checklists"].values():
+        if checklist["idCard"] == card_id and checklist["name"] == checklists.WORKFLOW:
+            checklist["checkItems"] = [i for i in checklist["checkItems"] if i["name"] not in names]
+
+
+def tick_box(fake, card_id, name, on=True):
+    """The user ticks or unticks a `Workflow` box."""
+    [found] = [item for c in fake.state["checklists"].values()
+               if c["idCard"] == card_id and c["name"] == checklists.WORKFLOW
+               for item in c["checkItems"] if item["name"] == name]
+    fake.user_tick_check_item(card_id, found["id"], on)
+
+
+def move_away(project, fake, card_id, list_id=None):
+    """The user moves the card out of `Normalization` (to a list of their own unless ``list_id``), seen by a poll."""
+    if list_id is None:
+        list_id = fake.add_list(project.cfg.board_id, "My list")["id"]
+    fake.user_move(card_id, list_id)
+    run(project)
+    assert entry(project, card_id) is None
+
+
+def move_back(project, fake, card_id):
+    fake.user_move(card_id, project.cfg.lists["normalization"])
+    run(project)
+
+
+def has_hold(project, fake, card_id):
+    return project.cfg.labels["hold"] in card_of(fake, card_id)["idLabels"]
+
+
+def normalized_card(project, fake, name="Task", **kwargs):
+    raw = fake.add_card(project.cfg.lists["normalization"], name, **kwargs)
+    run(project)
+    assert card_of(fake, raw["id"])["name"] == NORMALIZED + name
+    return raw["id"]
+
+
+def test_returning_card_gets_the_deleted_boxes_and_keeps_the_ticks(project, fake):
+    """Renormalize F§6 test 1: back with `✅ ` and `HOLD`, the deleted boxes return with the workflow defaults, every
+    other box keeps its tick, a new comment is written and the title has one `✅ `."""
+    write_settings(project.paths.repo, {"workflow.skip-review-phase": True})
+    card_id = normalized_card(project, fake)
+    move_away(project, fake, card_id)
+    delete_boxes(fake, card_id, "skip review phase", "skip all tests")
+    tick_box(fake, card_id, "skip implementation plan")
+    before = workflow_items(fake, card_id)
+    move_back(project, fake, card_id)
+    after = workflow_items(fake, card_id)
+    assert after == {**before, "skip review phase": True, "skip all tests": False}
+    assert len(item_names(fake, card_id)) == len(set(item_names(fake, card_id)))
+    assert card_of(fake, card_id)["name"] == NORMALIZED + "Task"
+    assert has_hold(project, fake, card_id)
+    assert comment_count(fake, card_id) == 2
+
+
+def test_returning_card_without_hold_waits_then_goes_on_as_its_boxes_say(project, fake):
+    """Renormalize F§6 test 2: back with `✅ ` and without `HOLD`, the card gets `HOLD` and stays; once the user removes
+    it, the card follows its boxes."""
+    card_id = normalized_card(project, fake)
+    move_away(project, fake, card_id)
+    tick_box(fake, card_id, "skip analysis phase")
+    fake.user_label(card_id, project.cfg.labels["hold"], add=False)
+    move_back(project, fake, card_id)
+    assert has_hold(project, fake, card_id)
+    assert card_of(fake, card_id)["idList"] == project.cfg.lists["normalization"]
+    assert comment_count(fake, card_id) == 2
+    fake.user_label(card_id, project.cfg.labels["hold"], add=False)
+    report = run(project)
+    assert (card_id, "routed:impl") in report.normalized
+    assert card_of(fake, card_id)["idList"] == project.cfg.lists["impl"]
+    assert card_of(fake, card_id)["name"] == "Task"
+
+
+def test_changed_defaults_change_no_box_of_a_returning_card(project, fake):
+    """Renormalize F§6 test 3: the workflow defaults change in both directions between two stays; no box changes."""
+    write_settings(project.paths.repo, {"workflow.skip-review-phase": True, "workflow.skip-all-tests": False})
+    card_id = normalized_card(project, fake)
+    before = workflow_items(fake, card_id)
+    assert before["skip review phase"] and not before["skip all tests"]
+    move_away(project, fake, card_id)
+    write_settings(project.paths.repo, {"workflow.skip-review-phase": False, "workflow.skip-all-tests": True})
+    move_back(project, fake, card_id)
+    assert workflow_items(fake, card_id) == before
+    assert comment_count(fake, card_id) == 2
+
+
+@pytest.mark.parametrize("source", ["analysis", "done", "user-list-without-prefix"])
+def test_card_coming_back_from_anywhere_is_normalized_with_a_new_comment(project, fake, source):
+    """Renormalize F§6 test 4: back from a phase list, from `Done` without a record, or from a list of the user with
+    `✅ ` removed, the card is normalized and gets a new comment."""
+    card_id = normalized_card(project, fake)
+    if source == "user-list-without-prefix":
+        move_away(project, fake, card_id)
+        fake.user_rename(card_id, "Task")
+    else:
+        move_away(project, fake, card_id, project.cfg.lists[source])
+    assert project.refs.read(card_ref(card_id)) is None
+    fake.user_label(card_id, project.cfg.labels["hold"], add=False)
+    move_back(project, fake, card_id)
+    assert card_of(fake, card_id)["name"] == NORMALIZED + "Task"
+    assert has_hold(project, fake, card_id)
+    assert comment_count(fake, card_id) == 2
+
+
+def test_returning_card_gets_the_boxes_of_a_harness_enabled_meanwhile(project, fake):
+    """Renormalize F§6 test 5: a harness enabled between two stays adds its `do not use` boxes unticked; the boxes of
+    the first keep their ticks."""
+    from tests.test_choose_type import write_card_values
+    phases = ("analysis", "impl", "review")
+    for phase in phases:
+        write_card_values(project, phase, {"claude": CLAUDE})
+    card_id = normalized_card(project, fake)
+    tick_box(fake, card_id, "do not use claude for review")
+    before = workflow_items(fake, card_id)
+    assert not any("codex" in name for name in before)
+    move_away(project, fake, card_id)
+    for phase in phases:
+        write_card_values(project, phase, {"claude": CLAUDE, "codex": "codex-gpt61sol-high"})
+    move_back(project, fake, card_id)
+    assert workflow_items(fake, card_id) == {**before, **{f"do not use codex for {phase}": False
+                                                         for phase in ("analysis", "implementation", "review")}}
+
+
+def test_copy_of_a_normalized_card_is_normalized_and_keeps_its_ticks(project, fake):
+    """Renormalize F§6 test 6: a new card whose title has `✅ ` and which has ticked boxes is normalized like any new
+    card."""
+    raw = fake.add_card(project.cfg.lists["normalization"], NORMALIZED + "Copy")
+    checklist = project.trello.create_checklist(raw["id"], checklists.WORKFLOW)
+    for name, ticked in (("skip all tests", True), ("skip review phase", False)):
+        project.trello.create_check_item(checklist.id, name, ticked, card_id=raw["id"])
+    run(project)
+    workflow = workflow_items(fake, raw["id"])
+    assert set(checklists.WORKFLOW_ITEMS) <= set(workflow)
+    assert workflow["skip all tests"] and not workflow["skip review phase"]
+    assert card_of(fake, raw["id"])["name"] == NORMALIZED + "Copy"
+    assert has_hold(project, fake, raw["id"])
+    assert comment_count(fake, raw["id"]) == 1
+
+
+@pytest.mark.parametrize("former", [True, False])
+def test_renamed_option_keeps_the_tick_of_the_former_box(project, fake, former):
+    """Renormalize F§6 test 7: the box added under the new name takes the tick of the former one, against the opposite
+    default."""
+    new = "skip partner in implementation"
+    old = checklists.FORMER_NAMES[new]
+    write_settings(project.paths.repo, {"workflow.skip-partner-in-implementation": not former})
+    raw = fake.add_card(project.cfg.lists["normalization"], "Task")
+    checklist = project.trello.create_checklist(raw["id"], checklists.WORKFLOW)
+    project.trello.create_check_item(checklist.id, old, former, card_id=raw["id"])
+    run(project)
+    workflow = workflow_items(fake, raw["id"])
+    assert workflow[new] is former and workflow[old] is former
+
+
+def test_waiting_card_is_left_alone_until_the_prefix_is_removed(project, fake):
+    """Renormalize F§6 test 8: a waiting card with a deleted box is not written to over two polls; without `✅ ` it is
+    completed, with no second comment."""
+    card_id = normalized_card(project, fake)
+    delete_boxes(fake, card_id, "skip all tests")
+    ids = [card_id] + [c["id"] for c in fake.state["checklists"].values() if c["idCard"] == card_id]
+    before = len(fake.requests)
+    run(project)
+    run(project)
+    assert not [(method, path) for method, path in fake.requests[before:]
+                if method != "GET" and any(i in path for i in ids)]
+    assert "skip all tests" not in workflow_items(fake, card_id)
+    assert comment_count(fake, card_id) == 1
+    fake.user_rename(card_id, "Task")
+    run(project)
+    assert "skip all tests" in workflow_items(fake, card_id)
+    assert card_of(fake, card_id)["name"] == NORMALIZED + "Task"
+    assert comment_count(fake, card_id) == 1
+
+
+@pytest.mark.parametrize("path,skip", [(r"/idLabels$", 0), (r"/checkItems$", 1), (r"/actions/comments$", 0)],
+                         ids=["label", "middle-box", "comment"])
+def test_interrupted_normalization_of_a_returning_card_finishes(project, fake, path, skip):
+    """Renormalize F§6 test 9: a refused request leaves the work incomplete; the next poll finishes it, adds nothing
+    twice and writes one comment for the stay."""
+    card_id = normalized_card(project, fake)
+    move_away(project, fake, card_id)
+    delete_boxes(fake, card_id, "skip review phase", "skip all tests", "skip affected files check")
+    fake.user_label(card_id, project.cfg.labels["hold"], add=False)
+    fake.inject("POST", path, "400", skip=skip)
+    before = len(fake.requests)
+    move_back(project, fake, card_id)
+    assert all(fault[3] == 0 for fault in fake.faults)  # the refused request was made
+    assert len([p for m, p in fake.requests[before:] if m == "POST" and re.search(path, p)]) == skip + 1
+    assert entry(project, card_id)["commented"] is False
+    assert comment_count(fake, card_id) == 1
+    stay = entry(project, card_id)["stay"]
+    run(project)
+    assert entry(project, card_id) == {"stay": stay, "commented": True}
+    names = item_names(fake, card_id)
+    assert set(checklists.WORKFLOW_ITEMS) <= set(names) and len(names) == len(set(names))
+    assert has_hold(project, fake, card_id)
+    assert card_of(fake, card_id)["name"] == NORMALIZED + "Task"
+    assert comment_count(fake, card_id) == 2
+
+
+def test_returning_merge_request_gets_its_skip_box_ticked(project, fake):
+    """Renormalize T§6, F§3: a returning merge request gets the deleted `skip analysis phase` box ticked, and the
+    `skip review phase` box the user unticked stays unticked."""
+    card_id = normalized_card(project, fake, "Merge", desc="kankan-merge-request: abc\n")
+    move_away(project, fake, card_id)
+    delete_boxes(fake, card_id, "skip analysis phase")
+    tick_box(fake, card_id, "skip review phase", False)
+    move_back(project, fake, card_id)
+    workflow = workflow_items(fake, card_id)
+    assert workflow["skip analysis phase"] and not workflow["skip review phase"]
+
+
+def test_entries_of_the_earlier_version(project, fake):
+    """Renormalize T§6, F§4: a `✅ ` card with an entry of the earlier version is left alone; without an entry it is
+    normalized."""
+    norm = project.cfg.lists["normalization"]
+    current = fake.add_card(norm, NORMALIZED + "Current")
+    came_back = fake.add_card(norm, NORMALIZED + "Came back")
+    for raw in (current, came_back):
+        fake.user_label(raw["id"], project.cfg.labels["hold"])
+    normalize.save(project.paths, {current["id"]: {"stay": 1, "commented": True}})
+    run(project)
+    assert workflow_items(fake, current["id"]) == {} and comment_count(fake, current["id"]) == 0
+    assert entry(project, current["id"]) == {"stay": 1, "commented": True}
+    assert set(checklists.WORKFLOW_ITEMS) <= set(workflow_items(fake, came_back["id"]))
+    assert comment_count(fake, came_back["id"]) == 1
+
+
+def test_card_back_right_after_its_routing_is_a_new_stay(project, fake):
+    """Renormalize T§1: kankan's own routing ends the stay, also when the user moves the card back before another
+    board read."""
+    card_id = normalized_card(project, fake, desc="")  # no description: no agent takes it in `Analysis`
+    fake.user_label(card_id, project.cfg.labels["hold"], add=False)
+    assert (card_id, "routed:analysis") in run(project).normalized
+    assert entry(project, card_id) is None
+    move_back(project, fake, card_id)
+    assert has_hold(project, fake, card_id)
+    assert comment_count(fake, card_id) == 2
+
+
+def test_stays_end_while_the_list_is_archived(project, fake):
+    """Renormalize T§1: with the list archived, a card seen in another list ends its stay; one that is in the archived
+    list, or absent from the board read, keeps it."""
+    norm = project.cfg.lists["normalization"]
+    moved, waiting = normalized_card(project, fake, "Moved"), normalized_card(project, fake, "Waiting")
+    absent = {"stay": "0a1b2c3d", "commented": True}
+    entries = read_json(project.paths.kankan_dir / normalize.FILE, {})
+    normalize.save(project.paths, {**entries, "f" * 24: absent})
+    fake.state["lists"][norm]["closed"] = True
+    fake.user_label(moved, project.cfg.labels["hold"], add=False)
+    move_away(project, fake, moved)
+    assert entry(project, waiting) == entries[waiting] and entry(project, "f" * 24) == absent
+    fake.state["lists"][norm]["closed"] = False
+    move_back(project, fake, moved)
+    assert has_hold(project, fake, moved) and card_of(fake, moved)["idList"] == norm
+    assert (comment_count(fake, moved), comment_count(fake, waiting)) == (2, 1)
