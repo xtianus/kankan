@@ -174,12 +174,21 @@ def test_a_skill_shown_through_the_copy_is_the_launchers(seat_factory, version):
     assert seat.redirections() == ["skill"]
 
 
+def read_and_edit(seat, card_id, desc, **run):
+    """``card read`` and ``card edit`` of ``card_id``, checked against the fake board (card reading and editing)."""
+    assert seat.json("card", "read", card_id, **run)["data"]["desc"] == seat.fake.state["cards"][card_id]["desc"]
+    assert seat.json("card", "edit", card_id, desc, **run)["data"]["card"] == card_id
+    assert seat.fake.state["cards"][card_id]["desc"] == desc
+
+
 def test_a_card_added_through_the_copy_is_created_once(seat_factory):
     seat = seat_factory()
     before = set(seat.fake.state["cards"])
     added = seat.json("card", "add", "kk: Analysis", "From the copy", "Description.")["data"]
     assert set(seat.fake.state["cards"]) - before == {added["card"]}
     assert seat.redirections() == ["card"]
+    read_and_edit(seat, added["card"], "Changed through the copy.")
+    assert seat.redirections() == ["card"] * 3
 
 
 def test_an_upgrade_is_reported_with_the_installed_version(seat_factory):
@@ -220,6 +229,7 @@ def test_a_skill_and_a_card_still_run_the_copy_when_the_launchers_cannot(seat_fa
     before = set(seat.fake.state["cards"])
     added = seat.json("card", "add", "kk: Analysis", "Still the copy", "Description.")["data"]
     assert set(seat.fake.state["cards"]) - before == {added["card"]}
+    read_and_edit(seat, added["card"], "Changed by the copy.")
     assert seat.redirections() == [] and not seat.has_error()
 
 
@@ -237,6 +247,7 @@ def test_own_code_runs_the_copy(seat_factory):
     before = set(seat.fake.state["cards"])
     added = seat.json("card", "add", "kk: Analysis", "Own code", "Description.", own="1")["data"]
     assert set(seat.fake.state["cards"]) - before == {added["card"]}
+    read_and_edit(seat, added["card"], "Changed by own code.", own="1")
     comments = seat.fake.card_comments(seat.card["id"])
     assert seat.json("note", "own code", code=40, own="1")["status"] == "config_error"
     assert seat.has_error() and len(seat.fake.card_comments(seat.card["id"])) == len(comments) + 1

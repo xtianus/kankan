@@ -55,6 +55,10 @@ def configure(project, **harnesses):
     write_card_values(project, "impl", harnesses)
 
 
+def configure_review(project, **harnesses):
+    write_card_values(project, "review", harnesses)
+
+
 def stuck_of(project, types, card_id, phase_types, phase="impl", **kwargs):
     ctx = ctx_for(project, types, phase_types, **kwargs)
     return agentreports.stuck(ctx.snapshot.cards[card_id], phase, ctx)
@@ -79,6 +83,16 @@ def view(name, agent_type, state="working", **changes):
      [f"impl: {CLAUDE}", f"impl: {LOW}"], "items_conflict"),
     ([f"only use {LOW} for implementation"], [f"impl: {CLAUDE}", f"impl: {LOW}"], "items_unavailable"),
     (["only use claude for implementation"], [f"impl: {CODEX}", f"impl: {LOW}"], "labels_conflict"),
+    # excluded-agents T§4: exclusions, and their place after the `only use` cases
+    (["do not use claude for implementation", "do not use codex for implementation"], [], "items_excluded"),
+    (["only use claude for implementation", "do not use claude for implementation"], [], "items_excluded"),
+    (["only use claude for implementation", "only use codex for implementation",
+      "do not use claude for implementation"], [], "items_conflict"),
+    ([f"only use {LOW} for implementation", "do not use codex for implementation"], [], "items_unavailable"),
+    (["do not use claude for implementation", "do not use codex for implementation"], [f"impl: {CODEX}"],
+     "items_excluded"),
+    (["do not use codex for implementation"], [f"impl: {CODEX}"], "label_items"),
+    (["do not use codex for implementation"], [f"impl: {LOW}"], "label_unavailable"),
 ])
 def test_stuck_cases(project, fake, types, ticks, labels, case):
     configure(project, claude=CLAUDE, codex=CODEX)
@@ -91,12 +105,12 @@ def test_stuck_cases(project, fake, types, ticks, labels, case):
 @pytest.mark.parametrize("ticks, labels, why, fix", [
     (["only use claude for implementation", "only use codex for implementation"], [],
      "Its `Workflow` checklist has `only use claude for implementation`, `only use codex for implementation` ticked, "
-     "and no agent can match them all.", "leave ticked only items that match one of the configured agents"),
+     "and no agent can match them all.", "of these items, leave ticked only those that name the same configured agent"),
     ([f"only use {LOW} for implementation"], [],
      f"Its `Workflow` checklist has `only use {LOW} for implementation` ticked, and no configured agent matches.",
-     "untick it to accept any configured agent, tick an item that names a configured agent instead (add it by hand "
-     "if it is missing), or, if the agent it names is still offered, choose it on the `Implementation Agents` card "
-     "in the `kankan` list"),
+     "untick it and, to choose another agent, tick an `only use` item that names a configured one (add it by hand if "
+     "it is missing), or, if the agent it names is still offered, choose it on the `Implementation Agents` "
+     "card in the `kankan` list"),
     ([], [f"impl: {CLAUDE}", f"impl: {LOW}"],
      f"Its labels `impl: {CLAUDE}`, `impl: {LOW}` name different agents.", "keep at most one of these labels"),
     (["only use claude for implementation"], [f"impl: {CODEX}"],
@@ -105,6 +119,14 @@ def test_stuck_cases(project, fake, types, ticks, labels, case):
     ([], [f"impl: {LOW}"], f"Its label `impl: {LOW}` reserves it for an agent that is not configured.",
      "remove the label or, if that agent is still offered, choose it on the `Implementation Agents` card in the "
      "`kankan` list"),
+    (["do not use claude for implementation", "do not use codex for implementation"], [],
+     "Its `Workflow` checklist has `do not use claude for implementation`, `do not use codex for implementation` "
+     "ticked, which rules out every configured agent.", "untick one or more of them, or enable an agent they do not "
+     "exclude on the `Implementation Agents` "
+     "card in the `kankan` list"),
+    (["do not use codex for implementation"], [f"impl: {CODEX}"],
+     f"Its label `impl: {CODEX}` reserves it for that agent, but its `Workflow` checklist has `do not use codex for "
+     "implementation` ticked.", "remove the label or untick the item"),
 ])
 def test_comment_texts(project, fake, types, ticks, labels, why, fix):
     configure(project, claude=CLAUDE, codex=CODEX)
@@ -121,13 +143,110 @@ def test_plural_texts(project, fake, types):
     card_id = add(project, fake, ticks=[f"only use {LOW} for implementation", "only use claude for implementation"])
     found = stuck_of(project, types, card_id, {"impl": [CLAUDE, CODEX]})
     assert found.case == "items_unavailable"
-    assert agentreports.fix_text(found).startswith("untick them to accept any configured agent, ")
+    assert agentreports.fix_text(found).startswith("untick them and, to choose another agent, ")
     assert "if the agent they name is still offered" in agentreports.fix_text(found)
     labelled = add(project, fake, ticks=["only use claude for implementation", f"only use {CLAUDE} for implementation"],
                    labels=[f"impl: {CODEX}"])
     found = stuck_of(project, types, labelled, {"impl": [CLAUDE, CODEX]})
     assert found.case == "label_items"
     assert agentreports.fix_text(found) == "remove the label or untick the items"
+
+
+def test_one_excluding_item_text(project, fake, types):
+    """excluded-agents F§4 with a single item."""
+    configure(project, claude=CLAUDE)
+    card_id = add(project, fake, ticks=["do not use claude for implementation"])
+    found = stuck_of(project, types, card_id, {"impl": [CLAUDE]})
+    assert found.case == "items_excluded"
+    assert agentreports.fix_text(found) == (
+        "untick it, or enable an agent it does not exclude on the `Implementation Agents` card in the `kankan` list")
+
+
+def test_items_named_in_each_case(project, fake, types):
+    """excluded-agents F§8 tests 7 and 13: the `only use` cases name only those items, the new one all of them."""
+    configure(project, claude=CLAUDE, codex=CODEX)
+    only_low, not_codex = f"only use {LOW} for implementation", "do not use codex for implementation"
+    for ticks, labels_, case, items in [
+            ([only_low, not_codex], [], "items_unavailable", (only_low,)),
+            (["only use claude for implementation", "do not use claude for implementation"], [], "items_excluded",
+             ("only use claude for implementation", "do not use claude for implementation")),
+            (["only use claude for implementation", not_codex], [f"impl: {CODEX}"], "label_items",
+             ("only use claude for implementation", not_codex)),
+            (["do not use claude for implementation", not_codex], [f"impl: {CODEX}"], "items_excluded",
+             ("do not use claude for implementation", not_codex)),
+            (["do not use claude for implementation"], [f"impl: {CLAUDE}"], "label_items",
+             ("do not use claude for implementation",))]:
+        card_id = add(project, fake, ticks=ticks, labels=labels_)
+        found = stuck_of(project, types, card_id, {"impl": [CLAUDE, CODEX]})
+        assert (found.case, found.items) == (case, items), ticks
+
+
+def test_excluded_harness_without_a_type_does_not_delay_the_report(project, fake, types):
+    """excluded-agents T§4, `UNKNOWN`: only an unresolved harness the items would accept matters."""
+    configure(project, claude=CLAUDE, codex=CODEX)
+    excluded = add(project, fake, ticks=["do not use claude for implementation", "do not use codex for implementation"])
+    assert stuck_of(project, types, excluded, {"impl": [CLAUDE]}).case == "items_excluded"
+    open_ = add(project, fake, ticks=["do not use claude for implementation"])
+    assert stuck_of(project, types, open_, {"impl": [CLAUDE]}) == agentreports.UNKNOWN
+    required = add(project, fake, ticks=["only use claude for implementation", "do not use claude for implementation"])
+    assert stuck_of(project, types, required, {"impl": [CLAUDE]}).case == "items_excluded"  # codex is not wanted
+    typed = add(project, fake, ticks=[f"only use {CODEX} for implementation", f"do not use {CODEX} for implementation"])
+    assert stuck_of(project, types, typed, {"impl": [CLAUDE]}) == agentreports.UNKNOWN
+
+
+def test_every_harness_excluded_is_reported_until_one_is_unticked(project, fake):
+    """excluded-agents F§8 test 5."""
+    configure(project, claude=CLAUDE, codex=CODEX)
+    names = ["do not use claude for implementation", "do not use codex for implementation"]
+    card_id = add(project, fake, ticks=names)
+    for _ in range(2):
+        run(project)
+    text, = comments(fake, card_id)
+    assert all(f"`{name}`" in text for name in names) and error_on(project, fake, card_id)
+    set_tick(fake, card_id, names[0], False)
+    run(project)
+    assert not error_on(project, fake, card_id) and entries(project) == {}
+    assert record_of(project, card_id).holder_type == CLAUDE
+
+
+def test_label_against_an_excluding_item_goes_on_when_unticked(project, fake):
+    """excluded-agents F§8 test 6."""
+    configure(project, claude=CLAUDE, codex=CODEX)
+    name = "do not use codex for implementation"
+    card_id = add(project, fake, ticks=[name], labels=[f"impl: {CODEX}"])
+    run(project)
+    text, = comments(fake, card_id)
+    assert f"`impl: {CODEX}`" in text and f"`{name}`" in text and error_on(project, fake, card_id)
+    set_tick(fake, card_id, name, False)
+    run(project)
+    assert not error_on(project, fake, card_id)
+    assert record_of(project, card_id).holder_type == CODEX
+
+
+def test_label_against_an_excluding_item_goes_on_when_the_label_is_removed(project, fake):
+    """excluded-agents F§8 test 6: the item stays ticked, so the other harness takes the card."""
+    configure(project, claude=CLAUDE, codex=CODEX)
+    card_id = add(project, fake, ticks=["do not use codex for implementation"], labels=[f"impl: {CODEX}"])
+    run(project)
+    assert error_on(project, fake, card_id)
+    label = next(found["id"] for found in fake.state["labels"].values() if found["name"] == f"impl: {CODEX}")
+    fake.user_label(card_id, label, add=False)
+    run(project)
+    assert not error_on(project, fake, card_id) and entries(project) == {}
+    assert record_of(project, card_id).holder_type == CLAUDE
+
+
+def test_excluded_review_waits_for_the_busy_agent_without_a_report(project, fake):
+    """excluded-agents F§8 test 3."""
+    configure_review(project, claude=CLAUDE, codex=CODEX)
+    first = add(project, fake, "review", ticks=["do not use codex for review"])
+    run(project)
+    assert record_of(project, first).holder_type == CLAUDE
+    second = add(project, fake, "review", ticks=["do not use codex for review"])
+    report = run(project)
+    assert report.reasons[second] == dispatcher.UNAVAILABLE
+    assert record_of(project, second) is None
+    assert not error_on(project, fake, second) and comments(fake, second) == []
 
 
 def test_both_forms_of_one_label(project, fake, types):

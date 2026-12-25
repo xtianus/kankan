@@ -14,7 +14,7 @@ from kankan.config import save_config
 from kankan.model_catalog import parse_type
 from kankan.usage import Allowance, UsageView
 from kankan.workflow import Context, InstanceView
-from tests.helpers import bind_project
+from tests.helpers import bind_project, enable_devin
 
 CLAUDE = "claude-opus55-medium"
 CLAUDE_OLD = "claude-opus48-medium"
@@ -288,6 +288,62 @@ def test_a_model_check_usage_limit_pauses_its_harness_and_names_the_cause(projec
     # limit reassignment counts the paused type as permitted (limit-reassign T§2)
     assert [t.name for t in dispatcher.static_types(fake_card(project, only_claude), "impl", [types(CLAUDE)])] == \
         [CLAUDE]
+
+
+def test_do_not_use_items_exclude_their_harness(project, fake, types):
+    """excluded-agents F§8 tests 3, 4 and 12: exclusions add up, act on their phase only, and ignore the unknown."""
+    three = {"impl": [CLAUDE, CODEX]}
+    room = {("impl", "claude"): 3, ("impl", "codex"): 3, ("review", "claude"): 3, ("review", "codex"): 3}
+    one = card(project, fake, ticks=["do not use claude for implementation"])
+    assert choose(project, types, one, phase_types=three, maxima=room) == CODEX
+    both = card(project, fake, ticks=["do not use claude for implementation", "do not use codex for implementation"])
+    assert choose(project, types, both, phase_types=three, maxima=room) == dispatcher.UNAVAILABLE
+    other_phase = card(project, fake, ticks=["do not use codex for review"])
+    assert choose(project, types, other_phase, phase_types={"impl": [CODEX]}, maxima=room) == CODEX
+    review = card(project, fake, "review", ticks=["do not use codex for review"])
+    review_types = {"review": [CLAUDE, CODEX]}
+    assert choose(project, types, review, "review", phase_types=review_types, maxima=room) == CLAUDE
+    assert choose(project, types, review, "review", phase_types=review_types, maxima=room,
+                  views=[view("review-claude-1", CLAUDE)]) == dispatcher.UNAVAILABLE  # busy, Codex free but excluded
+    unknown = card(project, fake, ticks=["do not use devin for implementation", "do not use cluade for implementation"])
+    assert choose(project, types, unknown, phase_types={"impl": [CLAUDE]}, maxima=room) == CLAUDE
+
+
+def test_excluding_two_harnesses_leaves_the_third(project, fake, agent_path):
+    """excluded-agents F§8 test 4."""
+    enable_devin(agent_path)
+    adapters = boardsettings.adapters_for(project)
+
+    def parsed(name):
+        return parse_type(name, adapters)
+    two = card(project, fake, ticks=["do not use claude for implementation", "do not use codex for implementation"])
+    assert choose(project, parsed, two, phase_types={"impl": [CLAUDE, CODEX, "devin-swe21-high"]}) == \
+        "devin-swe21-high"
+
+
+def test_do_not_use_item_naming_a_type(project, fake, types):
+    """excluded-agents F§8 test 9: a type item excludes that type only; a harness item follows the type in force."""
+    typed = card(project, fake, ticks=[f"do not use {CLAUDE} for implementation"])
+    harness = card(project, fake, ticks=["do not use claude for implementation"])
+    room = {("impl", "claude"): 3}
+    for ident in (typed, harness):
+        assert choose(project, types, ident, phase_types={"impl": [CLAUDE]}, maxima=room) == dispatcher.UNAVAILABLE
+    assert choose(project, types, typed, phase_types={"impl": [CLAUDE_OLD]}, maxima=room) == CLAUDE_OLD
+    assert choose(project, types, harness, phase_types={"impl": [CLAUDE_OLD]}, maxima=room) == dispatcher.UNAVAILABLE
+
+
+def test_both_wordings_together_and_with_the_label(project, fake, types):
+    """excluded-agents F§8 test 7: both wordings must hold, exclusions never conflict, a label they reject does."""
+    both = {"impl": [CLAUDE, CODEX]}
+    room = {("impl", "claude"): 3, ("impl", "codex"): 3}
+    kept = card(project, fake, ticks=["only use claude for implementation", "do not use codex for implementation"])
+    assert choose(project, types, kept, phase_types=both, maxima=room) == CLAUDE
+    none = card(project, fake, ticks=["only use claude for implementation", "do not use claude for implementation"])
+    assert choose(project, types, none, phase_types=both, maxima=room) == dispatcher.UNAVAILABLE
+    labelled = card(project, fake, labels=[CODEX], ticks=["do not use codex for implementation"])
+    assert choose(project, types, labelled, phase_types=both, maxima=room) == dispatcher.CONFLICT
+    allowed = card(project, fake, labels=[CLAUDE], ticks=["do not use codex for implementation"])
+    assert choose(project, types, allowed, phase_types=both, maxima=room) == CLAUDE
 
 
 def fake_card(project, card_id):

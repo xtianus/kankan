@@ -823,6 +823,101 @@ def test_doctor_shows_the_earlier_findings_before_asking_about_older_caches(isol
     assert "caches" not in names and reported[-1].name == "caches"
 
 
+# ---------------------------------------------------------------------- long findings continue (doctor-width)
+
+WIDTH_START = f"  {'ok':<8} {'suite-warden':<22} "
+NEXT = " " * 34
+
+
+def test_doctor_wraps_the_suite_warden_finding(monkeypatch, capsys):
+    """Doctor-width F§4 test 1: the `suite-warden` finding is printed as in F§2."""
+    detail = messages.DOCTOR_SUITE_WARDEN_ON.format(
+        warden="default", folder="/data/exchange/kankan-shared/suitewarden",
+        source=messages.DOCTOR_SUITE_SET_IN.format(file="kankan.tune/config.local.properties"), turn="2 hours")
+    check = doctor.Check("suite-warden", doctor.OK, detail)
+    expected = [
+        "  ok       suite-warden           suite warden: on (default), turn folder "
+        "`/data/exchange/kankan-shared/suitewarden`",
+        "                                  (set in `kankan.tune/config.local.properties`), longest turn 2 hours. "
+        "It takes turns",
+        "                                  with the projects that use the same folder.",
+    ]
+    assert doctor.finding_rows(check).split("\n") == expected
+
+    install_doctor_findings(monkeypatch, [check])
+    assert cli.main(["doctor", "--offline"]) == 0
+    assert capsys.readouterr().out.splitlines() == expected
+
+
+def test_finding_rows_wraps_after_exactly_120_characters():
+    """Doctor-width F§4 test 2."""
+    exact = doctor.Check("suite-warden", doctor.OK, "x" * 80 + " " + "y" * 5)
+    assert doctor.finding_rows(exact) == WIDTH_START + "x" * 80 + " " + "y" * 5
+    assert len(doctor.finding_rows(exact)) == 120
+    longer = doctor.Check("suite-warden", doctor.OK, "x" * 80 + " " + "y" * 6)
+    assert doctor.finding_rows(longer) == WIDTH_START + "x" * 80 + "\n" + NEXT + "y" * 6
+
+
+def test_finding_rows_keeps_a_long_path_whole():
+    """Doctor-width F§4 test 3."""
+    path = "/" + "p" * 99
+    middle = doctor.Check("suite-warden", doctor.OK, f"see {path} for details")
+    assert doctor.finding_rows(middle).split("\n") == [WIDTH_START + "see", NEXT + path, NEXT + "for details"]
+    first = doctor.Check("suite-warden", doctor.OK, f"{path} is missing")
+    assert doctor.finding_rows(first).split("\n") == [WIDTH_START + path, NEXT + "is missing"]
+
+
+def test_finding_rows_never_splits_a_hyphenated_word():
+    """Doctor-width F§4 test 4."""
+    check = doctor.Check("suite-warden", doctor.OK, "x" * 75 + " well-known-hyphenated-word")
+    assert doctor.finding_rows(check).split("\n") == [WIDTH_START + "x" * 75, NEXT + "well-known-hyphenated-word"]
+
+
+def test_finding_rows_with_a_name_longer_than_its_column():
+    """Doctor-width F§4 test 5."""
+    name = "properties:config.local.properties"
+    check = doctor.Check(name, doctor.OK, " ".join(["word"] * 35))
+    assert doctor.finding_rows(check).split("\n") == [
+        f"  {'ok':<8} {name} " + " ".join(["word"] * 15),
+        NEXT + " ".join(["word"] * 17),
+        NEXT + " ".join(["word"] * 3),
+    ]
+
+
+def test_doctor_cli_keeps_manual_steps_and_suggestions_on_one_line(monkeypatch, capsys):
+    """Doctor-width F§4 test 6."""
+    step, suggestion = "repair " + "this " * 30, "consider " + "that " * 30
+    install_doctor_findings(monkeypatch, [doctor.Check("manual", doctor.MANUAL, "needs repair", step),
+                                          doctor.Check("warning", doctor.WARN, "attention", suggestion)])
+    assert cli.main(["doctor", "--offline"]) == 14
+    lines = capsys.readouterr().out.splitlines()
+    assert f"  1. {step}" in lines and f"  - {suggestion}" in lines
+
+
+def test_doctor_cli_json_keeps_each_finding_on_one_line(monkeypatch, capsys):
+    """Doctor-width F§4 test 7."""
+    findings = [doctor.Check("manual", doctor.MANUAL, "needs " + "repair " * 30, "repair this")]
+    install_doctor_findings(monkeypatch, findings)
+    assert cli.main(["doctor", "--json"]) == 14
+    envelope = json.loads(capsys.readouterr().out)
+    assert envelope["message"].endswith(doctor.report_text(findings))
+    assert doctor.check_line(findings[0]) in envelope["message"].split("\n")
+    assert envelope["data"]["checks"] == doctor.checks_data(findings)
+
+
+@pytest.mark.parametrize("detail, rows", [
+    ("first\nsecond", [WIDTH_START + "first second"]),
+    ("\n" + "x" * 100, [WIDTH_START + "x" * 100]),
+    ("x" * 80 + "\n" + "y" * 6, [WIDTH_START + "x" * 80, NEXT + "y" * 6]),
+    ("", [WIDTH_START.rstrip()]),
+    ("   ", [WIDTH_START.rstrip()]),
+    (None, [WIDTH_START.rstrip()]),
+])
+def test_finding_rows_line_breaks_and_empty_texts(detail, rows):
+    check = doctor.Check("suite-warden", doctor.OK, detail)
+    assert doctor.finding_rows(check).split("\n") == rows
+
+
 # ---------------------------------------------------------------------- the Devin catalog (devin-harness T§4, T§5)
 
 def devin_list(isolated_home, names):

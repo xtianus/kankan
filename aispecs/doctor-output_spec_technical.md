@@ -33,7 +33,7 @@ The other check functions keep returning a `Check` or a list, and their caller p
 ## 4. Command line
 
 **Implements F§2 items 3–5, F§3.** `_cmd_doctor`:
-- **Without `--json`:** passes a `found` that prints `check_line` on stdout with `flush=True`, then prints `closing_lines`. With a `MANUAL` finding it raises `NEEDS_ACTION` with `DOCTOR_MANUAL_NEEDED` alone as the message, which `main` prints on stderr. Otherwise it returns `(data, None)`.
+- **Without `--json`:** passes a `found` that prints `finding_rows` ([doctor-width T§2](doctor-width_spec_technical.md#2-where-it-is-used)) on stdout with `flush=True`, then prints `closing_lines`. With a `MANUAL` finding it raises `NEEDS_ACTION` with `DOCTOR_MANUAL_NEEDED` alone as the message, which `main` prints on stderr. Otherwise it returns `(data, None)`.
 - **With `--json`:** passes no `found`. The message and `data` are built as today.
 
 `CommandResult` accepts `tuple[CommandData, str | None]`. A `None` message means that the handler has already printed its text: `main` prints nothing for it on success without `--json`. An empty string keeps its meaning (print the data as JSON). `main` tests for `None` on the handler's own message, before it builds the envelope, where a `None` message becomes `""`.

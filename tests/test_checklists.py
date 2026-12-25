@@ -75,7 +75,7 @@ def test_option_falls_back_to_workflow_default_with_dashes(tmp_path):
     assert checklists.option(card_with(("Workflow", 1, [])), "skip review phase", settings) is True  # item missing
     assert checklists.option(card_with(), "skip full test suite and kankan verify", settings) is True
     assert checklists.option(card_with(), "skip all tests", settings) is False
-    assert checklists.option(card_with(), "only use claude for analysis", settings) is False  # no default
+    assert checklists.option(card_with(), "do not use claude for analysis", settings) is False  # no default
     ticked_off = card_with(("Workflow", 1, [("skip review phase", "incomplete", 1)]))
     assert checklists.option(ticked_off, "skip review phase", settings) is False  # the card's own item wins
 
@@ -95,18 +95,18 @@ def test_option_reads_the_former_name_of_a_renamed_item(tmp_path):
     assert checklists.option(card_with(("Workflow", 1, [])), new, settings) is True  # neither: the default
 
 
-def test_only_use_items_order_and_implementation_phase_name():
-    items = checklists.only_use_items({"review": ["codex"], "analysis": ["claude"], "impl": ["claude", "codex"]})
+def test_do_not_use_items_order_and_implementation_phase_name():
+    items = checklists.do_not_use_items({"review": ["codex"], "analysis": ["claude"], "impl": ["claude", "codex"]})
     # harness-items F§1: one item per serving harness, phases in workflow order, harnesses as received
     assert items == [
-        "only use claude for analysis", "only use claude for implementation", "only use codex for implementation",
-        "only use codex for review"]
+        "do not use claude for analysis", "do not use claude for implementation", "do not use codex for implementation",
+        "do not use codex for review"]
 
 
-def test_only_use_items_without_serving_harnesses():
+def test_do_not_use_items_without_serving_harnesses():
     """harness-enable T§5: only the harnesses serving a phase are named."""
-    assert checklists.only_use_items({}) == []
-    assert checklists.only_use_items({"review": ["claude"], "analysis": []}) == ["only use claude for review"]
+    assert checklists.do_not_use_items({}) == []
+    assert checklists.do_not_use_items({"review": ["claude"], "analysis": []}) == ["do not use claude for review"]
 
 
 @pytest.fixture
