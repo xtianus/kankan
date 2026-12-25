@@ -70,6 +70,8 @@ def test_sessions_with_option_reads_non_ascii_values_in_the_c_locale(tmux_server
     monkeypatch.setenv("LC_ALL", "C")
     monkeypatch.delenv("TMUX", raising=False)
     assert tmux_server.sessions_with_option("@kankan_repo") == {"one": "/x/é y"}
+    (target, owner), = tmux_server.session_targets_with_option("@kankan_repo").values()
+    assert target.startswith("$") and owner == "/x/é y"
 
 
 def test_sessions_with_option_does_not_cut_a_value_at_a_next_line_character(monkeypatch):

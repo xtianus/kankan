@@ -89,11 +89,12 @@ class Tmux:
 
     def session_targets_with_option(self, option: str) -> Dict[str, tuple[str, str]]:
         """Read each session name, stable session ID and option together."""
-        proc = self.run(["list-sessions", "-F", "#{session_name}\t#{session_id}\t#{" + option + "}"], check=False)
+        # -u and split("\n"): as in sessions_with_option
+        proc = self.run(["-u", "list-sessions", "-F", "#{session_name}\t#{session_id}\t#{" + option + "}"], check=False)
         if proc.returncode != 0:
             return {}
         found = {}
-        for line in proc.stdout.splitlines():
+        for line in proc.stdout.split("\n"):
             name, target, owner = (line.split("\t", 2) + ["", ""])[:3]
             if target.startswith("$") and target[1:].isdigit():
                 found[name] = (target, owner)
