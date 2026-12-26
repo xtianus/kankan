@@ -1,61 +1,69 @@
-# Installing and updating kankan from its releases — implementation plan
+# Outstanding review problems of the installation and update — implementation plan
 
-Implements the [functional specification](../aispecs/release-install_spec_functional.md) (F) and the [technical specification](../aispecs/release-install_spec_technical.md) (T). Written against `kankan-agents` at `dd6cc43`, where `kankan/VERSION` is `0.3.12`. The card branch contains that commit, and the plan was checked against the merged code before implementing: the code it builds on (`stop.json` and its `at`, `codecheck.running_identities`, `build.BOOTSTRAP`, `cli.EXEMPT_COMMANDS`, `doctor.check_kankan_path`) is as the specification describes it.
+Card [qYNkIpgx](https://trello.com/c/qYNkIpgx). Implements the changes this card made to the [functional specification](../aispecs/release-install_spec_functional.md) (F) and the [technical specification](../aispecs/release-install_spec_technical.md) (T) of the feature, which is already implemented: `git diff 7f68e26 -- aispecs/release-install*` shows only what is new. It replaces the plan of the original feature, which remains in Git history.
 
-Each step writes its tests first, sees them fail, then writes the code. Commit once, at the end, unless coordination needs more.
+Written against `7f68e26` (`kankan/VERSION` 0.3.26). All five problems were reproduced there, with these related ones, which the steps also fix:
+
+| Related problem reproduced | Step |
+|---|---|
+| The script reports success although a login shell finds another kankan first | 1 |
+| A project started while the update stops the others is not stopped, and the update reports success | 3 |
+| Ctrl-C during `git tag` or `git tag -d` also says that nothing was pushed and leaves the tag | 5 |
+
+A cut-off answer affects `read_runs` only: the requests made through `kankan/releases.py` already become a `network_error`. Step 4 adds a test that holds this.
+
+Each step writes its tests first, sees them fail without the fix, then writes the code. Commit once at the end.
 
 ## Steps
 
-1. **Releases.** `kankan/releases.py`: addresses, versions, `latest()`, `updatable()` (T§2, T§6.1) and the cached notice (T§7). A small HTTP server for the tests and the isolation helper (T§10) go in `tests/release_helpers.py`, since steps 2 to 4 use them too. `tests/conftest.py` sets `KANKAN_RELEASES` to a closed local address for every test, because the tests that start `kankan up` in a `tmux` terminal would otherwise look for a release on GitHub. Tests: `tests/test_releases.py`.
-2. **The installation script.** `deploy/bin/install.sh` (T§3). Write the restore of the previous version first and test it with the stand-in `pipx` that damages the environment, before the messages. Tests: `tests/test_install_script.py`. Check the script with `bash -n`, and with `shellcheck` when it is installed.
-3. **`kankan update`.** `kankan/update.py` (T§6), the parser, `EXEMPT_COMMANDS` and handler in `kankan/cli.py`, the notice call in `cli.main` (T§7), the texts in `kankan/messages.py`. The commands that stop, install and start are passed to the function as parameters, so that the order and the failures are tested without real projects. Then the `SIGINT` test and the `tmux` test with real processes. Tests: `tests/test_update.py`, and the notice in `tests/test_releases.py`.
-4. **Releasing.** `deploy/ghrelease.py` and `deploy/bin/kkghrelease` (T§4), then `.github/workflows/release.yml` (T§5). Look up the current version of `actions/checkout` and pin its commit. Then `deploy/check-install.sh`. Run steps 1 and 2 of the workflow by hand in the worktree, and the built `install.sh` against a local server with the isolation helper of T§10. The container of step 3 needs Docker: when the machine has none, say in the final note that this step runs for the first time on GitHub. Never push a tag. Tests: `tests/test_kkghrelease.py`, `tests/test_packaging.py`.
-5. **`doctor`.** The two manual steps of `check_kankan_path` (T§8). Tests: `tests/test_doctor.py`.
-6. **Acceptance index.** `tests/test_acceptance_index.py`: `release-install`, tests 1 to 17 of F§7. For tests 1, 14 and 16, index the local tests of the same rules; the parts that need GitHub are in the manual checklist of step 7.
-7. **Documents.** The changes of T§9. The user manual's update section keeps the manual sequence for users of a version without `kankan update`. Drop "(not implemented)" from the titles of both specifications.
-8. **Version and checks.** Increment `kankan/VERSION` in the commit of the code. Search the repository for `git clone https://github.com/xtianus/kankan` and `pipx install`: only the developer manual, the specifications and the tests may still describe an installation from a clone. Run `.venv/bin/mypy`, then the full suite as [developer manual §1](../docs/developer-manual.md#1-setup-and-tests) says.
-
-After the card is integrated, the maintainer merges into `main`, turns on immutable releases on GitHub, runs `deploy/bin/kkghrelease` and goes through the manual checklist. Until this first release exists, the installation command of the README does not work: the final note of the implementation says so.
+1. **`deploy/bin/install.sh`: running projects on every path** (F§3 step 5, F§3.1, T§3 steps 2 and 4).
+   - `main`: `check_editable` stays conditional on `$ENV_DIR`; `check_running` moves out of that condition and runs whenever `KANKAN_UPDATE` is not 1. The order stays editable, then running.
+   - `check_editable`: the message lists the whole sequence, with stopping the projects first and starting them at the end.
+   - `check_running`: without `$ENV_DIR`, the final advice adds that a kankan removed while its projects run must be installed again first.
+   - `check_path`: compare the path found with `$ENV_DIR/bin/kankan`, both through `readlink -m`, and warn when they differ.
+   - Tests in `tests/test_install_script.py`, with `STUB_SESSIONS` naming two projects: after an editable installation is refused, then removed with its link, the second run exits 2, names both folders and installs nothing; with no environment and `$PIPX_BIN_DIR/kankan` linked to a checkout, the same, with the link unchanged; without an environment, a tmux that cannot list its sessions changes nothing. The message for an editable installation names `kankan stop` before `pipx uninstall kankan`. A first installation works when no tmux server runs: `test_a_first_installation_installs_the_wheel_the_skills_and_says_what_next` already covers it through the stand-in's default answer; also assert there that `list-sessions` was asked. An update (`KANKAN_UPDATE=1`) without an environment does not ask tmux. Another kankan first on the login PATH: exit code 0 and a warning with its path; no warning in the usual case.
+2. **`kankan update` only where the script installs** (F§4 failure table, T§6.2).
+   - `kankan/update.py`: `Commands` gets one more operation, which returns the folder of kankan that the script will replace, and `default_commands` implements it with `pipx environment --value PIPX_LOCAL_VENVS`. It raises `KankanError(NEEDS_ACTION)` when `pipx` cannot run, fails or prints nothing.
+   - `_Update.prepare` compares it with `sys.prefix`, both resolved, after `commands.check` and before `commands.find`.
+   - `kankan/messages.py`: one text for the two folders, with both remedies of F§4, and one for a `pipx` that does not answer.
+   - `run()`: catch `ValueError` with `OSError` around `prepare`, as `apply` already does, so that no early end leaves the projects of a cut-off update stopped.
+   - Tests in `tests/test_update.py`: `World` answers with the resolved `sys.prefix` by default, and `DRIVER` replaces the operation as it does `find_running`. Folders that differ: `needs_action`, both folders in the message, events only `check`, no question. The same path through a symbolic link is accepted. The real operation with a stand-in `pipx` on PATH: a good answer, a failure, an empty answer, no `pipx`. For each failure, a recorded project of a cut-off update is started and reported, and one that does not start is named with `needs_action`. A `ValueError` raised in `prepare` starts the recorded projects too.
+3. **`kankan update` looks again** (F§4 step 2 and failure table, T§6.3, T§6.4).
+   - `_Update.prepare`: one helper finds the projects and sets `agents` and `files`. Ask, find again, and ask again only when a project was not in the list just shown. The plan uses the last list.
+   - `_Update.stop_and_install`: after the stops and the check of `interrupts.requested`, when something was stopped, find once more; any project found ends with a new message and no installation. Check `interrupts.requested` again before reporting the result of this search. `apply` catches `KankanError` too, since `find` can raise it, and uses its message.
+   - Tests: a project added inside `confirm` gives the events `check, confirm, confirm`, then the stops of both, and the second question lists both with their agents; declining the second question changes nothing; through the command line with `--yes` it is included without a question; a listed project that ends inside `confirm` is neither stopped nor started, and with none left the update installs. A project added inside `on_stop` is named, nothing is installed, and the stopped one is started; the same when a stopped project is started again by someone. A `find` that raises after the stops starts the stopped projects. `SIGINT` during that `find` is reported as an interruption. With a record of a cut-off update, a tmux error at the second search of `prepare` still starts the recorded projects.
+   - `DRIVER` in the Ctrl-C tests replaces `find_running` with a constant list: make it leave out the folders that have a `stop.json`.
+4. **`deploy/ghrelease.py`: cut-off answers** (T§4 step 5). `read_runs` also catches `http.client.HTTPException`. Tests in `tests/test_kkghrelease.py`, with a local server that sends fixed bytes and closes: a body shorter than its `Content-Length`, a connection closed without an answer, and an answer that is not HTTP give `None`; the same server as the releases page makes `latest_release` refuse, and a waiting that receives such answers goes on until the release is published.
+5. **`deploy/ghrelease.py`: Ctrl-C after tagging begins** (F§2.1 step 3, T§4 step 4).
+   - `Release` gets a mark, false at first, that `tag_and_push` sets just before `git tag`. The `KeyboardInterrupt` handler of `release()` chooses the message from it. The existing handler around `push` stays.
+   - The message for a GitHub that cannot be asked and the new one come from one function, so that both say how to delete the tag and give `WORKFLOW_PAGE`.
+   - Tests: `push` interrupted and then an interruption in `git ls-remote`, in `git tag -d`, and in `git tag` itself: exit code 1, `git tag -d v0.3.9` in the output, and "nothing was pushed" absent. An interruption at the question still says "nothing was pushed" and leaves no tag. `test_ctrl_c_while_pushing_removes_the_tag` stays as it is.
+6. **Acceptance index.** `tests/test_acceptance_index.py`, `release-install`: add test 18, and the new tests to 4, 5, 6 and 15.
+7. **Documents.**
+   - [User manual](../docs/user-manual.md) §2: an editable installation is removed only after stopping the projects. §8: the question is asked again when another project started meanwhile, and `PIPX_HOME` and `PIPX_BIN_DIR` must be set as at the installation. No links to specifications.
+   - [Developer manual](../docs/developer-manual.md) §8: stop the projects before `pipx uninstall kankan`.
+   - `aiknowledge/architecture.md`, section on installation and releases: `kankan update` refuses when `pipx` uses another folder than the one kankan runs from.
+8. **Version and checks.** Increment `kankan/VERSION` in the commit of the code. Run `bash -n deploy/bin/install.sh` (and `shellcheck` when installed), `.venv/bin/mypy`, then the full suite as [developer manual §1](../docs/developer-manual.md#1-setup-and-tests) says. It includes the two `slow` tests with the real `pipx`, which check that the comparison of step 2 accepts a real installation.
 
 ## Risks
 
-- **The machine that runs the tests also runs kankan's agents.** Every test and trial of `install.sh` and `kankan update` uses the isolation helper of T§10. Without it, `kankan skill install` would point the skills of the running agents to a temporary folder. Write the helper in step 1, before the script exists.
-- **The workflow can only run on GitHub after the merge into `main`.** Its logic is therefore in `ghrelease.py`, which is tested locally, and the YAML file only calls it.
+- **The machine that runs the tests also runs kankan's agents.** Every test and trial of `install.sh` and `kankan update` goes through `isolated_env` and `run_isolated` of `tests/release_helpers.py`.
+- **A false alarm of the search after the stops would block every update.** It relies on a successful `kankan stop` leaving no live dispatcher or instance, which `stop_all` checks before it reports success. After the last session ends, tmux answers "no server running", which counts as no project: 150 of 150 trials with tmux 3.4.
 
 ## Affected files
 
-- `.github/workflows/release.yml`
-- `AGENTS.md`
-- `README.md`
 - `aiknowledge/architecture.md`
-- `aiknowledge/project.md`
-- `aiknowledge/testing.md`
+- `aiplans/release-install_plan.md`
 - `aispecs/release-install_spec_functional.md`
 - `aispecs/release-install_spec_technical.md`
-- `aispecs/workflowops_spec_functional.md`
-- `aispecs/workflowops_spec_technical.md`
 - `deploy/bin/install.sh`
-- `deploy/bin/kkghrelease`
-- `deploy/check-install.sh`
 - `deploy/ghrelease.py`
 - `docs/developer-manual.md`
 - `docs/user-manual.md`
 - `kankan/VERSION`
-- `kankan/cli.py`
-- `kankan/config_io.py`
-- `kankan/doctor.py`
 - `kankan/messages.py`
-- `kankan/releases.py`
-- `kankan/tmux.py`
 - `kankan/update.py`
-- `tests/conftest.py`
-- `tests/release_helpers.py`
 - `tests/test_acceptance_index.py`
-- `tests/test_admin.py`
-- `tests/test_doctor.py`
 - `tests/test_install_script.py`
 - `tests/test_kkghrelease.py`
-- `tests/test_packaging.py`
-- `tests/test_releases.py`
-- `tests/test_tmux.py`
 - `tests/test_update.py`

@@ -32,8 +32,8 @@ It releases the version of kankan committed on the local `main`, whatever branch
 
 1. **checks**, before changing anything, that it runs in a clone of the kankan repository, that the local `main` contains everything on GitHub's `main`, and that the version has no tag yet and is higher than the latest release. Otherwise it stops with the reason and what to do, for example to pull `main`, or to raise the version because it is already released;
 2. **shows** the version, the commit, the latest release, the notes and how many commits of `main` are still to be pushed, and asks for confirmation (`[y/N]`). Declining changes nothing. `--yes` skips the question, and is required without a terminal;
-3. **creates the tag and pushes it together with `main`**. When the push is refused, neither reaches GitHub and the local tag is removed, so the command can be repeated;
-4. **waits** for GitHub to publish the release, showing that it is waiting, and ends with the address of the release. When the publication fails, or is not over after 15 minutes, it says so, gives the address of the publication on GitHub and ends with an error. Ctrl-C ends only the waiting.
+3. **creates the tag and pushes it together with `main`**. When the push is refused, neither reaches GitHub and the local tag is removed, so the command can be repeated. The same holds when Ctrl-C interrupts the push before GitHub has the tag. When the command cannot find out whether GitHub has the tag, because GitHub does not answer or Ctrl-C is pressed again, it never says that nothing was pushed: it says that this is not known, where to see the publication, and how to delete the local tag if GitHub does not have it;
+4. **waits** for GitHub to publish the release, showing that it is waiting, and ends with the address of the release. When the publication fails, or is not over after 15 minutes, it says so, gives the address of the publication on GitHub and ends with an error. An answer of GitHub that is missing or cut off does not end the waiting. Ctrl-C ends only the waiting.
 
 It uses the maintainer's usual Git access to the repository and needs no other GitHub login.
 
@@ -57,7 +57,7 @@ The script asks nothing. In order, it:
 2. **checks that kankan is not running** ([§3.1](#31-kankan-already-installed));
 3. **installs kankan** for the user, with `pipx` as today;
 4. **installs the agent skills**, as `kankan skill install` does. A folder of the user's in the way is reported and left alone, as today;
-5. **checks the PATH**: when `kankan` is not found by a new login shell, it adds its folder to the user's PATH as `pipx ensurepath` does, and says that a new login is needed;
+5. **checks the PATH**: when `kankan` is not found by a new login shell, it adds its folder to the user's PATH as `pipx ensurepath` does, and says that a new login is needed. When the login shell finds another kankan than the one just installed, the script warns that this other one is still in use, says where it is, and that it must be removed or come later in the PATH;
 6. ends with the installed version and the next steps: `kankan doctor`, then `kankan init <board-url>` in a project.
 
 Claude Code, Codex and Devin are not installed: `kankan doctor` reports the missing ones. If a step fails or the user interrupts the script, it stops with the reason, and a kankan that was already installed goes on working in its previous version.
@@ -65,8 +65,8 @@ Claude Code, Codex and Devin are not installed: `kankan doctor` reports the miss
 ### 3.1 kankan already installed
 
 - With no project running, the script replaces the installed kankan with its own version, whatever way `pipx` installed it before, including from a clone. The clone is no longer needed and is left alone.
-- An editable installation, which runs a developer's checkout, is not replaced: the script changes nothing and says how to remove it first.
-- With a project running ([§4](#4-kankan-update)), the script changes nothing. It lists the folders of the running projects and says to run `kankan update` instead, or, for a kankan that does not have that command yet, to run `kankan stop` in each folder, the script again, then `kankan start` in each.
+- An editable installation, which runs a developer's checkout, is not replaced: the script changes nothing and says what to do, in this order: stop the running projects with `kankan stop` in each folder, remove the installation, run the script again, and start the projects again.
+- With a project running ([§4](#4-kankan-update)), the script changes nothing, whatever way the kankan that runs it was installed, and also when no kankan is installed any more. It lists the folders of the running projects and says to run `kankan update` instead, or, when the installed kankan does not have that command yet or `pipx` has no kankan installed, to run `kankan stop` in each folder, the script again, then `kankan start` in each. When `pipx` has no kankan installed, it adds that a kankan removed while its projects run must be installed again first, since `kankan stop` needs it.
 
 ## 4. `kankan update`
 
@@ -80,6 +80,8 @@ Claude Code, Codex and Devin are not installed: `kankan doctor` reports the miss
    >   /home/me/coding/shop (3 agents)
    >   /home/me/coding/blog (1 agent)
    > Work in progress is interrupted and resumes after the update. Go on? [y/N]
+
+   After a yes it looks again, since the question may have stayed open for long. When a project that was not in the list is running, it asks again with the new list. A listed project that is no longer running is left out: it is neither stopped nor started. With `--yes`, all the projects found are included.
 
 3. It stops each project as an immediate `kankan stop` does, installs the version, installs the skills, and starts again each project it stopped, as `kankan start` does. Cards stay with their agents and resume, and a start at boot that was enabled is enabled again.
 4. It ends with the installed version, the address of the release notes and the state of each project.
@@ -97,10 +99,13 @@ The command takes no notice of a `kankan resolve` that is open: as after any `ka
 | GitHub cannot be reached, or the version does not exist | nothing is stopped or changed |
 | a requirement of the new version is missing or too old | nothing is stopped or changed; the message is the one of [§3](#3-installing) |
 | tmux cannot tell which projects are running | nothing is stopped or changed; the message gives tmux's error. The script of [§3](#3-installing) does the same |
+| `pipx` would install the version in another folder than the one of the kankan in use, for example because kankan was installed with a `PIPX_HOME` that is not set in this terminal, or for all users | nothing is stopped or changed; the message names both folders and says to set `PIPX_HOME` and `PIPX_BIN_DIR` as they were at the installation, or, when they were not set then, to stop the projects, remove this kankan and use the installation command |
+| `pipx` cannot say where it installs | nothing is stopped or changed; the message gives the error |
 | a project cannot be stopped completely | nothing is installed; all the projects stopped so far, this one included, are started again, and the command says what could not be stopped |
+| a project is started by someone while the others are being stopped | nothing is installed; the stopped projects are started again, and the command names the project and says to run `kankan update` again |
 | the installation fails or the user interrupts it | the previous kankan stays, and the stopped projects are started again with it |
 | a project cannot be started again, for example because the new version needs `kankan migrate`, or because an older version was asked for and the board needs a newer one | the other projects are started; the command ends asking for action, with the folder, the reason and the command to run (`kankan update` to go back to the latest version) |
-| the command is cut off while projects are stopped, for example by a closed connection or a reboot | the next `kankan update` starts those projects again, even when there is nothing to install |
+| the command is cut off while projects are stopped, for example by a closed connection or a reboot | the next `kankan update` starts those projects again, even when there is nothing to install or it ends for one of the reasons above |
 
 **Refused:**
 
@@ -131,9 +136,9 @@ When a release newer than the installed kankan exists, `kankan up`, `kankan star
 1. On a machine with the requirements, Claude Code and Codex, and without kankan, the installation command ends with the installed version, `kankan --version` prints the latest release in a new login shell, and `kankan doctor` finds the skills of both harnesses installed. No clone of kankan is left.
 2. The command with the address of an older release installs that release.
 3. Without tmux and with a Git that is too old, the script names both, prints the `apt` command for tmux and the needed version of Git, and changes nothing. Through `sudo` it refuses.
-4. With kankan installed by `pipx` from a clone and nothing running, the script replaces it. With a project running, it changes nothing and names the project's folder. With an editable installation, it changes nothing.
-5. When the login PATH lacks the folder of kankan, the script adds it and says so.
-6. With two projects running, `kankan update` lists both with their number of agents. Answering `n` changes nothing. Answering `y` updates kankan and starts both again; an agent that was working resumes its card; no card gets `Error` for a different kankan. A project that was stopped before the update stays stopped.
+4. With kankan installed by `pipx` from a clone and nothing running, the script replaces it. With a project running, it changes nothing and names the project's folder, also when `pipx` has no kankan installed, both without a `kankan` command and with one that is a link to a developer's checkout. With an editable installation, it changes nothing and says to stop the projects before removing it.
+5. When the login PATH lacks the folder of kankan, the script adds it and says so. When the login PATH finds another kankan first, the script installs and names the other one.
+6. With two projects running, `kankan update` lists both with their number of agents. Answering `n` changes nothing. Answering `y` updates kankan and starts both again; an agent that was working resumes its card; no card gets `Error` for a different kankan. A project that was stopped before the update stays stopped. When a third project is started before answering `y`, the command asks again with three projects, and a second `y` updates and starts all three again. A project started while the others are being stopped is named, and nothing is installed.
 7. `kankan update` with the latest release installed says so, and the running projects are not touched. With an installed version newer than the latest release, it says so and changes nothing.
 8. `kankan update 0.3.7` from 0.3.9 installs 0.3.7. `kankan update 9.9.9` says that the version does not exist and stops nothing.
 9. Without a terminal and with a project running, `kankan update` changes nothing and `kankan update --yes` updates.
@@ -142,9 +147,10 @@ When a release newer than the installed kankan exists, `kankan up`, `kankan star
 12. With a newer release, `kankan status` in a terminal ends with the notice. `kankan status --json` does not contain it. After the update it is gone.
 13. Without a network, `kankan status` takes at most 3 more seconds and shows no notice, and a second `kankan status` right after it takes no extra time.
 14. With a new version merged into the local `main`, `deploy/bin/kkghrelease` shows the version and the notes, and after `y` pushes `main` and the tag, waits and prints the address of the release. The release has its notes and files, and the installation command then installs it. A merge into `main` without `kkghrelease` publishes nothing.
-15. `kkghrelease` changes nothing, locally or on GitHub, when the answer is `n`, when the version is already released or lower than the latest release, when the local `main` lacks commits of GitHub's, and without a terminal and `--yes`. After a refused push, no tag is left and the command can be repeated.
+15. `kkghrelease` changes nothing, locally or on GitHub, when the answer is `n`, when the version is already released or lower than the latest release, when the local `main` lacks commits of GitHub's, and without a terminal and `--yes`. After a refused push, no tag is left and the command can be repeated. After Ctrl-C during the push and again right after it, the command says how to delete the local tag and does not say that nothing was pushed.
 16. A tag pushed by hand that does not match the version of kankan or is outside `main`, and a version that the installation script cannot install, are not published. The installation command still installs the previous release, and in the last case `kkghrelease` ends with an error and the address of the failed publication.
 17. The installed kankan has no `kkghrelease` command.
+18. With a project running and kankan installed with a `PIPX_HOME` that is no longer set, `kankan update` names both folders and stops and installs nothing. With `PIPX_HOME` set again, it updates.
 
 ## 8. Out of scope
 
@@ -169,4 +175,6 @@ When a release newer than the installed kankan exists, `kankan up`, `kankan star
 | Requirements are checked and never installed; `pipx` stays; the skills and the PATH are set up; running projects are stopped and started again after a question | recommended by the analyst, accepted by the user, 2026-12-24 |
 | `kkghrelease` creates the tag and GitHub builds the release from it, so that the check on a clean machine always runs and the maintainer needs no GitHub login beyond Git | analyst, to be confirmed with this specification |
 | `kkghrelease` releases what is on `main` and leaves merging and testing to the maintainer | analyst, to be confirmed with this specification |
+| A project that appears after the question was shown is asked about again, and one that appears while the others are being stopped ends the update without installing: no project is stopped without the user's agreement | analyst, card [qYNkIpgx](https://trello.com/c/qYNkIpgx), 2026-12-26 |
+| A kankan outside the folder `pipx` uses is not updated, rather than guessing the `pipx` settings it was installed with | reviewer's request, card [qYNkIpgx](https://trello.com/c/qYNkIpgx), 2026-12-26 |
 | The notice appears in the terminal only: a version may be released every day, and comments on the board would notify its members each time | analyst, to be confirmed with this specification |
