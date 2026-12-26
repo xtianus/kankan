@@ -74,7 +74,7 @@ def test_force_release_during_integrate_cannot_advance_branch(project, fake_trel
     def release_before_commit(name):
         if name == "v2_before_integrate_tx":
             # Run the real release in-process to exercise the transaction fence at this boundary.
-            assert admin.release_force(project, card["shortLink"], force=True)["old_holder"] == agent.instance
+            assert admin.reset(project, card["shortLink"])["old_holder"] == agent.instance
         real(name)
 
     monkeypatch.setattr(faults, "point", release_before_commit)

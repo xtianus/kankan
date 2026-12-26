@@ -28,7 +28,7 @@ from kankan.errors import KankanError, Status
 from kankan.properties import PropertiesFile
 from kankan.refstore import CARD_PREFIX, INTEGRATION_PREFIX, RefStore
 from kankan.trello import Snapshot, TList, TrelloClient
-from kankan import checklists, ibranches, instances, listnames, messages, prefix, suiteturns, tune, worktrees
+from kankan import checklists, ibranches, instances, integrate, listnames, messages, prefix, suiteturns, tune, worktrees
 from kankan.config import (BOARD_VERSION, DEFAULT_CREDENTIALS_KEYS, LABEL_KEYS, LABEL_NAMES, LIST_KEYS, LIST_NAMES,
                               BoardVersionError, Config, config_path, discover, load_config, load_credentials,
                               read_json, read_v1, save_config, v1_trello_timeout)
@@ -59,7 +59,7 @@ def parse_board_url(url: str) -> str:
     return match.group(1)
 
 
-class _Asker:
+class Asker:
     """The questions of ``init``: asked through ``prompt`` on a terminal, answered with their default otherwise."""
 
     def __init__(self, prompt: Prompt, interactive: bool) -> None:
@@ -112,7 +112,7 @@ def _credentials_file(cfg: Config, credentials: Optional[Path]) -> None:
                             props.get(TOKEN_NAME) or DEFAULT_CREDENTIALS_KEYS[1])
 
 
-def acquire_credentials(cfg: Config, timeout: float, ask: _Asker, say: Say, force: bool
+def acquire_credentials(cfg: Config, timeout: float, ask: Asker, say: Say, force: bool
                         ) -> Tuple[TrelloClient, dict[str, Any], List[str]]:
     """Step 1: the credentials of the lookup order of §2.2, checked with ``GET /1/members/me``; when they are missing
     or invalid (or with ``force``, ``--reauth``), the key and the token are asked for on a terminal, checked and saved
@@ -148,7 +148,7 @@ def acquire_credentials(cfg: Config, timeout: float, ask: _Asker, say: Say, forc
     return client, me, warnings
 
 
-def _renew_for_migration(cfg: Config, timeout: float, credentials: Optional[Path], ask: _Asker, say: Say) -> List[str]:
+def _renew_for_migration(cfg: Config, timeout: float, credentials: Optional[Path], ask: Asker, say: Say) -> List[str]:
     """Renew and select the user credentials when a version-1 board is still being migrated (operations T§2.2)."""
     if os.environ.get("KANKAN_TRELLO_KEY") and os.environ.get("KANKAN_TRELLO_TOKEN"):
         raise KankanError(Status.CONFIG_ERROR, messages.INIT_REAUTH_ENV)
@@ -159,7 +159,7 @@ def _renew_for_migration(cfg: Config, timeout: float, credentials: Optional[Path
     return warnings
 
 
-def _reauth_v1(paths: Paths, credentials: Optional[Path], ask: _Asker, say: Say) -> Tuple[Config, List[str]]:
+def _reauth_v1(paths: Paths, credentials: Optional[Path], ask: Asker, say: Say) -> Tuple[Config, List[str]]:
     raw = read_v1(paths)
     cfg = Config.v1_binding(raw)
     warnings = _renew_for_migration(cfg, v1_trello_timeout(raw), credentials, ask, say)
@@ -240,7 +240,7 @@ def stranded(paths: Paths, cfg: Config, snap: Snapshot) -> List[str]:
     return lines
 
 
-def bind(paths: Paths, cfg: Config, client: TrelloClient, board: dict[str, Any], takeover: bool, ask: _Asker,
+def bind(paths: Paths, cfg: Config, client: TrelloClient, board: dict[str, Any], takeover: bool, ask: Asker,
          say: Say) -> dict[str, Any]:
     """Step 2: write the registry block (a new ``registry-id``, or the clone's own when the block has it) with
     ``board-version: 2``, wait, read it back live; refuse a board of another version and a board bound to another
@@ -309,7 +309,7 @@ def list_pos(order: List[str], key: str, present: dict[str, TList], board_lists:
     return "bottom"
 
 
-def ensure_lists(cfg: Config, client: TrelloClient, snap: Snapshot, ask: _Asker, *, list_prefix: str,
+def ensure_lists(cfg: Config, client: TrelloClient, snap: Snapshot, ask: Asker, *, list_prefix: str,
                  old_list_prefix: str, exclude_adopt: Collection[str] = (), paths: Optional[Paths] = None) -> None:
     """Step 3: each list of the default order (``Normalization`` only when used): the saved one when open, else an
     open list named with ``list_prefix``, ``old_list_prefix`` or no prefix, in this order (offered for adoption,
@@ -396,7 +396,7 @@ def _save(paths: Paths, key: str, value: str) -> None:
     tune.write_value(local if tune.file_value(local, key) is not None else _committed(paths), key, value)
 
 
-def _ask_suite_warden(paths: Paths, ask: _Asker, say: Say) -> None:
+def _ask_suite_warden(paths: Paths, ask: Asker, say: Say) -> None:
     """The suite warden questions (suite warden F§7.1), offering the values in force. A folder other than the default
     is checked once; its problem and the commands that prepare it are printed, and ``init`` goes on."""
     settings = tune.Settings.load(paths.repo)
@@ -423,7 +423,7 @@ def _ask_suite_warden(paths: Paths, ask: _Asker, say: Say) -> None:
             say(f"  {command}")
 
 
-def ask_settings(paths: Paths, ask: _Asker, say: Say) -> None:
+def ask_settings(paths: Paths, ask: Asker, say: Say) -> None:
     """Step 6: the test command, the suite warden and the documentation globs, offered with the values in force; an
     answer is written only when it differs from them, so accepting the defaults changes nothing."""
     if not ask.interactive:
@@ -442,7 +442,7 @@ def ask_settings(paths: Paths, ask: _Asker, say: Say) -> None:
         tune.write_value(_committed(paths), "doc_globs", ", ".join(wanted))
 
 
-def ask_list_prefix(paths: Paths, ask: _Asker, pending_prefix: Optional[str]) -> Tuple[str, str]:
+def ask_list_prefix(paths: Paths, ask: Asker, pending_prefix: Optional[str]) -> Tuple[str, str]:
     """The prefix of kankan's lists before and after the question, both without surrounding spaces; `-` answers no
     prefix. The pending prefix, when set, becomes the default for a retry. Without a terminal, use the default."""
     old = listnames.current(paths.repo)
@@ -453,10 +453,11 @@ def ask_list_prefix(paths: Paths, ask: _Asker, pending_prefix: Optional[str]) ->
     return old, "" if answer == "-" else answer
 
 
-def ask_workflow_defaults(paths: Paths, ask: _Asker, say: Say) -> None:
+def ask_workflow_defaults(paths: Paths, ask: Asker, say: Say, user_branch: str) -> None:
     """Step 12: under the title `Workflow customization`, whether new cards get each fixed-name `Workflow` item
-    ticked, the file's value as the default; an answer is written only when it differs from that value. Without a
-    terminal nothing is asked."""
+    ticked, the file's value as the default; an answer is written only when it differs from that value. Before the
+    item that skips the full suite, `kankan release` is explained with the user branch's name. Without a terminal
+    nothing is asked."""
     if not ask.interactive:
         return
     say(messages.INIT_WORKFLOW_TITLE)
@@ -464,6 +465,8 @@ def ask_workflow_defaults(paths: Paths, ask: _Asker, say: Say) -> None:
     for item in checklists.WORKFLOW_ITEMS:
         key = "workflow." + item.replace(" ", "-")
         saved = tune.file_value(path, key) == "yes"
+        if item == integrate.SKIP_FULL:
+            say(messages.INIT_SKIP_FULL_HINT.format(user=user_branch))
         answer = ask.yes(item, saved)
         if answer != saved:
             tune.write_value(path, key, "yes" if answer else "no")
@@ -497,7 +500,7 @@ def _in_use(paths: Paths, cfg: Config) -> List[str]:
     return reasons
 
 
-def ensure_integration_branch(paths: Paths, cfg: Config, old: Optional[Config], ask: _Asker, say: Say) -> List[str]:
+def ensure_integration_branch(paths: Paths, cfg: Config, old: Optional[Config], ask: Asker, say: Say) -> List[str]:
     """Step 7: the default integration branch (asked, default the saved one or ``kankan-agents``) and the user branch
     (``main`` when it exists, else the checked-out branch). A missing branch is created from ``origin/<name>`` when
     that exists, else from the user branch; never reset or force-pushed. A change is refused while an instance runs,
@@ -593,7 +596,7 @@ def init(cwd: Union[str, Path], url: Optional[str], credentials: Optional[Path] 
     """Run the steps of operations technical §2.1 under the project lock; returns the configuration and the
     warnings. ``--reauth`` runs only the credentials step."""
     paths = Paths.discover(Path(cwd), raw={}) if reauth else discover(Path(cwd))
-    ask = _Asker(prompt, interactive)
+    ask = Asker(prompt, interactive)
     warnings: List[str] = []
     paths.kankan_dir.mkdir(parents=True, exist_ok=True)
     with project_lock(paths):
@@ -663,7 +666,7 @@ def init(cwd: Union[str, Path], url: Optional[str], credentials: Optional[Path] 
             warnings.append(hook)
         add_excludes(paths)
         warnings += checked_out_warnings(paths, cfg)
-        ask_workflow_defaults(paths, ask, say)
+        ask_workflow_defaults(paths, ask, say, cfg.user_branch)
         auditlog.append(paths, "init", board=cfg.board_id, registry=cfg.registry_id)
     # step 13 after the project lock: the cards' inputs (the settings state, the members) take their own locks, some
     # of them outer to the project lock (workflow T§3.4); each helper finds before it creates, so a rerun is harmless

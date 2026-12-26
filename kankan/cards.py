@@ -197,7 +197,7 @@ class DispatcherActor:
 
 @dataclass(frozen=True)
 class AdminActor:
-    """A user command acting under the project lock (``release --force``, ``reconcile --fix``, ``resolve --done``,
+    """A user command acting under the project lock (``reset``, ``reconcile --fix``, ``resolve --done``,
     ``merge-request``): it holds no lease."""
 
 

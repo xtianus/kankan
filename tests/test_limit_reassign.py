@@ -454,7 +454,7 @@ def test_board_cleanup_interrupted_is_retried_by_the_dispatcher(project, fake, l
 
 
 def test_accepted_operation_fences_old_commands_and_admin_release(project, fake, launchers):
-    """limit-reassign T§4, T§5: an accepted operation refuses the old agent's binding and `release --force`."""
+    """limit-reassign T§4, T§5: an accepted operation refuses the old agent's binding and `reset`."""
     from kankan import admin, agentcmds
     launcher = launchers()
     card = held(project, fake, launcher)
@@ -465,7 +465,7 @@ def test_accepted_operation_fences_old_commands_and_admin_release(project, fake,
     record = record_of(project, card["id"])
     assert not agentcmds._bound(record, launcher.instance, launcher.held_lease.session, task)
     with pytest.raises(KankanError) as err:
-        admin.release_force(project, card["shortLink"], True)
+        admin.reset(project, card["shortLink"])
     assert "reassignment" in err.value.message
 
 

@@ -285,7 +285,7 @@ def test_doctor_reports_tune_problems_and_stale_integration(project, fake_trello
     merged_days_ago(project, 8)
     checks = doctor.run(project.paths.repo, fix=False, online=False)
     [stale] = by_name(checks, "divergence")
-    assert stale.status == doctor.WARN and stale.action == "git merge kankan-agents on main"
+    assert stale.status == doctor.WARN and stale.action == "kankan release"
     assert "4 commits ahead of and 0 behind main" in stale.detail and "8 days old" in stale.detail
 
 

@@ -367,7 +367,21 @@ The queue never prevents the tests from running. When the folder cannot be used,
 
 ## 6. Merging agent work
 
-kankan writes the default integration branch, `kankan-agents` by default, and its own per-card integration branches. To bring work into your branch, stay on your branch and run `git merge kankan-agents`. From another clone you can fetch and merge the published branch when `push_main` is enabled. Keep the integration branches available for kankan to update by leaving them unchecked out.
+kankan writes the default integration branch, `kankan-agents` by default, and its own per-card integration branches. To bring the agents' work into your branch (`main` in the examples), run `kankan release` in the project, in a terminal. The agents may keep working meanwhile; agents cannot run it. Keep the integration branches available for kankan to update by leaving them unchecked out.
+
+`kankan release` first checks, in this order, that no other release of the project runs, that `kankan-agents` has work that `main` lacks, that `main` has no commit that `kankan-agents` lacks (otherwise run `kankan merge-request` and let its card reach `Done` first), that a checkout of `main` has no uncommitted changes and no file that would be overwritten by the release, and that a test command is set. It then runs the full suite on the commit `kankan-agents` has at that moment, in a folder named `release` beside the agents' worktrees. Your checkout stays free. When the suite passes, `main` moves to exactly that commit as a fast-forward, with the files of its checkout, and the command lists the cards released. Nothing is pushed, and no commit is created. When `main` changed meanwhile, it stays as it is and the command says what to do.
+
+The release folder is kept between releases, so files that Git ignores, such as installed packages, stay; everything else is brought to the commit under test. You can delete it to start from a clean one. A new folder has none of the ignored files: set `release_prepare_command` to a command that prepares it, such as creating a virtual environment and installing the dependencies. It runs at each release before the tests, with the same time limit. Both that command and the test command run with the environment of your terminal, so name what they use in the folder (`.venv/bin/python`) rather than relying on an activated virtual environment. When the preparation fails, nothing is merged.
+
+The full suite always runs, also after a documentation-only change or on a commit that already passed. With the [suite warden](#58-full-test-runs-one-at-a-time) on, it waits for its turn like the agents' runs, and `kankan suite status` lists it as a release. Ctrl-C, closing the terminal or `kankan suite cancel` stops it, and nothing is merged. Start it with `nohup kankan release` to let it survive the closing of the terminal.
+
+When the suite fails or exceeds the time limit, `main` does not move. The command shows the end of the output and the path of the complete log, and creates a card at the top of `Analysis` titled "Fix the full test suite at `<commit>`", with the log attached and `skip full test suite and kankan verify` ticked. Its agents run only the failing tests; when the fix is integrated, run `kankan release` again. While that card is still open, a new failure comments on it instead of creating a second one.
+
+`kankan release --skip-tests` moves `main` without running the suite, after the other checks. When the project has no test command, `kankan release --find-test-command` has an agent of the `Analysis` phase look for the command that runs the full suite, and the one that prepares a fresh folder. It shows the proposal; you accept, edit or decline it. Accepted commands are saved in `kankan.tune/config.local.properties`, for this clone only; move the lines to `kankan.tune/config.properties` to share them. kankan has not tried the commands, and setting a test command also makes kankan verify, in integration, the cards that do not skip the full suite.
+
+To merge by hand instead, stay on your branch and run `git merge kankan-agents`. From another clone you can fetch and merge the published branch when `push_main` is enabled.
+
+To have only `kankan release` run the full suite, tick `skip full test suite and kankan verify` in the workflow defaults ([section 9.3](#93-tests-and-configuration)).
 
 ### Per-card integration branches in the phase workflow
 
@@ -466,6 +480,8 @@ Save changes in the main checkout. They apply from the next task and the claim c
 
 Set `test_command` to a shell command that runs your project's full suite from the card worktree. By default this verification is the only full run in integration. Setting or clearing the command during integration of a card that requires the full suite prompts the integrator to read its task again and follow the updated test instructions. `doc_globs` defines documentation-only changes. A card that changes no file at all needs no tests either, whatever the test command and the card's options. Set a test timeout long enough for a full run: it counts from the start of the run, not from the time it was asked for. Change shared or local settings in the main checkout. The next operation reads saved changes even before you commit them. A change to a workflow default applies to the next card normalized and to missing checklist items when read.
 
+To run the full suite once, at release, instead of on every card, set `workflow.skip-full-test-suite-and-kankan-verify=yes`: cards then run only focused tests, and [`kankan release`](#6-merging-agent-work) runs the full suite before their work reaches your branch. Untick the item on a card that deserves the full suite.
+
 ### 9.4 Starting over with `kankan destroy`
 
 Stop kankan first. `kankan destroy` shows the inventory, asks you to confirm any work at risk with `discard uncommitted work`, then asks for `destroy <board name>` using the exact current Trello title. It deletes cards from kankan's lists, including archived ones, removes its registry entry, all the agent type labels (`analysis:`, `impl:`, `review:`, `integ:`, and the Claude or Codex ones without prefix set by earlier versions, such as `claude-opus55-medium`; also when a card of yours carries them) and the `Resume` labels no card outside kankan's lists carries, and removes its worktrees, refs and project state. The lists, Git branches, `kankan.tune`, credentials and unrelated board content are kept. With only local cleanup available, the phrase is `remove local kankan state`. Rerun the command after an interruption to complete cleanup.
@@ -504,7 +520,8 @@ While a card's fast-poll window is open, kankan puts `🔥 ` at the front of tha
 | `kankan doctor [--no-fix] [--offline]` and `kankan reconcile [--fix]` | Diagnose and repair a project. |
 | `kankan adapter check <instance-or-file> [--harness <name>]` | Classify a terminal screen. |
 | `kankan skill install [--force]` and `kankan skill show <skill>` | Install or read effective skills. |
-| `kankan release <card> --force` | Release a stuck card after stopping its holder. |
+| `kankan release [--skip-tests \| --find-test-command]` | Run the full test suite and move your branch to the tested commit ([section 6](#6-merging-agent-work)). |
+| `kankan reset <card>` | Free a stuck card from its agent; the card stays where it is. |
 | `kankan purge-remote [--remote <name>]` | Delete kankan's internal refs accidentally pushed to a remote. |
 | `kankan destroy [--confirm <phrase> ...]` | Remove the project's kankan state and board cards. |
 
@@ -540,6 +557,7 @@ Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/con
 | Workflow | `workflow.automatically-approve-implementation-plan-in-implementation` | yes, no | `no` | `config.properties` | Tick `automatically approve implementation plan in implementation` on new cards. |
 | Tests | `test_command` | shell command; empty: no tests | Empty | `config.properties` | Shell command that runs the project's tests, run by `bash -c` in the worktree; empty: no tests. |
 | Tests | `test_timeout` | seconds, >= 1 | `1800` | `config.properties` | Seconds after which a test run is stopped. |
+| Tests | `release_prepare_command` | shell command; empty: none | Empty | `config.properties` | Shell command that prepares the folder where `kankan release` runs the tests; empty: none. |
 | Tests | `suite_warden` | yes, no | `yes` | `config.properties` | Run full test suites one at a time, among all the projects that use the same turn folder. |
 | Tests | `suite_turn_folder` | path starting with `/` or `~/`, without `..` | `~/.config/kankan/suitewarden` | `config.local.properties` | Folder through which projects take turns at full test runs: a full path or `~/...`. |
 | Tests | `suite_longest_turn_minutes` | minutes, >= 1 | `120` | `config.properties` | Minutes after which a participant that keeps its turn is passed over. |

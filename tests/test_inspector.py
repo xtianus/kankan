@@ -379,3 +379,10 @@ def test_an_unreadable_integration_branch_leaves_the_board_evidence_alone(projec
     occ = next(iter(journal(project).occurrences.values()))
     assert error_of(project) in labels_of(fake, card["id"])
     assert occ.revision is None and occ.revision_source is None
+
+
+def test_redact_values_keeps_lines_that_only_look_like_credentials():
+    """Release T§6: known values and terminal controls go, the patterns of ``redact`` do not apply."""
+    text = f"\x1b[31mtoken: x\x1b[0m\nvalue {TOKEN} here"
+    assert inspector.redact_values(text, [TOKEN]) == "token: x\nvalue [redacted] here"
+    assert inspector.redact(text, [TOKEN]) == "token: [redacted]\nvalue [redacted] here"

@@ -9,11 +9,12 @@ import json
 import os
 import signal
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import Any, Callable, Iterator, Optional
 
-from kankan import cli, procutil, suiteturns, suitewarden
+from kankan import cli, gitutil, procutil, suiteturns, suitewarden, tune
 from kankan.project import Project
 from tests.agent_helpers import Agent, Agents, configure
 from tests.helpers import bind_project, write_settings
@@ -42,7 +43,7 @@ def cleanup(project: Project, agents: Agents) -> Iterator[None]:
     try:
         yield
     finally:
-        suitewarden.end_tickets(project.paths, None, "test ended")
+        suitewarden.end_tickets(project.paths, None, "test ended", releases=True)
         for folder, _ in suitewarden.tickets(project.paths):
             for pid in procutil.pids_with_env(f"{suitewarden.DIR_VAR}={folder}"):
                 with contextlib.suppress(OSError):
@@ -142,3 +143,62 @@ def gone(pid: int, timeout: float = 10.0) -> bool:
 
 def turn_folder(path: Path) -> suiteturns.TurnFolder:
     return suiteturns.TurnFolder(path, create=True)
+
+
+# ---------------------------------------------------------------------- kankan release
+
+def set_local(project: Project, **settings: Any) -> None:
+    """A setting for this clone only: the main checkout, where the user branch is, stays clean."""
+    time.sleep(0.01)
+    for key, value in settings.items():
+        tune.write_value(project.main_checkout / tune.TUNE_DIR / tune.LOCAL_FILE, key, str(value))
+
+
+def tip(project: Project, branch: str = "kankan-agents") -> str:
+    return gitutil.out(project.paths.repo, ["rev-parse", f"refs/heads/{branch}"])
+
+
+def integrate_card(project: Project, files: Optional[dict[str, Optional[str]]] = None, short: str = "Ab12Cd34",
+                   title: str = "A card", branch: str = "kankan-agents") -> str:
+    """The merge of a card into ``branch``, made without a checkout: ``files`` maps a path to its content, or to None
+    to delete it. Returns the merge."""
+    repo = project.paths.repo
+    base = tip(project, branch)
+    with tempfile.TemporaryDirectory() as scratch:
+        env = {**os.environ, "GIT_INDEX_FILE": str(Path(scratch) / "index")}
+        gitutil.run(repo, ["read-tree", base], env=env)
+        for path, content in (files if files is not None else {f"{short}.txt": "work\n"}).items():
+            if content is None:
+                gitutil.run(repo, ["update-index", "--force-remove", path], env=env)
+            else:
+                blob = gitutil.out(repo, ["hash-object", "-w", "--stdin"], input=content)
+                gitutil.run(repo, ["update-index", "--add", "--cacheinfo", f"100644,{blob},{path}"], env=env)
+        tree = gitutil.out(repo, ["write-tree"], env=env)
+    work = gitutil.out(repo, ["commit-tree", tree, "-p", base, "-m", "work"])
+    merge = gitutil.out(repo, ["commit-tree", tree, "-p", base, "-p", work, "-F", "-"],
+                        input=f"{title}\n\nKankan-Card: {short}\n")
+    gitutil.run(repo, ["update-ref", f"refs/heads/{branch}", merge, base])
+    return merge
+
+
+def release_cli(project: Project, monkeypatch: Any, *argv: str) -> tuple[int, dict[str, Any], str]:
+    """``kankan release <argv> --json`` typed by the user in the main checkout: (exit code, envelope, progress)."""
+    for name in ("KANKAN_INSTANCE", "KANKAN_SESSION", "KANKAN_PROJECT"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.chdir(project.main_checkout)
+    out, err = io.StringIO(), io.StringIO()
+    with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+        code = cli.main(["release", *argv, "--json"])
+    return code, json.loads(out.getvalue().strip().splitlines()[-1]), err.getvalue()
+
+
+def release_env() -> dict[str, str]:
+    """The environment of a release run as a process of its own: the user's, without an agent's identity."""
+    env = {key: value for key, value in os.environ.items()
+           if key not in ("KANKAN_INSTANCE", "KANKAN_SESSION", "KANKAN_PROJECT")}
+    env["PYTHONPATH"] = str(Path(__file__).resolve().parent.parent)
+    return env
+
+
+def release_tickets(project: Project) -> list[dict[str, Any]]:
+    return [record for _, record in suitewarden.tickets(project.paths) if record.get("kind") == "release"]

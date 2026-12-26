@@ -1133,7 +1133,7 @@ def _remedies(project: Project, detected: _Detected, fix: bool, failures: Mappin
     def of_instance(name: str, card: Optional[str]) -> str:
         state = detected.liveness.get(name)
         if state is None:
-            return messages.RECONCILE_REMEDY_RELEASE.format(instance=name, short=detected.shorts.get(card or "", card))
+            return messages.RECONCILE_REMEDY_RESET.format(instance=name, short=detected.shorts.get(card or "", card))
         if state == "unavailable":
             text = messages.RECONCILE_REMEDY_RECOVER.format(instance=name)
             return text if running else text + messages.RECONCILE_REMEDY_AND_START.format(start=start)

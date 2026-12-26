@@ -9,11 +9,12 @@ import stat
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, ContextManager, Iterator
+from typing import TYPE_CHECKING, Any, ContextManager, Iterator, Optional
 
 from kankan import gitutil
 from kankan.config import FileLockTimeout, Paths, file_lock, project_lock
 from kankan.errors import KankanError, Status
+from kankan.model_catalog import AgentType
 from kankan.trello import Card
 from kankan import boardsettings, checklists, globalcommands, instances, login, messages, worktrees
 from kankan.adapters import expand, has_full_access, has_shipped_full_access, load_adapter
@@ -172,51 +173,72 @@ def _snapshot(project: Project, instance: str, path: Path) -> Path:
     return path
 
 
+@dataclass(frozen=True)
+class Facts:
+    """What ``unavailable`` needs that is the same for every agent type, read once."""
+    limits: dict[str, dict[str, Any]]
+    logged_out: set[str]
+    paused: dict[str, Optional[float]]
+    card_key: str  # the setting card whose type ``cost_refused`` judges
+    prompt: bool  # whether the request reaches the harness in a prompt file
+
+
+def facts(project: Project, card_key: str, prompt: bool) -> Facts:
+    return Facts(boardsettings.limit_blocks(project), set(login.out(project.paths)), globalcommands.paused(project),
+                 card_key, prompt)
+
+
+def with_prompt(argv: list[str], prompt_file: Path) -> list[str]:
+    """``argv`` run by the wrapper that gives it ``prompt_file`` on its standard input."""
+    return ["bash", str(WRAPPER), str(prompt_file.expanduser().resolve()), "--", *argv]
+
+
+def unavailable(project: Project, agent_type: AgentType, facts: Facts) -> Optional[str]:
+    """Why ``agent_type`` cannot be asked, or None, without starting a harness or running a model check."""
+    harness = agent_type.harness
+    if harness in facts.paused:
+        return messages.TEAMREVIEW_PAUSED.format(harness=harness)
+    adapter = load_adapter(project.main_checkout, harness)
+    if boardsettings.cost_refused(project, facts.card_key, agent_type):
+        return messages.TEAMREVIEW_NOT_FREE.format(type=agent_type.name)  # devin-harness T§8
+    if not facts.prompt and (has_full_access(adapter, adapter.teamreview)
+                             or has_shipped_full_access(harness, adapter.teamreview)):
+        return messages.TEAMREVIEW_NEEDS_PROMPT.format(type=agent_type.name)
+    argv = expand(adapter.teamreview, model=agent_type.model, effort=agent_type.effort)
+    if not argv:
+        return messages.TEAMREVIEW_NO_COMMAND.format(harness=harness)
+    if shutil.which(argv[0]) is None:
+        return messages.TEAMREVIEW_NOT_INSTALLED.format(harness=harness)
+    # claude-model-checks T§2: a logout, a usage limit and a rejection skip the teammate with their reason
+    status = boardsettings.check_status(project, agent_type)
+    if harness in facts.logged_out or status == "logged_out":
+        return messages.TEAMREVIEW_LOGGED_OUT.format(harness=harness)
+    if harness in facts.limits or status == "limit":
+        episode = facts.limits.get(harness) or {"cause": None}
+        return messages.TEAMREVIEW_LIMITED.format(harness=harness,
+                                                  reason=boardsettings.limit_text(episode, harness))
+    if status == "rejected":
+        return messages.TEAMREVIEW_MODEL_REJECTED.format(harness=harness)
+    return None
+
+
 def teammates(project: Project, prompt_file: Path | None = None, *, cwd: Path | None = None,
               skip_reason: str | None = None, timeout_minutes: int | None = None) -> TeamReview:
     """Resolve effective settings and local commands, without starting a harness or running a model check."""
     notes: list[str] = []
     available: list[Teammate] = []
     if skip_reason is None:
-        limits = boardsettings.limit_blocks(project)
-        logged_out = set(login.out(project.paths))
-        paused = globalcommands.paused(project)
+        read = facts(project, boardsettings.TEAMREVIEW, prompt_file is not None)
         for agent_type in boardsettings.teammates(project):
-            harness = agent_type.harness
-            if harness in paused:
-                notes.append(messages.TEAMREVIEW_PAUSED.format(harness=harness))
+            reason = unavailable(project, agent_type, read)
+            if reason is not None:
+                notes.append(reason)
                 continue
-            adapter = load_adapter(project.main_checkout, harness)
-            if boardsettings.cost_refused(project, boardsettings.TEAMREVIEW, agent_type):
-                notes.append(messages.TEAMREVIEW_NOT_FREE.format(type=agent_type.name))  # devin-harness T§8
-                continue
-            if prompt_file is None and (has_full_access(adapter, adapter.teamreview)
-                                        or has_shipped_full_access(harness, adapter.teamreview)):
-                notes.append(messages.TEAMREVIEW_NEEDS_PROMPT.format(type=agent_type.name))
-                continue
+            adapter = load_adapter(project.main_checkout, agent_type.harness)
             argv = expand(adapter.teamreview, model=agent_type.model, effort=agent_type.effort)
-            if not argv:
-                notes.append(messages.TEAMREVIEW_NO_COMMAND.format(harness=harness))
-                continue
-            if shutil.which(argv[0]) is None:
-                notes.append(messages.TEAMREVIEW_NOT_INSTALLED.format(harness=harness))
-                continue
-            # claude-model-checks T§2: a logout, a usage limit and a rejection skip the teammate with their reason
-            status = boardsettings.check_status(project, agent_type)
-            if harness in logged_out or status == "logged_out":
-                notes.append(messages.TEAMREVIEW_LOGGED_OUT.format(harness=harness))
-                continue
-            if harness in limits or status == "limit":
-                episode = limits.get(harness) or {"cause": None}
-                notes.append(messages.TEAMREVIEW_LIMITED.format(
-                    harness=harness, reason=boardsettings.limit_text(episode, harness)))
-                continue
-            if status == "rejected":
-                notes.append(messages.TEAMREVIEW_MODEL_REJECTED.format(harness=harness))
-                continue
             if prompt_file is not None:
-                argv = ["bash", str(WRAPPER), str(prompt_file.expanduser().resolve()), "--", *argv]
-            available.append(Teammate(agent_type.name, harness, agent_type.model, agent_type.effort, argv,
+                argv = with_prompt(argv, prompt_file)
+            available.append(Teammate(agent_type.name, agent_type.harness, agent_type.model, agent_type.effort, argv,
                                       shlex.join(argv)))
     if not available and skip_reason is None:
         skip_reason = messages.TEAMREVIEW_NO_TEAMMATE

@@ -387,9 +387,9 @@ def test_remedy_with_the_dispatcher_running_and_given_up(project, fake_trello):
 
 def test_remedy_recover_release_and_stranded(project, fake_trello):
     """Reconcile-fix F§5 test 3: an `unavailable` instance names `kankan instance recover <instance> --kill` (and
-    starting kankan when it is not running); a card held by an instance that no longer exists names `kankan release
-    <short> --force`; a card held by a dead instance whose worktree is gone gets the repair remedy on both of its
-    lines in report mode."""
+    starting kankan when it is not running); a card held by an instance that no longer exists names `kankan reset
+    <short>`; a card held by a dead instance whose worktree is gone gets the repair remedy on both of its lines in
+    report mode."""
     held = dead_holder(project, fake_trello, "impl-claude-1", "Held by a survivor's instance")
     survivor = subprocess.Popen(["sleep", "1000"])
     try:
@@ -407,7 +407,7 @@ def test_remedy_recover_release_and_stranded(project, fake_trello):
         assert "`kankan instance recover impl-claude-1 --kill`" in recover and "`kankan up`" in recover
         assert remedy_of(issues, "instance_unavailable", "impl-claude-1") == recover
         release = remedy_of(issues, "holder_not_alive", gone["id"])
-        assert f"`kankan release {gone['shortLink']} --force`" in release and "no instance impl-claude-5" in release
+        assert f"`kankan reset {gone['shortLink']}`" in release and "no instance impl-claude-5" in release
         assert remedy_of(issues, "holder_not_alive", lost["id"]) == messages.RECONCILE_REMEDY_FIX
         assert remedy_of(issues, "stranded_card", lost["id"]) == messages.RECONCILE_REMEDY_FIX
         with dispatcher_running(project):

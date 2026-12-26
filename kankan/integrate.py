@@ -332,33 +332,35 @@ def _kill_group(pgid: int) -> None:
             clock.sleep(0.5)
 
 
-def _run_tests(command: str, worktree: Path, timeout: float) -> tuple[bool, bool, int, str]:
+def run_command(command: str, worktree: Path, timeout: float, tail: int = OUTPUT_TAIL) -> tuple[bool, bool, int, str]:
     """``bash -c <command>`` in the worktree, its own process group, stdin from ``/dev/null``, output to a temporary
-    file (never a pipe: a background child keeping it open must not block), the group killed at the end: (ok, timed
-    out, exit code, the output's last ``OUTPUT_TAIL`` characters)."""
+    file (never a pipe: a background child keeping it open must not block), the group killed at the end, also when the
+    wait is interrupted: (ok, timed out, exit code, the output's last ``tail`` characters)."""
     timed_out = False
     with tempfile.TemporaryFile() as output_file:
         proc = subprocess.Popen(["bash", "-c", command], cwd=str(worktree), stdout=output_file,
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
         try:
-            proc.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-        _kill_group(proc.pid)
-        proc.wait()
+            try:
+                proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+        finally:
+            _kill_group(proc.pid)
+            proc.wait()
         output_file.seek(0, os.SEEK_END)
         size = output_file.tell()
-        output_file.seek(max(0, size - OUTPUT_TAIL * 4))
+        output_file.seek(max(0, size - tail * 4))
         output = output_file.read()
-    tail = (output or b"").decode("utf-8", "replace")[-OUTPUT_TAIL:]
-    return proc.returncode == 0 and not timed_out, timed_out, proc.returncode, tail
+    text = (output or b"").decode("utf-8", "replace")[-tail:]
+    return proc.returncode == 0 and not timed_out, timed_out, proc.returncode, text
 
 
 def _verify_in_turn(ctx: AgentContext, tested: str, command: str, wait_seconds: Optional[int]
                     ) -> dict[str, Any] | tuple[Path, bool, bool, int, str, int]:
     """Suite warden T§9: the verification as a full test run of its own ticket. The answer of
     ``kankan suite wait`` while the agent has to wait for it (the signal is sent), otherwise the ticket's folder,
-    what ``_run_tests`` gives, and the time limit the run had."""
+    what ``run_command`` gives, and the time limit the run had."""
     found = suitewarden.verification(ctx, tested, command)
     if found is None or found[1]["state"] in ("not_run", "stopped", "cancelled", "crashed"):
         partners.require_none_active(ctx.project, ctx.instance, str(ctx.task["id"]))
@@ -415,7 +417,7 @@ def verify(ctx: AgentContext, tested: str, wait_seconds: Optional[int] = None) -
         ticket_dir, ok, timed_out, code, tail, limit = outcome_of_run
         timeout = float(limit)
     else:
-        ok, timed_out, code, tail = _run_tests(command, ctx.worktree, timeout)
+        ok, timed_out, code, tail = run_command(command, ctx.worktree, timeout)
     problems = _preconditions(ctx, tested)
     if problems:
         raise KankanError(Status.NEEDS_ACTION, messages.VERIFY_CHANGED.format(problems="; ".join(problems)),

@@ -148,7 +148,7 @@ When a release newer than the installed kankan exists, `kankan up`, `kankan star
 
 ## 8. Out of scope
 
-- Running the full test suite and merging into the maintainer's branch before a release, which belong to the card [e3rBikc8](https://trello.com/c/e3rBikc8). `kkghrelease` is used after them.
+- Running the full test suite and merging into the maintainer's branch before a release, which `kankan release` does ([release F§3](release_spec_functional.md)). `kkghrelease` is used after it.
 - Releasing other projects with `kkghrelease`: it is only for kankan on GitHub.
 - An uninstall command, automatic updates, and a setting to turn off the notice.
 - A notice of new versions on the Trello board.

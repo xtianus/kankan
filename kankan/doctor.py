@@ -516,7 +516,7 @@ def check_branches(project: Project, fix: bool) -> List[Check]:
         age = (datetime.now(timezone.utc) - min(map(datetime.fromisoformat, dates))).days if dates else 0
         if age >= STALE_DAYS:
             checks.append(Check("divergence", WARN, messages.DOCTOR_STALE.format(detail=detail, days=age),
-                                f"git merge {default} on {user}"))
+                                "kankan release"))
         else:
             checks.append(Check("divergence", OK, detail))
     for row in data["branches"]:
@@ -642,7 +642,7 @@ def _repair_lists_and_labels(project: Project, fix: bool, found: Found) -> None:
         snap = project.board.snapshot(LIVE)
         # without a terminal, an open list of the exact name is adopted without a question
         known = listnames.current(project.paths.repo)
-        init.ensure_lists(fresh, project.trello, snap, init._Asker(lambda _question: "", interactive=False),
+        init.ensure_lists(fresh, project.trello, snap, init.Asker(lambda _question: "", interactive=False),
                           list_prefix=known, old_list_prefix=known)
         init.ensure_labels(fresh, project.trello, project.board.snapshot(LIVE))
         config.save_config(project.paths, fresh)

@@ -3,14 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
+import signal
 import sys
 import time
 import traceback
 from dataclasses import asdict
 from pathlib import Path
-from typing import Any, Callable, NoReturn, TextIO, TypeAlias
+from typing import Any, Callable, Iterator, NoReturn, TextIO, TypeAlias
 
 from kankan import __version__, auditlog
 from kankan.boardreader import LIVE
@@ -43,8 +45,9 @@ EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "
 # and alert A1 on a board of another version (operations technical §3, agents technical §6.1): a refusal by the
 # frame would only make the supervisor restart them.
 # ``card`` checks the binding on the same live read that chooses its list (card creation T§2) or finds its card (card
-# reading and editing T§2).
-SELF_CHECKING_COMMANDS = frozenset({"init", "dispatcher", "supervisor", "launcher", "card"})
+# reading and editing T§2). ``release`` needs no board when the suite passes, and checks it before it writes to it
+# (release T§2).
+SELF_CHECKING_COMMANDS = frozenset({"init", "dispatcher", "supervisor", "launcher", "card", "release"})
 
 
 def _common() -> argparse.ArgumentParser:
@@ -82,9 +85,14 @@ def build_parser() -> argparse.ArgumentParser:
     recover = instance_sub.add_parser("recover", parents=[_common()], help=messages.INSTANCE_RECOVER_HELP)
     recover.add_argument("instance")
     recover.add_argument("--kill", action="store_true", help=messages.INSTANCE_KILL_HELP)
+    reset = sub.add_parser("reset", parents=[_common()], help=messages.RESET_HELP)
+    reset.add_argument("card", metavar="<card>")
     release = sub.add_parser("release", parents=[_common()], help=messages.RELEASE_HELP)
-    release.add_argument("card", metavar="<card>")
-    release.add_argument("--force", action="store_true", help=messages.RELEASE_FORCE_HELP)
+    how = release.add_mutually_exclusive_group()
+    how.add_argument("--skip-tests", action="store_true", help=messages.RELEASE_SKIP_TESTS_HELP)
+    how.add_argument("--find-test-command", action="store_true", help=messages.RELEASE_FIND_HELP)
+    release.add_argument("card", nargs="*", help=argparse.SUPPRESS)  # the former command: refused, naming `reset`
+    release.add_argument("--force", action="store_true", help=argparse.SUPPRESS)
     sub.add_parser("claims", parents=[_common()], help=messages.CLAIMS_HELP)
     purge = sub.add_parser("purge-remote", parents=[_common()], help=messages.PURGE_REMOTE_HELP)
     purge.add_argument("--remote", default="origin", help=messages.PURGE_REMOTE_REMOTE_HELP)
@@ -467,13 +475,58 @@ def _cmd_instance(args: argparse.Namespace) -> CommandResult:
 COMMANDS["instance"] = _cmd_instance
 
 
-def _cmd_release(args: argparse.Namespace) -> CommandResult:
-    """``kankan release <card> --force`` (operations technical §5.2)."""
+def _cmd_reset(args: argparse.Namespace) -> CommandResult:
+    """``kankan reset <card>`` (operations technical §5.2)."""
     from kankan import admin
-    data = admin.release_force(_user_project(args), args.card, args.force)
-    return data, messages.ADMIN_RELEASE_DONE.format(
+    data = admin.reset(_user_project(args), args.card)
+    return data, messages.ADMIN_RESET_DONE.format(
         short=data["short"], holder=data["old_holder"] or "no instance",
-        detached=messages.ADMIN_RELEASE_DETACHED if data["detached"] else "")
+        detached=messages.ADMIN_RESET_DETACHED if data["detached"] else "")
+
+
+COMMANDS["reset"] = _cmd_reset
+
+
+@contextlib.contextmanager
+def _ended_like_ctrl_c() -> Iterator[None]:
+    """Within the block, a closed terminal or a SIGTERM raises ``KeyboardInterrupt``, as Ctrl-C does (release T§2). Later
+    signals are ignored: what the first one ends is ended to the last process. A signal that is ignored at the start
+    (``nohup``, a background job of a script) stays ignored."""
+    def interrupt(*_: object) -> None:
+        for number in previous:
+            signal.signal(number, signal.SIG_IGN)
+        raise KeyboardInterrupt
+    previous = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+                if signal.getsignal(number) != signal.SIG_IGN}
+    for number in previous:
+        signal.signal(number, interrupt)
+    try:
+        yield
+    finally:
+        for number, handler in previous.items():
+            signal.signal(number, handler)
+
+
+def _cmd_release(args: argparse.Namespace) -> CommandResult:
+    """``kankan release [--skip-tests | --find-test-command]`` (release T§2)."""
+    if args.card or args.force:
+        raise KankanError(Status.USAGE_ERROR, messages.RELEASE_NO_CARD)
+    if _by_agent():
+        raise KankanError(Status.USAGE_ERROR, messages.RELEASE_BY_AGENT)
+    from kankan import init, release, releasefind
+    try:
+        with _ended_like_ctrl_c():
+            if args.find_test_command:
+                asked = sys.stdin.isatty() and not getattr(args, "json", False)
+                return releasefind.run(check_board_version(), init.Asker(_ask_on_stderr, asked), _say)
+            return release.run(Project.open(os.getcwd()), skip_tests=args.skip_tests, say=_say)
+    except KeyboardInterrupt:  # before the release began
+        raise release.refusal("interrupted", messages.RELEASE_INTERRUPTED) from None
+
+
+def _ask_on_stderr(question: str) -> str:
+    print(question, end="", file=sys.stderr, flush=True)
+    return input()
 
 
 COMMANDS["release"] = _cmd_release
@@ -902,15 +955,16 @@ def _cmd_inspector_run(args: argparse.Namespace) -> CommandResult:
     raise SystemExit(inspector_run.worker_main(args.directory))
 
 
-def _suite_by_agent() -> bool:
-    """Whether ``kankan suite`` is an agent's (suite warden T§6): a launcher's agent, or a partner, which is refused."""
+def _by_agent() -> bool:
+    """Whether an agent runs the command: a launcher's agent, or a partner. ``kankan suite`` is then an agent's (suite
+    warden T§6), and ``kankan release`` is refused (release T§2)."""
     from kankan import partners
     return bool(os.environ.get("KANKAN_INSTANCE")) or partners.partner_of_this_process() is not None
 
 
 def _cmd_suite(args: argparse.Namespace) -> CommandResult:
     from kankan import suitewarden
-    if not _suite_by_agent():
+    if not _by_agent():
         return _suite_of_user(args)
     ctx, _ = _agent("suite", args)
     paths = ctx.project.paths
@@ -1079,7 +1133,7 @@ def main(argv: list[str] | None = None) -> int:
         handler = COMMANDS.get(command)
         if handler is None:
             raise KankanError(Status.USAGE_ERROR, messages.V2_NOT_IMPLEMENTED.format(command=args.command))
-        if args.command in AGENT_COMMANDS or (args.command == "suite" and _suite_by_agent()):  # skills technical §5.1: the code identity is checked first
+        if args.command in AGENT_COMMANDS or (args.command == "suite" and _by_agent()):  # skills technical §5.1: the code identity is checked first
             from kankan import agentcmds, partners
             attempt = partners.partner_of_this_process()  # strong-weak T§9: before anything that could act
             if attempt is not None:

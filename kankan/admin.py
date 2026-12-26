@@ -1,6 +1,6 @@
-"""The administration commands (operations technical §5.2; agents technical §7.5): ``kankan instance recover``, ``kankan release --force``, ``kankan claims`` and
-``kankan purge-remote``. Each runs its ref changes under the project lock and is recorded in the audit log; kills
-and Trello calls happen outside the lock."""
+"""The administration commands (operations technical §5.2; agents technical §7.5): ``kankan instance recover``,
+``kankan reset``, ``kankan claims`` and ``kankan purge-remote``. Each runs its ref changes under the project lock
+and is recorded in the audit log; kills and Trello calls happen outside the lock."""
 
 from __future__ import annotations
 
@@ -96,7 +96,7 @@ def _recover_instance(project: Project, instance: str, kill: bool, tmux: Optiona
     return value, fenced, held
 
 
-# ---------------------------------------------------------------------- release --force (operations T§5.2)
+# ---------------------------------------------------------------------- reset (operations T§5.2)
 
 def _find_record(project: Project, card: str) -> RefValue:
     match = _SHORT.match(card.strip())
@@ -111,14 +111,12 @@ def _find_record(project: Project, card: str) -> RefValue:
     raise KankanError(Status.USAGE_ERROR, messages.ADMIN_NO_RECORD.format(card=short))
 
 
-def release_force(project: Project, card: str, force: bool) -> Dict[str, Any]:
+def reset(project: Project, card: str) -> Dict[str, Any]:
     """Under the project lock: clear the record's holder (assignment, held, session and holder type with it;
     ``claim_order`` stays), in the same transaction as the holder's instance ref losing its session when ``holder``
     was set (fencing its agent commands and a pending ``integrate``); then detach the old holder's worktree when the
     instance is ``free`` or ``dead`` and the worktree is clean and on the card branch. After the lock, the card's
-    title prefix is removed and the release commented. The card stays where it is."""
-    if not force:
-        raise KankanError(Status.USAGE_ERROR, messages.ADMIN_RELEASE_NEEDS_FORCE)
+    title prefix is removed and the reset commented. The card stays where it is."""
     with project_lock(project.paths):
         value = _find_record(project, card)
         record = Record.from_blob(value.meta)
@@ -143,14 +141,14 @@ def release_force(project: Project, card: str, force: bool) -> Dict[str, Any]:
                     and not worktrees.dirty_files(worktree):
                 worktrees.detach(worktree)
                 detached = True
-        project.log("admin_release", card=record.card, old_holder=holder, old=value.oid, detached=detached)
+        project.log("admin_reset", card=record.card, old_holder=holder, old=value.oid, detached=detached)
     # the Trello writes after the lock (workflow T§3.4), as a transition's comment: the prefix and the comment
     trello_card = project.board.card(record.card, LIVE)
     if trello_card is not None:
         fastpoll_titles.mutate_workflow_title(
             project, record.card, lambda eff: prefix.plain_title(eff) if prefix.plain_title(eff) != eff else None)
         try:
-            project.trello.comment_once(record.card, messages.ADMIN_RELEASED, f"admin-release-{value.oid}")
+            project.trello.comment_once(record.card, messages.ADMIN_RESET, f"admin-reset-{value.oid}")
         except KankanError as err:
             project.log("comment_failed", card=record.card, error=err.message)
     return {"card": record.card, "short": record.short, "old_holder": holder, "detached": detached}

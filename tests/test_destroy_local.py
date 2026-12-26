@@ -9,7 +9,7 @@ import pytest
 
 from kankan.config import Paths
 from kankan.errors import KankanError, Status
-from kankan import destroy, init, instances, messages, tune
+from kankan import destroy, init, instances, messages, release, tune, worktrees
 from kankan.instancestate import update_state
 from kankan.project import Project
 from tests.conftest import git
@@ -993,3 +993,59 @@ def test_block_snapshot_files_link_is_never_followed(kproject, tmp_path, monkeyp
         assert not plan.empty
     finally:
         os.chmod(outside / "locked", 0o700)
+
+
+# --- The release folder (release T§8) ------------------------------------------------------------------------
+
+def release_wt(project):
+    """The folder of ``kankan release``, at the integration branch's tip."""
+    return release.folder(project, git(project.paths.repo, "rev-parse", "main"))
+
+
+def test_release_folder_is_a_disposable_target(kproject):
+    project = with_seats(kproject)
+    path = release_wt(project)
+    (path / "README.md").write_text("changed by the suite\n")
+    (path / "new.txt").write_text("left behind\n")
+    target = only_target(plan_of(project.paths.repo))
+    assert target.path == path and target.disposable and not target.at_risk
+    assert not target.dirty and not target.missing
+
+
+def test_release_folder_missing_is_still_a_target(kproject):
+    project = with_seats(kproject)
+    path = release_wt(project)
+    shutil.rmtree(path)
+    target = only_target(plan_of(project.paths.repo))
+    assert target.path == path and target.missing and target.disposable and not target.at_risk
+
+
+@pytest.mark.parametrize("marker", ["none", "link"])
+def test_release_folder_without_marker_is_kept(kproject, tmp_path, marker):
+    project = with_seats(kproject)
+    path = project.paths.worktree_root / "release"
+    git(project.paths.repo, "worktree", "add", "-q", "--detach", str(path), "main")
+    if marker == "link":
+        (tmp_path / "real").write_text("release\n")
+        os.symlink(tmp_path / "real", worktrees.git_dir(path) / release.MARKER)
+    plan = plan_of(project.paths.repo)
+    assert plan.worktrees == [] and plan.kept_worktrees == [path]
+
+
+def test_release_folder_on_a_branch_is_kept(kproject):
+    project = with_seats(kproject)
+    path = release_wt(project)
+    git(path, "switch", "-q", "-c", "mine")
+    plan = plan_of(project.paths.repo)
+    assert plan.worktrees == [] and plan.kept_worktrees == [path]
+
+
+def test_release_lock_is_kept_and_its_state_listed(kproject):
+    kdir = kproject.paths.kankan_dir
+    for name in ("release/lock", "release/state.json", "release/output.log", "release/sub/lock"):
+        (kdir / name).parent.mkdir(parents=True, exist_ok=True)
+        (kdir / name).write_text("")
+    rel = {str(path.relative_to(kdir)) for path in plan_of(kproject.paths.repo).state}
+    assert {"release/state.json", "release/output.log", "release/sub/lock"} <= rel
+    assert "release/lock" not in rel
+

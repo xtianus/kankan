@@ -1,11 +1,13 @@
 """The integration phase (workflow technical §10): ``kankan sync``, ``verify``, ``integrate``, ``tests-failed`` and
 ``done`` in integration, through the version 0.2 command line as an integrator runs them."""
 import json
+import signal
 import subprocess
+import time
 
 import pytest
 
-from kankan import faults, gitutil
+from kankan import faults, gitutil, procutil
 from kankan.boardreader import LIVE
 from kankan.refstore import card_ref
 from kankan import cards, checklists, instances, instancestate, integrate, messages, tune
@@ -34,6 +36,35 @@ def test_phase_tests(policy, expected):
         phases = ("analysis", "impl", "review", "integration")
         assert tuple(integrate.phase_tests(phase, policy, verify) for phase in phases) == (
             *expected[:3], expected[4 if verify else 3])
+
+
+def test_run_command_tail_length(tmp_path):
+    ok, timed_out, code, tail = integrate.run_command("printf abcdefgh", tmp_path, 30, tail=3)
+    assert (ok, timed_out, code, tail) == (True, False, 0, "fgh")
+
+
+def test_run_command_interrupted_leaves_no_process(tmp_path):
+    """Release T§4.2: a ``KeyboardInterrupt`` while the command runs still ends its whole process group."""
+    pids = tmp_path / "pids"
+
+    def interrupt(*_):
+        if pids.exists() and len(pids.read_text().split()) == 2:
+            signal.setitimer(signal.ITIMER_REAL, 0)
+            raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGALRM, interrupt)
+    try:
+        signal.setitimer(signal.ITIMER_REAL, 0.1, 0.1)
+        with pytest.raises(KeyboardInterrupt):
+            integrate.run_command(f"sleep 60 & echo $$ $! > {pids}; wait", tmp_path, 30)
+    finally:
+        signal.setitimer(signal.ITIMER_REAL, 0)
+        signal.signal(signal.SIGALRM, previous)
+    deadline = time.monotonic() + 5
+    found = [int(pid) for pid in pids.read_text().split()]
+    while any(procutil.alive(pid, None) for pid in found) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    assert not [pid for pid in found if procutil.alive(pid, None)]
 
 
 def test_diff_paths_known_unknown_and_gitlinks(git_repo):
@@ -624,7 +655,7 @@ def test_branch_move_during_verification_requires_sync(project, fake, agents, mo
     repo = project.paths.repo
     tree = git(repo, "rev-parse", f"{base}^{{tree}}")
     moved = git(repo, "commit-tree", tree, "-p", base, "-m", "Advance integration during verification")
-    run_tests = integrate._run_tests
+    run_tests = integrate.run_command
 
     def run_then_move(command, worktree, timeout):
         result = run_tests(command, worktree, timeout)
@@ -632,7 +663,7 @@ def test_branch_move_during_verification_requires_sync(project, fake, agents, mo
         return result
 
     with monkeypatch.context() as patch:
-        patch.setattr(integrate, "_run_tests", run_then_move)
+        patch.setattr(integrate, "run_command", run_then_move)
         code, envelope = agent.run("verify", "--tested", tested)
     assert code == 14 and envelope["status"] == "needs_action"
     assert "run `kankan sync` first" in envelope["message"]

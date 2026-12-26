@@ -34,7 +34,7 @@ and sets each issue's `remedy` from a message constant (`messages.RECONCILE_REME
 | Kind | Remedy |
 |---|---|
 | `holder_not_alive` of a card that also has `stranded_card` | the remedy of `stranded_card` (below) |
-| `holder_not_alive` naming an instance that does not exist | `REMEDY_RELEASE` with the card's short link (`kankan release <short> --force`) |
+| `holder_not_alive` naming an instance that does not exist | `REMEDY_RESET` with the card's short link (`kankan reset <short>`) |
 | `holder_not_alive` naming a `dead` or `free` instance, `instance_dead` | not `running`: `REMEDY_START` with `start` only (no instance name, so all such issues form one group); `running` and `gave_up`: `REMEDY_GAVE_UP` (`kankan up`); `running`: `REMEDY_DISPATCHER_RESTARTS` |
 | `holder_not_alive` naming an `unavailable` instance, `instance_unavailable` | `REMEDY_RECOVER` (`kankan instance recover <instance> --kill`), with `REMEDY_AND_START` (`start`) appended when not `running` |
 | `reassignment_pending` | `running`: `REMEDY_REASSIGN_RUNNING`; else `REMEDY_START` |
@@ -72,7 +72,7 @@ The `reconcile` check (`doctor.py`, after `_control_cards_in_phases`) keeps `WAR
 
 In `tests/test_reconcile.py`, with the fake Trello and the instance fixtures already used there (a dispatcher flock held or not to stand for kankan running, a `stop.json` written or not, a process record with `gave_up`):
 - the remedy of dead holders and their instances, two instances grouped under one remedy line when kankan is not running, for: not running without and with a stop record (`kankan up`, `kankan start`), running, running and given up ([F§5](reconcile-fix_spec_functional.md#5-acceptance-tests) tests 1–2); a second `--fix` repeats the same text and repairs nothing;
-- an `unavailable` instance (a recorded surviving process) names `kankan instance recover <instance> --kill`; a holder with no instance ref gets `kankan release <short> --force`; a dead holder whose worktree is missing gets `REMEDY_FIX` on both `holder_not_alive` and `stranded_card` (test 3);
+- an `unavailable` instance (a recorded surviving process) names `kankan instance recover <instance> --kill`; a holder with no instance ref gets `kankan reset <short>`; a dead holder whose worktree is missing gets `REMEDY_FIX` on both `holder_not_alive` and `stranded_card` (test 3);
 - a `_fix_stranded` skip (holder made alive between detection and repair, with a monkeypatched liveness) and a Trello refusal (the fake Trello failing the move) give `REMEDY_FIX_FAILED` with their reasons;
 - `--fix` removing a stale prefix: one `fixed` line, no `stale_prefix` line after it, "No issues remain."; `--fix` with nothing to repair: "Nothing was repaired." (test 4);
 - report mode: `REMEDY_FIX` under `stale_prefix`; `REMEDY_DONE_WITHOUT_MERGE` under a `Done` card without merge (test 5);

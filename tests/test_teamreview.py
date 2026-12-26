@@ -250,6 +250,40 @@ def test_a_teammate_no_longer_free_is_skipped_with_a_note(agents, agent_path, tm
     assert (boardsettings.TEAMREVIEW, "devin-gpt63astra-medium") in asked
 
 
+@pytest.mark.parametrize("reason", [None, "paused", "not_free", "logged_out", "limit", "rejected"])
+def test_unavailable_gives_the_reason_of_one_type(agents, tmp_path, monkeypatch, reason):
+    """Release T§7: the filter of ``teammates`` for one type, with what is read once in ``Facts``."""
+    fake_harnesses(tmp_path, monkeypatch)
+    project = agents.project
+    agent_type = boardsettings.teammates(project)[0]
+    harness = agent_type.harness
+    expected = None
+    if reason == "paused":
+        globalcommands.save(project.paths, {harness: {"always": {"until": None, "name": None}}})
+        expected = messages.TEAMREVIEW_PAUSED.format(harness=harness)
+    elif reason == "not_free":
+        monkeypatch.setattr(boardsettings, "cost_refused", lambda *_: True)
+        expected = messages.TEAMREVIEW_NOT_FREE.format(type=agent_type.name)
+    elif reason == "logged_out":
+        monkeypatch.setattr(boardsettings, "check_status", lambda *_: "logged_out")
+        expected = messages.TEAMREVIEW_LOGGED_OUT.format(harness=harness)
+    elif reason == "limit":
+        episode = {"id": f"{harness}-1", "cause": "weekly limit"}
+        monkeypatch.setattr(boardsettings, "limit_blocks", lambda project: {harness: episode})
+        expected = messages.TEAMREVIEW_LIMITED.format(harness=harness,
+                                                      reason=boardsettings.limit_text(episode, harness))
+    elif reason == "rejected":
+        monkeypatch.setattr(boardsettings, "check_status", lambda *_: "rejected")
+        expected = messages.TEAMREVIEW_MODEL_REJECTED.format(harness=harness)
+    facts = teamreview.facts(project, boardsettings.TEAMREVIEW, True)
+    assert teamreview.unavailable(project, agent_type, facts) == expected
+
+
+def test_with_prompt_wraps_the_command(tmp_path):
+    argv = teamreview.with_prompt(["codex", "-x"], tmp_path / "prompt")
+    assert argv == ["bash", str(teamreview.WRAPPER), str((tmp_path / "prompt").resolve()), "--", "codex", "-x"]
+
+
 @pytest.mark.parametrize("skipped_phase", ["analysis", "impl"])
 @pytest.mark.parametrize("use_default", [True, False])
 def test_skip_option_per_phase(agents, skipped_phase, use_default, tmp_path, monkeypatch):

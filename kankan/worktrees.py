@@ -63,9 +63,10 @@ def checkout(worktree: PathLike, branch: str) -> None:
     gitutil.run(worktree, ["checkout", "-q", branch])
 
 
-def dirty_files(worktree: PathLike) -> List[str]:
-    """Modified tracked files and untracked files not ignored (§11 "clean worktree")."""
-    raw = gitutil.run(worktree, ["status", "--porcelain=v1", "-z", "--untracked-files=normal"]).stdout
+def dirty_files(worktree: PathLike, untracked: str = "normal") -> List[str]:
+    """Modified tracked files and untracked files not ignored (§11 "clean worktree"); only tracked ones with
+    ``untracked="no"``."""
+    raw = gitutil.run(worktree, ["status", "--porcelain=v1", "-z", f"--untracked-files={untracked}"]).stdout
     result = []
     entries = raw.split("\0")
     index = 0
