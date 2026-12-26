@@ -265,7 +265,7 @@ class _Release:
             return float(record.get("seconds") or 0)
         if state not in ("failed", "timeout"):
             text = suitewarden.result_text(directory, record)
-            if state == "crashed":  # a runner that never started left no output, only its own log
+            if state == "crashed" and not (directory / "output.log").exists():  # it never started: only its own log
                 text = f"{text} {messages.SUITE_LOG.format(log=directory / 'runner.log')}"
             raise refusal(str(state), messages.RELEASE_NOT_TESTED.format(text=text))
         raise self.failed(directory, record, log)

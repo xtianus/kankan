@@ -97,7 +97,7 @@ The suite always runs through a runner of [suite warden T§5](suitewarden_spec_t
 |---|---|
 | `passed` | [§5](#5-moving-the-user-branch). `changed_files` are ignored: only the suite writes in the folder |
 | `failed`, `timeout` | `output.log` copied to `release/output.log` (when the copy fails, the ticket's own `output.log` is named instead); its tail and that path go to stderr before the board is asked, and the outcome repeats the failure in short; then [§6](#6-the-fix-card) |
-| `stopped`, `cancelled`, `not_run`, `crashed` | `needs_action` with `suitewarden.state_text`; no card |
+| `stopped`, `cancelled`, `not_run`, `crashed` | `needs_action` with `suitewarden.result_text`, and the path of `runner.log` when a crashed run left no `output.log`; no card |
 
 ## 5. Moving the user branch
 
