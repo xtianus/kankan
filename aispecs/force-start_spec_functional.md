@@ -1,6 +1,6 @@
 # Force start — functional specification (not implemented)
 
-Card [`mEX9ezvX`](https://trello.com/c/mEX9ezvX). A card that waits only because every agent is taken gets a `Force start` checkbox. Ticking it makes kankan start an extra agent for that card.
+Card [`mEX9ezvX`](https://trello.com/c/mEX9ezvX). A card that waits only because every agent is taken, or because the usage allowance of a harness is reserved, gets a `Force start` checkbox. Ticking it makes kankan give the card to an agent all the same, starting an extra one when needed.
 
 It changes [workflow F§4.3](workflow_spec_functional.md#43-card-checklists) (a new item of `User Commands`) and [agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch) (when a card is taken).
 
@@ -12,14 +12,16 @@ In each phase, kankan limits the agents at work in two ways ([agents F§6](workf
 
 In this file, a **slot** is the room these two limits leave for one more agent. A card that finds no slot waits, even when it is urgent or needs only a short answer. Today the user can only raise the maximum, which does not lift the first limit, or wait.
 
+**The usage reserve** is a feature of its own, on card [`09D6w8LB`](https://trello.com/c/09D6w8LB): while the user reserves part of the usage allowance of a harness, its paid agents take no new card. `Force start` ignores the reserve too. The two features can be implemented in either order. What this file says about the reserve comes with the second one, and until then only slots count.
+
 ## 2. When the item appears
 
-kankan adds the unticked item **`Force start`** to the card's `User Commands` checklist when the card waits in `Analysis`, `Implementation` or `Review` and a missing slot is the only thing that keeps it from starting: with one more slot, an agent would take it now. It does so within one poll of the board, and adds the checklist when the card has none.
+kankan adds the unticked item **`Force start`** to the card's `User Commands` checklist when the card waits in `Analysis`, `Implementation` or `Review` and only a missing slot, a usage reserve or both keep it from starting: with one more slot and no reserve, an agent would take it now. It does so within one poll of the board, and adds the checklist when the card has none.
 
 - It applies to task cards, question cards and merge-request cards.
 - A card that is taken at once never gets the item.
 - A card that waits for something else does not get it, since a tick could not start it. This covers `HOLD`, a missing description, an unfinished dependency, an overlap with a started card, an approval, and any other reason that comes before the choice of an agent. It also covers a card whose only possible agents are logged out, paused on `Global Commands`, stopped by a usage limit, out of usage allowance, not starting, or without a valid model check.
-- When one harness has no slot and another cannot work for one of those reasons, the card gets the item: the first one could start.
+- When one harness has no slot and another cannot work for one of those reasons, the card gets the item: the first one could start. The same holds when one harness is reserved.
 - Whether a harness has usage allowance left is judged by its last known reading, and an unknown allowance counts as available. After the tick, a new reading can therefore still show that the allowance is used up, and the card waits for that.
 - `Integration` never offers it. A second integrator would make the first one's synchronization and tests useless, or have its own made useless.
 
@@ -27,10 +29,11 @@ kankan posts no comment about the item, and notifies nobody.
 
 ## 3. When the user ticks it
 
-Within one poll of the board, kankan gives the card to an agent without looking at the two limits.
+Within one poll of the board, kankan gives the card to an agent without looking at the two limits or at the usage reserve.
 
-- **The other rules hold.** The agent is chosen as for any card: the ticked `do not use` items, the implementer label, the login, the pauses, the usage limits and allowances, and the preference among the agents that remain ([harness-usage F§4](harness-usage_spec_functional.md#4-which-type-takes-a-card)). Before kankan chooses a paid agent it may have to read the usage allowance, which delays the card by up to a minute, as today.
-- **A free slot comes first.** kankan first applies today's rules, limits included. Only when they give the card to nobody does it choose again among all the agents that could take the card with one more slot. In `Review`, for example, a Codex agent with a free slot takes the card even when a busy Claude agent would be the more independent reviewer.
+- **The other rules hold.** The agent is chosen as for any card: the ticked `do not use` items, the implementer label, the login, the pauses, the usage limits, the used-up allowances, and the preference among the agents that remain ([harness-usage F§4](harness-usage_spec_functional.md#4-which-type-takes-a-card)). Before kankan chooses a paid agent it may have to read the usage allowance, which delays the card by up to a minute, as today.
+- **A free slot comes first.** kankan first applies the usual rules, with the limits and the reserve. Only when they give the card to nobody does it choose again, among all the agents that could take the card with one more slot and no reserve. In `Review`, for example, a Codex agent with a free slot takes the card even when a busy Claude agent would be the more independent reviewer.
+- **The reserve stays on for everything else:** for the other cards, for the next phases of the same card, and for the team reviews and partners of the agent that was started. A forced card keeps its implementer label.
 - **Several ticked cards** each get an agent, unless one makes another wait for a different reason, such as an overlap of their affected files. Nothing limits how many the user can force. Each one uses its share of the machine and of the usage allowance.
 - **When something else gets in the way after the tick**, for example a new dependency, `HOLD` or a usage limit, the card waits for that, and `kankan status` shows the reason. The tick stays, and the card starts as soon as the obstacle is gone.
 - **Unticking** the item takes the command back until kankan has given the card to an agent. After that it changes nothing: the agent begins the card, usually within a minute or two, even if the item is still there.
@@ -39,23 +42,23 @@ Within one poll of the board, kankan gives the card to an agent without looking 
 
 ## 4. When the item goes away
 
-- **The card starts.** kankan deletes the item, ticked or not, when it posts the comment saying that an agent started the card. While an agent holds the card, any item with this name is deleted, also one added by hand. A tick is good for one start: when the card later waits for a slot again, in the next phase or for a fix, it gets a new unticked item.
-- **The card no longer waits only for a slot** and no agent has it. kankan deletes an unticked item. A ticked one stays until the card starts or the user unticks it, as [§3](#3-when-the-user-ticks-it) says.
+- **The card starts.** kankan deletes the item, ticked or not, when it posts the comment saying that an agent started the card. While an agent holds the card, any item with this name is deleted, also one added by hand. A tick is good for one start: when the card later waits for a slot or a reserve again, in the next phase or for a fix, it gets a new unticked item.
+- **Something else keeps the card waiting**, and no agent has it. kankan deletes an unticked item. A ticked one stays until the card starts or the user unticks it, as [§3](#3-when-the-user-ticks-it) says.
 - **The card leaves the three lists of [§2](#2-when-the-item-appears)**, for example for `Integration`, `Blocked` or `Normalization`. kankan deletes the item, ticked or not. A card that the user moves from one of the three lists to another keeps a ticked item, which counts there.
 
 When an agent that was given the card cannot begin it, the card goes back to its place in the list with its tick, and kankan tries again.
 
-If the user deletes the item while the card still waits for a slot, kankan adds it again, unticked. An item with this name that the user adds by hand to `User Commands` works like kankan's own and is deleted in the same cases. The checklist itself stays on the card when its last item is deleted, as it does today.
+If the user deletes the item while the card still waits for a slot or a reserve, kankan adds it again, unticked. An item with this name that the user adds by hand to `User Commands` works like kankan's own and is deleted in the same cases. The checklist itself stays on the card when its last item is deleted, as it does today.
 
 When Trello cannot be reached, kankan adds or deletes the item at a later poll.
 
 ## 5. `kankan status`
 
-A waiting card keeps the reasons it shows today, such as `type claude-opus56-high busy` or `max reached`. A ticked card that still waits shows what keeps it waiting apart from the slots. A phase can show more agents than its maximum while forced cards are at work.
+A waiting card keeps the reasons it shows today, such as `type claude-opus56-high busy` or `max reached`, or the reason of the usage reserve. A ticked card that still waits shows what keeps it waiting apart from the slots and the reserve. A phase can show more agents than its maximum while forced cards are at work.
 
 ## 6. The user manual
 
-The user manual explains when `Force start` appears, that a tick is good for one start, that it ignores only the two limits, that `Integration` does not offer it, and that each forced card can start one more agent, which uses the machine and the usage allowance.
+The user manual explains when `Force start` appears, that a tick is good for one start, that it ignores only the two limits and the usage reserve, that `Integration` does not offer it, and that each forced card can start one more agent, which uses the machine and the usage allowance.
 
 ## 7. Acceptance tests
 
@@ -80,17 +83,27 @@ The user manual explains when `Force start` appears, that a tick is good for one
 19. The user deletes the item while the card still waits for a slot: it is back, unticked, within one poll.
 20. A card created in `Analysis` without any checklist waits for a slot: it gets `User Commands` with the item.
 
+With the usage reserve:
+
+21. Claude, the only harness of `Implementation`, is idle and its reserve holds: a waiting card gets the item. The user ticks it: Claude begins the card, and a second waiting card goes on waiting with an unticked item.
+22. As in test 21, with Claude also at work on another card: a tick starts a second Claude agent.
+23. The reserve of Claude holds and Codex is free: Codex takes the card at once, without the item.
+24. The reserve of Claude holds and Claude is also paused, or has used up its allowance: the card gets no item, and a tick made before that does not start it.
+25. The reserve of the only integrator's harness holds: a card in `Integration` waits without the item.
+
 ## 8. Decisions
 
 Taken by the user on the card on 2026-12-26:
 - the item appears only while a slot is the only thing the card waits for, instead of on every queued card;
 - `Integration` does not offer it;
-- of the other uses considered, none is included.
+- of the other uses considered in the first answers, none is included;
+- `Force start` also ignores the usage reserve, added in a later comment. The item therefore appears also on a card that waits because of a reserve, since otherwise there would be nothing to tick.
 
 ## 9. Out of scope
 
 - A `Workflow` item that forces every phase of a card.
 - Starting a card in spite of a used-up usage allowance or a paused harness.
+- The usage reserve itself and its comment on waiting cards, which belong to card [`09D6w8LB`](https://trello.com/c/09D6w8LB).
 - Starting a card in spite of an overlap, which `skip affected files check` already allows, or of an unfinished dependency, whose link the user can remove.
 - Moving a full test run to the front of the suite warden's queue.
 - A limit on the number of forced cards.
