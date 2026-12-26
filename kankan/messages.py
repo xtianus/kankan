@@ -1370,8 +1370,8 @@ INIT_SKIP_FULL_HINT = ("With the next item ticked, cards run only focused tests:
                        "before their work reaches `{user}`.")
 INIT_ASK_BRANCH = "Default integration branch, where the agents integrate [{default}]: "
 INIT_BAD_BRANCH = "{name!r} is not a valid branch name"
-INIT_BRANCH_CHANGE_REFUSED = ("the agents integrate into {old}: stop the agents and finish or release their cards before "
-                              "changing it ({reasons})")
+INIT_BRANCH_CHANGE_REFUSED = ("the agents integrate into {old}: stop the agents and finish their cards, or free them with "
+                              "`kankan reset <card>`, before changing it ({reasons})")
 INIT_BRANCH_RUNNING = "running instances: {instances}"
 INIT_BRANCH_HELD = "cards held: {count}"
 INIT_BRANCH_OWNED = "integration branches kankan created: {branches}"
@@ -2236,6 +2236,8 @@ RELEASE_NO_TEST_COMMAND = (
     "`kankan.tune/config.local.properties`, or run `kankan release --find-test-command` to have an agent look for it. To "
     "release without tests, run `kankan release --skip-tests`.")
 RELEASE_FOLDER_FOREIGN = ("{folder} is not a release folder made by kankan: move it away, then run `kankan release` again")
+RELEASE_FOLDER_FAILED = ("Git could not prepare the release folder {folder}: {error}\nDelete that folder, then run `kankan "
+                         "release` again: it is made again.")
 RELEASE_PREPARING = "Preparing {folder}: `{command}`"
 RELEASE_PREPARE_FAILED = ("`release_prepare_command` failed ({how}), so the code was not tested: nothing was merged. The end "
                           "of its output:\n{output}")
@@ -2258,11 +2260,12 @@ RELEASE_NEWER = "`{branch}` has {cards}: run `kankan release` again to release {
 RELEASE_NEWER_COMMITS = "`{branch}` has newer commits: run `kankan release` again to release them."
 RELEASE_BLOCKED_PASSED = "Commit {commit} passed the full suite, but `{user}` was not moved. {reason}"
 RELEASE_BLOCKED_SKIPPED = "`{user}` was not moved. {reason}"
-RELEASE_BLOCKED_CHANGED = ("{folder} has uncommitted changes ({files}): stash them with `git stash`, then run there `git "
-                           "merge --ff-only {commit}`.")
+RELEASE_BLOCKED_CHANGED = ("{folder} has uncommitted changes ({files}): stash them with `git stash`.")
 RELEASE_BLOCKED_IN_THE_WAY = ("The release brings files with the same path as files of {folder} that Git does not track "
-                              "({files}): move them away, then run there `git merge --ff-only {commit}`.")
-RELEASE_BLOCKED_GIT = "Git refused in {folder}: {error}\nWhen that is solved, run there `git merge --ff-only {commit}`."
+                              "({files}): move them away.")
+RELEASE_BLOCKED_THEN = "Then run there `git merge --ff-only --no-overwrite-ignore {commit}`."
+RELEASE_BLOCKED_GIT = ("Git refused in {folder}: {error}\nWhen that is solved, run there `git merge --ff-only "
+                       "--no-overwrite-ignore {commit}`.")
 RELEASE_BLOCKED_UPDATE = "Git refused to move it: {error}"
 RELEASE_BLOCKED_REF = "The branch kept changing: run `kankan release` again."
 
@@ -2285,6 +2288,9 @@ RELEASE_CARD_LOG_LOCAL = "kankan: the complete log could not be attached ({error
 RELEASE_CARD_CREATED = "Card created for the fix: {url}"
 RELEASE_CARD_COMMENTED = "The fix card is still open and got a comment: {url}"
 RELEASE_CARD_INCOMPLETE = "The card is not complete: {error}"
+RELEASE_CARD_NOT_TICKED = "tick `{item}` in its `Workflow` checklist, or its agents may run the full suite ({error})"
+RELEASE_CARD_OPEN = "The fix card is still open: {url}"
+RELEASE_CARD_PARTS = "interrupted: the comment, the ticked item `{item}` or the attached log may be missing"
 RELEASE_CARD_FAILED = "No card was created: {error}"
 RELEASE_CARD_UNREPORTED = "No card was created, and the open fix card could not be updated: {error}"
 RELEASE_CARD_INTERRUPTED = "interrupted"

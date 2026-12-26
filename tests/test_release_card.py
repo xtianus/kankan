@@ -204,13 +204,15 @@ def test_a_repeat_of_the_same_run_comments_once(project, fake):
     assert len(fake.card_comments(card["id"])) == 1
 
 
-@pytest.mark.parametrize("how", ["done", "archived", "deleted"])
+@pytest.mark.parametrize("how", ["done", "archived", "deleted", "moved"])
 def test_a_card_no_longer_open_makes_a_new_one(project, fake, how):
     first = releasecard.report(project, failure(project)).card["id"]
     if how == "done":
         move(fake, first, idList=project.cfg.lists["done"])
     elif how == "archived":
         move(fake, first, closed=True)
+    elif how == "moved":
+        move(fake, first, idBoard="f" * 24, idList="e" * 24)
     else:
         del fake.state["cards"][first]
     second = releasecard.report(project, failure(project, ticket="T-0002"))
@@ -238,3 +240,76 @@ def test_a_missing_log_is_reported(project, fake):
     what.log.unlink()
     reported = releasecard.report(project, what)
     assert reported.card is not None and reported.error
+
+
+def test_a_missing_tick_is_named_and_added_at_the_next_failure(project, fake):
+    fake.inject("POST", r"/checklists", "400")
+    first = releasecard.report(project, failure(project))
+    [card] = fix_cards(fake)
+    assert f"tick `{integrate.SKIP_FULL}`" in first.text and items(project, card["id"]) == {}
+    second = releasecard.report(project, failure(project, ticket="T-0002"))
+    assert second.error is None and items(project, card["id"]) == {integrate.SKIP_FULL: "complete"}
+
+
+def test_an_unticked_item_stays_unticked(project, fake):
+    releasecard.report(project, failure(project))
+    [card] = fix_cards(fake)
+    [item] = checklists.items(project.board.card(card["id"], LIVE), checklists.WORKFLOW)
+    project.trello.set_check_item(card["id"], item.id, False)
+    releasecard.report(project, failure(project, ticket="T-0002"))
+    assert items(project, card["id"]) == {integrate.SKIP_FULL: "incomplete"}
+
+
+def interrupt(monkeypatch, target, name):
+    def raising(*args, **kwargs):
+        raise KeyboardInterrupt
+    monkeypatch.setattr(target, name, raising)
+
+
+def test_an_interrupted_creation_is_uncertain(project, fake, monkeypatch):
+    interrupt(monkeypatch, project.trello, "create_card")
+    reported = releasecard.report(project, failure(project))
+    assert reported.card is None and reported.error == "interrupted"
+    assert "uncertain" in reported.text and "Fix the full test suite at `c246e0c`" in reported.text
+
+
+def test_an_interruption_before_the_creation_creates_nothing(project, fake, monkeypatch):
+    interrupt(monkeypatch, project.board, "snapshot")
+    reported = releasecard.report(project, failure(project))
+    assert reported.text == "No card was created: interrupted" and reported.error == "interrupted"
+
+
+@pytest.mark.parametrize("target, name", [("trello", "upload_attachment"), ("trello", "create_checklist"),
+                                          ("module", "atomic_write_json")])
+def test_an_interruption_after_the_creation_keeps_the_card(project, fake, monkeypatch, target, name):
+    with monkeypatch.context() as patch:
+        if target == "module":
+            real, calls = releasecard.atomic_write_json, []
+
+            def once(path, data):
+                if path.name == "state.json" and not calls:
+                    calls.append(path)
+                    raise KeyboardInterrupt
+                real(path, data)
+            patch.setattr(releasecard, name, once)
+        else:
+            interrupt(patch, project.trello, name)
+        reported = releasecard.report(project, failure(project))
+    [card] = fix_cards(fake)
+    assert reported.card["id"] == card["id"] and reported.error and card["url"] in reported.text
+    assert "interrupted" in reported.text and "may be missing" in reported.text
+    assert state(project)["fix_card"]["id"] == card["id"]
+    releasecard.report(project, failure(project, ticket="T-0002"))
+    assert len(fix_cards(fake)) == 1
+
+
+def test_an_interrupted_update_of_the_open_card_names_it(project, fake, monkeypatch):
+    releasecard.report(project, failure(project))
+    [card] = fix_cards(fake)
+    with monkeypatch.context() as patch:
+        interrupt(patch, project.trello, "comment_once")
+        reported = releasecard.report(project, failure(project, ticket="T-0002"))
+    assert reported.card["id"] == card["id"] and reported.error
+    assert "still open" in reported.text and card["url"] in reported.text and "may be missing" in reported.text
+    releasecard.report(project, failure(project, ticket="T-0003"))
+    assert len(fix_cards(fake)) == 1

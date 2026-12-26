@@ -516,7 +516,7 @@ def check_branches(project: Project, fix: bool) -> List[Check]:
         age = (datetime.now(timezone.utc) - min(map(datetime.fromisoformat, dates))).days if dates else 0
         if age >= STALE_DAYS:
             checks.append(Check("divergence", WARN, messages.DOCTOR_STALE.format(detail=detail, days=age),
-                                f"git merge {default} on {user}"))
+                                "kankan release"))
         else:
             checks.append(Check("divergence", OK, detail))
     for row in data["branches"]:

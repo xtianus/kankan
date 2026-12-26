@@ -61,7 +61,7 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     assert all(s.default == "no" and not s.local for s in workflow)
     setting = by_key()["workflow.skip-affected-files-check"]
     assert (setting.default, setting.local, setting.kind) == ("no", False, "bool")
-    assert len(keys) == 17 + 44  # the 17 workflow defaults and the 43 other rows of the table
+    assert len(keys) == 17 + 44  # the 17 workflow defaults and the 44 other rows of the table
 
 
 def test_table_defaults_and_local_markers_are_those_of_the_specification():

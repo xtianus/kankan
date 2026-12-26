@@ -47,9 +47,25 @@ class Reported:
     error: Optional[str] = None
 
 
+@dataclass
+class _Progress:
+    """How far the writing got, for the answer to an interruption: ``reading`` the board, ``none`` (no card is open),
+    ``creating`` one, ``created``, or updating the ``open`` one."""
+    stage: str = "reading"
+    card: Optional[dict[str, Any]] = None  # of ``created`` and ``open``
+
+
 def report(project: Project, failure: Failure) -> Reported:
-    """Comment on the open fix card or create one. A failure of the board or of a file is part of the answer, never an
-    exception: the test failure must not be hidden."""
+    """Comment on the open fix card or create one. A failure of the board or of a file, or an interruption, is part of
+    the answer, never an exception: the test failure must not be hidden."""
+    progress = _Progress()
+    try:
+        return _report(project, failure, progress)
+    except KeyboardInterrupt:
+        return _interrupted(project, failure, progress)
+
+
+def _report(project: Project, failure: Failure, progress: _Progress) -> Reported:
     try:
         snapshot = project.board.snapshot(LIVE)
         check_registry(project.cfg, snapshot.desc)
@@ -59,13 +75,34 @@ def report(project: Project, failure: Failure) -> Reported:
     except (KankanError, OSError) as err:
         text = messages.RELEASE_CARD_FAILED if _known_card(project) is None else messages.RELEASE_CARD_UNREPORTED
         return _failed(text, err)
+    progress.stage, progress.card = ("none", None) if found is None else ("open", found)
     facts = {"commit": failure.commit[:7], "full": failure.commit, "branch": failure.branch,
              "command": _inline(inspector.redact_values(failure.command, secrets)), "how": failure.how,
              "seconds": failure.seconds, "output": _fenced(log[-integrate.OUTPUT_TAIL:])}
     content = None if missing is not None else log.encode("utf-8", "replace")
     if found is not None:
         return _comment(project, failure, found, facts, content, missing)
-    return _create(project, failure, facts, content, missing)
+    return _create(project, failure, facts, content, missing, progress)
+
+
+def _interrupted(project: Project, failure: Failure, progress: _Progress) -> Reported:
+    error = messages.RELEASE_CARD_INTERRUPTED
+    card = progress.card
+    if card is None:
+        if progress.stage == "creating":
+            title = messages.RELEASE_CARD_TITLE.format(commit=failure.commit[:7])
+            return Reported(messages.RELEASE_CARD_UNCERTAIN.format(error=error, title=title), error=error)
+        unread = progress.stage == "reading" and _known_card(project) is not None
+        text = messages.RELEASE_CARD_UNREPORTED if unread else messages.RELEASE_CARD_FAILED
+        return Reported(text.format(error=error), error=error)
+    problems = [messages.RELEASE_CARD_PARTS.format(item=integrate.SKIP_FULL)]
+    if progress.stage == "open":
+        return _reported(messages.RELEASE_CARD_OPEN, card, problems)
+    try:  # the interruption may have come before the card was saved: without it, a second card would follow
+        _save(project, failure, card)
+    except OSError as err:
+        problems.append(_error(err))
+    return _reported(messages.RELEASE_CARD_CREATED, card, problems)
 
 
 def _error(err: Exception) -> str:
@@ -115,14 +152,19 @@ def _known_card(project: Project) -> Optional[str]:
     return ident if isinstance(ident, str) and ident else None
 
 
+def _save(project: Project, failure: Failure, card: dict[str, Any]) -> None:
+    atomic_write_json(_state_path(project), {"fix_card": {**card, "commit": failure.commit}})
+
+
 def _open_card(project: Project) -> Optional[dict[str, Any]]:
-    """The last fix card while it is neither deleted, archived nor in ``Done``. A read that fails raises: it never
-    stands for "no card"."""
+    """The last fix card while it is on the project's board and neither deleted, archived nor in ``Done``. A read that
+    fails raises: it never stands for "no card"."""
     ident = _known_card(project)
     if ident is None:
         return None
     card = project.board.card(ident, LIVE)
-    if card is None or card.closed or card.list_id == project.cfg.lists["done"]:
+    if (card is None or card.closed or card.board_id != project.cfg.board_id
+            or card.list_id == project.cfg.lists["done"]):
         return None
     return {"id": card.id, "short": card.short, "url": card.url}
 
@@ -136,15 +178,17 @@ def _comment(project: Project, failure: Failure, card: dict[str, Any], facts: di
                                     f"release-{failure.ticket}")
     except (KankanError, OSError) as err:
         return _failed(messages.RELEASE_CARD_UNREPORTED, err)
-    problems = _attach(project, failure, card["id"], content, missing)
+    problems = _tick(project, card["id"])  # an earlier attempt may have failed to add it
+    problems += _attach(project, failure, card["id"], content, missing)
     return _reported(messages.RELEASE_CARD_COMMENTED, card, problems)
 
 
 def _create(project: Project, failure: Failure, facts: dict[str, str], content: Optional[bytes],
-            missing: Optional[str]) -> Reported:
+            missing: Optional[str], progress: _Progress) -> Reported:
     title = messages.RELEASE_CARD_TITLE.format(**facts)
     description = "\n\n".join([messages.RELEASE_CARD_FACTS.format(**facts), "## agent: all",
                                 messages.RELEASE_CARD_INSTRUCTIONS.format(**facts)])
+    progress.stage = "creating"
     try:
         made = cardadd.add(project, project.cfg.lists["analysis"], title, description, "top")
     except KankanError as err:
@@ -154,19 +198,26 @@ def _create(project: Project, failure: Failure, facts: dict[str, str], content: 
     except OSError as err:
         return _failed(messages.RELEASE_CARD_FAILED, err)
     card = {"id": made["card"], "short": made["short"], "url": made["url"]}
+    progress.stage, progress.card = "created", card
     problems = []
     try:  # first of all: a later failure must not lead to a second card
-        atomic_write_json(_state_path(project), {"fix_card": {**card, "commit": failure.commit}})
+        _save(project, failure, card)
     except OSError as err:
         problems.append(_error(err))
+    problems += _tick(project, card["id"])
+    problems += _attach(project, failure, card["id"], content, missing)
+    return _reported(messages.RELEASE_CARD_CREATED, card, problems)
+
+
+def _tick(project: Project, card_id: str) -> list[str]:
+    """The fix card's ticked item, added when the card lacks it; a tick the user changed stays. The errors."""
     try:
-        found = project.board.card(card["id"], LIVE)
+        found = project.board.card(card_id, LIVE)
         if found is not None:
             checklists.ensure_items(project.board, found, checklists.WORKFLOW, [(integrate.SKIP_FULL, True)])
     except (KankanError, OSError) as err:
-        problems.append(_error(err))
-    problems += _attach(project, failure, card["id"], content, missing)
-    return _reported(messages.RELEASE_CARD_CREATED, card, problems)
+        return [messages.RELEASE_CARD_NOT_TICKED.format(item=integrate.SKIP_FULL, error=_error(err))]
+    return []
 
 
 def _attach(project: Project, failure: Failure, card_id: str, content: Optional[bytes],

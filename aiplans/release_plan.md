@@ -97,6 +97,7 @@ Steps 1 and 2 only move or rename existing code. Each later step leaves the prog
 - `tests/test_destroy_local.py`
 - `tests/test_destroy_run.py`
 - `tests/test_fencing.py`
+- `tests/test_doctor.py`
 - `tests/test_init.py`
 - `tests/test_inspector.py`
 - `tests/test_integrate.py`

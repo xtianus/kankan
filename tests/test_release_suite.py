@@ -176,11 +176,16 @@ def test_the_time_limit_stops_a_release(project, agents):
     assert record["state"] == "timeout" and record["limit"] == 1
 
 
-def test_a_release_runner_that_cannot_start_is_reported(project, agents, monkeypatch):
+def test_a_release_runner_that_cannot_start_is_reported(project, agents, monkeypatch, reported):
     monkeypatch.setattr(suitewarden.build, "command", lambda *a, **k: ["/nonexistent-runner"])
-    with pytest.raises(Exception) as caught:
-        release(project)
-    assert "kankan suite submit" not in str(caught.value) and "did not run to its end" in str(caught.value)
+    set_local(project, test_command="true")
+    integrate_card(project)
+    old = tip(project, "main")
+    code, envelope, _ = release_cli(project, monkeypatch)
+    assert code == 14 and envelope["data"]["reason"] == "crashed", envelope
+    message = envelope["message"]
+    assert "did not run to its end" in message and "Nothing was merged." in message and "runner.log" in message
+    assert "kankan suite submit" not in message and tip(project, "main") == old and not reported
     assert not any(suitewarden.is_open(record) for _, record in suitewarden.tickets(project.paths))
 
 

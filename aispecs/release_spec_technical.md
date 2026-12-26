@@ -36,7 +36,7 @@ State lives in `<gcd>/kankan/release/` (mode 0700): `lock`, `state.json` (`{"fix
 | the suite failed | `needs_action` | `test_failed: true`, `commit`, `log`, `card` or `card_error` |
 | the run did not complete, or was interrupted | `needs_action` | `reason` |
 
-- **Interruption.** During the command, `SIGTERM` and `SIGHUP` raise `KeyboardInterrupt`, as Ctrl-C does. Later signals are ignored, so that the ending is completed. `release.run` ends what is running in a `finally` and answers `needs_action`.
+- **Interruption.** During the command, `SIGTERM` and `SIGHUP` raise `KeyboardInterrupt`, as Ctrl-C does. A signal of the three that is ignored when the command starts (`nohup`, a background job of a script) stays ignored. Later signals are ignored, so that the ending is completed. `release.run` ends what is running in a `finally` and answers `needs_action`.
 
 ## 3. Checks
 
@@ -49,7 +49,7 @@ State lives in `<gcd>/kankan/release/` (mode 0700): `lock`, `state.json` (`{"fix
 | checkout | `worktrees.where_checked_out(repo, user_branch)`; when it is somewhere, `checkout_obstacle` |
 | test command | `test_command` empty, unless `skip_tests` |
 
-`checkout_obstacle(checkout, old, new)` returns the changed files of `git status --porcelain --untracked-files=no`, else the files in the way that Git does not track: the names of `git diff --name-only --no-renames --diff-filter=A -z old new` that exist in the checkout (`os.path.lexists`). Ignored files count: a plain `git merge --ff-only` would replace a user's ignored `.env` without a word. An untracked file where the release needs a folder is in the way too, as are the untracked files of a folder that the release replaces with a file.
+`checkout_obstacle(checkout, old, new)` returns up to two obstacles: the changed files of `git status --porcelain --untracked-files=no`, and, without those, the files in the way that Git does not track: the names of `git diff --name-only --no-renames --diff-filter=A -z old new` that exist in the checkout (`os.path.lexists`). Ignored files count: a plain `git merge --ff-only` would replace a user's ignored `.env` without a word. An untracked file where the release needs a folder is in the way too, as are the untracked files of a folder that the release replaces with a file.
 
 A missing branch gives `config_error`, naming `kankan init`.
 
@@ -63,7 +63,7 @@ A missing branch gives `config_error`, naming `kankan init`.
 - **Missing:** `git worktree add --force --detach`. `--force` takes over the registration of a folder the user deleted, without a `git worktree prune`, which would also drop other worktrees whose folder is missing for the moment. The marker file `kankan-release` in its Git administrative directory marks it as kankan's.
 - **Present:** it must be a linked worktree of this repository (`worktrees.registered_linked`) with that marker (`release.managed`), otherwise `needs_action` naming the path. Then `git reset --hard`, `git clean -ffd` (ignored files stay) and `git checkout --detach <commit>`.
 
-A creation that fails removes the folder. These commands run with hooks disabled, as in `teamreview._snapshot`.
+A creation that fails removes the folder. A Git command that fails while it prepares or cleans the folder, also for the preparation and for `--find-test-command`, gives `needs_action` with `reason: folder`, the folder's full path and Git's error. These commands run with hooks disabled, as in `teamreview._snapshot`.
 
 `release` is not a valid instance name, so no instance, repair or team review step takes the folder for its own.
 
@@ -96,7 +96,7 @@ The suite always runs through a runner of [suite warden T§5](suitewarden_spec_t
 | Final state | Outcome |
 |---|---|
 | `passed` | [§5](#5-moving-the-user-branch). `changed_files` are ignored: only the suite writes in the folder |
-| `failed`, `timeout` | `output.log` copied to `release/output.log`; its tail and that path go to stderr before the board is asked, and the outcome repeats the failure in short; then [§6](#6-the-fix-card) |
+| `failed`, `timeout` | `output.log` copied to `release/output.log` (when the copy fails, the ticket's own `output.log` is named instead); its tail and that path go to stderr before the board is asked, and the outcome repeats the failure in short; then [§6](#6-the-fix-card) |
 | `stopped`, `cancelled`, `not_run`, `crashed` | `needs_action` with `suitewarden.state_text`; no card |
 
 ## 5. Moving the user branch
@@ -105,24 +105,24 @@ The suite always runs through a runner of [suite warden T§5](suitewarden_spec_t
 
 1. `is_ancestor(tested, now)`: the user merged by hand meanwhile. Success.
 2. Not `is_ancestor(now, tested)`: the message of the check "user branch ahead".
-3. Checked out somewhere: `checkout_obstacle`; without one, `git merge --ff-only --no-overwrite-ignore <tested>` in that checkout, with `SIGINT`, `SIGTERM` and `SIGHUP` blocked, for Git too: an interruption waits for the end of the merge, which would otherwise leave a part of the new files in the checkout. The repository's own Git hooks run, as in a merge by hand (Git LFS relies on `post-merge`). An obstacle, or a refusal by Git (its text is included), gives `needs_action` with the merge command to run afterwards: after a stash for changed files, after moving the named files away for files Git does not track.
+3. Checked out somewhere: `checkout_obstacle`; without one, `git merge --ff-only --no-overwrite-ignore <tested>` in that checkout, with `SIGINT`, `SIGTERM` and `SIGHUP` blocked, for Git too: an interruption waits for the end of the merge, which would otherwise leave a part of the new files in the checkout. The repository's own Git hooks run, as in a merge by hand (Git LFS relies on `post-merge`). An obstacle, or a refusal by Git (its text is included), gives `needs_action` with the merge command to run afterwards, which has `--no-overwrite-ignore` too. Every obstacle is told: after a stash for changed files, after moving the named files away for files Git does not track.
 4. Not checked out: `git update-ref refs/heads/<user> <tested> <now>`. A failed compare-and-swap repeats from the top, once. When the branch had not moved, Git's error is given instead.
 
-`release.cards_between(repo, old, new)` lists the first-parent commits of `old..new` that have a `Kankan-Card` trailer, oldest first, with their subjects. It gives the cards released (`old..tested`) and the count of newer ones (`tested..` the integration branch's tip now). When a release holds no card, the report gives only the commit.
+`release.cards_between(repo, old, new)` lists the first-parent commits of `old..new` that have a `Kankan-Card` trailer, oldest first, with their subjects. A card with several merges is one entry, that of its last merge. It gives the cards released (`old..tested`) and the count of newer ones (`tested..` the integration branch's tip now). When a release holds no card, the report gives only the commit.
 
-The audit log records `release` with `commit`, `old`, `tests` and `outcome`, for failures too.
+The audit log records `release` with `commit`, `old`, `tests` and `outcome`, for failures too. A record that cannot be written never replaces the outcome.
 
 ## 6. The fix card
 
-**Implements F§5.** `releasecard.report(project, failure) -> Reported`; `failure` holds the commit, the branch, the command, the state, the exit code, the seconds and the log's path. A `KankanError` never hides the test failure: it becomes `card_error` in the answer. So does an interruption at this point, with the "uncertain" text of F§5.
+**Implements F§5.** `releasecard.report(project, failure) -> Reported`; `failure` holds the commit, the branch, the command, the state, the exit code, the seconds and the log's path. A `KankanError` never hides the test failure: it becomes `card_error` in the answer. So does an interruption, which `report` handles by what was being written: before the creation request, no card was created; during it, the "uncertain" text of F§5; afterwards, or with an open card, `card` and its link, with what may be missing. A card whose creation is certain is in `state.json` also after an interruption.
 
 1. **Text.** `inspector.redact` is split: `redact_values(text, secrets)` removes terminal controls and the known credential values, and `redact` goes on with its patterns. The log and the tail use only `redact_values` with `inspector.known_secrets(project)`, because the patterns would delete ordinary lines of a test log. The tail is the last 4,000 characters, in a fence longer than any run of backticks in it, so that `cardsections` reads no heading in it.
 2. **Binding.** A live snapshot and `check_registry`.
-3. **Open card.** `state.json` names a card, and a live read finds it, not closed and not in `Done`: `comment_once` with the operation `release-<ticket>` (the text through `agentcmds.fit`), then the log is uploaded. Any other answer than a card or its absence is an error, never a second card.
+3. **Open card.** `state.json` names a card, and a live read finds it on the project's board, not closed and not in `Done`: `comment_once` with the operation `release-<ticket>` (the text through `agentcmds.fit`), then `ensure_items` as in point 4, which leaves an item already there as it is, then the log is uploaded. Any other answer than a card or its absence is an error, never a second card.
 4. **New card.** `cardadd.add` into `cfg.lists["analysis"]` at `top`. Its answer goes to `state.json` at once. Then `checklists.ensure_items` with `(integrate.SKIP_FULL, True)`, then the upload. `checklists.option` gives the defaults for the items the card lacks, so no other item is added. `needs_reconciliation` of `cardadd` gives the "uncertain" text of F§5.
 5. **Log.** `upload_attachment` of the redacted log as `full-suite-<short commit>.log`, `text/plain`, with `op_started`. On failure, `comment_once` gives the path of `release/output.log`.
 
-A failure of the items or of the upload is reported with the card's link, and nothing is undone.
+A failure of the items (the text names the item to tick) or of the upload is reported with the card's link, and nothing is undone.
 
 **The description** has the facts and the tail first, then the instructions of F§5 under a last heading `## agent: all`. They thus reach every agent as `card_instructions` ([workflow F§11](workflow_spec_functional.md#11-card-instructions)), and they repeat the commit and the branch, since that text is delivered apart from `desc`. With the ticked item, `integrate.policy` gives `focused` without verification: no change is needed there.
 

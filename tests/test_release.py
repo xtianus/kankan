@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import pytest
 
 from kankan import gitutil, messages, release, releasecard
 from kankan.config_io import file_lock
+from kankan.project import Project
 from tests.suite_helpers import (integrate_card, make_project, release_cli, release_env, release_tickets, set_local,
                                  tip)
 
@@ -354,7 +356,7 @@ def test_a_change_during_the_suite_gives_the_merge_command_that_works_after_a_st
     old = tip(project, "main")
     during_suite(monkeypatch, lambda: (project.main_checkout / "README.md").write_text("changed\n"))
     message = refused(cli(), "cannot_move")
-    assert f"git merge --ff-only {tested}" in message and "git stash" in message
+    assert f"git merge --ff-only --no-overwrite-ignore {tested}" in message and "git stash" in message
     assert tip(project, "main") == old and (project.main_checkout / "README.md").read_text() == "changed\n"
     git(project, "stash", "-q")
     git(project, "merge", "-q", "--ff-only", tested)
@@ -368,6 +370,27 @@ def test_a_file_in_the_way_made_during_the_suite_is_kept(project, cli, monkeypat
     message = refused(cli(), "cannot_move")
     assert "`new.txt`" in message and "git merge --ff-only" in message
     assert tip(project, "main") == old and (project.main_checkout / "new.txt").read_text() == "mine\n"
+
+
+def test_a_change_and_an_ignored_file_made_during_the_suite_are_both_told_and_kept(project, cli, monkeypatch):
+    (project.paths.gcd / "info").mkdir(exist_ok=True)
+    (project.paths.gcd / "info" / "exclude").write_text(".env\n")
+    integrate_card(project, {".env": "theirs\n"})
+    old = tip(project, "main")
+
+    def meanwhile() -> None:
+        (project.main_checkout / "README.md").write_text("changed\n")
+        (project.main_checkout / ".env").write_text("secret\n")
+
+    during_suite(monkeypatch, meanwhile)
+    message = refused(cli(), "cannot_move")
+    assert "`README.md`" in message and "`.env`" in message
+    git(project, "stash", "-q")
+    command = re.search(r"`git (merge --ff-only[^`]*)`", message)
+    assert command is not None
+    done = subprocess.run(["git", "-C", str(project.main_checkout), *command[1].split()], capture_output=True)
+    assert done.returncode != 0 and tip(project, "main") == old
+    assert (project.main_checkout / ".env").read_text() == "secret\n"
 
 
 def test_a_merge_by_hand_during_the_suite_is_a_success(project, cli, monkeypatch):
@@ -483,13 +506,70 @@ def test_a_branch_git_refuses_to_move_gives_its_error(project, cli):
     assert "main.lock" in refused(cli(), "cannot_move")
 
 
-def test_an_interruption_while_the_card_is_written_still_tells_the_failure(project, cli, monkeypatch):
-    def interrupted(*_: Any) -> releasecard.Reported:
-        raise KeyboardInterrupt
-    monkeypatch.setattr(releasecard, "report", interrupted)
+# ---------------------------------------------------------------------- what goes wrong on the disk
+
+@pytest.mark.skipif(os.geteuid() == 0, reason="root removes files of a read-only folder")
+def test_a_folder_the_suite_left_undeletable_is_named(project, cli):
+    integrate_card(project, short="aaaaaaaa")
+    set_local(project, test_command="mkdir junk && touch junk/f && chmod 555 junk")
+    released(cli())
+    folder = project.paths.worktree_root / "release"
+    old = tip(project, "main")
+    integrate_card(project, short="bbbbbbbb")
+    try:
+        message = refused(cli(), "folder")
+        assert str(folder) in message and "junk" in message and tip(project, "main") == old
+    finally:
+        (folder / "junk").chmod(0o755)
+
+
+def test_a_log_that_cannot_be_copied_does_not_hide_the_failure(project, cli, failures, monkeypatch):
+    real = shutil.copyfile
+
+    def full(source: Any, target: Any, **options: Any) -> Any:
+        if Path(target) != releasecard.state_dir(project.paths) / releasecard.LOG:
+            return real(source, target, **options)
+        Path(target).write_text("half")
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(release.shutil, "copyfile", full)
+    set_local(project, test_command="echo broken-thing; exit 3")
+    integrate_card(project)
+    result = cli()
+    message = refused(result, "test_failed")
+    log = Path(result[1]["data"]["log"])
+    assert log.name == "output.log" and log.parent.parent.name == "tickets" and str(log) in message
+    assert log.read_text() == "broken-thing\n" and str(log) in result[2] and "broken-thing" in result[2]
+    assert [failure.log for failure in failures] == [log]
+    assert not (releasecard.state_dir(project.paths) / releasecard.LOG).exists()
+
+
+def test_an_audit_record_that_cannot_be_written_does_not_replace_the_outcome(project, cli, monkeypatch):
+    real = Project.log
+
+    def log(self: Project, event: str, **fields: Any) -> None:
+        if event == "release":
+            raise OSError(28, "No space left on device")
+        real(self, event, **fields)
+
+    monkeypatch.setattr(Project, "log", log)
     set_local(project, test_command="false")
-    merge = integrate_card(project)
-    code, envelope, _ = cli()
-    assert code == NEEDS_ACTION and envelope["data"]["test_failed"] and envelope["data"]["card_error"]
-    message = envelope["message"]
-    assert messages.RELEASE_CARD_TITLE.format(commit=merge[:7]) in message
+    integrate_card(project)
+    refused(cli(), "test_failed")
+    set_local(project, test_command="true")
+    released(cli())
+
+
+def test_a_card_merged_twice_is_listed_and_counted_once(project, cli, monkeypatch):
+    integrate_card(project, {"a.txt": "1\n"}, short="aaaaaaaa", title="First try")
+    integrate_card(project, short="bbbbbbbb", title="Other")
+    integrate_card(project, {"a.txt": "2\n"}, short="aaaaaaaa", title="Second try")
+
+    def twice() -> None:
+        integrate_card(project, {"c.txt": "1\n"}, short="cccccccc")
+        integrate_card(project, {"c.txt": "2\n"}, short="cccccccc")
+
+    during_suite(monkeypatch, twice)
+    data = released(cli())
+    assert [card["title"] for card in data["cards"]] == ["Other", "Second try"] and data["newer"] == 1
+    assert "2 cards" in data["message"] and "First try" not in data["message"]

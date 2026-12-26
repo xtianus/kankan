@@ -449,7 +449,7 @@ def test_init_changing_the_integration_branch(git_repo, env):
     assert ibranches.create(project.refs, "26-cms", tip, [])
     with pytest.raises(KankanError) as err:
         run(git_repo, board, {"integration branch": "agents-2"})
-    assert err.value.status == Status.NEEDS_ACTION
+    assert err.value.status == Status.NEEDS_ACTION and "`kankan reset <card>`" in err.value.message
     assert load_config(discover(git_repo)).integration_branch == "kankan-agents"
     project.refs.delete("refs/agent-integration/26-cms", project.refs.read("refs/agent-integration/26-cms").oid)
     cfg, _, _ = run(git_repo, board, {"integration branch": "agents-2"})

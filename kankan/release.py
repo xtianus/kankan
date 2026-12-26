@@ -72,12 +72,12 @@ def checkout_of(repo: Path, branch: str) -> Optional[Path]:
     return next((path for path in worktrees.branch_checked_out(repo, branch) if path.is_dir()), None)
 
 
-def checkout_obstacle(checkout: Path, old: str, new: str) -> Optional[Obstacle]:
+def checkout_obstacle(checkout: Path, old: str, new: str) -> list[Obstacle]:
+    """What keeps the checkout from following: its changed files, then the files in the way. Both are told, or the user
+    would solve one and meet the other."""
     changed = worktrees.dirty_files(checkout, untracked="no")
-    if changed:
-        return Obstacle(False, changed)
-    found = _in_the_way(checkout, old, new)
-    return Obstacle(True, found) if found else None
+    in_the_way = [name for name in _in_the_way(checkout, old, new) if name not in changed]
+    return [Obstacle(untracked, files) for untracked, files in ((False, changed), (True, in_the_way)) if files]
 
 
 def _names(repo: Path, args: list[str]) -> list[str]:
@@ -138,6 +138,19 @@ def end_run(project: Project, reason: str) -> None:
             suitewarden.end_ticket(directory, "kankan", reason)
 
 
+@contextlib.contextmanager
+def _folder_git(path: Path) -> Iterator[None]:
+    """A Git command that fails on the release folder (a file in it that cannot be removed, say) is explained: the user
+    deletes the folder."""
+    try:
+        yield
+    except KankanError as err:
+        if err.status != Status.INTERNAL_ERROR:
+            raise
+        error = (err.data or {}).get("stderr") or err.message
+        raise refusal("folder", messages.RELEASE_FOLDER_FAILED.format(folder=path, error=error)) from None
+
+
 def folder(project: Project, commit: str) -> Path:
     """The release folder at ``commit``: made when it is missing, otherwise cleaned of everything but what Git
     ignores."""
@@ -146,18 +159,20 @@ def folder(project: Project, commit: str) -> Path:
     if os.path.lexists(path):
         if not managed(repo, path):
             raise refusal("folder", messages.RELEASE_FOLDER_FOREIGN.format(folder=path))
-        clean(path)
-        gitutil.run(path, [*_NO_HOOKS, "checkout", "-q", "--detach", commit])
-        gitutil.run(path, [*_NO_HOOKS, "clean", "-q", "-ffd"])  # what the ignore rules of `commit` no longer cover
+        with _folder_git(path):
+            clean(path)
+            gitutil.run(path, [*_NO_HOOKS, "checkout", "-q", "--detach", commit])
+            gitutil.run(path, [*_NO_HOOKS, "clean", "-q", "-ffd"])  # what the ignore rules of `commit` no longer cover
         return path
     path.parent.mkdir(parents=True, exist_ok=True)
-    try:
-        # --force takes over the registration of a folder the user deleted, without a prune of other worktrees
-        gitutil.run(repo, [*_NO_HOOKS, "worktree", "add", "--force", "--detach", str(path), commit])
-        (worktrees.git_dir(path) / MARKER).write_text(FOLDER + "\n", encoding="utf-8")
-    except BaseException:  # also Ctrl-C: a folder without its marker would be taken for the user's
-        gitutil.run(repo, ["worktree", "remove", "--force", str(path)], check=False)
-        raise
+    with _folder_git(path):
+        try:
+            # --force takes over the registration of a folder the user deleted, without a prune of other worktrees
+            gitutil.run(repo, [*_NO_HOOKS, "worktree", "add", "--force", "--detach", str(path), commit])
+            (worktrees.git_dir(path) / MARKER).write_text(FOLDER + "\n", encoding="utf-8")
+        except BaseException:  # also Ctrl-C: a folder without its marker would be taken for the user's
+            gitutil.run(repo, ["worktree", "remove", "--force", str(path)], check=False)
+            raise
     return path
 
 
@@ -170,17 +185,20 @@ def clean(path: Path) -> None:
 # ---------------------------------------------------------------------- what is released (T§5)
 
 def cards_between(repo: Path, old: str, new: str) -> list[dict[str, str]]:
-    """The cards integrated in ``old..new``, oldest first: the first-parent commits with a ``Kankan-Card`` trailer."""
+    """The cards integrated in ``old..new``, oldest first: the first-parent commits with a ``Kankan-Card`` trailer. A card
+    merged more than once is one entry, that of its last merge."""
     # separators that str.strip() keeps
     text = gitutil.out(repo, ["log", "--first-parent", "--reverse",
                               "--format=%s%x01%(trailers:key=Kankan-Card,valueonly,separator=%x2c)%x02",
                               f"{old}..{new}"])
-    result = []
+    result: dict[str, dict[str, str]] = {}
     for entry in text.split("\x02"):
         title, _, short = entry.strip("\n").partition("\x01")
         if short.strip():
-            result.append({"short": short.split(",")[0].strip(), "title": title})
-    return result
+            card = short.split(",")[0].strip()
+            result.pop(card, None)  # listed where its last merge is
+            result[card] = {"short": card, "title": title}
+    return list(result.values())
 
 
 def _count(number: int, what: str) -> str:
@@ -224,8 +242,9 @@ class _Release:
         if not gitutil.is_ancestor(self.repo, self.old, self.tested):
             raise refusal("user_branch_ahead", self.ahead_text(self.old))
         checkout = checkout_of(self.repo, self.user)
-        obstacle = checkout_obstacle(checkout, self.old, self.tested) if checkout is not None else None
-        if obstacle is not None:
+        obstacles = checkout_obstacle(checkout, self.old, self.tested) if checkout is not None else []
+        if obstacles:
+            obstacle = obstacles[0]
             text = messages.RELEASE_IN_THE_WAY if obstacle.untracked else messages.RELEASE_CHANGED
             raise refusal("files_in_the_way" if obstacle.untracked else "changes",
                           text.format(user=self.user, folder=checkout, files=obstacle.text()))
@@ -245,8 +264,10 @@ class _Release:
         if state == "passed":
             return float(record.get("seconds") or 0)
         if state not in ("failed", "timeout"):
-            raise refusal(str(state), messages.RELEASE_NOT_TESTED.format(
-                text=suitewarden.result_text(directory, record)))
+            text = suitewarden.result_text(directory, record)
+            if state == "crashed":  # a runner that never started left no output, only its own log
+                text = f"{text} {messages.SUITE_LOG.format(log=directory / 'runner.log')}"
+            raise refusal(str(state), messages.RELEASE_NOT_TESTED.format(text=text))
         raise self.failed(directory, record, log)
 
     def prepare(self, path: Path) -> None:
@@ -260,7 +281,8 @@ class _Release:
             raise refusal("prepare_failed", messages.RELEASE_PREPARE_FAILED.format(
                 how=_how(None if timed_out else code, limit), output=inspector.redact_values(output)))
         # the suite tests exactly the commit, whatever the command changed or checked out
-        gitutil.run(path, [*_NO_HOOKS, "checkout", "-q", "-f", "--detach", self.tested])
+        with _folder_git(path):
+            gitutil.run(path, [*_NO_HOOKS, "checkout", "-q", "-f", "--detach", self.tested])
 
     def run_suite(self, path: Path) -> tuple[Path, dict[str, Any]]:
         """The ticket's directory and its final record; an interruption ends the ticket and all it runs."""
@@ -291,9 +313,15 @@ class _Release:
         """The failure told to the user, with the fix card (T§6)."""
         timed_out = record.get("state") == "timeout"
         how = _how(None if timed_out else record.get("exit_code"), float(record.get("limit") or 0))
-        with contextlib.suppress(FileNotFoundError):
+        try:
             shutil.copyfile(directory / "output.log", log)
             log.chmod(0o600)
+        except FileNotFoundError:
+            pass
+        except OSError:  # a full disk, say: the failure is told all the same, with the ticket's own log
+            with contextlib.suppress(OSError):
+                log.unlink()
+            log = directory / "output.log"
         seconds = suitewarden.duration_text(record.get("seconds"))
         text = messages.RELEASE_FAILED.format(
             commit=_short(self.tested), branch=self.branch, how=how, seconds=seconds, user=self.user, log=log,
@@ -301,13 +329,7 @@ class _Release:
         self.say(text)  # at once: the board may take a while to answer, or not answer
         failure = releasecard.Failure(commit=self.tested, branch=self.branch, command=self.command, how=how,
                                       seconds=seconds, log=log, ticket=directory.name)
-        try:
-            reported = releasecard.report(self.project, failure)
-        except KeyboardInterrupt:  # the failure is still told
-            error = messages.RELEASE_CARD_INTERRUPTED
-            title = messages.RELEASE_CARD_TITLE.format(commit=_short(self.tested))
-            reported = releasecard.Reported(messages.RELEASE_CARD_UNCERTAIN.format(error=error, title=title),
-                                            error=error)
+        reported = releasecard.report(self.project, failure)
         data: dict[str, Any] = {"test_failed": True, "commit": self.tested, "log": str(log)}
         if reported.card is not None:
             data["card"] = reported.card
@@ -334,10 +356,11 @@ class _Release:
                 if updated.returncode != 0 and _tip(self.repo, self.user) == now:  # not a branch that moved
                     return messages.RELEASE_BLOCKED_UPDATE.format(error=updated.stderr.strip())
                 continue
-            obstacle = checkout_obstacle(checkout, now, self.tested)
-            if obstacle is not None:
-                text = messages.RELEASE_BLOCKED_IN_THE_WAY if obstacle.untracked else messages.RELEASE_BLOCKED_CHANGED
-                return text.format(folder=checkout, files=obstacle.text(), commit=self.tested)
+            obstacles = checkout_obstacle(checkout, now, self.tested)
+            if obstacles:
+                texts = [(messages.RELEASE_BLOCKED_IN_THE_WAY if found.untracked else messages.RELEASE_BLOCKED_CHANGED)
+                         .format(folder=checkout, files=found.text()) for found in obstacles]
+                return " ".join([*texts, messages.RELEASE_BLOCKED_THEN.format(commit=self.tested)])
             with _signals_held():  # the repository's own hooks run, as in a merge by hand
                 merged = gitutil.run(checkout, ["merge", "--ff-only", "--no-overwrite-ignore", self.tested],
                                      check=False)
@@ -366,8 +389,9 @@ class _Release:
                 "tests": "skipped" if seconds is None else "passed", "seconds": seconds}, "\n".join(lines)
 
     def log(self, outcome: str) -> None:
-        self.project.log("release", commit=self.tested, old=self.old,
-                         tests="skipped" if self.skip_tests else "suite", outcome=outcome)
+        with contextlib.suppress(OSError):  # a record that cannot be written never replaces the outcome
+            self.project.log("release", commit=self.tested, old=self.old,
+                             tests="skipped" if self.skip_tests else "suite", outcome=outcome)
 
 
 @contextlib.contextmanager

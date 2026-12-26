@@ -490,12 +490,14 @@ COMMANDS["reset"] = _cmd_reset
 @contextlib.contextmanager
 def _ended_like_ctrl_c() -> Iterator[None]:
     """Within the block, a closed terminal or a SIGTERM raises ``KeyboardInterrupt``, as Ctrl-C does (release T§2). Later
-    signals are ignored: what the first one ends is ended to the last process."""
+    signals are ignored: what the first one ends is ended to the last process. A signal that is ignored at the start
+    (``nohup``, a background job of a script) stays ignored."""
     def interrupt(*_: object) -> None:
         for number in previous:
             signal.signal(number, signal.SIG_IGN)
         raise KeyboardInterrupt
-    previous = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    previous = {number: signal.getsignal(number) for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+                if signal.getsignal(number) != signal.SIG_IGN}
     for number in previous:
         signal.signal(number, interrupt)
     try:

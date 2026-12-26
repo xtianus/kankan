@@ -597,20 +597,15 @@ def create(ctx: AgentContext, kind: str, command: str, head: str, tree: str,
 
 def create_release(project: Project, worktree: Path, command: str) -> tuple[Path, dict[str, Any]]:
     """The ticket of ``kankan release`` for a full run of ``command`` in ``worktree`` (release T§4.3): owned by this
-    process, and waiting for its turn only when the suite warden is on. An earlier pass is never reused."""
+    process, and waiting for its turn only when the suite warden is on. An earlier pass is never reused, and a runner that
+    cannot start gives its ``crashed`` record."""
     paths = project.paths
     head, tree = worktree_state(worktree)
     pid = os.getpid()
     owner = {"instance": None, "session": None, "assignment": None, "task_id": None, "card": None, "short": None,
              "integration_branch": None, "integration_tip": None, "turn": enabled(project),
              "owner": {"boot_id": procutil.boot_id(), "pid": pid, "start": procutil.start_time(pid)}}
-    directory, record = _new_ticket(paths, project.settings, worktree, command, head, tree, "release", owner,
-                                    project.log)
-    if record.get("state") == "crashed":
-        text = messages.SUITE_RESULTS["crashed"].format(ticket=record["id"], reason=record.get("reason"))
-        raise KankanError(Status.NEEDS_ACTION, f"{text} {messages.SUITE_LOG.format(log=directory / 'runner.log')}",
-                          {"ticket": record["id"]})
-    return directory, record
+    return _new_ticket(paths, project.settings, worktree, command, head, tree, "release", owner, project.log)
 
 
 def _new_id(paths: Paths) -> str:

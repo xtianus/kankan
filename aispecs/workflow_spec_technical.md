@@ -587,7 +587,7 @@ Control card ticks call the same function ([§15.6](#156-control-cards)).
 
 ## 16. Integration branch and user branches
 
-**Implements F§9.7.** `init` and `doctor` report, with `git worktree list --porcelain`, any worktree that has the default integration branch or an owned branch checked out. Divergence of the default integration branch with the user branch is `git rev-list --left-right --count <user>...<default>`. Reused: `diag.branch_divergence` and `doctor.STALE_DAYS` = 7: `doctor` warns when the oldest first-parent merge of the default integration branch not yet in the user branch is 7 days old or more, with the step `git merge <default> on <user>`.
+**Implements F§9.7.** `init` and `doctor` report, with `git worktree list --porcelain`, any worktree that has the default integration branch or an owned branch checked out. Divergence of the default integration branch with the user branch is `git rev-list --left-right --count <user>...<default>`. Reused: `diag.branch_divergence` and `doctor.STALE_DAYS` = 7: `doctor` warns when the oldest first-parent merge of the default integration branch not yet in the user branch is 7 days old or more, with the step `kankan release`.
 
 ## 17. Branches and worktrees
 

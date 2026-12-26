@@ -48,13 +48,13 @@ The command succeeds only when it moved the user branch or there was nothing to 
 
 ### 3.2 The test run
 
-The suite runs on the commit the integration branch has when the command starts, however long the suite then waits for its turn. It runs in a folder of its own, `release`, beside the agents' worktrees. The user's checkout stays free. The folder is kept from one release to the next, so that what Git ignores there, such as installed packages, is not made again each time. Everything else in it is brought to the commit under test. The user may delete it to start from a clean one: the next release creates it again.
+The suite runs on the commit the integration branch has when the command starts, however long the suite then waits for its turn. It runs in a folder of its own, `release`, beside the agents' worktrees. The user's checkout stays free. The folder is kept from one release to the next, so that what Git ignores there, such as installed packages, is not made again each time. Everything else in it is brought to the commit under test. The user may delete it to start from a clean one: the next release creates it again. When something in it cannot be removed or replaced, such as a file the tests made as another user, the command says so, names the folder and asks to delete it.
 
 - **Preparation.** A new folder has none of the files Git ignores (virtual environment, installed packages). An optional setting, empty by default, gives a command that prepares the folder. It runs there at each release, before the suite asks for its turn, with the same time limit as the suite. When it fails, the release ends with the end of its output: nothing is merged and no card is created, because the code was not tested.
 - **The suite** is the project's test command, with the project's time limit (30 minutes by default). With the suite warden on, it waits for its turn like the agents' full runs, and the terminal shows its ticket, its position and the expected end. `kankan suite status` lists it as a release. With the suite warden off, it starts at once.
 - **Environment.** Both commands run with the environment of the terminal. They should therefore name what they use in the folder (`.venv/bin/python`), and not depend on a virtual environment activated in the terminal, which belongs to another folder.
 - **It always runs**, also when only documentation changed and when the same commit has already passed.
-- **Interrupting** the command, closing its terminal, or cancelling its ticket with `kankan suite cancel` stops what is running. Nothing is merged and no card is created.
+- **Interrupting** the command, closing its terminal (unless the command was started to survive that, for example with `nohup`), or cancelling its ticket with `kankan suite cancel` stops what is running. Nothing is merged and no card is created.
 
 ### 3.3 When the suite passes
 
@@ -67,9 +67,11 @@ The user branch moves to exactly the tested commit, as a fast-forward. When it i
 >
 > Nothing was pushed.
 
+A card integrated more than once is listed and counted once.
+
 Work integrated after the command started is not released. The command then adds: "`kankan-agents` has 1 newer card: run `kankan release` again to release it."
 
-**When the user branch cannot be moved any more**, because it or its checkout changed during the suite, it stays as it is. The command says why and what to do. When a fast-forward is no longer possible, for example after a new commit of the user, it gives the message of the third check of [§3.1](#31-checks). When only the checkout is in the way, it asks to stash the changes and run `git merge --ff-only <tested commit>`, since that commit has passed.
+**When the user branch cannot be moved any more**, because it or its checkout changed during the suite, it stays as it is. The command says why and what to do. When a fast-forward is no longer possible, for example after a new commit of the user, it gives the message of the third check of [§3.1](#31-checks). When only the checkout is in the way, it names the changed files to stash and the files Git does not track to move away, both when there are both, and gives the command to run afterwards, `git merge --ff-only --no-overwrite-ignore <tested commit>`, since that commit has passed. That command never replaces a file that Git ignores.
 
 ### 3.4 When the suite fails
 
@@ -112,7 +114,9 @@ The complete log is attached. When it cannot be attached, the card says where th
 
 The card has a `Workflow` checklist with `skip full test suite and kankan verify` ticked. For everything else it follows the project's workflow defaults, and it goes through the workflow like any card. The fix reaches the integration branch, and the user then runs `kankan release` again.
 
-**One fix card at a time.** While the last fix card is still open, a new failure creates no second card: kankan comments on that card with the new commit and the end of the output, and attaches the new log. The comment tells the agent to merge the integration branch into the card branch first when it lacks that commit. kankan remembers the card it created, so its title and list do not matter: it is open until it is in `Done`, archived or deleted.
+**One fix card at a time.** While the last fix card is still open, a new failure creates no second card: kankan comments on that card with the new commit and the end of the output, and attaches the new log. The comment tells the agent to merge the integration branch into the card branch first when it lacks that commit. kankan remembers the card it created, so its title and list do not matter: it is open until it is in `Done`, archived, deleted or moved to another board. When the item `skip full test suite and kankan verify` is missing from the open card, kankan adds it, ticked. It never changes the tick of an item that is there.
+
+When a part of the card could not be written, the command gives the card's link and says what is missing.
 
 **When the board cannot be reached**, the command says that no card was created and where the log is. When it cannot tell whether the card was created, it says so and names the title to look for. Running `kankan release` again repeats the test and, if it still fails, the attempt.
 
@@ -155,7 +159,7 @@ Choices of this specification, confirmed by its approval:
 10. The user interrupts the command during the suite: all the processes of the suite end, `main` does not move, no card appears, and the next ticket gets the turn.
 11. With the suite warden on and an agent's full run executing, the release waits for its turn, shows its position, and appears in `kankan suite status`. With the suite warden off, the suite starts at once.
 12. A card is integrated while the suite waits for its turn or runs: `main` moves to the tested commit only, and the command says that newer work remains.
-13. The user commits to `main` while the suite runs: `main` keeps the user's commit, and the command names `kankan merge-request`. With an uncommitted change instead, the command gives the `git merge --ff-only` command, which works once the change is stashed.
+13. The user commits to `main` while the suite runs: `main` keeps the user's commit, and the command names `kankan merge-request`. With an uncommitted change instead, the command gives the `git merge --ff-only --no-overwrite-ignore` command, which works once the change is stashed, and refuses to replace a file that Git ignores.
 14. A file that Git ignores, created by the preparation command, is still in the release folder at the next release. A tracked file changed by the suite is not.
 15. The preparation command fails: nothing is merged, no card appears, and its output is shown.
 16. Without a test command, the command stops with the message of [§4](#4-the-test-command). A release without tests moves `main` and says that the suite was not run.
