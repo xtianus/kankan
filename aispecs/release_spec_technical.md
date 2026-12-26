@@ -91,7 +91,7 @@ The suite always runs through a runner of [suite warden T§5](suitewarden_spec_t
 
 `suitewait.sync_abandoned` needs no change: a release's `board` is empty. `user_cancel` works as it is and gives the state `stopped`.
 
-`release.run_suite` polls `settle(directory)` every second until the ticket is final, and prints `suitewarden.progress_text`, the text of `state_text` without the suggested time. It prints a line when the state or the position changes, when a warning appears, or when the expected end moves by more than a minute. In a `finally`, a ticket still open is ended with `end_ticket(directory, "kankan", …)`, and `mark_notified` is called: before that, the runner's `_retain` could delete a ticket without a log while its result is being read. A mark that cannot be written (an `OSError`, or the ticket's lock busy until its timeout) never replaces the outcome: the ticket then goes a day after its end.
+`release.run_suite` polls `settle(directory)` every second until the ticket is final, and prints `suitewarden.progress_text`, the text of `state_text` without the suggested time. It prints a line when the state or the position changes, when a warning appears, or when the expected end moves by more than a minute. In a `finally`, a ticket still open is ended with `end_ticket(directory, "kankan", …)`, and `mark_notified` is called: before that, the runner's `_retain` could delete a ticket without a log while its result is being read. A mark that cannot be written (an `OSError`, or the ticket's lock busy until its timeout) never replaces the outcome: the ticket then counts as not told, which only delays when the retention of [suite warden T§4](suitewarden_spec_technical.md) deletes it.
 
 | Final state | Outcome |
 |---|---|
