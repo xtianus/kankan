@@ -727,6 +727,26 @@ def test_kankan_path_with_a_real_login_shell_whose_profile_prints(monkeypatch, t
 
 
 @pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
+@pytest.mark.parametrize("on_path", [True, False])
+def test_kankan_path_with_a_login_shell_function_of_that_name(monkeypatch, tmp_path, on_path):
+    """doctor-profile T§2.2: a function of the login files is not a `kankan`, only a file on the `PATH` is."""
+    home, bindir = tmp_path / "login-home", tmp_path / "login-bin"
+    home.mkdir()
+    bindir.mkdir()
+    stub = bindir / "kankan"
+    if on_path:
+        stub.write_text("#!/bin/sh\nexit 0\n")
+        stub.chmod(0o755)
+    (home / ".profile").write_text('export PATH="%s"\nkankan() { command kankan "$@"; }\n' % bindir)
+    monkeypatch.setenv("HOME", str(home))
+    check = doctor.check_kankan_path()
+    if on_path:
+        assert (check.status, check.detail) == (doctor.OK, str(stub))
+    else:
+        assert (check.status, check.detail) == (doctor.MANUAL, messages.DOCTOR_KANKAN_NOT_ON_PATH)
+
+
+@pytest.mark.skipif(shutil.which("bash") is None, reason="needs bash")
 @pytest.mark.parametrize("redirect", ["", " >&2"])
 def test_kankan_path_survives_undecodable_startup_output(monkeypatch, tmp_path, redirect):
     """doctor-profile T§2.2: bytes that are not valid text, on stdout or stderr, do not hide the path."""

@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shutil
+import socketserver
 import subprocess
 import sys
 import threading
@@ -272,6 +273,45 @@ def test_ctrl_c_while_pushing_removes_the_tag(github, server, monkeypatch):
     assert run.code == 1 and github.local_tags() == ""
 
 
+def interrupt_git(monkeypatch, *words):
+    """Ctrl-C in the Git command that starts with ``words``."""
+    real = ghrelease.run_git
+
+    def run_git(root, *args):
+        if args[:len(words)] == words:
+            raise KeyboardInterrupt
+        return real(root, *args)
+
+    monkeypatch.setattr(ghrelease, "run_git", run_git)
+
+
+@pytest.mark.parametrize("case", ["ls-remote", "tag -d", "tag"])
+def test_a_second_ctrl_c_after_tagging_begins_does_not_say_that_nothing_was_pushed(github, server, monkeypatch, case):
+    """F§7 test 15: the command says how to delete the local tag."""
+    def interrupted(*args):
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(ghrelease, "push", interrupted)
+    interrupt_git(monkeypatch, *{"ls-remote": ("ls-remote", "--tags"), "tag -d": ("tag", "-d"),
+                                 "tag": ("tag", "--no-sign")}[case])
+    # the check before tagging also asks GitHub with ls-remote
+    if case == "ls-remote":
+        monkeypatch.setattr(ghrelease.Release, "_check_tag", lambda self: None)
+    run = Run(github, server)
+    assert run.code == 1, run.text
+    assert "git tag -d v0.3.9" in run.text and ghrelease.WORKFLOW_PAGE in run.text
+    assert "nothing was pushed" not in run.text
+
+
+def test_ctrl_c_at_the_question_says_that_nothing_was_pushed_and_leaves_no_tag(github, server):
+    def interrupted(prompt):
+        raise KeyboardInterrupt
+
+    output = []
+    assert ghrelease.release(github.clone, interactive=True, ask=interrupted, say=output.append) == 1
+    assert "nothing was pushed" in output[-1] and github.local_tags() == ""
+
+
 # ---------------------------------------------------------------------- the waiting
 
 def test_a_failed_publication_ends_with_its_address(github, server):
@@ -343,6 +383,57 @@ def test_the_api_reader_asks_for_the_runs_of_the_commit(monkeypatch):
         server.server_close()
     assert seen == [("/api/actions/workflows/release.yml/runs?event=push&head_sha=abc", "kankan")]
     assert ghrelease.read_runs("abc") is None  # nothing listens any more
+
+
+@pytest.fixture
+def fixed_server():
+    """Sends ``reply`` to every request and closes the connection."""
+    class Handler(socketserver.BaseRequestHandler):
+        def handle(self):
+            self.request.recv(65536)
+            self.request.sendall(self.server.reply)
+
+    server = socketserver.ThreadingTCPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    server.reply = b""
+    server.base = f"http://127.0.0.1:{server.server_address[1]}"
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    yield server
+    server.shutdown()
+    server.server_close()
+
+
+SHORT_BODY = b"HTTP/1.1 200 OK\r\nContent-Length: 500\r\n\r\n{\"workflow_runs\":["
+NOT_HTTP = b"garbage\r\n\r\n"
+CLOSED = b""
+
+
+@pytest.mark.parametrize("reply", [SHORT_BODY, NOT_HTTP, CLOSED], ids=["short body", "not HTTP", "closed"])
+def test_the_api_reader_takes_a_cut_off_answer_as_no_answer(fixed_server, monkeypatch, reply):
+    fixed_server.reply = reply
+    monkeypatch.setenv(ghrelease.API_ENV, f"{fixed_server.base}/api")
+    assert ghrelease.read_runs("abc") is None
+
+
+@pytest.mark.parametrize("reply", [NOT_HTTP, CLOSED], ids=["not HTTP", "closed"])
+def test_a_cut_off_releases_page_is_refused_and_does_not_end_the_waiting(github, server, fixed_server, monkeypatch,
+                                                                          reply):
+    fixed_server.reply = reply
+    monkeypatch.setenv(releases.BASE_ENV, fixed_server.base)
+    with pytest.raises(ghrelease.Refused):
+        ghrelease.latest_release()
+
+    def on_sleep(run):
+        if run.now >= 30:
+            server.add("0.3.9")
+            monkeypatch.setenv(releases.BASE_ENV, server.base)
+        else:
+            monkeypatch.setenv(releases.BASE_ENV, fixed_server.base)
+
+    monkeypatch.setenv(releases.BASE_ENV, server.base)
+    run = Run(github, server, on_sleep=on_sleep)
+    assert run.code == 0 and run.now >= 30, run.text
 
 
 # ---------------------------------------------------------------------- check, notes and build (the workflow)

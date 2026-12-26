@@ -16,7 +16,7 @@ MIN_TMUX="3.2"
 MIN_PIPX="1.1"
 PATH_MARKER="kankan-doctor-path:"
 
-# The state of the installation step, read by the EXIT trap.
+# Where kankan is, set by main, and the state of the installation step, read by the EXIT trap.
 ENV_DIR=""      # kankan's pipx environment
 BIN_LINK=""     # kankan in pipx's bin folder
 ASIDE=""        # temporary folder beside the environments: env (the previous one) and link (the previous BIN_LINK)
@@ -130,8 +130,30 @@ check_requirements() {
 
 # ------------------------------------------------------------------------------------- the installed kankan
 
+wheel_url() {
+	local base="${KANKAN_RELEASES:-$RELEASES}"
+	printf '%s/download/v%s/kankan-%s-py3-none-any.whl' "${base%/}" "$VERSION" "$VERSION"
+}
+
+kankan_command() {  # how to call the installed kankan from this terminal
+	local found
+	found=$(type -P kankan)
+	# there is one, but this PATH does not lead to it: name the file, quoted to be pasted
+	if [ -x "$ENV_DIR/bin/kankan" ]; then
+		if [ -z "$found" ] || [ "$(readlink -m -- "$found")" != "$(readlink -m -- "$ENV_DIR/bin/kankan")" ]; then
+			printf '%q' "$ENV_DIR/bin/kankan"
+			return
+		fi
+	elif [ -z "$found" ] && [ -x "$BIN_LINK" ]; then
+		# not of this pipx environment, such as a link to a developer's checkout
+		printf '%q' "$BIN_LINK"
+		return
+	fi
+	printf 'kankan'
+}
+
 check_editable() {
-	local imported environment
+	local imported environment command
 	imported=$("$ENV_DIR/bin/python" -I -c 'import kankan; print(kankan.__file__)' </dev/null 2>/dev/null) || return 0
 	imported=$(readlink -m -- "$imported")
 	environment=$(readlink -m -- "$ENV_DIR")
@@ -140,7 +162,8 @@ check_editable() {
 	*)
 		imported=$(dirname -- "$(dirname -- "$imported")")
 		warn "The installed kankan is an editable installation of $imported: nothing was changed."
-		die 2 "Remove it first with \`pipx uninstall kankan\`, then run this script again."
+		command=$(kankan_command)
+		die 2 "Stop the running projects with \`$command stop\` in each folder, remove it with \`pipx uninstall kankan\`, run this script again, then \`$command start\` in each folder."
 		;;
 	esac
 }
@@ -149,7 +172,8 @@ tmux_projects() {  # the folders of the sessions that kankan marked, without tho
 	local socket=() line name folder seen=$'\n' sessions errors error status
 	[ -n "${KANKAN_TMUX_SOCKET:-}" ] && socket=(-L "$KANKAN_TMUX_SOCKET")
 	errors=$(mktemp) || die 1 "Cannot create a temporary file."
-	sessions=$(tmux "${socket[@]}" list-sessions -F '#{session_name}:#{@kankan_repo}' </dev/null 2>"$errors") &&
+	# -u: without a UTF-8 locale tmux replaces the non-ASCII letters, and an existing folder would look missing
+	sessions=$(tmux -u "${socket[@]}" list-sessions -F '#{session_name}:#{@kankan_repo}' </dev/null 2>"$errors") &&
 		status=0 || status=$?
 	error=$(cat -- "$errors")
 	rm -f -- "$errors"
@@ -168,12 +192,16 @@ tmux_projects() {  # the folders of the sessions that kankan marked, without tho
 		case "$name" in *-resolve-*) continue ;; esac
 		case "$seen" in *$'\n'"$folder"$'\n'*) continue ;; esac
 		seen+="$folder"$'\n'
+		if [ ! -d "$folder" ]; then
+			warn "warning: the project folder $folder does not exist, left out"
+			continue
+		fi
 		printf '%s\n' "$folder"
 	done <<<"$sessions"
 }
 
 check_running() {
-	local folders folder known=1 status errors
+	local folders folder known=1 status errors command
 	[ -x "$ENV_DIR/bin/kankan" ] || known=0
 	if [ "$known" = 1 ]; then
 		errors=$(mktemp) || die 1 "Cannot create a temporary file."
@@ -191,10 +219,20 @@ check_running() {
 	while IFS= read -r folder; do
 		warn "  $folder"
 	done <<<"$folders"
+	command=$(kankan_command)
 	if [ "$known" = 1 ]; then
-		die 2 "Run \`kankan update\` instead: it stops them, updates and starts them again."
+		die 2 "Run \`$command update\` instead: it stops them, updates and starts them again."
 	fi
-	die 2 "Run \`kankan stop\` in each folder, this script again, then \`kankan start\` in each folder."
+	if [ "$command" = kankan ] && ! type -P kankan >/dev/null; then
+		warn "There is no \`kankan\` command any more. First bring one back with:"
+		warn "  pipx install --force --python $(printf '%q' "$(command -v python3)") $(wheel_url)"
+		# where pipx will put it, when this PATH will not lead to it
+		case ":$PATH:" in
+		*":$(dirname -- "$BIN_LINK"):"*) ;;
+		*) command=$(printf '%q' "$ENV_DIR/bin/kankan") ;;
+		esac
+	fi
+	die 2 "Run \`$command stop\` in each folder, this script again, then \`$command start\` in each folder."
 }
 
 # ------------------------------------------------------------------------------------- installation
@@ -232,12 +270,10 @@ finish_installation() {
 	exit "$status"
 }
 
-install_release() {  # <environments folder> <bin folder> <python>
+install_release() {  # <environments folder> <python>
 	local venvs=$1 parent wheel found
 	parent=$(dirname -- "$venvs")
-	BIN_LINK="$2/kankan"
-	wheel="${KANKAN_RELEASES:-$RELEASES}"
-	wheel="${wheel%/}/download/v$VERSION/kankan-$VERSION-py3-none-any.whl"
+	wheel=$(wheel_url)
 
 	trap finish_installation EXIT
 	[ -e "$ENV_DIR" ] || FRESH=1
@@ -253,7 +289,7 @@ install_release() {  # <environments folder> <bin folder> <python>
 
 	say "Installing kankan $VERSION..."
 	STARTED=1
-	pipx install --force --python "$3" "$wheel" </dev/null || die 1 "pipx could not install kankan $VERSION."
+	pipx install --force --python "$2" "$wheel" </dev/null || die 1 "pipx could not install kankan $VERSION."
 	found=$("$ENV_DIR/bin/kankan" --version </dev/null)
 	[ "$found" = "kankan $VERSION" ] || die 1 "The installed kankan $VERSION does not start."
 	# from the home folder, so that no project's adapters apply
@@ -267,12 +303,19 @@ install_release() {  # <environments folder> <bin folder> <python>
 check_path() {
 	local session=() output line found=""
 	command -v setsid >/dev/null 2>&1 && command -v timeout >/dev/null 2>&1 && session=(setsid -w timeout 10)
-	# as `kankan doctor` does: a login shell, without a terminal, whose startup output is told apart by the marker
-	output=$("${session[@]}" bash -lc "printf '\\n%s%s\\n' '$PATH_MARKER' \"\$(command -v kankan)\"" </dev/null 2>/dev/null)
+	# as `kankan doctor` does: a login shell, without a terminal, whose startup output is told apart by the marker.
+	# type -P finds only files, not a function of the login files that wraps kankan
+	output=$("${session[@]}" bash -lc "printf '\\n%s%s\\n' '$PATH_MARKER' \"\$(type -P kankan)\"" </dev/null 2>/dev/null)
 	while IFS= read -r line; do
 		case "$line" in "$PATH_MARKER"*) found=${line#"$PATH_MARKER"} ;; esac
 	done <<<"$output"
-	[ -n "$found" ] && return 0
+	if [ -n "$found" ]; then
+		if [ "$(readlink -m -- "$found")" != "$(readlink -m -- "$ENV_DIR/bin/kankan")" ]; then
+			warn "Another kankan, $found, is found first in your PATH and is still the one in use."
+			warn "Remove it, or put $1 before its folder in your PATH."
+		fi
+		return 0
+	fi
 	if ! pipx ensurepath </dev/null; then
 		warn "\`pipx ensurepath\` failed: add $1 to your PATH yourself."
 		return 0
@@ -304,12 +347,14 @@ main() {
 	bin=$(pipx environment --value PIPX_BIN_DIR </dev/null) && [ -n "$bin" ] ||
 		die 1 "pipx did not say where it puts commands."
 	ENV_DIR="$venvs/kankan"
+	BIN_LINK="$bin/kankan"
 	if [ -e "$ENV_DIR" ]; then
 		check_editable
-		[ "${KANKAN_UPDATE:-}" = 1 ] || check_running
 	fi
+	# also without an environment: the kankan in use may be elsewhere, or removed while its projects run
+	[ "${KANKAN_UPDATE:-}" = 1 ] || check_running
 
-	install_release "$venvs" "$bin" "$(command -v python3)"
+	install_release "$venvs" "$(command -v python3)"
 	check_path "$bin"
 	say "kankan $VERSION is installed."
 	if [ "${KANKAN_UPDATE:-}" != 1 ]; then

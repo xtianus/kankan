@@ -274,7 +274,7 @@ pipx install ~/src/kankan              # a copy of the checkout; --force replace
 kankan skill install
 ```
 
-`kankan update` replaces such a copy with a release. With `pipx install --editable ~/src/kankan` the installation runs the checkout, and both `kankan update` and the installation command refuse to replace it. See [section 3.6](#36-replace-an-installed-kankan-for-a-live-run) before replacing an installation that agents use.
+`kankan update` replaces such a copy with a release. With `pipx install --editable ~/src/kankan` the installation runs the checkout, and both `kankan update` and the installation command refuse to replace it. To go from it to a release, run `kankan stop` in every project before `pipx uninstall kankan`, then the installation command, then `kankan start` in every project. See [section 3.6](#36-replace-an-installed-kankan-for-a-live-run) before replacing an installation that agents use.
 
 ## 9. Releasing
 

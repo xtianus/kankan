@@ -114,11 +114,12 @@ def _pipx_has_kankan() -> bool:
 
 
 def check_kankan_path() -> Check:
-    """``kankan`` on the login ``PATH`` (``bash -lc 'command -v kankan'``): Codex runs commands with that ``PATH``.
+    """``kankan`` on the login ``PATH`` (``bash -lc 'type -P kankan'``, which finds only files, not a shell function):
+    Codex runs commands with that ``PATH``.
 
     The path is read from the last line starting with :data:`KANKAN_PATH_SENTINEL`: whatever the startup files print
     is discarded, and the shell runs in a new session, without a controlling terminal to write to."""
-    script = "printf '\\n%%s%%s\\n' '%s' \"$(command -v kankan)\"" % KANKAN_PATH_SENTINEL
+    script = "printf '\\n%%s%%s\\n' '%s' \"$(type -P kankan)\"" % KANKAN_PATH_SENTINEL
     proc = _run(["bash", "-lc", script], new_session=True)
     lines = proc.stdout.splitlines() if proc is not None else []
     marked = [line for line in lines if line.startswith(KANKAN_PATH_SENTINEL)]
