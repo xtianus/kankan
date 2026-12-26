@@ -122,7 +122,7 @@ It installs the latest [release](https://github.com/xtianus/kankan/releases) of 
 curl -fsSL https://github.com/xtianus/kankan/releases/download/v0.3.7/install.sh | bash
 ```
 
-The script asks nothing. It first checks your system tools and lists everything missing or too old, with the `apt` command that installs what is missing; it installs none of them itself and never uses `sudo`. It then installs kankan with pipx, installs the bundled agent skills, adds `~/.local/bin` to your PATH if `kankan` is not found, and prints the installed version and the next steps. Claude Code, Codex and Devin are not installed by it. If it fails or you interrupt it, a kankan that was already installed keeps working. It refuses while projects are running, and it does not replace an editable installation of a developer's checkout.
+The script asks nothing. It first checks your system tools and lists everything missing or too old, with the `apt` command that installs what is missing; it installs none of them itself and never uses `sudo`. It then installs kankan with pipx, installs the bundled agent skills, adds `~/.local/bin` to your PATH if `kankan` is not found, and prints the installed version and the next steps. Claude Code, Codex and Devin are not installed by it. If it fails or you interrupt it, a kankan that was already installed keeps working. It refuses while projects are running, and it does not replace an editable installation of a developer's checkout: run `kankan stop` in each project, remove that installation with `pipx uninstall kankan`, run the command again, then `kankan start` in each. If another `kankan` comes first in your PATH, it installs the release and warns you where the other one is.
 
 Log out and back in if the script says so, then check the setup:
 
@@ -430,9 +430,11 @@ These projects are running and will be stopped, then started again:
 Work in progress is interrupted and resumes after the update. Go on? [y/N]
 ```
 
-Cards stay with their agents and resume. If you decline, nothing changes. To let the agents finish first, run `kankan stop --graceful` in each project, then `kankan update`, then `kankan start` in each. Without a terminal, `kankan update` changes nothing while a project is running, unless you pass `--yes`. A project that is only set to start at boot is left as it is. Finish an open `kankan resolve` by hand, as after any `kankan stop`.
+Cards stay with their agents and resume. If another project was started while the question was open, the command asks again with the new list. If you decline, nothing changes. To let the agents finish first, run `kankan stop --graceful` in each project, then `kankan update`, then `kankan start` in each. Without a terminal, `kankan update` changes nothing while a project is running, unless you pass `--yes`. A project that is only set to start at boot is left as it is. Finish an open `kankan resolve` by hand, as after any `kankan stop`.
 
-When a stop or the installation fails, or you interrupt it, the previous kankan stays and the stopped projects are started again with it. When the installation succeeds but a project cannot start with the new version, the new version stays and the project is named with the reason and the command to run; `kankan update` without a version goes back to the latest release. If the update is cut off, for example by a reboot, run `kankan update` again. Agents cannot run `kankan update`, and it does not update a developer's checkout.
+When a stop or the installation fails, you interrupt it, or someone starts a project while the others are being stopped, the previous kankan stays and the stopped projects are started again with it. When the installation succeeds but a project cannot start with the new version, the new version stays and the project is named with the reason and the command to run; `kankan update` without a version goes back to the latest release. If the update is cut off, for example by a reboot, run `kankan update` again. Agents cannot run `kankan update`, and it does not update a developer's checkout.
+
+If you installed kankan with `PIPX_HOME` or `PIPX_BIN_DIR` set, set them to the same values when you update. Otherwise pipx would install a second copy elsewhere, so `kankan update` changes nothing and names both folders.
 
 When a newer release exists, `kankan up`, `kankan start`, `kankan status` and `kankan doctor` end with a notice in your terminal, such as:
 

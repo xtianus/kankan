@@ -265,6 +265,8 @@ def test_a_first_installation_installs_the_wheel_the_skills_and_says_what_next(m
     assert f"kankan skill install (in {machine.home})" in machine.logged()
     assert f"kankan {VERSION}" in done.stdout
     assert "kankan doctor" in done.stdout and "kankan init <board-url>" in done.stdout
+    assert any("list-sessions" in line for line in machine.logged())
+    assert "Another kankan" not in done.stderr
 
 
 def test_the_script_of_an_older_release_installs_that_release(machine):
@@ -294,8 +296,60 @@ def test_an_editable_installation_is_not_replaced(machine):
     machine.previous(imports="/home/dev/kankan/kankan/__init__.py", running=[])
     before = machine.snapshot()
     done = machine.run()
-    assert done.returncode == 2 and "editable" in done.stderr and "pipx uninstall kankan" in done.stderr
+    assert done.returncode == 2 and "editable" in done.stderr
+    order = [done.stderr.index(text) for text in ("kankan stop", "pipx uninstall kankan", "kankan start")]
+    assert order == sorted(order)
     assert machine.snapshot() == before and not machine.installs()
+
+
+TWO_PROJECTS = "a:/home/me/shop\nb:/home/me/blog"
+WHEEL_URL = f"https://github.com/xtianus/kankan/releases/download/v{VERSION}/kankan-{VERSION}-py3-none-any.whl"
+
+
+def assert_refused_for_two_projects(done):
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "/home/me/shop" in done.stderr and "/home/me/blog" in done.stderr
+    assert "kankan stop" in done.stderr and "kankan start" in done.stderr
+
+
+def test_after_an_editable_installation_is_removed_running_projects_still_stop_the_script(machine):
+    machine.previous(imports="/home/dev/kankan/kankan/__init__.py", running=[])
+    assert machine.run(STUB_SESSIONS=TWO_PROJECTS).returncode == 2
+    shutil.rmtree(machine.kankan_env)
+    machine.link.unlink()
+    before = machine.snapshot()
+    done = machine.run(STUB_SESSIONS=TWO_PROJECTS)
+    assert_refused_for_two_projects(done)
+    command = f"pipx install --force {WHEEL_URL}"
+    assert command in done.stderr and done.stderr.index(command) < done.stderr.index("kankan stop")
+    assert machine.snapshot() == before and not machine.installs()
+
+
+def test_a_link_to_a_checkout_without_an_environment_is_left_while_projects_run(machine):
+    checkout = machine.tmp / "checkout-kankan"
+    write_stub(checkout, "#!/bin/bash\n")
+    machine.link.parent.mkdir(parents=True)
+    machine.link.symlink_to(checkout)
+    before = machine.snapshot()
+    done = machine.run(STUB_SESSIONS=TWO_PROJECTS, PATH=f"{machine.path}:{machine.link.parent}")
+    assert_refused_for_two_projects(done)
+    assert "pipx install" not in done.stderr
+    assert os.readlink(machine.link) == str(checkout)
+    assert machine.snapshot() == before and not machine.installs()
+
+
+def test_without_an_environment_a_tmux_that_cannot_list_its_sessions_changes_nothing(machine):
+    done = machine.run(STUB_TMUX_ERROR="error connecting to /tmp/tmux-1000/default (Permission denied)")
+    assert done.returncode == 1, done.stderr
+    assert "Permission denied" in done.stderr and "nothing was changed" in done.stderr
+    assert not machine.kankan_env.exists() and not machine.installs()
+
+
+def test_an_update_without_an_environment_does_not_ask_tmux(machine):
+    done = machine.run(KANKAN_UPDATE="1", STUB_SESSIONS=TWO_PROJECTS)
+    assert done.returncode == 0, done.stderr
+    assert_installed(machine)
+    assert not any("list-sessions" in line for line in machine.logged())
 
 
 def test_with_a_project_running_nothing_changes_and_its_folder_is_named(machine):
@@ -377,6 +431,20 @@ def test_the_path_is_left_alone_when_a_login_shell_finds_kankan(machine):
     done = machine.run()
     assert done.returncode == 0 and "pipx ensurepath" not in machine.logged()
     assert "log in again" not in done.stdout.lower()
+
+
+@pytest.mark.parametrize("bin_on_path", [True, False])
+def test_another_kankan_first_on_the_login_path_is_named(machine, bin_on_path):
+    other = machine.tmp / "other"
+    other.mkdir()
+    write_stub(other / "kankan", "#!/bin/bash\n")
+    folders = f"{other}:{machine.path}" + (f":{machine.link.parent}" if bin_on_path else "")
+    (machine.home / ".profile").write_text(f'export PATH="{folders}"\n')
+    done = machine.run()
+    assert done.returncode == 0, done.stderr
+    assert_installed(machine)
+    assert str(other / "kankan") in done.stderr and str(machine.link.parent) in done.stderr
+    assert "pipx ensurepath" not in machine.logged()
 
 
 # ---------------------------------------------------------------------- the requirements (T§3 step 1)

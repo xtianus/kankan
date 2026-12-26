@@ -130,6 +130,11 @@ check_requirements() {
 
 # ------------------------------------------------------------------------------------- the installed kankan
 
+wheel_url() {
+	local base="${KANKAN_RELEASES:-$RELEASES}"
+	printf '%s/download/v%s/kankan-%s-py3-none-any.whl' "${base%/}" "$VERSION" "$VERSION"
+}
+
 check_editable() {
 	local imported environment
 	imported=$("$ENV_DIR/bin/python" -I -c 'import kankan; print(kankan.__file__)' </dev/null 2>/dev/null) || return 0
@@ -140,7 +145,7 @@ check_editable() {
 	*)
 		imported=$(dirname -- "$(dirname -- "$imported")")
 		warn "The installed kankan is an editable installation of $imported: nothing was changed."
-		die 2 "Remove it first with \`pipx uninstall kankan\`, then run this script again."
+		die 2 "Stop the running projects with \`kankan stop\` in each folder, remove it with \`pipx uninstall kankan\`, run this script again, then \`kankan start\` in each folder."
 		;;
 	esac
 }
@@ -194,6 +199,10 @@ check_running() {
 	if [ "$known" = 1 ]; then
 		die 2 "Run \`kankan update\` instead: it stops them, updates and starts them again."
 	fi
+	if ! command -v kankan >/dev/null 2>&1; then
+		warn "There is no \`kankan\` command any more. First bring one back with:"
+		warn "  pipx install --force $(wheel_url)"
+	fi
 	die 2 "Run \`kankan stop\` in each folder, this script again, then \`kankan start\` in each folder."
 }
 
@@ -236,8 +245,7 @@ install_release() {  # <environments folder> <bin folder> <python>
 	local venvs=$1 parent wheel found
 	parent=$(dirname -- "$venvs")
 	BIN_LINK="$2/kankan"
-	wheel="${KANKAN_RELEASES:-$RELEASES}"
-	wheel="${wheel%/}/download/v$VERSION/kankan-$VERSION-py3-none-any.whl"
+	wheel=$(wheel_url)
 
 	trap finish_installation EXIT
 	[ -e "$ENV_DIR" ] || FRESH=1
@@ -272,7 +280,13 @@ check_path() {
 	while IFS= read -r line; do
 		case "$line" in "$PATH_MARKER"*) found=${line#"$PATH_MARKER"} ;; esac
 	done <<<"$output"
-	[ -n "$found" ] && return 0
+	if [ -n "$found" ]; then
+		if [ "$(readlink -m -- "$found")" != "$(readlink -m -- "$ENV_DIR/bin/kankan")" ]; then
+			warn "Another kankan, $found, is found first in your PATH and is still the one in use."
+			warn "Remove it, or put $1 before its folder in your PATH."
+		fi
+		return 0
+	fi
 	if ! pipx ensurepath </dev/null; then
 		warn "\`pipx ensurepath\` failed: add $1 to your PATH yourself."
 		return 0
@@ -306,8 +320,9 @@ main() {
 	ENV_DIR="$venvs/kankan"
 	if [ -e "$ENV_DIR" ]; then
 		check_editable
-		[ "${KANKAN_UPDATE:-}" = 1 ] || check_running
 	fi
+	# also without an environment: the kankan in use may be elsewhere, or removed while its projects run
+	[ "${KANKAN_UPDATE:-}" = 1 ] || check_running
 
 	install_release "$venvs" "$bin" "$(command -v python3)"
 	check_path "$bin"

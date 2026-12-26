@@ -50,12 +50,13 @@ class Outcome:
 @dataclass
 class Commands:
     """What the update does to the machine, replaced by tests: find the running projects, check a release's script,
-    stop a project, run the script, start a project."""
+    stop a project, run the script, start a project, find the folder that the script replaces."""
     find: Callable[[Say], List[Running]]
     check: Callable[[Path], Tuple[int, str]]
     stop: Callable[[str], Outcome]
     install: Callable[[Path, bool], int]
     start: Callable[[str], Outcome]
+    environment: Callable[[], Path]
 
 
 # ---------------------------------------------------------------------- the real commands
@@ -77,6 +78,20 @@ def find_running(say: Say) -> List[Running]:
         if running:
             found.append(Running(folder, sum(1 for name, _ in running if name != "dispatcher")))
     return found
+
+
+def find_environment() -> Path:
+    """The environment of kankan that the installation script would replace (T§6.2)."""
+    try:
+        proc = subprocess.run(["pipx", "environment", "--value", "PIPX_LOCAL_VENVS"], capture_output=True,
+                              stdin=subprocess.DEVNULL)
+    except OSError as err:
+        raise KankanError(Status.NEEDS_ACTION, messages.UPDATE_NO_PIPX.format(error=err)) from None
+    folder = os.fsdecode(proc.stdout).rstrip("\n")
+    if proc.returncode != 0 or not folder:
+        error = proc.stderr.decode(errors="replace").strip() or f"exit code {proc.returncode}"
+        raise KankanError(Status.NEEDS_ACTION, messages.UPDATE_NO_PIPX.format(error=error))
+    return Path(folder) / "kankan"
 
 
 def _check(script: Path) -> Tuple[int, str]:
@@ -119,7 +134,8 @@ def _project_command(folder: str, *args: str) -> Outcome:
 
 def default_commands(say: Say) -> Commands:
     return Commands(find=find_running, check=_check, stop=lambda folder: _project_command(folder, "stop", "--yes"),
-                    install=_install, start=lambda folder: _project_command(folder, "start"))
+                    install=_install, start=lambda folder: _project_command(folder, "start"),
+                    environment=find_environment)
 
 
 # ---------------------------------------------------------------------- the record of an update (T§6.4)
@@ -264,17 +280,34 @@ class _Update:
         code, output = self.commands.check(script)
         if code != 0:
             raise KankanError(Status.NEEDS_ACTION, output or messages.UPDATE_CHECK_FAILED.format(code=code))
-        running = self.commands.find(self.say)
-        self.agents = {project.folder: project.agents for project in running}
-        self.files = {project.folder: str(record_path(Paths.discover(project.folder, raw={}))) for project in running}
-        if running:
+        self._check_environment()
+        running = self._find()
+        while running:
             listed = "\n".join(messages.UPDATE_PROJECT.format(
                 folder=project.folder, agents=project.agents, s="" if project.agents == 1 else "s")
                 for project in running)
             question = messages.UPDATE_QUESTION.format(installed=__version__, target=self.target, projects=listed)
             if not self.confirm(question):
                 return None, messages.UPDATE_DECLINED
+            # the question may have stayed open for long: ask again about a project that was not listed
+            shown = {project.folder for project in running}
+            running = self._find()
+            if all(project.folder in shown for project in running):
+                break
         return _Plan(script, self.target, running), ""
+
+    def _check_environment(self) -> None:
+        """Refuse when the script would replace another kankan than the one running (T§6.2)."""
+        target, running = self.commands.environment().resolve(), Path(sys.prefix).resolve()
+        if target != running:
+            raise KankanError(Status.NEEDS_ACTION,
+                              messages.UPDATE_OTHER_FOLDER.format(running=running, target=target))
+
+    def _find(self) -> List[Running]:
+        running = self.commands.find(self.say)
+        self.agents = {project.folder: project.agents for project in running}
+        self.files = {project.folder: str(record_path(Paths.discover(project.folder, raw={}))) for project in running}
+        return running
 
     # ------------------------------------------------------------------ stop, install, start (T§6.4 to §6.6)
 
@@ -292,8 +325,18 @@ class _Update:
             _write_record(self.entries)
             if not outcome.ok:
                 return messages.UPDATE_STOP_FAILED.format(folder=project.folder, reason=outcome.message)
+        started: List[Running] = []
+        if plan.running and not self.interrupts.requested:
+            # stopping can take minutes; Ctrl-C also reaches tmux, so its error is then the interruption's
+            try:
+                started = self.commands.find(self.say)
+            except (KankanError, OSError, ValueError):
+                if not self.interrupts.requested:
+                    raise
         if self.interrupts.requested:
             return messages.UPDATE_INTERRUPTED.format(installed=__version__)
+        if started:
+            return messages.UPDATE_STARTED_MEANWHILE.format(folders=", ".join(project.folder for project in started))
         if self.commands.install(plan.script, as_json) != 0:
             return messages.UPDATE_INSTALL_FAILED.format(target=plan.target, installed=__version__)
         return None
@@ -304,6 +347,8 @@ class _Update:
                 failure = self.stop_and_install(plan, as_json)
             except (OSError, ValueError) as err:  # such as a full disk: the stopped projects still start again
                 failure = messages.UPDATE_ERROR.format(error=err, installed=__version__)
+            except KankanError as err:  # the running projects cannot be listed after the stops
+                failure = err.message
             self.start_recorded()
         lines = [failure] if failure else [messages.UPDATE_DONE.format(
             version=plan.target, url=releases.notes_url(_version(plan.target)))]
@@ -345,11 +390,12 @@ def run(version: Optional[str], *, confirm: Confirm, say: Say, commands: Command
                 raise KankanError(Status.USAGE_ERROR, messages.UPDATE_BAD_VERSION.format(version=version))
             folder = stack.enter_context(tempfile.TemporaryDirectory(prefix="kankan-update-"))
             plan, message = update.prepare(wanted, Path(folder))
-        except (KankanError, OSError, KeyboardInterrupt) as err:
+        except (KankanError, OSError, ValueError, KeyboardInterrupt) as err:
             update.recover()
             status, text, data = (err.status, err.message, err.data) if isinstance(err, KankanError) else (
-                Status.NEEDS_ACTION, messages.UPDATE_ERROR.format(error=err, installed=__version__)
-                if isinstance(err, OSError) else messages.UPDATE_INTERRUPTED.format(installed=__version__), None)
+                Status.NEEDS_ACTION, messages.UPDATE_INTERRUPTED.format(installed=__version__)
+                if isinstance(err, KeyboardInterrupt) else
+                messages.UPDATE_ERROR.format(error=err, installed=__version__), None)
             if not update.results:
                 raise KankanError(status, text, data) from None
             if update.start_failed():

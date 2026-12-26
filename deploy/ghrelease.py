@@ -6,6 +6,7 @@ release workflow in GitHub Actions (release-install technical §4, §5). It is n
 from __future__ import annotations
 
 import argparse
+import http.client
 import json
 import os
 import re
@@ -184,7 +185,7 @@ def read_runs(commit: str) -> Runs | None:
     try:
         with urllib.request.urlopen(request, timeout=TIMEOUT) as response:
             runs = json.load(response)["workflow_runs"]
-    except (OSError, ValueError, KeyError, TypeError):
+    except (OSError, ValueError, KeyError, TypeError, http.client.HTTPException):  # also a cut-off answer
         return None
     return [run for run in runs if isinstance(run, dict)] if isinstance(runs, list) else None
 
@@ -213,6 +214,7 @@ class Release:
             raise Refused(f"version {releases.text_of(self.version)} is not higher than the latest release, "
                           f"{releases.text_of(self.latest)}: raise {VERSION_FILE} on `main`")
         self.notes = notes(root, commit, previous_commit(root, self.latest, self.remote))
+        self.tagging = False  # from then on, the tag may be in the clone and on GitHub
 
     def _fetch_main(self) -> None:
         git(self.root, "fetch", "--quiet", "--no-tags", self.remote, "refs/heads/main")
@@ -252,9 +254,17 @@ def push(root: Path, remote: str, commit: str, tag: str) -> bool:
                            f"refs/tags/{tag}"]).returncode == 0
 
 
+def unknown_push(tag: str) -> str:
+    """What to say when it is not known whether GitHub has the tag."""
+    return (f"It is not known whether GitHub has the tag {tag} and the release is on its way: see {WORKFLOW_PAGE}. "
+            f"When GitHub does not have the tag and `git tag -l {tag}` shows it, delete it with "
+            f"`git tag -d {tag}` and run it again")
+
+
 def tag_and_push(release: Release, say: Callable[[str], None]) -> None:
     """Create the tag and push it with ``main``; when GitHub did not get the tag, the local one is removed."""
     root, tag = release.root, release.tag
+    release.tagging = True
     git(root, "tag", "--no-sign", tag, release.commit)  # lightweight, whatever tag.gpgSign says
     pushed = False
     try:
@@ -265,8 +275,7 @@ def tag_and_push(release: Release, say: Callable[[str], None]) -> None:
         return
     asked = run_git(root, "ls-remote", "--tags", release.remote, f"refs/tags/{tag}")
     if asked.returncode != 0:
-        raise Refused(f"the push failed and GitHub cannot be asked whether it has the tag {tag}, so the local tag is "
-                      f"kept. When GitHub does not have it, delete it with `git tag -d {tag}` and run it again")
+        raise Refused(f"the push failed and GitHub does not answer. {unknown_push(tag)}")
     if asked.stdout.strip():
         return  # the push went through although Git reported a failure
     git(root, "tag", "-d", tag)
@@ -306,6 +315,7 @@ def release(root: Path, yes: bool = False, *, interactive: bool | None = None, a
     """``kkghrelease [--yes]``: 0 published, 1 refused or failed, 130 when the waiting is interrupted."""
     if interactive is None:
         interactive = sys.stdin.isatty()
+    prepared: Release | None = None
     try:
         if shutil.which("git") is None:
             raise Refused("Git is not installed")
@@ -321,20 +331,21 @@ def release(root: Path, yes: bool = False, *, interactive: bool | None = None, a
             if answer.strip().lower() not in ("y", "yes"):
                 raise Refused("nothing was changed")
         tag_and_push(prepared, say)
+        # inside the outer try: an interruption before the waiting starts is still one after the tag
+        try:
+            wait(prepared, say, clock, sleep, api)
+        except KeyboardInterrupt:
+            say(f"\nStopped waiting; GitHub goes on publishing {prepared.tag}: {WORKFLOW_PAGE}")
+            return 130
     except Refused as err:
         say(f"kkghrelease: {err}")
         return 1
     except KeyboardInterrupt:
-        say("\nkkghrelease: interrupted, nothing was pushed")
+        if prepared is not None and prepared.tagging:
+            say(f"\nkkghrelease: interrupted. {unknown_push(prepared.tag)}")
+        else:
+            say("\nkkghrelease: interrupted, nothing was pushed")
         return 1
-    try:
-        wait(prepared, say, clock, sleep, api)
-    except Refused as err:
-        say(f"kkghrelease: {err}")
-        return 1
-    except KeyboardInterrupt:
-        say(f"\nStopped waiting; GitHub goes on publishing {prepared.tag}: {WORKFLOW_PAGE}")
-        return 130
     say(f"Released {prepared.tag}: {releases.notes_url(prepared.version)}")
     return 0
 

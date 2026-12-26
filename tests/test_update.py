@@ -67,6 +67,7 @@ class World:
         self.check_code = 0
         self.on_stop = self.on_install = self.on_start = lambda *args: None
         self.stops = 0
+        self.environment = lambda: Path(sys.prefix).resolve()
         for index, count in enumerate(agents):
             self.projects.append(self.folder(tmp_path, f"project{index}", count))
 
@@ -110,7 +111,8 @@ class World:
             stop_file(folder).unlink()
             return update.Outcome(True, "started")
 
-        return update.Commands(find=find, check=check, stop=stop, install=install, start=start)
+        return update.Commands(find=find, check=check, stop=stop, install=install, start=start,
+                               environment=lambda: self.environment())
 
     def run(self, version=None, confirm=lambda text: True):
         def asked(text):
@@ -507,7 +509,7 @@ def test_a_tmux_that_cannot_answer_is_not_no_project_running(monkeypatch, run, e
     with pytest.raises(KankanError) as err:
         update.find_running(print)
     assert err.value.status is Status.NEEDS_ACTION and error in err.value.message
-    assert "nothing was changed" in err.value.message
+    assert "nothing was installed" in err.value.message
 
 
 def test_unknown_running_projects_stop_and_install_nothing_but_start_the_recorded_ones(server, tmp_path, monkeypatch):
@@ -547,6 +549,258 @@ def test_an_agents_invalid_version_starts_nothing(server, tmp_path, monkeypatch)
         world.run("main")
     assert world.events == [] and "agent" in err.value.message
     assert record_file().exists()
+
+
+# ---------------------------------------------------------------------- the folder the script replaces (T§6.2)
+
+def test_a_pipx_that_installs_elsewhere_stops_nothing_and_names_both_folders(server, tmp_path):
+    world = World(tmp_path, agents=(1,))
+    world.environment = lambda: tmp_path / "other" / "venvs" / "kankan"
+    with pytest.raises(KankanError) as err:
+        world.run()
+    assert err.value.status is Status.NEEDS_ACTION and world.events == ["check"]
+    message = err.value.message
+    assert str(tmp_path / "other" / "venvs" / "kankan") in message and str(Path(sys.prefix).resolve()) in message
+    for word in ("PIPX_HOME", "PIPX_BIN_DIR", "kankan stop", releases.messages.INSTALL_COMMAND):
+        assert word in message
+
+
+def test_the_same_folder_through_a_symbolic_link_is_accepted(server, tmp_path):
+    link = tmp_path / "link"
+    link.symlink_to(sys.prefix)
+    world = World(tmp_path)
+    world.environment = lambda: link
+    data, _ = world.run()
+    assert world.events == ["check", "install"] and data["installed"] is True
+
+
+def stand_in_pipx(tmp_path, monkeypatch, body):
+    """``pipx`` on a PATH of its own; without ``body``, no ``pipx`` at all."""
+    folder = tmp_path / "pipx-bin"
+    folder.mkdir()
+    if body is not None:
+        (folder / "pipx").write_text("#!/bin/sh\n" + body)
+        (folder / "pipx").chmod(0o755)
+    monkeypatch.setenv("PATH", str(folder))
+
+
+def test_the_folder_is_the_one_pipx_prints(tmp_path, monkeypatch):
+    stand_in_pipx(tmp_path, monkeypatch,
+                  '[ "$*" = "environment --value PIPX_LOCAL_VENVS" ] && echo "/some/ve nvs "\n')
+    assert update.find_environment() == Path("/some/ve nvs /kankan")
+
+
+PIPX_FAILURES = {"fails": ("echo broken >&2; exit 1\n", "broken"), "prints nothing": ("exit 0\n", "exit code 0"),
+                 "missing": (None, "pipx")}
+
+
+@pytest.mark.parametrize("start_fails", [False, True])
+@pytest.mark.parametrize("case", sorted(PIPX_FAILURES))
+def test_a_pipx_that_cannot_answer_stops_nothing_but_starts_the_recorded_projects(server, tmp_path, monkeypatch, case,
+                                                                                 start_fails):
+    world = World(tmp_path, agents=(1,))
+    cut_off(world, on_install=kill)
+    body, word = PIPX_FAILURES[case]
+    if start_fails:
+        world.start_fails[world.projects[0].folder] = "the board needs a newer kankan"
+    git_path = os.environ["PATH"]
+    stand_in_pipx(tmp_path, monkeypatch, body)
+    commands = world.commands()
+    broken_path = os.environ["PATH"]
+
+    def environment():
+        monkeypatch.setenv("PATH", broken_path)
+        try:
+            return update.find_environment()
+        finally:
+            monkeypatch.setenv("PATH", git_path)
+
+    monkeypatch.setenv("PATH", git_path)
+    commands.environment = environment
+    with pytest.raises(KankanError) as err:
+        update.run(None, confirm=lambda text: pytest.fail("asked"), say=world.messages.append, commands=commands)
+    assert world.events == ["check", "start project0"]
+    assert err.value.status is Status.NEEDS_ACTION and word in err.value.message and "pipx" in err.value.message
+    assert states(err.value.data) == {"project0": "failed" if start_fails else "started"}
+    if start_fails:
+        assert world.projects[0].folder in err.value.message and "newer kankan" in err.value.message
+    assert not record_file().exists()
+
+
+def test_a_value_error_before_the_update_starts_the_recorded_projects(server, tmp_path):
+    world = World(tmp_path, agents=(1,))
+    cut_off(world, on_install=kill)
+
+    def broken():
+        raise ValueError("embedded null byte")
+
+    world.environment = broken
+    with pytest.raises(KankanError) as err:
+        world.run()
+    assert world.events == ["check", "start project0"]
+    assert err.value.status is Status.NEEDS_ACTION and "embedded null byte" in err.value.message
+    assert "interrupted" not in err.value.message and not record_file().exists()
+
+
+# ---------------------------------------------------------------------- looking again (T§6.3, T§6.4)
+
+def adding(world, tmp_path, name="late", agents=2):
+    def add(*args):
+        world.projects.append(world.folder(tmp_path, name, agents))
+    return add
+
+
+def test_a_project_started_during_the_question_is_asked_about_again(server, tmp_path):
+    world = World(tmp_path, agents=(1,))
+    add = adding(world, tmp_path)
+    questions = []
+
+    def confirm(question):
+        questions.append(question)
+        if len(questions) == 1:
+            add()
+        return True
+
+    data, _ = world.run(confirm=confirm)
+    assert world.events == ["check", "confirm", "confirm", "stop project0", "stop late", "install", "start project0",
+                            "start late"]
+    assert "late" not in questions[0]
+    assert "project0 (1 agent)" in questions[1] and "late (2 agents)" in questions[1]
+    assert {Path(p["folder"]).name: p["agents"] for p in data["projects"]} == {"project0": 1, "late": 2}
+
+
+def test_declining_the_second_question_changes_nothing(server, tmp_path):
+    world = World(tmp_path, agents=(1,))
+    add = adding(world, tmp_path)
+    answers = iter([True, False])
+
+    def confirm(question):
+        answer = next(answers)
+        if answer:
+            add()
+        return answer
+
+    data, text = world.run(confirm=confirm)
+    assert world.events == ["check", "confirm", "confirm"] and data["installed"] is False
+    assert "kankan stop --graceful" in text and not record_file().exists()
+
+
+def test_with_yes_a_project_started_meanwhile_is_included_without_a_question(server, tmp_path, monkeypatch, capsys):
+    world = World(tmp_path, agents=(1,))
+    add = adding(world, tmp_path)
+    finds = []
+    commands = world.commands()
+    original = commands.find
+
+    def find(say):
+        finds.append(None)
+        if len(finds) == 2:
+            add()
+        return original(say)
+
+    commands.find = find
+    monkeypatch.setattr(update, "default_commands", lambda say: commands)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    assert cli.main(["update", "--yes"]) == 0
+    assert "Go on?" not in capsys.readouterr().out
+    assert world.events == ["check", "stop project0", "stop late", "install", "start project0", "start late"]
+
+
+@pytest.mark.parametrize("left", [1, 0])
+def test_a_project_that_ends_during_the_question_is_left_out(server, tmp_path, left):
+    world = World(tmp_path, agents=(1,) * (left + 1))
+    gone = world.projects[-1]
+
+    def confirm(question):
+        world.projects.remove(gone)
+        return True
+
+    data, _ = world.run(confirm=confirm)
+    stays = ["stop project0", "install", "start project0"] if left else ["install"]
+    assert world.events == ["check", "confirm", *stays] and data["installed"] is True
+    assert len(data["projects"]) == left
+
+
+def test_a_project_started_during_the_stops_installs_nothing_and_is_named(server, tmp_path):
+    world = World(tmp_path, agents=(1,))
+    world.on_stop = adding(world, tmp_path)
+    with pytest.raises(KankanError) as err:
+        world.run()
+    assert world.events == ["check", "confirm", "stop project0", "start project0"]
+    assert err.value.status is Status.NEEDS_ACTION and str(tmp_path / "late") in err.value.message
+    assert "`kankan update` again" in err.value.message and err.value.data["installed"] is False
+
+
+def test_a_stopped_project_started_again_during_the_stops_installs_nothing(server, tmp_path):
+    world = World(tmp_path, agents=(1, 1))
+    first, second = (p.folder for p in world.projects)
+    world.on_stop = lambda folder: stop_file(first).unlink() if folder == second else None
+    with pytest.raises(KankanError) as err:
+        world.run()
+    assert world.events == ["check", "confirm", "stop project0", "stop project1", "start project1"]
+    assert first in err.value.message and states(err.value.data) == {"project0": "skipped", "project1": "started"}
+
+
+def after_stops(world, action):
+    """``world``'s commands, where the search that follows the stops runs ``action`` first."""
+    commands = world.commands()
+    original = commands.find
+
+    def find(say):
+        if "stop project0" in world.events:
+            action()
+        return original(say)
+
+    commands.find = find
+    return commands
+
+
+def test_a_search_that_fails_after_the_stops_starts_the_stopped_projects(server, tmp_path):
+    world = World(tmp_path, agents=(1,))
+
+    def fail():
+        raise KankanError(Status.NEEDS_ACTION, "tmux broke")
+
+    with pytest.raises(KankanError) as err:
+        update.run(None, confirm=lambda text: True, say=world.messages.append, commands=after_stops(world, fail))
+    assert world.events == ["check", "stop project0", "start project0"]
+    assert "tmux broke" in err.value.message and err.value.data["installed"] is False
+
+
+@pytest.mark.parametrize("fails", [False, True])
+def test_ctrl_c_during_the_search_after_the_stops_is_an_interruption(server, tmp_path, fails):
+    world = World(tmp_path, agents=(1,))
+
+    def interrupt():
+        os.kill(os.getpid(), signal.SIGINT)
+        if fails:
+            raise KankanError(Status.NEEDS_ACTION, "tmux broke")
+
+    with pytest.raises(KankanError) as err:
+        update.run(None, confirm=lambda text: True, say=world.messages.append, commands=after_stops(world, interrupt))
+    assert world.events == ["check", "stop project0", "start project0"]
+    assert "interrupted" in err.value.message and "tmux broke" not in err.value.message
+
+
+def test_a_tmux_error_at_the_second_search_still_starts_the_recorded_projects(server, tmp_path):
+    world = World(tmp_path, agents=(1, 1))
+    cut_off(world, on_install=kill)
+    stop_file(world.projects[1].folder).unlink()  # one project runs again, the other one is still stopped
+    commands = world.commands()
+    original = commands.find
+    finds = []
+
+    def find(say):
+        finds.append(None)
+        if len(finds) == 2:
+            raise KankanError(Status.NEEDS_ACTION, "tmux broke")
+        return original(say)
+
+    commands.find = find
+    with pytest.raises(KankanError) as err:
+        update.run(None, confirm=lambda text: True, say=world.messages.append, commands=commands)
+    assert world.events == ["check", "start project0"]
+    assert "tmux broke" in err.value.message and not record_file().exists()
 
 
 # ---------------------------------------------------------------------- the command line
@@ -690,12 +944,15 @@ touch "$SHARED/install.done"
 """
 
 DRIVER = """import json, os, sys
+from pathlib import Path
 from kankan import build, cli, releases, update
 folders = json.loads(os.environ["FOLDERS"])
 releases.updatable = lambda: True
 update.__version__ = "0.3.6"
 build.command = lambda *args, **kwargs: [sys.executable, os.environ["STUB"], args[0]]
-update.find_running = lambda say: [update.Running(folder, 1) for folder in folders]
+update.find_running = lambda say: [update.Running(folder, 1) for folder in folders
+                                   if not os.path.exists(os.path.join(folder, ".git", "kankan", "stop.json"))]
+update.find_environment = lambda: Path(sys.prefix).resolve()
 before = set()
 original = update._install
 def install(*args, **kwargs):

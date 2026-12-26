@@ -37,8 +37,15 @@ UPDATE_NEWER = "the installed kankan {installed} is newer than the latest releas
 UPDATE_NO_VERSION = "version {version} does not exist"
 UPDATE_CHECK_FAILED = "the installation script's check failed with exit code {code}"
 UPDATE_UNREADABLE = "warning: cannot read the project in {folder}, left out: {error}"
-UPDATE_NO_SESSIONS = ("kankan cannot tell which projects are running, so nothing was changed: tmux could not list its "
+UPDATE_NO_SESSIONS = ("kankan cannot tell which projects are running, so nothing was installed: tmux could not list its "
                       "sessions: {error}")
+UPDATE_NO_PIPX = "nothing was changed: pipx cannot say where it installs kankan: {error}"
+UPDATE_OTHER_FOLDER = ("nothing was changed: the kankan in use is in {running}, but pipx would install the new version "
+                       "in {target}. Set PIPX_HOME and PIPX_BIN_DIR as they were when kankan was installed; if they "
+                       "were not set then, run `kankan stop` in each running project, remove this kankan and use the "
+                       "installation command: " + INSTALL_COMMAND)
+UPDATE_STARTED_MEANWHILE = ("nothing was installed: these projects were started while the others were being stopped: "
+                            "{folders}. Run `kankan update` again")
 UPDATE_PROJECT = "  {folder} ({agents} agent{s})"
 UPDATE_QUESTION = ("kankan {installed} → {target}\n"
                    "These projects are running and will be stopped, then started again:\n"
