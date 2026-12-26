@@ -135,8 +135,21 @@ wheel_url() {
 	printf '%s/download/v%s/kankan-%s-py3-none-any.whl' "${base%/}" "$VERSION" "$VERSION"
 }
 
+kankan_command() {  # how to call the installed kankan from this terminal
+	local found
+	# installed, but this PATH does not lead to it: name the file, quoted to be pasted
+	if [ -x "$ENV_DIR/bin/kankan" ]; then
+		found=$(command -v kankan)
+		if [ -z "$found" ] || [ "$(readlink -m -- "$found")" != "$(readlink -m -- "$ENV_DIR/bin/kankan")" ]; then
+			printf '%q' "$ENV_DIR/bin/kankan"
+			return
+		fi
+	fi
+	printf 'kankan'
+}
+
 check_editable() {
-	local imported environment
+	local imported environment command
 	imported=$("$ENV_DIR/bin/python" -I -c 'import kankan; print(kankan.__file__)' </dev/null 2>/dev/null) || return 0
 	imported=$(readlink -m -- "$imported")
 	environment=$(readlink -m -- "$ENV_DIR")
@@ -145,7 +158,8 @@ check_editable() {
 	*)
 		imported=$(dirname -- "$(dirname -- "$imported")")
 		warn "The installed kankan is an editable installation of $imported: nothing was changed."
-		die 2 "Stop the running projects with \`kankan stop\` in each folder, remove it with \`pipx uninstall kankan\`, run this script again, then \`kankan start\` in each folder."
+		command=$(kankan_command)
+		die 2 "Stop the running projects with \`$command stop\` in each folder, remove it with \`pipx uninstall kankan\`, run this script again, then \`$command start\` in each folder."
 		;;
 	esac
 }
@@ -178,7 +192,7 @@ tmux_projects() {  # the folders of the sessions that kankan marked, without tho
 }
 
 check_running() {
-	local folders folder known=1 status errors command=kankan found
+	local folders folder known=1 status errors command
 	[ -x "$ENV_DIR/bin/kankan" ] || known=0
 	if [ "$known" = 1 ]; then
 		errors=$(mktemp) || die 1 "Cannot create a temporary file."
@@ -196,13 +210,7 @@ check_running() {
 	while IFS= read -r folder; do
 		warn "  $folder"
 	done <<<"$folders"
-	# installed, but this PATH does not lead to it: name the file, quoted to be pasted
-	if [ -x "$ENV_DIR/bin/kankan" ]; then
-		found=$(command -v kankan)
-		if [ -z "$found" ] || [ "$(readlink -m -- "$found")" != "$(readlink -m -- "$ENV_DIR/bin/kankan")" ]; then
-			command=$(printf '%q' "$ENV_DIR/bin/kankan")
-		fi
-	fi
+	command=$(kankan_command)
 	if [ "$known" = 1 ]; then
 		die 2 "Run \`$command update\` instead: it stops them, updates and starts them again."
 	fi

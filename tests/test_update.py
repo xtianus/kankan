@@ -721,7 +721,7 @@ def test_with_yes_a_project_started_meanwhile_is_included_without_a_question(ser
     monkeypatch.setattr(update, "default_commands", lambda say: commands)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     assert cli.main(["update", "--yes"]) == 0
-    assert "Go on?" not in capsys.readouterr().out
+    assert "Go on?" not in capsys.readouterr().err  # where the question is printed
     assert world.events == ["check", "stop project0", "stop late", "install", "start project0", "start late"]
 
 
@@ -756,7 +756,7 @@ def test_with_yes_a_project_that_ends_meanwhile_is_left_out(server, tmp_path, mo
     monkeypatch.setattr(update, "default_commands", lambda say: commands)
     monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
     assert cli.main(["update", "--yes"]) == 0
-    assert "Go on?" not in capsys.readouterr().out
+    assert "Go on?" not in capsys.readouterr().err  # where the question is printed
     assert world.events == ["check", "stop project0", "install", "start project0"]
 
 

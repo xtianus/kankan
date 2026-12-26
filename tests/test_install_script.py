@@ -302,6 +302,17 @@ def test_an_editable_installation_is_not_replaced(machine):
     assert machine.snapshot() == before and not machine.installs()
 
 
+def test_with_another_kankan_first_the_advice_for_an_editable_installation_names_the_installed_one(machine):
+    machine.previous(imports="/home/dev/kankan/kankan/__init__.py", running=[])
+    other = machine.tmp / "other"
+    other.mkdir()
+    write_stub(other / "kankan", "#!/bin/bash\n")
+    done = machine.run(PATH=f"{other}:{machine.path}")
+    assert done.returncode == 2 and "editable" in done.stderr
+    for word in ("stop", "start"):
+        assert f"`{machine.kankan_env}/bin/kankan {word}`" in done.stderr
+
+
 TWO_PROJECTS = "a:/home/me/shop\nb:/home/me/blog"
 WHEEL_URL = f"https://github.com/xtianus/kankan/releases/download/v{VERSION}/kankan-{VERSION}-py3-none-any.whl"
 
