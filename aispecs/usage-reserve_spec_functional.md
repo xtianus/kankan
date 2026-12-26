@@ -91,7 +91,15 @@ When the reserve no longer holds, the waiting cards are taken by the usual rules
 - With the item ticked, a harness that is used up ([§4](#4-when-the-reserve-holds)) is left out in the same way until its window resets. With the item unticked, teammates and partners are chosen as today.
 - kankan decides from its last reading of the usage, which can be up to 15 minutes old.
 
-**What ignores the reserve.** The Inspector does, and so does the agent that `kankan release` starts, when the user asks for it, to find the test command ([release F§4](release_spec_functional.md#4-the-test-command)).
+**`Force start`.** The item of card [`mEX9ezvX`](https://trello.com/c/mEX9ezvX), which starts an extra agent for a card when every agent is taken, also ignores the reserve:
+
+- The item appears also on a card that waits because of a reserve, in the phases that offer it. `Integration` does not offer it, so there a card waits for the end of the reserve.
+- A ticked card goes to a harness that is free and not reserved, if there is one. Otherwise it is given to an agent as if no reserve were on. It keeps its implementer label.
+- It ignores only the reserve: a harness that is paused or used up still takes no card.
+- As for any forced card, a tick is good for one start. The reserve stays on for the other cards, for the next phases of the same card, and for the team reviews and partners of the agent that was started.
+- The two features can be implemented in either order. This part, with its acceptance tests, comes with the second one.
+
+**What else ignores the reserve.** The Inspector does, and so does the agent that `kankan release` starts, when the user asks for it, to find the test command ([release F§4](release_spec_functional.md#4-the-test-command)).
 
 ## 6. When no agent can take the card
 
@@ -103,8 +111,9 @@ When the reserve no longer holds, the waiting cards are taken by the usual rules
 > - `claude`: reserved above 80%, week 83% used; takes new cards again from 2026-12-30 10:00
 > - `codex`: reserved above 80%, 5h 91% used; takes new cards again from 2026-12-26 18:50
 >
-> To let a harness use its reserve, untick its `reserve …` item on [Global Commands](https://trello.com/c/rt2k01Zu), or change `usage_limits` in `kankan.tune/config.local.properties`.
+> To let a harness use its reserve, untick its `reserve …` item on [Global Commands](https://trello.com/c/rt2k01Zu), or change `usage_limits` in `kankan.tune/config.local.properties`. To start only this card, tick `Force start` in its `User Commands`.
 
+- The last sentence is there only when the card has the item `Force start` ([§5](#5-what-the-reserve-does)).
 - The comment names only the harnesses that are reserved, each with the windows that hold the reserve and the end of the reserve. A paused or used-up harness is not named, because removing the tick would not free it. The file is the one that sets `usage_limits`, or `config.local.properties` when none does.
 - There is no comment while another harness that may take the card is only busy with other cards, or while kankan is still checking its model or reading its usage: the card waits for it as today. A harness that is logged out, stalled by a usage limit, not able to start or refused by the model check does not prevent the comment.
 - There is no comment while the card waits for something else, such as `HOLD`, a dependency or an overlap.
@@ -134,6 +143,9 @@ While at least one reserve is on, `kankan status` shows, after `Paused:` and bef
 15. The reserve of Claude holds, and `Team Review Agents` has a Claude, a Codex and a free Devin type: a Codex analyst asks Codex and Devin only, and its comment says that Claude is left out because of the reserve. With only the Claude type ticked, the team review is skipped with that reason and the card goes on. The same happens when Claude has used 100% and its item is ticked.
 16. The reserve of Claude begins while a Claude partner is at work for a Codex implementer: the partner finishes. The implementer cannot start or continue another Claude partner, uses the other partners or does the work itself, and says so in its comment. After the reserve ends, it can use Claude partners again.
 17. The reserve of Claude holds, and the Inspector runs on Claude: an inspection starts as before. `kankan release` can also still ask a Claude type for the test command.
+18. Claude, the only harness of `Implementation`, is idle and its reserve holds: a waiting card gets the unticked item `Force start`, and the comment mentions it. The user ticks it: a Claude agent begins the card, the item disappears, and a second waiting card goes on waiting. When the first card reaches `Review`, served only by Claude, it waits for the reserve again with a new unticked item.
+19. As in test 18, with Claude also working on another card: a tick starts a second Claude agent. With Claude paused, or with 100% of a window used, a ticked card waits.
+20. The reserve of Claude holds and the only integrator is a Claude type: a card in `Integration` waits, and gets the comment without the sentence about `Force start`.
 
 ## 9. Out of scope
 
@@ -158,6 +170,9 @@ While at least one reserve is on, `kankan status` shows, after `Paused:` and bef
 | No comment while another harness is only busy; one comment per wait | Proposed in this specification, to avoid a comment on every card of the queue |
 | A harness with nothing left counts as used up, not as reserved | Proposed in this specification |
 | With an unknown usage the reserve does not hold | Proposed in this specification, from the rule that a failed reading never stops the work |
+| `Force start` ignores the reserve | User, 2026-12-26 |
+| `Force start` appears also on a card that waits only because of a reserve; otherwise there would be nothing to tick | Proposed in this specification |
+| A forced card's agent still respects the reserve in its team reviews and partners | Proposed in this specification: a tick is about starting the card |
 | Two settings in minutes, the same for every harness; 0 keeps the reserve until the reset | Proposed in this specification |
 | With the item ticked, a used-up harness is left out of team reviews and partners too; otherwise it would be skipped at 85% and asked at 100% | Proposed in this specification |
 | `kankan release` ignores the reserve when it looks for the test command, because the user asks for it at the terminal | Proposed in this specification |
