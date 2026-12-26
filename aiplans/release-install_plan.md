@@ -54,16 +54,20 @@ Each step writes its tests first, sees them fail without the fix, then writes th
 
 - `aiknowledge/architecture.md`
 - `aiplans/release-install_plan.md`
+- `aispecs/doctor-profile_spec_technical.md`
 - `aispecs/release-install_spec_functional.md`
 - `aispecs/release-install_spec_technical.md`
+- `aispecs/workflowops_spec_technical.md`
 - `deploy/bin/install.sh`
 - `deploy/ghrelease.py`
 - `docs/developer-manual.md`
 - `docs/user-manual.md`
 - `kankan/VERSION`
+- `kankan/doctor.py`
 - `kankan/messages.py`
 - `kankan/update.py`
 - `tests/test_acceptance_index.py`
+- `tests/test_doctor.py`
 - `tests/test_install_script.py`
 - `tests/test_kkghrelease.py`
 - `tests/test_update.py`

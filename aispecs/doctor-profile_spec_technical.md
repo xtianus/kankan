@@ -14,7 +14,7 @@ The check stays a login shell (`bash -l`): it exists because Codex runs commands
 
 ### 2.2 Sentinel line
 
-The shell command prints the result of `command -v kankan` on a line of its own after a fixed sentinel, for example `printf '\n%s%s\n' "$SENTINEL" "$(command -v kankan)"`, with the sentinel a constant of `doctor.py` (such as `KANKAN_PATH_SENTINEL = "kankan-doctor-path:"`). The check scans stdout for the last line that starts with the sentinel and takes the rest of that line, stripped, as the path. The leading newline keeps the sentinel at the start of a line when a startup file leaves its last line unterminated.
+The shell command prints the result of `type -P kankan` (a search for files only, so that a shell function named `kankan` in the startup files is not taken for the command) on a line of its own after a fixed sentinel, for example `printf '\n%s%s\n' "$SENTINEL" "$(type -P kankan)"`, with the sentinel a constant of `doctor.py` (such as `KANKAN_PATH_SENTINEL = "kankan-doctor-path:"`). The check scans stdout for the last line that starts with the sentinel and takes the rest of that line, stripped, as the path. The leading newline keeps the sentinel at the start of a line when a startup file leaves its last line unterminated.
 
 - A sentinel line with a non-empty path: `OK`, detail the path alone.
 - A sentinel line with an empty path, no sentinel line (the startup files called `exit`, or the shell failed), a timeout or a failure to start `bash`: `MANUAL` with the current `DOCTOR_KANKAN_NOT_ON_PATH` detail and `DOCTOR_KANKAN_INSTALL` action.

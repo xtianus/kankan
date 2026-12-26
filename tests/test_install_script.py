@@ -3,6 +3,8 @@ git, python3 and apt-get first on ``PATH``. Every run goes through the isolation
 
 import json
 import os
+import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -336,17 +338,47 @@ def test_after_an_editable_installation_is_removed_running_projects_still_stop_t
     assert machine.snapshot() == before and not machine.installs()
 
 
-def test_a_link_to_a_checkout_without_an_environment_is_left_while_projects_run(machine):
+def link_to(machine, target):
+    machine.link.parent.mkdir(parents=True)
+    machine.link.symlink_to(target)
+
+
+@pytest.mark.parametrize("bin_on_path", [True, False])
+def test_a_link_to_a_checkout_without_an_environment_is_left_while_projects_run(machine, bin_on_path):
     checkout = machine.tmp / "checkout-kankan"
     write_stub(checkout, "#!/bin/bash\n")
-    machine.link.parent.mkdir(parents=True)
-    machine.link.symlink_to(checkout)
+    link_to(machine, checkout)
     before = machine.snapshot()
-    done = machine.run(STUB_SESSIONS=TWO_PROJECTS, PATH=f"{machine.path}:{machine.link.parent}")
+    path = f"{machine.path}:{machine.link.parent}" if bin_on_path else machine.path
+    done = machine.run(STUB_SESSIONS=TWO_PROJECTS, PATH=path)
     assert_refused_for_two_projects(done)
-    assert "pipx install" not in done.stderr
+    assert "pipx install" not in done.stderr and "command any more" not in done.stderr
+    command = "kankan" if bin_on_path else shlex.quote(str(machine.link))
+    assert f"`{command} stop`" in done.stderr and f"`{command} start`" in done.stderr
     assert os.readlink(machine.link) == str(checkout)
     assert machine.snapshot() == before and not machine.installs()
+
+
+def test_a_dangling_link_without_an_environment_is_replaced_by_the_advised_command(machine):
+    link_to(machine, machine.tmp / "gone-kankan")
+    done = machine.run(STUB_SESSIONS=TWO_PROJECTS)
+    assert_refused_for_two_projects(done)
+    assert f"pipx install --force {WHEEL_URL}" in done.stderr
+
+
+@pytest.mark.parametrize("bin_on_path", [True, False])
+def test_the_commands_printed_without_a_kankan_run_one_after_the_other(machine, bin_on_path):
+    env = {**machine.env, "PATH": f"{machine.path}:{machine.link.parent}" if bin_on_path else machine.path}
+    done = machine.run(STUB_SESSIONS=TWO_PROJECTS, PATH=env["PATH"])
+    assert_refused_for_two_projects(done)
+    pipx = re.search(r"^ +(pipx install --force .+)$", done.stderr, re.MULTILINE).group(1)
+    stop = re.search(r"Run `(.+? stop)` in each folder", done.stderr).group(1)
+    installed = "kankan" if bin_on_path else shlex.quote(str(machine.kankan_env / "bin" / "kankan"))
+    assert stop == f"{installed} stop"
+    for command in (pipx, stop):
+        ran = run_isolated(["bash", "-c", command], env, cwd=machine.tmp)
+        assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert "kankan stop (in" in "\n".join(machine.logged())
 
 
 def test_without_an_environment_a_tmux_that_cannot_list_its_sessions_changes_nothing(machine):
@@ -498,6 +530,16 @@ def test_another_kankan_first_on_the_login_path_is_named(machine, bin_on_path):
     assert_installed(machine)
     assert str(other / "kankan") in done.stderr and str(machine.link.parent) in done.stderr
     assert "pipx ensurepath" not in machine.logged()
+
+
+@pytest.mark.parametrize("bin_on_path", [True, False])
+def test_a_kankan_function_of_the_login_files_is_not_a_kankan(machine, bin_on_path):
+    folders = machine.path + (f":{machine.link.parent}" if bin_on_path else "")
+    (machine.home / ".profile").write_text(f'export PATH="{folders}"\nkankan() {{ command kankan "$@"; }}\n')
+    done = machine.run()
+    assert done.returncode == 0, done.stderr
+    assert "Another kankan" not in done.stderr
+    assert ("pipx ensurepath" in machine.logged()) is not bin_on_path
 
 
 # ---------------------------------------------------------------------- the requirements (T§3 step 1)
