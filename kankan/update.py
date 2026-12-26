@@ -17,7 +17,7 @@ import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from types import FrameType
-from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Set, Tuple
 
 from kankan import __version__, build, codecheck, config, messages, releases
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
@@ -218,6 +218,13 @@ class _Update:
         self.agents: Dict[str, int] = {}
         self.files: Dict[str, str] = {}  # the stop.json of each running project
         self.target: Optional[str] = None
+        self.warned: Set[str] = set()
+
+    def warn_once(self, text: str) -> None:
+        """The ``say`` of the searches: an update searches several times and shows each warning once."""
+        if text not in self.warned:
+            self.warned.add(text)
+            self.say(text)
 
     def start_recorded(self) -> None:
         """Start again every project of the record that is still stopped, then delete the record."""
@@ -304,7 +311,7 @@ class _Update:
                               messages.UPDATE_OTHER_FOLDER.format(running=running, target=target))
 
     def _find(self) -> List[Running]:
-        running = self.commands.find(self.say)
+        running = self.commands.find(self.warn_once)
         self.agents = {project.folder: project.agents for project in running}
         self.files = {project.folder: str(record_path(Paths.discover(project.folder, raw={}))) for project in running}
         return running
@@ -329,7 +336,7 @@ class _Update:
         if plan.running and not self.interrupts.requested:
             # stopping can take minutes; Ctrl-C also reaches tmux, so its error is then the interruption's
             try:
-                started = self.commands.find(self.say)
+                started = self.commands.find(self.warn_once)
             except (KankanError, OSError, ValueError):
                 if not self.interrupts.requested:
                     raise

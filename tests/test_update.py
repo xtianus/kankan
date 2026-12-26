@@ -565,6 +565,25 @@ def test_a_pipx_that_installs_elsewhere_stops_nothing_and_names_both_folders(ser
         assert word in message
 
 
+@pytest.mark.parametrize("start_fails", [False, True])
+def test_a_pipx_that_installs_elsewhere_starts_the_recorded_projects(server, tmp_path, start_fails):
+    world = World(tmp_path, agents=(1,))
+    cut_off(world, on_install=kill)
+    if start_fails:
+        world.start_fails[world.projects[0].folder] = "the board needs a newer kankan"
+    world.environment = lambda: tmp_path / "other" / "venvs" / "kankan"
+    with pytest.raises(KankanError) as err:
+        world.run(confirm=lambda text: pytest.fail("asked"))
+    assert world.events == ["check", "start project0"]
+    message = err.value.message
+    assert err.value.status is Status.NEEDS_ACTION
+    assert str(tmp_path / "other" / "venvs" / "kankan") in message and str(Path(sys.prefix).resolve()) in message
+    assert states(err.value.data) == {"project0": "failed" if start_fails else "started"}
+    if start_fails:
+        assert world.projects[0].folder in message and "newer kankan" in message
+    assert not record_file().exists()
+
+
 def test_the_same_folder_through_a_symbolic_link_is_accepted(server, tmp_path):
     link = tmp_path / "link"
     link.symlink_to(sys.prefix)
@@ -719,6 +738,45 @@ def test_a_project_that_ends_during_the_question_is_left_out(server, tmp_path, l
     stays = ["stop project0", "install", "start project0"] if left else ["install"]
     assert world.events == ["check", "confirm", *stays] and data["installed"] is True
     assert len(data["projects"]) == left
+
+
+def test_with_yes_a_project_that_ends_meanwhile_is_left_out(server, tmp_path, monkeypatch, capsys):
+    world = World(tmp_path, agents=(1, 1))
+    finds = []
+    commands = world.commands()
+    original = commands.find
+
+    def find(say):
+        finds.append(None)
+        if len(finds) == 2:
+            world.projects.pop()
+        return original(say)
+
+    commands.find = find
+    monkeypatch.setattr(update, "default_commands", lambda say: commands)
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: False)
+    assert cli.main(["update", "--yes"]) == 0
+    assert "Go on?" not in capsys.readouterr().out
+    assert world.events == ["check", "stop project0", "install", "start project0"]
+
+
+def test_each_warning_of_the_searches_is_shown_once(server, tmp_path):
+    world = World(tmp_path, agents=(1,))
+    finds = []
+    commands = world.commands()
+    original = commands.find
+
+    def find(say):
+        finds.append(None)
+        say("cannot read gone")
+        if len(finds) > 1:  # a project that becomes unreadable between two searches is still reported
+            say("cannot read later")
+        return original(say)
+
+    commands.find = find
+    data, _ = update.run(None, confirm=lambda text: True, say=world.messages.append, commands=commands)
+    assert len(finds) == 3 and data["installed"] is True
+    assert world.messages.count("cannot read gone") == 1 and world.messages.count("cannot read later") == 1
 
 
 def test_a_project_started_during_the_stops_installs_nothing_and_is_named(server, tmp_path):

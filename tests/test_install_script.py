@@ -380,6 +380,46 @@ def test_a_kankan_without_update_counts_the_tmux_sessions_of_projects(machine):
     assert not machine.installs()
 
 
+@pytest.mark.parametrize("bin_after", [False, True], ids=["bin folder absent", "bin folder after"])
+@pytest.mark.parametrize("running, words", [(["/home/me/shop"], ["update"]), (None, ["stop", "start"])],
+                         ids=["update", "stop and start"])
+def test_with_another_kankan_first_on_the_path_the_advice_names_the_installed_one(machine, running, words, bin_after):
+    machine.previous(running=running)
+    other = machine.tmp / "other"
+    other.mkdir()
+    write_stub(other / "kankan", "#!/bin/bash\n")
+    path = f"{other}:{machine.path}" + (f":{machine.link.parent}" if bin_after else "")
+    before = machine.snapshot()
+    done = machine.run(STUB_SESSIONS=TWO_PROJECTS, PATH=path)
+    assert done.returncode == 2, done.stderr
+    for word in words:
+        assert f"`{machine.kankan_env}/bin/kankan {word}`" in done.stderr
+        assert f"`kankan {word}`" not in done.stderr
+    assert machine.snapshot() == before and not machine.installs()
+
+
+@pytest.mark.parametrize("running, words", [(["/home/me/shop"], ["update"]), (None, ["stop", "start"])],
+                         ids=["update", "stop and start"])
+def test_with_the_installed_kankan_first_on_the_path_the_advice_is_plain(machine, running, words):
+    machine.previous(running=running)
+    done = machine.run(STUB_SESSIONS=TWO_PROJECTS, PATH=f"{machine.path}:{machine.link.parent}")
+    assert done.returncode == 2, done.stderr
+    for word in words:
+        assert f"`kankan {word}`" in done.stderr
+
+
+def test_the_full_path_in_the_advice_can_be_pasted_when_it_has_a_space(tmp_path):
+    (tmp_path / "my home").mkdir()
+    machine = Machine(tmp_path / "my home")
+    machine.previous(running=["/home/me/shop"])
+    done = machine.run()
+    assert done.returncode == 2, done.stderr
+    command = done.stderr.split("Run `")[1].split("`")[0]
+    pasted = run_isolated(["bash", "-c", command], machine.env, cwd=machine.tmp)
+    assert pasted.returncode == 0, pasted.stderr
+    assert machine.logged()[-1] == "old kankan update"
+
+
 @pytest.mark.parametrize("sessions", ["", "mine:\nshop-resolve-x:/home/me/shop"])
 def test_without_a_session_of_a_project_an_old_kankan_is_replaced(machine, sessions):
     machine.previous(running=None)

@@ -178,7 +178,7 @@ tmux_projects() {  # the folders of the sessions that kankan marked, without tho
 }
 
 check_running() {
-	local folders folder known=1 status errors command=kankan
+	local folders folder known=1 status errors command=kankan found
 	[ -x "$ENV_DIR/bin/kankan" ] || known=0
 	if [ "$known" = 1 ]; then
 		errors=$(mktemp) || die 1 "Cannot create a temporary file."
@@ -196,9 +196,12 @@ check_running() {
 	while IFS= read -r folder; do
 		warn "  $folder"
 	done <<<"$folders"
-	# installed, but its folder is not on this PATH
-	if ! command -v kankan >/dev/null 2>&1 && [ -x "$ENV_DIR/bin/kankan" ]; then
-		command="$ENV_DIR/bin/kankan"
+	# installed, but this PATH does not lead to it: name the file, quoted to be pasted
+	if [ -x "$ENV_DIR/bin/kankan" ]; then
+		found=$(command -v kankan)
+		if [ -z "$found" ] || [ "$(readlink -m -- "$found")" != "$(readlink -m -- "$ENV_DIR/bin/kankan")" ]; then
+			command=$(printf '%q' "$ENV_DIR/bin/kankan")
+		fi
 	fi
 	if [ "$known" = 1 ]; then
 		die 2 "Run \`$command update\` instead: it stops them, updates and starts them again."
