@@ -306,7 +306,9 @@ class _Release:
         finally:
             end_run(self.project, messages.RELEASE_TICKET_REASON)  # also one whose creation was interrupted
             if directory is not None:  # not before: the runner could delete the ticket while it is read
-                suitewarden.mark_notified(directory)
+                # the mark only lets the ticket go earlier: a full disk, say, must not replace the outcome
+                with contextlib.suppress(OSError, FileLockTimeout):
+                    suitewarden.mark_notified(directory)
         return directory, record
 
     def failed(self, directory: Path, record: dict[str, Any], log: Path) -> KankanError:

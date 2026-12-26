@@ -38,10 +38,6 @@ def failure(project, text="FAILED tests/test_x.py::test_y\n", *, commit=COMMIT, 
                                ticket=ticket)
 
 
-def cards_in(fake, list_id):
-    return [c for c in fake.state["cards"].values() if c["idList"] == list_id and not c.get("closed")]
-
-
 def fix_cards(fake):
     return [c for c in fake.state["cards"].values() if c["name"].startswith("Fix the full test suite")]
 

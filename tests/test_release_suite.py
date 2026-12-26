@@ -17,6 +17,8 @@ import pytest
 from kankan import cli, gitutil, messages, procutil, releasecard, stopall, suitewarden
 from kankan import release as release_module
 from kankan.config import save_config
+from kankan.config_io import FileLockTimeout
+from kankan.errors import Status
 from tests.agent_helpers import Agents
 from tests.suite_helpers import (blocker, cleanup, finished, gone, implementer, integrate_card, make_project,
                                  patch_runner, pid_of, read, release_cli, release_env, release_tickets, set_local,
@@ -221,6 +223,32 @@ def test_a_failed_suite_keeps_the_log_and_reports_it(project, agents, monkeypatc
     assert failure.commit == tested and failure.branch == "kankan-agents" and failure.log == log
     assert failure.how == "exit code 3" and failure.command == "echo broken-thing; exit 3"
     assert release_tickets(project)[-1]["notified"] is True
+
+
+@pytest.mark.parametrize("error", [
+    OSError(28, "No space left on device"),
+    FileLockTimeout(Status.INTERNAL_ERROR, "timed out waiting for the ticket lock"),
+], ids=["full disk", "lock timeout"])
+@pytest.mark.parametrize("command, passed", [("exit 3", False), ("true", True)], ids=["failed", "passed"])
+def test_a_ticket_that_cannot_be_marked_keeps_the_outcome(project, agents, monkeypatch, reported, error, command,
+                                                          passed):
+    calls: list[Path] = []
+
+    def mark_notified(directory: Path) -> None:
+        calls.append(directory)
+        raise error
+
+    monkeypatch.setattr(suitewarden, "mark_notified", mark_notified)
+    set_local(project, test_command=command)
+    tested = integrate_card(project)
+    old = tip(project, "main")
+    code, envelope, _ = release_cli(project, monkeypatch)
+    assert calls
+    if passed:
+        assert code == 0 and tip(project, "main") == tested and not reported, envelope
+    else:
+        assert code == 14 and envelope["data"]["reason"] == "test_failed", envelope
+        assert len(reported) == 1 and tip(project, "main") == old
 
 
 def test_the_log_of_a_failure_goes_at_the_next_release(project, agents, monkeypatch, reported):
