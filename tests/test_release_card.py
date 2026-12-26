@@ -7,6 +7,7 @@ import pytest
 from kankan import cardsections, checklists, integrate, releasecard, trello
 from kankan.boardreader import LIVE
 from kankan.config import write_registry_block
+from kankan.errors import KankanError, Status
 from tests.agent_helpers import Agents, configure
 from tests.conftest import git
 from tests.helpers import KEY, TOKEN, bind_project
@@ -228,11 +229,31 @@ def test_a_malformed_state_counts_as_no_card(project, fake, content):
 
 
 def test_an_unreadable_open_card_makes_no_second_one(project, fake):
-    first = releasecard.report(project, failure(project)).card["id"]
-    fake.inject("GET", rf"/1/cards/{first}", "500", times=20)
+    card = releasecard.report(project, failure(project)).card
+    fake.inject("GET", rf"/1/cards/{card['id']}", "500", times=20)
     reported = releasecard.report(project, failure(project, ticket="T-0002"))
     assert reported.card is None and reported.error and "could not be updated" in reported.text
+    assert card["url"] in reported.text
     assert len(fake.state["cards"]) == 1
+
+
+def test_a_refused_comment_on_the_open_card_still_ticks_and_attaches(project, fake, monkeypatch):
+    fake.inject("POST", r"/checklists", "400")
+    releasecard.report(project, failure(project))
+    [card] = fix_cards(fake)
+    assert items(project, card["id"]) == {}
+    before = len(uploads(fake, card["id"]))
+
+    def refused(*args, **kwargs):
+        raise KankanError(Status.TRELLO_ERROR, "trello 400")
+    monkeypatch.setattr(project.trello, "comment_once", refused)
+    reported = releasecard.report(project, failure(project, ticket="T-0002"))
+    assert reported.card["id"] == card["id"] and card["url"] in reported.text
+    assert "still open" in reported.text and "could not be added (trello 400)" in reported.text
+    assert "got a comment" not in reported.text and reported.error
+    assert items(project, card["id"]) == {integrate.SKIP_FULL: "complete"}
+    assert len(uploads(fake, card["id"])) == before + 1
+    assert len(fix_cards(fake)) == 1
 
 
 def test_a_missing_log_is_reported(project, fake):
@@ -301,6 +322,13 @@ def test_an_interruption_after_the_creation_keeps_the_card(project, fake, monkey
     assert state(project)["fix_card"]["id"] == card["id"]
     releasecard.report(project, failure(project, ticket="T-0002"))
     assert len(fix_cards(fake)) == 1
+
+
+def test_an_interrupted_read_of_the_board_gives_the_known_card(project, fake, monkeypatch):
+    card = releasecard.report(project, failure(project)).card
+    interrupt(monkeypatch, project.board, "snapshot")
+    reported = releasecard.report(project, failure(project, ticket="T-0002"))
+    assert reported.card is None and card["url"] in reported.text and "could not be updated" in reported.text
 
 
 def test_an_interrupted_update_of_the_open_card_names_it(project, fake, monkeypatch):

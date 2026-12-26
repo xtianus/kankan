@@ -2292,7 +2292,8 @@ RELEASE_CARD_NOT_TICKED = "tick `{item}` in its `Workflow` checklist, or its age
 RELEASE_CARD_OPEN = "The fix card is still open: {url}"
 RELEASE_CARD_PARTS = "interrupted: the comment, the ticked item `{item}` or the attached log may be missing"
 RELEASE_CARD_FAILED = "No card was created: {error}"
-RELEASE_CARD_UNREPORTED = "No card was created, and the open fix card could not be updated: {error}"
+RELEASE_CARD_UNREPORTED = "No card was created, and the last fix card, {url}, could not be updated: {error}"
+RELEASE_CARD_NOT_COMMENTED = "the comment about this failure could not be added ({error})"
 RELEASE_CARD_INTERRUPTED = "interrupted"
 RELEASE_CARD_UNCERTAIN = "Whether the card was created is uncertain ({error}): look on the board for `{title}`."
 
@@ -2314,6 +2315,8 @@ RELEASE_FIND_ASK_PREPARE = "Command that prepares a fresh folder, `-` for none [
 RELEASE_FIND_ASK_SAVE = "Save in kankan.tune/config.local.properties?"
 RELEASE_FIND_BAD_COMMAND = "a command is one line of at most {maximum} characters"
 RELEASE_FIND_INTERRUPTED = "interrupted: nothing was saved"
+RELEASE_FIND_INTERRUPTED_LATE = ("interrupted while saving: check `test_command` and `release_prepare_command` in "
+                                 "kankan.tune/config.local.properties")
 RELEASE_FIND_DECLINED = "Nothing was saved."
 RELEASE_FIND_NOT_SAVED = "Nothing was saved: run `kankan release --find-test-command` in a terminal to accept it, or set it by hand."
 RELEASE_FIND_SAVED = ("Saved in kankan.tune/config.local.properties, for this clone only: move the lines to "

@@ -222,7 +222,7 @@ A failed call is logged and left for the next `wait_poll_seconds`; it never dela
 
 ## 10. `kankan init` and `kankan doctor`
 
-**`init` (F§7.1).** `init.ask_settings` asks after the test command, through `_Asker.yes` and `_Asker.text`, with the texts of F§7.1. A new helper `_save(paths, key, value)` writes to `config.local.properties` when `tune.file_value` finds the key there, else to `config.properties`, and only when the value differs from the one in force. After a folder other than the default, `suiteturns.check(folder)` runs once and its problem is printed with the commands below. Without a terminal nothing is asked.
+**`init` (F§7.1).** `init.ask_settings` asks after the test command, through `Asker.yes` and `Asker.text`, with the texts of F§7.1. A new helper `_save(paths, key, value)` writes to `config.local.properties` when `tune.file_value` finds the key there, else to `config.properties`, and only when the value differs from the one in force. After a folder other than the default, `suiteturns.check(folder)` runs once and its problem is printed with the commands below. Without a terminal nothing is asked.
 
 **`doctor` (F§7.3).** `doctor.check_suite_warden(project, fix)`, among the project checks after `check_properties`:
 - `suite-warden`, always `OK`: the line of F§7.3, from `Settings.get` and `Settings.source`;

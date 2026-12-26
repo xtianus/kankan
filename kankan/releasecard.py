@@ -73,8 +73,10 @@ def _report(project: Project, failure: Failure, progress: _Progress) -> Reported
         log, missing = _log(failure, secrets)
         found = _open_card(project)
     except (KankanError, OSError) as err:
-        text = messages.RELEASE_CARD_FAILED if _known_card(project) is None else messages.RELEASE_CARD_UNREPORTED
-        return _failed(text, err)
+        known = _known_card(project)
+        if known is None:
+            return _failed(messages.RELEASE_CARD_FAILED, err)
+        return _failed(messages.RELEASE_CARD_UNREPORTED, err, url=known[1])
     progress.stage, progress.card = ("none", None) if found is None else ("open", found)
     facts = {"commit": failure.commit[:7], "full": failure.commit, "branch": failure.branch,
              "command": _inline(inspector.redact_values(failure.command, secrets)), "how": failure.how,
@@ -92,9 +94,10 @@ def _interrupted(project: Project, failure: Failure, progress: _Progress) -> Rep
         if progress.stage == "creating":
             title = messages.RELEASE_CARD_TITLE.format(commit=failure.commit[:7])
             return Reported(messages.RELEASE_CARD_UNCERTAIN.format(error=error, title=title), error=error)
-        unread = progress.stage == "reading" and _known_card(project) is not None
-        text = messages.RELEASE_CARD_UNREPORTED if unread else messages.RELEASE_CARD_FAILED
-        return Reported(text.format(error=error), error=error)
+        known = _known_card(project) if progress.stage == "reading" else None
+        if known is None:
+            return Reported(messages.RELEASE_CARD_FAILED.format(error=error), error=error)
+        return Reported(messages.RELEASE_CARD_UNREPORTED.format(url=known[1], error=error), error=error)
     problems = [messages.RELEASE_CARD_PARTS.format(item=integrate.SKIP_FULL)]
     if progress.stage == "open":
         return _reported(messages.RELEASE_CARD_OPEN, card, problems)
@@ -109,9 +112,9 @@ def _error(err: Exception) -> str:
     return err.message if isinstance(err, KankanError) else str(err)
 
 
-def _failed(template: str, err: Exception) -> Reported:
+def _failed(template: str, err: Exception, **fields: str) -> Reported:
     error = _error(err)
-    return Reported(template.format(error=error), error=error)
+    return Reported(template.format(error=error, **fields), error=error)
 
 
 def _log(failure: Failure, secrets: list[str]) -> tuple[str, Optional[str]]:
@@ -141,15 +144,19 @@ def _state_path(project: Project) -> Path:
     return state_dir(project.paths) / "state.json"
 
 
-def _known_card(project: Project) -> Optional[str]:
-    """The id of the fix card of ``state.json``; a file that cannot be read or is malformed names none."""
+def _known_card(project: Project) -> Optional[tuple[str, str]]:
+    """The id and url (the id when there is none) of the fix card of ``state.json``; a file that cannot be read or is
+    malformed names none."""
     try:
         data = read_json(_state_path(project), {})
     except (OSError, ValueError):
         return None
     card = data.get("fix_card") if isinstance(data, dict) else None
     ident = card.get("id") if isinstance(card, dict) else None
-    return ident if isinstance(ident, str) and ident else None
+    if not isinstance(card, dict) or not isinstance(ident, str) or not ident:
+        return None
+    url = card.get("url")
+    return ident, url if isinstance(url, str) and url else ident
 
 
 def _save(project: Project, failure: Failure, card: dict[str, Any]) -> None:
@@ -159,9 +166,10 @@ def _save(project: Project, failure: Failure, card: dict[str, Any]) -> None:
 def _open_card(project: Project) -> Optional[dict[str, Any]]:
     """The last fix card while it is on the project's board and neither deleted, archived nor in ``Done``. A read that
     fails raises: it never stands for "no card"."""
-    ident = _known_card(project)
-    if ident is None:
+    known = _known_card(project)
+    if known is None:
         return None
+    ident = known[0]
     card = project.board.card(ident, LIVE)
     if (card is None or card.closed or card.board_id != project.cfg.board_id
             or card.list_id == project.cfg.lists["done"]):
@@ -173,14 +181,17 @@ def _open_card(project: Project) -> Optional[dict[str, Any]]:
 
 def _comment(project: Project, failure: Failure, card: dict[str, Any], facts: dict[str, str],
              content: Optional[bytes], missing: Optional[str]) -> Reported:
+    template = messages.RELEASE_CARD_COMMENTED
+    problems: list[str] = []
     try:
         project.trello.comment_once(card["id"], agentcmds.fit(messages.RELEASE_CARD_AGAIN.format(**facts)),
                                     f"release-{failure.ticket}")
     except (KankanError, OSError) as err:
-        return _failed(messages.RELEASE_CARD_UNREPORTED, err)
-    problems = _tick(project, card["id"])  # an earlier attempt may have failed to add it
+        template = messages.RELEASE_CARD_OPEN
+        problems.append(messages.RELEASE_CARD_NOT_COMMENTED.format(error=_error(err)))
+    problems += _tick(project, card["id"])  # an earlier attempt may have failed to add it
     problems += _attach(project, failure, card["id"], content, missing)
-    return _reported(messages.RELEASE_CARD_COMMENTED, card, problems)
+    return _reported(template, card, problems)
 
 
 def _create(project: Project, failure: Failure, facts: dict[str, str], content: Optional[bytes],

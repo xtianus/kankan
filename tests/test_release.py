@@ -573,3 +573,30 @@ def test_a_card_merged_twice_is_listed_and_counted_once(project, cli, monkeypatc
     data = released(cli())
     assert [card["title"] for card in data["cards"]] == ["Other", "Second try"] and data["newer"] == 1
     assert "2 cards" in data["message"] and "First try" not in data["message"]
+
+
+def interrupt_audit(monkeypatch: Any) -> None:
+    """Ctrl-C while the outcome of a release is written to the audit log."""
+    real = Project.log
+
+    def log(self: Project, event: str, **fields: Any) -> None:
+        if event == "release":
+            raise KeyboardInterrupt
+        real(self, event, **fields)
+
+    monkeypatch.setattr(Project, "log", log)
+
+
+def test_an_interrupted_record_of_a_release_keeps_the_success(project, cli, monkeypatch):
+    tested = integrate_card(project)
+    interrupt_audit(monkeypatch)
+    assert released(cli())["commit"] == tested and tip(project, "main") == tested
+
+
+def test_an_interrupted_record_of_a_refused_release_keeps_its_reason(project, cli, monkeypatch):
+    old = tip(project, "main")
+    integrate_card(project)
+    set_local(project, test_command="false")
+    interrupt_audit(monkeypatch)
+    refused(cli(), "test_failed")
+    assert tip(project, "main") == old

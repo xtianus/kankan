@@ -189,4 +189,7 @@ def run(project: Project, ask: Asker, say: release.Say) -> tuple[dict[str, Any],
         try:
             return _find(project, ask, say)
         except KeyboardInterrupt:
-            raise release.refusal("interrupted", messages.RELEASE_FIND_INTERRUPTED) from None
+            # no command was set at the start, so one in the local file means the saving had begun
+            began = tune.file_value(project.main_checkout / tune.TUNE_DIR / tune.LOCAL_FILE, "test_command")
+            text = messages.RELEASE_FIND_INTERRUPTED_LATE if began else messages.RELEASE_FIND_INTERRUPTED
+            raise release.refusal("interrupted", text) from None

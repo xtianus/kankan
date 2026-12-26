@@ -36,7 +36,7 @@ State lives in `<gcd>/kankan/release/` (mode 0700): `lock`, `state.json` (`{"fix
 | the suite failed | `needs_action` | `test_failed: true`, `commit`, `log`, `card` or `card_error` |
 | the run did not complete, or was interrupted | `needs_action` | `reason` |
 
-- **Interruption.** During the command, `SIGTERM` and `SIGHUP` raise `KeyboardInterrupt`, as Ctrl-C does. A signal of the three that is ignored when the command starts (`nohup`, a background job of a script) stays ignored. Later signals are ignored, so that the ending is completed. `release.run` ends what is running in a `finally` and answers `needs_action`.
+- **Interruption.** During the command, `SIGTERM` and `SIGHUP` raise `KeyboardInterrupt`, as Ctrl-C does. A signal of the three that is ignored when the command starts (`nohup`, a background job of a script) stays ignored. Later signals are ignored, so that the ending is completed. `release.run` ends what is running in a `finally` and answers `needs_action`. An interruption while the outcome is recorded in the audit log does not replace the outcome. `releasefind.run`, interrupted, says that nothing was saved only when the local file has no `test_command`; otherwise it asks to check both settings.
 
 ## 3. Checks
 
@@ -46,7 +46,7 @@ State lives in `<gcd>/kankan/release/` (mode 0700): `lock`, `state.json` (`{"fix
 |---|---|
 | nothing to release | `is_ancestor(tested, old)` |
 | user branch ahead | not `is_ancestor(old, tested)`; the count is `commits_ahead(old, tested)` |
-| checkout | `worktrees.where_checked_out(repo, user_branch)`; when it is somewhere, `checkout_obstacle` |
+| checkout | `release.checkout_of(repo, user_branch)`: the first folder of `worktrees.branch_checked_out` that exists (a registered worktree whose folder is missing holds no files to update); when there is one, `checkout_obstacle` |
 | test command | `test_command` empty, unless `skip_tests` |
 
 `checkout_obstacle(checkout, old, new)` returns up to two obstacles: the changed files of `git status --porcelain --untracked-files=no`, and, without those, the files in the way that Git does not track: the names of `git diff --name-only --no-renames --diff-filter=A -z old new` that exist in the checkout (`os.path.lexists`). Ignored files count: a plain `git merge --ff-only` would replace a user's ignored `.env` without a word. An untracked file where the release needs a folder is in the way too, as are the untracked files of a folder that the release replaces with a file.
@@ -114,7 +114,7 @@ The audit log records `release` with `commit`, `old`, `tests` and `outcome`, for
 
 ## 6. The fix card
 
-**Implements F§5.** `releasecard.report(project, failure) -> Reported`; `failure` holds the commit, the branch, the command, the state, the exit code, the seconds and the log's path. A `KankanError` never hides the test failure: it becomes `card_error` in the answer. So does an interruption, which `report` handles by what was being written: before the creation request, no card was created; during it, the "uncertain" text of F§5; afterwards, or with an open card, `card` and its link, with what may be missing. A card whose creation is certain is in `state.json` also after an interruption.
+**Implements F§5.** `releasecard.report(project, failure) -> Reported`; `failure` holds the commit, the branch, the command, the state, the exit code, the seconds and the log's path. A `KankanError` never hides the test failure: it becomes `card_error` in the answer. So does an interruption, which `report` handles by what was being written: before the creation request, no card was created; during it, the "uncertain" text of F§5; afterwards, or with an open card, `card` and its link, with what may be missing. A card whose creation is certain is in `state.json` also after an interruption. A comment refused on the open card is one more missing part: the item and the log are still attempted. When the open card cannot be read, the text gives the `url` of `state.json`.
 
 1. **Text.** `inspector.redact` is split: `redact_values(text, secrets)` removes terminal controls and the known credential values, and `redact` goes on with its patterns. The log and the tail use only `redact_values` with `inspector.known_secrets(project)`, because the patterns would delete ordinary lines of a test log. The tail is the last 4,000 characters, in a fence longer than any run of backticks in it, so that `cardsections` reads no heading in it.
 2. **Binding.** A live snapshot and `check_registry`.

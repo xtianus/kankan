@@ -389,7 +389,8 @@ class _Release:
                 "tests": "skipped" if seconds is None else "passed", "seconds": seconds}, "\n".join(lines)
 
     def log(self, outcome: str) -> None:
-        with contextlib.suppress(OSError):  # a record that cannot be written never replaces the outcome
+        # neither a record that cannot be written nor an interruption of the writing replaces the outcome
+        with contextlib.suppress(OSError, KeyboardInterrupt):
             self.project.log("release", commit=self.tested, old=self.old,
                              tests="skipped" if self.skip_tests else "suite", outcome=outcome)
 

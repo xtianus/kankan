@@ -322,3 +322,24 @@ def test_the_command_line_holds_the_wrapped_harness_command(project, harness, tm
     assert argv[4] == "claude"
     assert prompt.read_text() == messages.RELEASE_FIND_PROMPT
     assert stat.S_IMODE(prompt.stat().st_mode) == 0o600
+
+
+@pytest.mark.parametrize("writes", [0, 1, 2])
+def test_an_interruption_while_saving_says_to_check_the_settings(project, harness, monkeypatch, writes):
+    """``writes`` settings are saved before Ctrl-C: the second one is the last."""
+    real = tune.write_value
+    done: list[str] = []
+
+    def interrupting(path: Path, key: str, value: str) -> None:
+        if len(done) < writes:
+            real(path, key, value)
+            done.append(key)
+        if len(done) == writes:
+            raise KeyboardInterrupt
+
+    monkeypatch.setattr(releasefind.tune, "write_value", interrupting)
+    error = refused(project, "", "", "y")
+    assert error.data["reason"] == "interrupted"
+    late = writes > 0
+    assert error.message == (messages.RELEASE_FIND_INTERRUPTED_LATE if late else messages.RELEASE_FIND_INTERRUPTED)
+    assert saved(project, "test_command") == (TEST if late else None)

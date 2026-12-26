@@ -116,7 +116,7 @@ The card has a `Workflow` checklist with `skip full test suite and kankan verify
 
 **One fix card at a time.** While the last fix card is still open, a new failure creates no second card: kankan comments on that card with the new commit and the end of the output, and attaches the new log. The comment tells the agent to merge the integration branch into the card branch first when it lacks that commit. kankan remembers the card it created, so its title and list do not matter: it is open until it is in `Done`, archived, deleted or moved to another board. When the item `skip full test suite and kankan verify` is missing from the open card, kankan adds it, ticked. It never changes the tick of an item that is there.
 
-When a part of the card could not be written, the command gives the card's link and says what is missing.
+When a part of the card could not be written, the command gives the card's link and says what is missing. One part that fails does not keep the others from being written. When the last fix card cannot be read, the command creates no card and gives the link of that one.
 
 **When the board cannot be reached**, the command says that no card was created and where the log is. When it cannot tell whether the card was created, it says so and names the title to look for. Running `kankan release` again repeats the test and, if it still fails, the attempt.
 
