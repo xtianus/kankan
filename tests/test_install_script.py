@@ -159,6 +159,15 @@ class Machine:
         self.link.parent.mkdir(parents=True, exist_ok=True)
         self.link.symlink_to(bin_ / "kankan")
 
+    def project(self, name):
+        """The folder of a project, which exists: the script leaves out those of the tmux sessions that do not."""
+        folder = self.tmp / "projects" / name
+        folder.mkdir(parents=True, exist_ok=True)
+        return folder
+
+    def two_projects(self):
+        return f"a:{self.project('shop')}\nb:{self.project('blog')}"
+
     def snapshot(self):
         """Every file and link of the environments, of the pipx home beside them and of the bin folder."""
         found = {}
@@ -315,27 +324,35 @@ def test_with_another_kankan_first_the_advice_for_an_editable_installation_names
         assert f"`{machine.kankan_env}/bin/kankan {word}`" in done.stderr
 
 
-TWO_PROJECTS = "a:/home/me/shop\nb:/home/me/blog"
 WHEEL_URL = f"https://github.com/xtianus/kankan/releases/download/v{VERSION}/kankan-{VERSION}-py3-none-any.whl"
 
 
-def assert_refused_for_two_projects(done):
+def listed(done):
+    """The folders of the list of running projects."""
+    return [line[2:] for line in done.stderr.splitlines() if line.startswith("  /")]
+
+
+def assert_refused_for_two_projects(machine, done):
     assert done.returncode == 2, done.stdout + done.stderr
-    assert "/home/me/shop" in done.stderr and "/home/me/blog" in done.stderr
+    assert listed(done) == [str(machine.project("shop")), str(machine.project("blog"))]
     assert "kankan stop" in done.stderr and "kankan start" in done.stderr
 
 
 def test_after_an_editable_installation_is_removed_running_projects_still_stop_the_script(machine):
     machine.previous(imports="/home/dev/kankan/kankan/__init__.py", running=[])
-    assert machine.run(STUB_SESSIONS=TWO_PROJECTS).returncode == 2
+    assert machine.run(STUB_SESSIONS=machine.two_projects()).returncode == 2
     shutil.rmtree(machine.kankan_env)
     machine.link.unlink()
     before = machine.snapshot()
-    done = machine.run(STUB_SESSIONS=TWO_PROJECTS)
-    assert_refused_for_two_projects(done)
-    command = f"pipx install --force {WHEEL_URL}"
+    done = machine.run(STUB_SESSIONS=machine.two_projects())
+    assert_refused_for_two_projects(machine, done)
+    command = advised_pipx(machine)
     assert command in done.stderr and done.stderr.index(command) < done.stderr.index("kankan stop")
     assert machine.snapshot() == before and not machine.installs()
+
+
+def advised_pipx(machine):
+    return f"pipx install --force --python {shlex.quote(str(machine.stubs / 'python3'))} {WHEEL_URL}"
 
 
 def link_to(machine, target):
@@ -350,8 +367,8 @@ def test_a_link_to_a_checkout_without_an_environment_is_left_while_projects_run(
     link_to(machine, checkout)
     before = machine.snapshot()
     path = f"{machine.path}:{machine.link.parent}" if bin_on_path else machine.path
-    done = machine.run(STUB_SESSIONS=TWO_PROJECTS, PATH=path)
-    assert_refused_for_two_projects(done)
+    done = machine.run(STUB_SESSIONS=machine.two_projects(), PATH=path)
+    assert_refused_for_two_projects(machine, done)
     assert "pipx install" not in done.stderr and "command any more" not in done.stderr
     command = "kankan" if bin_on_path else shlex.quote(str(machine.link))
     assert f"`{command} stop`" in done.stderr and f"`{command} start`" in done.stderr
@@ -361,16 +378,16 @@ def test_a_link_to_a_checkout_without_an_environment_is_left_while_projects_run(
 
 def test_a_dangling_link_without_an_environment_is_replaced_by_the_advised_command(machine):
     link_to(machine, machine.tmp / "gone-kankan")
-    done = machine.run(STUB_SESSIONS=TWO_PROJECTS)
-    assert_refused_for_two_projects(done)
-    assert f"pipx install --force {WHEEL_URL}" in done.stderr
+    done = machine.run(STUB_SESSIONS=machine.two_projects())
+    assert_refused_for_two_projects(machine, done)
+    assert advised_pipx(machine) in done.stderr
 
 
 @pytest.mark.parametrize("bin_on_path", [True, False])
 def test_the_commands_printed_without_a_kankan_run_one_after_the_other(machine, bin_on_path):
     env = {**machine.env, "PATH": f"{machine.path}:{machine.link.parent}" if bin_on_path else machine.path}
-    done = machine.run(STUB_SESSIONS=TWO_PROJECTS, PATH=env["PATH"])
-    assert_refused_for_two_projects(done)
+    done = machine.run(STUB_SESSIONS=machine.two_projects(), PATH=env["PATH"])
+    assert_refused_for_two_projects(machine, done)
     pipx = re.search(r"^ +(pipx install --force .+)$", done.stderr, re.MULTILINE).group(1)
     stop = re.search(r"Run `(.+? stop)` in each folder", done.stderr).group(1)
     installed = "kankan" if bin_on_path else shlex.quote(str(machine.kankan_env / "bin" / "kankan"))
@@ -381,6 +398,57 @@ def test_the_commands_printed_without_a_kankan_run_one_after_the_other(machine, 
     assert "kankan stop (in" in "\n".join(machine.logged())
 
 
+@pytest.mark.parametrize("old_kankan", [False, True], ids=["link to a checkout", "kankan without update"])
+def test_the_session_of_a_folder_that_is_gone_does_not_stop_the_script(machine, old_kankan):
+    if old_kankan:
+        machine.previous(running=None)
+    else:
+        checkout = machine.tmp / "checkout-kankan"
+        write_stub(checkout, "#!/bin/bash\n")
+        link_to(machine, checkout)
+    gone = machine.tmp / "deleted-project"
+    done = machine.run(STUB_SESSIONS=f"a:{gone}")
+    assert done.returncode == 0, done.stderr
+    assert f"warning: the project folder {gone} does not exist, left out" in done.stderr
+    assert_installed(machine)
+
+
+def test_only_the_folders_that_exist_are_listed_as_running(machine):
+    shop, gone = machine.project("shop"), machine.tmp / "deleted-project"
+    done = machine.run(STUB_SESSIONS="\n".join([f"a:{gone}", f"b:{shop}", f"c:{gone}"]))
+    assert done.returncode == 2, done.stderr
+    assert listed(done) == [str(shop)]
+    assert done.stderr.count(str(gone)) == 1
+    assert f"warning: the project folder {gone} does not exist, left out" in done.stderr
+    assert not machine.installs()
+
+
+@pytest.mark.tmux
+def test_a_folder_with_a_non_ascii_name_is_seen_without_a_utf8_locale(machine, tmux_server):
+    folder = machine.project("citt\u00e0")
+    tmux_server.new_session("one", str(machine.tmp), ["sleep", "60"])
+    tmux_server.set_option("one", "@kankan_repo", str(folder))
+    (machine.stubs / "tmux").unlink()
+    (machine.stubs / "tmux").symlink_to(shutil.which("tmux"))
+    for name in ("LC_ALL", "LC_CTYPE", "TMUX"):
+        machine.env.pop(name, None)
+    done = machine.run(LANG="C", KANKAN_TMUX_SOCKET=tmux_server.socket)
+    assert done.returncode == 2, done.stderr
+    assert listed(done) == [str(folder)]
+    assert not machine.installs()
+
+
+def test_the_advised_pipx_command_can_be_pasted_when_the_python_path_has_a_space(tmp_path):
+    (tmp_path / "my home").mkdir()
+    machine = Machine(tmp_path / "my home")
+    done = machine.run(STUB_SESSIONS=machine.two_projects())
+    assert done.returncode == 2, done.stderr
+    pipx = re.search(r"^ +(pipx install --force .+)$", done.stderr, re.MULTILINE).group(1)
+    ran = run_isolated(["bash", "-c", pipx], machine.env, cwd=machine.tmp)
+    assert ran.returncode == 0, ran.stdout + ran.stderr
+    assert machine.installs() == [f"pipx install --force --python {machine.stubs}/python3 {WHEEL_URL}"]
+
+
 def test_without_an_environment_a_tmux_that_cannot_list_its_sessions_changes_nothing(machine):
     done = machine.run(STUB_TMUX_ERROR="error connecting to /tmp/tmux-1000/default (Permission denied)")
     assert done.returncode == 1, done.stderr
@@ -389,7 +457,7 @@ def test_without_an_environment_a_tmux_that_cannot_list_its_sessions_changes_not
 
 
 def test_an_update_without_an_environment_does_not_ask_tmux(machine):
-    done = machine.run(KANKAN_UPDATE="1", STUB_SESSIONS=TWO_PROJECTS)
+    done = machine.run(KANKAN_UPDATE="1", STUB_SESSIONS=machine.two_projects())
     assert done.returncode == 0, done.stderr
     assert_installed(machine)
     assert not any("list-sessions" in line for line in machine.logged())
@@ -408,12 +476,12 @@ def test_with_a_project_running_nothing_changes_and_its_folder_is_named(machine)
 
 def test_a_kankan_without_update_counts_the_tmux_sessions_of_projects(machine):
     machine.previous(running=None)
-    sessions = "\n".join(["a:/home/me/shop", "b:/home/me/shop", "c:/home/me/blog", "mine:",
-                          "shop-resolve-abc:/home/me/other"])
+    shop, blog, other = (machine.project(name) for name in ("shop", "blog", "other"))
+    sessions = "\n".join([f"a:{shop}", f"b:{shop}", f"c:{blog}", "mine:", f"shop-resolve-abc:{other}"])
     done = machine.run(STUB_SESSIONS=sessions)
     assert done.returncode == 2
-    assert done.stderr.count("/home/me/shop") == 1 and "/home/me/blog" in done.stderr
-    assert "/home/me/other" not in done.stderr
+    assert listed(done) == [str(shop), str(blog)]
+    assert str(other) not in done.stderr
     for command in ("kankan stop", "kankan start"):
         assert command in done.stderr
     # its folder is not on this PATH, and installing over it would replace it under the running projects
@@ -433,7 +501,7 @@ def test_with_another_kankan_first_on_the_path_the_advice_names_the_installed_on
     write_stub(other / "kankan", "#!/bin/bash\n")
     path = f"{other}:{machine.path}" + (f":{machine.link.parent}" if bin_after else "")
     before = machine.snapshot()
-    done = machine.run(STUB_SESSIONS=TWO_PROJECTS, PATH=path)
+    done = machine.run(STUB_SESSIONS=machine.two_projects(), PATH=path)
     assert done.returncode == 2, done.stderr
     for word in words:
         assert f"`{machine.kankan_env}/bin/kankan {word}`" in done.stderr
@@ -445,7 +513,7 @@ def test_with_another_kankan_first_on_the_path_the_advice_names_the_installed_on
                          ids=["update", "stop and start"])
 def test_with_the_installed_kankan_first_on_the_path_the_advice_is_plain(machine, running, words):
     machine.previous(running=running)
-    done = machine.run(STUB_SESSIONS=TWO_PROJECTS, PATH=f"{machine.path}:{machine.link.parent}")
+    done = machine.run(STUB_SESSIONS=machine.two_projects(), PATH=f"{machine.path}:{machine.link.parent}")
     assert done.returncode == 2, done.stderr
     for word in words:
         assert f"`kankan {word}`" in done.stderr
@@ -463,9 +531,10 @@ def test_the_full_path_in_the_advice_can_be_pasted_when_it_has_a_space(tmp_path)
     assert machine.logged()[-1] == "old kankan update"
 
 
-@pytest.mark.parametrize("sessions", ["", "mine:\nshop-resolve-x:/home/me/shop"])
+@pytest.mark.parametrize("sessions", ["", "mine:\nshop-resolve-x:{shop}"])
 def test_without_a_session_of_a_project_an_old_kankan_is_replaced(machine, sessions):
     machine.previous(running=None)
+    sessions = sessions.format(shop=machine.project("shop"))
     assert machine.run(STUB_SESSIONS=sessions).returncode == 0
     assert_installed(machine)
 

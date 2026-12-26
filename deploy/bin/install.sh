@@ -172,7 +172,8 @@ tmux_projects() {  # the folders of the sessions that kankan marked, without tho
 	local socket=() line name folder seen=$'\n' sessions errors error status
 	[ -n "${KANKAN_TMUX_SOCKET:-}" ] && socket=(-L "$KANKAN_TMUX_SOCKET")
 	errors=$(mktemp) || die 1 "Cannot create a temporary file."
-	sessions=$(tmux "${socket[@]}" list-sessions -F '#{session_name}:#{@kankan_repo}' </dev/null 2>"$errors") &&
+	# -u: without a UTF-8 locale tmux replaces the non-ASCII letters, and an existing folder would look missing
+	sessions=$(tmux -u "${socket[@]}" list-sessions -F '#{session_name}:#{@kankan_repo}' </dev/null 2>"$errors") &&
 		status=0 || status=$?
 	error=$(cat -- "$errors")
 	rm -f -- "$errors"
@@ -191,6 +192,10 @@ tmux_projects() {  # the folders of the sessions that kankan marked, without tho
 		case "$name" in *-resolve-*) continue ;; esac
 		case "$seen" in *$'\n'"$folder"$'\n'*) continue ;; esac
 		seen+="$folder"$'\n'
+		if [ ! -d "$folder" ]; then
+			warn "warning: the project folder $folder does not exist, left out"
+			continue
+		fi
 		printf '%s\n' "$folder"
 	done <<<"$sessions"
 }
@@ -220,7 +225,7 @@ check_running() {
 	fi
 	if [ "$command" = kankan ] && ! type -P kankan >/dev/null; then
 		warn "There is no \`kankan\` command any more. First bring one back with:"
-		warn "  pipx install --force $(wheel_url)"
+		warn "  pipx install --force --python $(printf '%q' "$(command -v python3)") $(wheel_url)"
 		# where pipx will put it, when this PATH will not lead to it
 		case ":$PATH:" in
 		*":$(dirname -- "$BIN_LINK"):"*) ;;
