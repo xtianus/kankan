@@ -434,7 +434,7 @@ Cards stay with their agents and resume. If another project was started while th
 
 When a stop or the installation fails, you interrupt it, or someone starts a project while the others are being stopped, the previous kankan stays and the stopped projects are started again with it. When the installation succeeds but a project cannot start with the new version, the new version stays and the project is named with the reason and the command to run; `kankan update` without a version goes back to the latest release. If the update is cut off, for example by a reboot, run `kankan update` again. Agents cannot run `kankan update`, and it does not update a developer's checkout.
 
-If you installed kankan with `PIPX_HOME` or `PIPX_BIN_DIR` set, set them to the same values when you update. Otherwise pipx would install a second copy elsewhere, so `kankan update` changes nothing and names both folders.
+If you installed kankan with `PIPX_HOME` or `PIPX_BIN_DIR` set, set them to the same values when you update. With another `PIPX_HOME`, pipx would install a second copy elsewhere, so `kankan update` changes nothing and names both folders.
 
 When a newer release exists, `kankan up`, `kankan start`, `kankan status` and `kankan doctor` end with a notice in your terminal, such as:
 

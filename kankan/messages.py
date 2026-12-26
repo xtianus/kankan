@@ -42,8 +42,8 @@ UPDATE_NO_SESSIONS = ("kankan cannot tell which projects are running, so nothing
 UPDATE_NO_PIPX = "nothing was changed: pipx cannot say where it installs kankan: {error}"
 UPDATE_OTHER_FOLDER = ("nothing was changed: the kankan in use is in {running}, but pipx would install the new version "
                        "in {target}. Set PIPX_HOME and PIPX_BIN_DIR as they were when kankan was installed; if they "
-                       "were not set then, run `kankan stop` in each running project, remove this kankan and use the "
-                       "installation command: " + INSTALL_COMMAND)
+                       "were not set then, run `kankan stop` in each running project, remove this kankan, use the "
+                       "installation command (" + INSTALL_COMMAND + ") and run `kankan start` in each project")
 UPDATE_STARTED_MEANWHILE = ("nothing was installed: these projects were started while the others were being stopped: "
                             "{folders}. Run `kankan update` again")
 UPDATE_PROJECT = "  {folder} ({agents} agent{s})"

@@ -561,7 +561,7 @@ def test_a_pipx_that_installs_elsewhere_stops_nothing_and_names_both_folders(ser
     assert err.value.status is Status.NEEDS_ACTION and world.events == ["check"]
     message = err.value.message
     assert str(tmp_path / "other" / "venvs" / "kankan") in message and str(Path(sys.prefix).resolve()) in message
-    for word in ("PIPX_HOME", "PIPX_BIN_DIR", "kankan stop", releases.messages.INSTALL_COMMAND):
+    for word in ("PIPX_HOME", "PIPX_BIN_DIR", "kankan stop", "kankan start", releases.messages.INSTALL_COMMAND):
         assert word in message
 
 

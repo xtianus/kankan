@@ -178,7 +178,7 @@ tmux_projects() {  # the folders of the sessions that kankan marked, without tho
 }
 
 check_running() {
-	local folders folder known=1 status errors
+	local folders folder known=1 status errors command=kankan
 	[ -x "$ENV_DIR/bin/kankan" ] || known=0
 	if [ "$known" = 1 ]; then
 		errors=$(mktemp) || die 1 "Cannot create a temporary file."
@@ -196,14 +196,18 @@ check_running() {
 	while IFS= read -r folder; do
 		warn "  $folder"
 	done <<<"$folders"
-	if [ "$known" = 1 ]; then
-		die 2 "Run \`kankan update\` instead: it stops them, updates and starts them again."
+	# installed, but its folder is not on this PATH
+	if ! command -v kankan >/dev/null 2>&1 && [ -x "$ENV_DIR/bin/kankan" ]; then
+		command="$ENV_DIR/bin/kankan"
 	fi
-	if ! command -v kankan >/dev/null 2>&1; then
+	if [ "$known" = 1 ]; then
+		die 2 "Run \`$command update\` instead: it stops them, updates and starts them again."
+	fi
+	if [ "$command" = kankan ] && ! command -v kankan >/dev/null 2>&1; then
 		warn "There is no \`kankan\` command any more. First bring one back with:"
 		warn "  pipx install --force $(wheel_url)"
 	fi
-	die 2 "Run \`kankan stop\` in each folder, this script again, then \`kankan start\` in each folder."
+	die 2 "Run \`$command stop\` in each folder, this script again, then \`$command start\` in each folder."
 }
 
 # ------------------------------------------------------------------------------------- installation

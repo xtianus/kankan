@@ -373,6 +373,8 @@ def test_a_kankan_without_update_counts_the_tmux_sessions_of_projects(machine):
     assert "/home/me/other" not in done.stderr
     for command in ("kankan stop", "kankan start"):
         assert command in done.stderr
+    # its folder is not on this PATH, and installing over it would replace it under the running projects
+    assert f"{machine.kankan_env}/bin/kankan stop" in done.stderr and "pipx install" not in done.stderr
     assert "usage_error" not in done.stderr
     assert any(f"-L {machine.env['KANKAN_TMUX_SOCKET']} list-sessions" in line for line in machine.logged())
     assert not machine.installs()
