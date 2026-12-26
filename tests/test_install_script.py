@@ -444,6 +444,8 @@ def test_the_advised_pipx_command_can_be_pasted_when_the_python_path_has_a_space
     done = machine.run(STUB_SESSIONS=machine.two_projects())
     assert done.returncode == 2, done.stderr
     pipx = re.search(r"^ +(pipx install --force .+)$", done.stderr, re.MULTILINE).group(1)
+    # the stand-in reads only its last argument: the words are checked here
+    assert shlex.split(pipx) == ["pipx", "install", "--force", "--python", str(machine.stubs / "python3"), WHEEL_URL]
     ran = run_isolated(["bash", "-c", pipx], machine.env, cwd=machine.tmp)
     assert ran.returncode == 0, ran.stdout + ran.stderr
     assert machine.installs() == [f"pipx install --force --python {machine.stubs}/python3 {WHEEL_URL}"]
