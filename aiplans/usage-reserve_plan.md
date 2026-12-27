@@ -2,19 +2,21 @@
 
 Implements the [functional specification](../aispecs/usage-reserve_spec_functional.md) (approved) and the [technical specification](../aispecs/usage-reserve_spec_technical.md). `F§n` and `T§n` point to them.
 
-Checked against `kankan-agents` at `fdc737d` (`kankan/VERSION` 0.3.32) and against the branch of [Force start](https://trello.com/c/mEX9ezvX) at `f93ee3c` (0.3.33), which has the code of that card without the usage reserve and is not integrated yet. The two cards change the same functions of `kankan/dispatcher.py`.
+Checked again at the start of the implementation against `kankan-agents` at `fdc737d` (`kankan/VERSION` 0.3.32), unchanged since the analysis: the functions, sections and files named below are as the plan describes them.
+
+## `Force start` is not integrated
+
+[Force start](https://trello.com/c/mEX9ezvX) is finished only on its own branch: `kankan-agents` has neither `kankan/forcestart.py` nor its specifications. Its code is not copied from there. This card implements everything except the connection between the two (T§8, F§5 "`Force start`"), which that card adds, as its specification says. Therefore:
+- the label of a ticked card (T§6) and the sentence about the item in the comment (T§9) are left out;
+- the step `reserve_reports` goes after `dependency_reports`;
+- F§8 tests 18 to 20 are listed as still to come in the acceptance index. The comment on a card in `Integration` is tested in `tests/test_dispatcher_cycle.py`;
+- both specifications lose "(not implemented)" in the title, and the parts on `Force start` say that they arrive with that card.
 
 ## Before starting
 
-1. **Force start comes first.** Check that the integration branch has `kankan/forcestart.py`, and bring it into this branch. If it is missing, do not copy it from the other branch: do what is possible without it and say so in the handoff. `Force start` then adds the connection, as its specification says. In that case:
-   - skip step 7;
-   - in steps 4 and 5 leave out what concerns the item: the label of a ticked card, and the sentence in the comment. The step `reserve_reports` goes after `dependency_reports`;
-   - in step 8 add only `usage-reserve`, with tests 18 to 20 in a `LATER` mapping as force-start T§8 describes it. The comment on a card in `Integration` is still tested in `tests/test_dispatcher_cycle.py`;
-   - in step 9 leave out the texts on `Force start`, its two specifications included.
-2. If the integrated code of `Force start` differs from what T§8 describes, adapt T§8 first.
-3. Create the worktree's own `.venv` ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)).
+Create the worktree's own `.venv` ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)).
 
-Steps 1 to 7 each start with their tests from T§13, seen failing before the code is written, within what the task's `workflow.tests` allows. Everything goes in one commit at the end.
+Steps 1 to 6 each start with their tests from T§13, seen failing before the code is written, within what the task's `workflow.tests` allows. Everything goes in one commit at the end.
 
 ## Steps
 
@@ -24,17 +26,15 @@ Steps 1 to 7 each start with their tests from T§13, seen failing before the cod
 4. **Choosing a type** (T§5, T§6). `kankan/workflow.py`: `Context.reserved`. `kankan/model_catalog.py`: the function that tells whether a type is free, used by `dispatcher.context`. `kankan/dispatcher.py`: first extract the obstacles of a type from `_takers` without changing behaviour, and run `tests/test_choose_type.py`; then add the held types, the reason and the implementer label. Tests: `tests/test_choose_type.py`, `tests/test_dispatcher_cycle.py`.
 5. **The comment** (T§9). `kankan/dispatcher.py`: `reserve_waits`, the step `reserve_reports` and its place in `STEPS`. `kankan/dispatcherstate.py`: `reserve_reported`, also in the module's description. `kankan/messages.py`: the comment. Tests: `tests/test_dispatcher_cycle.py`.
 6. **Teammates, partners and status** (T§7, T§10). `kankan/teamreview.py`, `kankan/partners.py`, `kankan/releasefind.py`, `kankan/diag.py`, `kankan/messages.py`. Tests: `tests/test_teamreview.py`, `tests/test_partners.py`, `tests/test_release_find.py`, `tests/test_inspector_dispatch.py`, `tests/test_status.py`.
-7. **`Force start`** (T§8). `kankan/forcestart.py`: `RESERVE`, `IGNORED` and `Watch.shown`. `kankan/dispatcher.py`: `_takers` with `RESERVE` in `ignored`, the label of a ticked card, the sentence in the comment. Tests: `tests/test_choose_type.py`, `tests/test_force_start.py` (tests 21 to 27 of that card), `tests/test_dispatcher_cycle.py`. An existing test that says that `Integration` never offers the item keeps its case without a reserve.
-8. **Acceptance index.** `tests/test_acceptance_index.py`: `usage-reserve` in `ACCEPTANCE` and in `SECTIONS` (section 8), and the entries 21 to 27 of `force-start` instead of `LATER`. Remove `LATER` when nothing is left in it.
-9. **Documents.**
-   - `docs/user-manual.md`: the reserve in §4.3, beside the pauses, with the three settings and what happens when no agent is left; one sentence in the paragraph of §4.1 on the usage allowance; team reviews and partners in §4.2; the line of `kankan status` and the waiting reason in §7; the regenerated configuration table. The text on `Force start` (§4.1, §5.2, §7) says that a tick also ignores the reserve, and that `Integration` offers the item only for a reserve. No links to specifications.
+7. **Acceptance index.** `tests/test_acceptance_index.py`: `usage-reserve` in `ACCEPTANCE` and in `SECTIONS` (section 8), with tests 18 to 20 in a mapping `LATER` of the tests that another card brings.
+8. **Documents.**
+   - `docs/user-manual.md`: the reserve in §4.3, beside the pauses, with the three settings and what happens when no agent is left; one sentence in the paragraph of §4.1 on the usage allowance; team reviews and partners in §4.2; the line of `kankan status` and the waiting reason in §7; the regenerated configuration table. No links to specifications.
    - One line each in the changed sections that F§1 lists, pointing to the functional specification: `aispecs/global-pause_spec_functional.md` §2, `aispecs/harness-usage_spec_functional.md` §4, `aispecs/workflow_spec_functional.md` §6.5 and §14.2, `aispecs/workflowskills_spec_functional.md` §4, `aispecs/strong-weak_spec_functional.md` §2, `aispecs/workflowagents_spec_functional.md` §6, `aispecs/release_spec_functional.md` §4 (the reserve is ignored), `aispecs/workflowops_spec_functional.md` §2.5 and §9.1.
    - The same in the technical files: `aispecs/global-pause_spec_technical.md` §1 to §3, `aispecs/harness-usage_spec_technical.md` §6, `aispecs/workflowagents_spec_technical.md` §6.2 and §6.3, `aispecs/workflow_spec_technical.md` §1.3 (the module) and §8.1, `aispecs/workflowskills_spec_technical.md` (the `teammates` and `notes` of `kankan teamreview`), `aispecs/strong-weak_spec_technical.md` ("Availability"), `aispecs/release_spec_technical.md` ("Agent type"), `aispecs/workflowops_spec_technical.md` §2.5 and §9.1.
-   - `aispecs/force-start_spec_functional.md` §1 and `aispecs/force-start_spec_technical.md` §1 and §6: the reserve is implemented. `aispecs/workflow_spec_functional.md` §4.3: the item also appears for a reserve, and in `Integration`.
    - `aispecs/kanban_requirements.md`: C8, C9 and M1 (T§11).
    - `aiknowledge/globalcommands.md` and `aiknowledge/workflow.md`: `reserve.py` is the only reader of a reserve; held types are tested before room; `usage.view` is not told about them; a new caller of `teamreview.facts` must choose `reserve`. `aiknowledge/index.md` only if its descriptions no longer fit.
-   - Drop "(not implemented)" from the titles of both specifications.
-10. **Version and checks.** Increment the patch number of `kankan/VERSION` from the value on the integration branch. Run `.venv/bin/mypy` and the changed test files, then the full suite as in [developer manual §1](../docs/developer-manual.md#1-setup-and-tests), within what the task's `workflow.tests` allows. Existing tests that compare the whole list of items of `Global Commands` need the new item: correct the expectation there, not the behaviour.
+   - Drop "(not implemented)" from the titles of both specifications and mark their parts on `Force start` as arriving with that card.
+9. **Version and checks.** Increment the patch number of `kankan/VERSION` from the value on the integration branch. Run `.venv/bin/mypy` and the changed test files, then the full suite as in [developer manual §1](../docs/developer-manual.md#1-setup-and-tests), within what the task's `workflow.tests` allows. Existing tests that compare the whole list of items of `Global Commands` need the new item: correct the expectation there, not the behaviour.
 
 ## Risks
 
@@ -48,8 +48,6 @@ Steps 1 to 7 each start with their tests from T§13, seen failing before the cod
 - `aiknowledge/index.md`
 - `aiknowledge/workflow.md`
 - `aiplans/usage-reserve_plan.md`
-- `aispecs/force-start_spec_functional.md`
-- `aispecs/force-start_spec_technical.md`
 - `aispecs/global-pause_spec_functional.md`
 - `aispecs/global-pause_spec_technical.md`
 - `aispecs/harness-usage_spec_functional.md`
@@ -75,7 +73,6 @@ Steps 1 to 7 each start with their tests from T§13, seen failing before the cod
 - `kankan/diag.py`
 - `kankan/dispatcher.py`
 - `kankan/dispatcherstate.py`
-- `kankan/forcestart.py`
 - `kankan/globalcommands.py`
 - `kankan/messages.py`
 - `kankan/model_catalog.py`
@@ -90,7 +87,6 @@ Steps 1 to 7 each start with their tests from T§13, seen failing before the cod
 - `tests/test_choose_type.py`
 - `tests/test_dispatcher_cycle.py`
 - `tests/test_doctor.py`
-- `tests/test_force_start.py`
 - `tests/test_globalcommands.py`
 - `tests/test_init.py`
 - `tests/test_inspector_dispatch.py`
