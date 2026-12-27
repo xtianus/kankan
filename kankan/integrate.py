@@ -537,8 +537,7 @@ def _phase_check(ctx: AgentContext, tested: str) -> None:
     repo = ctx.project.paths.repo
     tip = gitutil.rev(repo, f"refs/heads/{integration_branch(ctx)}")
     if ctx.record.stage == "done" or tip is None or gitutil.rev(repo, f"refs/heads/{ctx.record.branch}") != tested \
-            or worktrees.merge_in_progress(ctx.worktree) or not gitutil.is_ancestor(repo, tip, tested) \
-            or gitutil.is_ancestor(repo, tested, tip):
+            or worktrees.merge_in_progress(ctx.worktree) or not gitutil.is_ancestor(repo, tip, tested):
         return
     from kankan import phasecheck  # phasecheck imports this module
     phasecheck.run(ctx)

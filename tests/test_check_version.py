@@ -286,6 +286,13 @@ def test_a_failing_git_command_exits_2_with_its_error(repo):
     assert done.returncode == 2 and "no-such-branch" in done.stdout
 
 
+def test_a_branch_without_a_common_commit_exits_2_and_says_so(repo):
+    repo.git("checkout", "-q", "--orphan", "unrelated")
+    repo.commit("unrelated")
+    done = repo.check()
+    assert done.returncode == 2 and "no common commit" in done.stdout
+
+
 def test_without_an_integration_branch_it_exits_2(repo):
     done = repo.check(branch="")
     assert done.returncode == 2 and "KANKAN_INTEGRATION_BRANCH" in done.stdout

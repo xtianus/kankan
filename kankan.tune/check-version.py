@@ -86,7 +86,7 @@ def title_of(commit: str) -> str:
 def check(branch: str) -> str:
     """Why ``HEAD`` is refused against the integration branch ``branch``; empty when it passes."""
     ref = f"refs/heads/{branch}"
-    start = lines("merge-base", ref, "HEAD")
+    start = git("merge-base", ref, "HEAD", ok=(0, 1)).stdout.decode().split()  # 1: no common commit
     if not start:
         raise Failed(f"`HEAD` and the integration branch `{branch}` have no common commit")
     if git("diff", "--quiet", start[0], "HEAD", "--", *PROGRAM, ok=(0, 1)).returncode == 0:

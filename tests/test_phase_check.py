@@ -584,6 +584,16 @@ def test_returning_a_refused_card_counts_one_test_failure_with_the_reason(projec
     assert len(check.phases()) == ran
 
 
+def test_a_tip_the_integration_branch_was_moved_to_by_hand_is_checked(project, fake, agents, check):
+    """T§4 Merge."""
+    check.set()
+    card, agent = integrator(project, fake, agents)
+    agent.ok("sync")
+    git(project.paths.repo, "update-ref", "refs/heads/kankan-agents", head(agent))
+    check.block.touch()
+    refused(agent, "integrate", "--tested", head(agent), phase="integration")
+
+
 def test_a_command_moving_the_integration_branch_gives_main_moved_and_no_merge(project, fake, agents, check):
     """T§4 Merge."""
     repo = shlex.quote(str(project.paths.repo))
@@ -665,7 +675,7 @@ def test_a_card_held_or_moved_while_the_command_passes_does_not_go_on(project, f
     code, envelope = agent.run(*argv)
     if which == "sync":  # sync has nothing to move on the card
         assert code == 0, envelope
-        return
+        code, envelope = agent.run("integrate", "--tested", head(agent))  # the next command finds it
     assert (code, envelope["status"]) == EXPECTED[how], envelope
     assert tip(project) == before_tip and record_of(project, card["id"]).merge is None
     assert not kankan_attachments(fake, card["id"], "p_plan.md")
@@ -745,6 +755,7 @@ def test_a_blank_setting_checks_nothing(project, fake, agents, check):
     check.set(command="   ")
     _, agent = implementer(project, fake, agents)
     agent.ok("done")
+    assert not [e for e in auditlog.read(project.paths) if e["event"] == "phase_check"]
 
 
 def test_a_merge_request_refused_gets_one_commit_and_is_declared_plain_again(project, fake, agents, check):

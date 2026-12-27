@@ -488,10 +488,10 @@ Set `phase_check_command` to a shell command of your own that kankan runs at the
 
 The command runs when the analyst hands over the last selected file (or completes an analysis whose files are all skipped), when the implementer declares a card done, when the reviewer finds no problems, and in integration twice: after the card branch is synchronized with its integration branch and before the merge. It runs for task cards and merge requests, also when they change only documentation. It does not run when a card is sent back, blocked or on `HOLD`, when a revised plan is handed over, for question cards, or in a skipped phase.
 
-The command passes by ending successfully. Any other ending is a refusal, and what it printed is the reason. A command that runs for more than 2 minutes is stopped and counts as a refusal. The command only checks: the card does not go on while the changes it leaves stay in the worktree, or when it commits or checks out another branch. A refusal moves no card and adds no label or comment. The analyst or implementer corrects the branch and tries again, the reviewer reports the refusal as a problem in a review, and the integrator makes a small correction or sends the card back to `Implementation`. For example, to require a changelog entry before a card leaves implementation:
+The command passes by ending successfully. Any other ending is a refusal, and what it printed is the reason. A command that runs for more than 2 minutes is stopped and counts as a refusal. The command only checks: the card does not go on while the changes it leaves stay in the worktree, or when it commits or checks out another branch. A refusal moves no card and adds no label or comment. The analyst or implementer corrects the branch and tries again, the reviewer reports the refusal as a problem in a review, and the integrator makes a small correction or sends the card back to `Implementation`. For example, to require a change to `CHANGELOG.md` before a card leaves implementation:
 
 ```
-phase_check_command=test "$KANKAN_PHASE" != impl || git diff --name-only "$KANKAN_INTEGRATION_BRANCH"...HEAD | grep -qx CHANGELOG.md || { echo "add an entry to CHANGELOG.md"; exit 1; }
+phase_check_command=test "$KANKAN_PHASE" != impl || git diff --name-only "$KANKAN_INTEGRATION_BRANCH"...HEAD | grep -Fxq CHANGELOG.md || { echo "add an entry to CHANGELOG.md"; exit 1; }
 ```
 
 ### 9.4 Starting over with `kankan destroy`
