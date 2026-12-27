@@ -104,9 +104,9 @@ phase_check_command=python3 -I "$KANKAN_MAIN_CHECKOUT/kankan.tune/check-version.
 
 1. `start` is `git merge-base refs/heads/<integration branch> HEAD`.
 2. When `git diff --quiet <start> HEAD -- <program>` finds no difference, exit 0 (rule 1).
-3. An invalid version at `HEAD` gives the message about the version and exits 1.
+3. An invalid version at `HEAD` gives the message about the version and exits 1. The version at the tip of the integration branch is read for the messages only, never for the comparison.
 4. The commits of `git rev-list --topo-order --parents refs/heads/<integration branch>..HEAD` are visited, children before parents. A commit that is covered, or whose version is higher than those of all its parents, makes its parents covered. Any other commit is at fault when it has fewer than two parents and `git diff-tree --root` finds that it changes the program (rule 3).
-5. When a commit is at fault, or the version at `HEAD` is not higher than at `start` (rule 2), it prints the message of F§3.2 and exits 1. The commits are listed oldest first. The remedy comes last, because kankan keeps the end of a long output.
+5. When a commit is at fault, or the version at `HEAD` is not higher than at `start` (rule 2), it prints the message of F§3.2 and exits 1. The comparison is with `start` alone: the version at the tip of the integration branch only chooses the wording and the number the remedy asks to go above. The commits are listed oldest first. The remedy comes last, because kankan keeps the end of a long output.
 
 A Git command that fails prints its error and exits 2, which kankan reports as a refusal like any other.
 
@@ -141,6 +141,6 @@ The rule was tried as a prototype on the last 80 merges of `kankan-agents`: it r
 
 **`tests/test_analysis_steps.py`**: `ends_analysis` for every combination of selected files and approvals, the technical specification and the plan handed over together among them.
 
-**`tests/test_check_version.py`** runs the script on small repositories, one for each case of F§5 tests 15 to 23, plus: a merge that takes over the higher version, a merge that raises above both sides, `0.3.10` after `0.3.9`, an invalid version on the integration branch, and a failing Git command. One test reads the setting in this repository's `config.properties` and runs that very command from a path with a space.
+**`tests/test_check_version.py`** runs the script on small repositories, one for each case of F§5 tests 15 to 23, plus: a merge that takes over the higher version, a merge that raises above both sides, `0.3.10` after `0.3.9`, an invalid version on the integration branch, an integration branch that moved after the card branch started (without an increment, with an invalid version and with a sufficient one), the complete text of the message about an invalid version, and a failing Git command. One test reads the setting in this repository's `config.properties` and runs that very command from a path with a space.
 
 **Existing tests:** `test_tune_settings.py` (the key, its default and the number of keys), `test_acceptance_index.py` (the 23 scenarios of F§5 and the manual's table), `test_skill_texts.py` (the passages of [§6](#6-skills), the ratings in review among them), `test_integrate.py` (`run_command` with and without `env`).

@@ -322,7 +322,7 @@ The integrator never edits code to make failing tests pass. **A test failure** (
 
 A card that reaches `Integration` with no commit beyond the integration branch (for example moved there by the user) is blocked by the integrator with that reason.
 
-A project's phase check runs after the synchronization and before the merge, and can stop either ([phase check F§2.2](branch-check_spec_functional.md#22-when-it-runs)).
+A project's phase check runs after the synchronization, which is kept, and again before the merge; a refusal keeps the card from going on ([phase check F§2.2](branch-check_spec_functional.md#22-when-it-runs)).
 
 ## 7. Question cards
 

@@ -73,8 +73,8 @@ A merge covers the commits it brings together when its version is above all the 
 ### 3.2 The messages
 
 - The message lists each commit at fault under rule 3 with its short hash and its title.
-- When the version is not higher (rule 2), it gives both versions and the name of the integration branch. This can happen without any commit at fault, as in test 18 of [§5](#5-acceptance-tests).
-- It always says what to do: raise `kankan/VERSION` in a new commit, above the higher of the two versions, without rewriting the existing commits.
+- When the version is not higher (rule 2), it gives both versions and the name of the integration branch. This can happen without any commit at fault, as in test 18 of [§5](#5-acceptance-tests). The version given for the integration branch is its current one. When the card branch last met it at another version, the message says that the card's version is not higher than the one there.
+- It always says what to do: raise `kankan/VERSION` in a new commit, above the highest of these versions (the card branch's, the integration branch's current one and the one where the two last met), without rewriting the existing commits.
 - When an increment is needed and the version on the card branch is missing or is not three numbers separated by dots, the message says that instead. When it is the integration branch's version that is not valid, any valid version on the card branch counts as higher.
 
 ### 3.3 Reviewers

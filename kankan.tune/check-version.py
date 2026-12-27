@@ -91,13 +91,14 @@ def check(branch: str) -> str:
         raise Failed(f"`HEAD` and the integration branch `{branch}` have no common commit")
     if git("diff", "--quiet", start[0], "HEAD", "--", *PROGRAM, ok=(0, 1)).returncode == 0:
         return ""
-    head = lines("rev-parse", "HEAD")[0]
+    head, latest = lines("rev-parse", "HEAD", ref)
     history = [line.split() for line in lines("rev-list", "--topo-order", "--parents", f"{ref}..HEAD")]
-    version = versions(list(dict.fromkeys([head, start[0], *(c for line in history for c in line)])))
-    own, base = version[head], version[start[0]]
-    base_name = f"the {text_of(base)} of `{branch}`" if base else f"that of `{branch}`, which is not valid"
+    version = versions(list(dict.fromkeys([head, start[0], latest, *(c for line in history for c in line)])))
+    own, base, tip = version[head], version[start[0]], version[latest]  # ``tip`` is for the messages only
     if not own:
-        target = f"above {text_of(base)}, the version of `{branch}`," if base else "to three numbers separated by dots"
+        highest = max(base, tip)
+        name = f"the version of `{branch}`" if highest == tip else f"the version where this branch last met `{branch}`"
+        target = f"above {text_of(highest)}, {name}" if highest else "to three numbers separated by dots"
         return (f"The program changed, but {VERSION_FILE} is missing or is not three numbers separated by dots.\n"
                 f"Set {VERSION_FILE} {target}, in a new commit, without rewriting the existing commits.")
     faults = at_fault(history, version)
@@ -108,9 +109,11 @@ def check(branch: str) -> str:
         message.append(f"These commits change the program or its packaging without raising {VERSION_FILE}:")
         message += [f"  {title_of(commit)}" for commit in faults]
     if own <= base:
-        message.append(f"The version {text_of(own)} is not higher than {base_name}.")
-    message.append(f"Raise {VERSION_FILE} in a new commit above {text_of(max(own, base))} (this branch has "
-                   f"{text_of(own)}, `{branch}` has {text_of(base)}), without rewriting the existing commits.")
+        met = (f"the {text_of(base)} of `{branch}`" if tip == base
+               else f"{text_of(base)}, the version where this branch last met `{branch}`")
+        message.append(f"The version {text_of(own)} is not higher than {met}.")
+    message.append(f"Raise {VERSION_FILE} in a new commit above {text_of(max(own, base, tip))} (this branch has "
+                   f"{text_of(own)}, `{branch}` has {text_of(tip)}), without rewriting the existing commits.")
     return "\n".join(message)
 
 
