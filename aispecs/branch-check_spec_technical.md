@@ -90,7 +90,7 @@ An answer from `sync` with the data key `conflicts` still means a conflict. A re
 
 ## 7. The script of this repository
 
-`kankan.tune/check-version.py`, standard library only, in no package: `kankan doctor` reports only unknown folders of `kankan.tune`, never files ([skills T§3.4](workflowskills_spec_technical.md#34-the-folder)), and it changes nothing in the installed program. The setting in `kankan.tune/config.properties`:
+`kankan.tune/check-version.py`, standard library only, in no package: `kankan doctor` does not report it as unknown, since only folders can be ([skills T§3.4](workflowskills_spec_technical.md#34-the-folder)), and it changes nothing in the installed program. The setting in `kankan.tune/config.properties`:
 
 ```
 phase_check_command=python3 -I "$KANKAN_MAIN_CHECKOUT/kankan.tune/check-version.py"
