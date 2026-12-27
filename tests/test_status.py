@@ -6,8 +6,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from kankan import boardsettings, clock, gitutil, usage
+from kankan import boardsettings, checklists, clock, gitutil, usage
 from kankan import globalcommands
+from kankan.config import save_config
 from kankan.refstore import instance_ref
 from kankan import cli as v2_cli
 from kankan import diag, dispatcher, dispatcherstate, ibranches, instances, instancestate, messages, tune, workflow
@@ -856,3 +857,23 @@ def test_status_shows_the_paused_harnesses(project, monkeypatch):
     lines = diag.status_text(data).splitlines()
     line = f"Paused: claude until {local(end)}, codex"
     assert line in lines and lines.index(line) < lines.index(messages.STATUS_USAGE)
+
+
+def test_status_shows_what_keeps_a_ticked_card_waiting(project, fake_trello, monkeypatch):
+    """force-start F§5: not the busy agent, which the tick ignores, but what remains."""
+    project.cfg.agents = {"phases": {"impl": [{"type": OPUS, "max": 1}]}}
+    save_config(project.paths, project.cfg)
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    used_up = usage.UsageView(0.0, {"claude": usage.Allowance(0.0, None, 50.0, None)}, frozenset())
+    monkeypatch.setattr(usage, "view", lambda project: used_up)
+    instances.create(project, "impl-claude-1", OPUS)
+    instancestate.update_state(project.paths, "impl-claude-1", lambda state: setattr(state, "state", "working"))
+    monkeypatch.setattr(dispatcher, "recover", lambda *args: frozenset())
+    cards = [fake_trello.add_card(project.cfg.lists["impl"], name)["id"] for name in ("Unticked", "Ticked")]
+    checklists.ensure_items(project.board, project.trello.card(cards[1]), checklists.USER_COMMANDS,
+                            [(checklists.FORCE_START, True)])
+    dispatcher.cycle(project, start=lambda project, name: True)
+    data = diag.status(project)
+    reasons = {row["card"]: row["reason"] for phase in data["phases"] for row in phase["waiting"]}
+    assert reasons[cards[1]].startswith("claude allowance used up")
+    assert reasons[cards[0]] == dispatcher.BUSY.format(type=OPUS)

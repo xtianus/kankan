@@ -28,7 +28,7 @@ from kankan.config import check_registry, project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import Update, card_ref, instance_ref
 from kankan.trello import Card, Snapshot
-from kankan import (boardsettings, cards, deps, dirtyworktree, dispatcher, ibranches, instancestate, labels, messages,
+from kankan import (boardsettings, cards, deps, dirtyworktree, dispatcher, forcestart, ibranches, instancestate, labels, messages,
                     notify, qa, tune, workflow, worktrees)
 from kankan.cards import Record
 from kankan.instances import Lease, parse_name
@@ -80,8 +80,9 @@ TASK_FIELDS = "_task"
 
 
 # The steps after the activation's transaction, in this order (the members before the claim comment, notifications
-# F§3); the task's ``after_lock`` lists those still to do (``label``: the agent type label of the task's phase).
-AFTER_LOCK_STEPS = ("members", "label", "claim")
+# F§3); the task's ``after_lock`` lists those still to do (``label``: the agent type label of the task's phase;
+# ``force_start``: the deletion of the `Force start` item, force-start T§5, listed only when the card has it).
+AFTER_LOCK_STEPS = ("members", "label", "claim", "force_start")
 
 
 def assigned_to(project: Project, instance: str, held: tuple[str, ...] = ("assigned",)) -> list[Record]:
@@ -376,7 +377,8 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
                 extra["review_head"] = gitutil.rev(project.paths.repo, f"refs/heads/{new.branch}")
             ident = task_id(assignment, restarts)
             labelled = set_implementer or (phase != "impl" and record.kind != "question")  # phase-labels T§2
-            steps = [step for step in AFTER_LOCK_STEPS if step != "label" or labelled]
+            steps = [step for step in AFTER_LOCK_STEPS if (step != "label" or labelled)
+                     and (step != "force_start" or forcestart.present(fresh))]
             task = {"id": ident, "card": card_id, "short": record.short, "phase": phase,
                     "kind": record.kind, "assignment": assignment, "branch": new.branch,
                     "worktree": str(worktree), "type": record.holder_type, "after_lock": steps,
@@ -526,8 +528,8 @@ def finish(project: Project, lease: Lease, record: Record, task: dict[str, Any],
     members, workflow F§14.1, before its first comment, so a failed ``members`` postpones ``claim``), ``label``
     (the agent type label of the task's phase: in Implementation the implementer label, listed only when the activation
     set ``implementer_type``, so that a label the user removed later is never added again, workflow T§8.1; in the other
-    phases ``phase_label``, listed for every task and merge request card, phase-labels T§2) and ``claim`` (the claim
-    comment, op-id ``claim-<assignment>``, idempotent).
+    phases ``phase_label``, listed for every task and merge request card, phase-labels T§2), ``claim`` (the claim
+    comment, op-id ``claim-<assignment>``, idempotent) and ``force_start`` (force-start T§5, independent of ``claim``).
     The steps left are written back to the task (here and in the instance state) and returned."""
     pending = [step for step in task.get("after_lock") or [] if step in AFTER_LOCK_STEPS]
     done: list[str] = []
@@ -547,6 +549,8 @@ def finish(project: Project, lease: Lease, record: Record, task: dict[str, Any],
                 project.trello.comment_once(record.card, text, f"claim-{record.assignment}")
                 if activated is not None:
                     activated.claim = text
+            elif step == "force_start":
+                forcestart.clear(project, record.card)
         except KankanError as err:
             project.log("after_lock_failed", instance=lease.instance, card=record.card, step=step,
                         status=err.status.value, error=err.message)

@@ -12,6 +12,28 @@ from kankan import tune
 ROOT = Path(__file__).resolve().parents[1]
 # Targets are module stems and test names without the test_ prefix.
 ACCEPTANCE = {
+    "force-start": {
+        1: ("force_start:a_busy_agent_offers_the_item_and_the_tick_starts_a_second",),
+        2: ("force_start:beyond_the_maximum_the_next_card_waits_for_both_agents",),
+        3: ("force_start:a_reached_maximum_of_waiting_agents",),
+        4: ("force_start:a_card_a_free_agent_takes_never_has_the_item",),
+        5: ("force_start:other_reasons_are_not_offered_until_removed",),
+        6: ("force_start:the_only_harness_cannot_work",),
+        7: ("force_start:busy_claude_and_logged_out_codex",),
+        8: ("force_start:review_excluding_codex_starts_a_second_claude_reviewer",),
+        9: ("force_start:the_implementer_label_keeps_its_type",),
+        10: ("force_start:hold_removes_an_unticked_item_and_keeps_a_ticked_one",),
+        11: ("force_start:a_tick_taken_back_before_the_poll_starts_nothing",),
+        12: ("force_start:a_forced_card_is_offered_afresh_in_the_next_phase",),
+        13: ("force_start:integration_never_offers_for_a_slot",),
+        14: ("force_start:question_and_merge_request_cards",),
+        15: ("force_start:the_extra_instance_is_stopped_once_idle",),
+        16: ("force_start:two_ticked_cards_of_one_walk",),
+        17: ("force_start:review_takes_a_free_codex_at_once",),
+        18: ("force_start:a_ticked_card_moved_from_analysis_to_implementation",),
+        19: ("force_start:a_deleted_item_comes_back_unticked",),
+        20: ("force_start:a_card_without_any_checklist",),
+    },
     "release-install": {  # tests 1, 14 and 16 are also checked by hand on GitHub (developer manual §9.1)
         1: ("install_script:a_first_installation_installs_the_wheel_the_skills_and_says_what_next",
             "install_script:the_real_pipx_installs_and_replaces_the_wheel_of_a_release"),
@@ -1405,8 +1427,11 @@ SECTIONS = {'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills'
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
             'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11,
             'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4,
-            'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'release-install': 7, 'renormalize': 6}
+            'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'release-install': 7, 'renormalize': 6,
+            'force-start': 7}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
+# Numbers whose feature is not implemented yet: force-start 21 to 27 need the usage reserve.
+LATER = {"force-start": set(range(21, 28))}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
                ("thorough-review", 3): "Thorough review report",
@@ -1433,7 +1458,9 @@ def test_acceptance_index_has_every_number() -> None:
         scenarios = rest.split("\n## ", 1)[0]
         numbers = {int(number) for number in re.findall(r"^(\d+)\.", scenarios, re.MULTILINE)}
         assert numbers, path
-        assert set(ACCEPTANCE[spec]) == numbers, spec
+        later = LATER.get(spec, set())
+        assert later <= numbers and not later & set(ACCEPTANCE[spec]), spec
+        assert set(ACCEPTANCE[spec]) == numbers - later, spec
 
 
 def test_acceptance_index_names_test_functions_or_a_live_check() -> None:

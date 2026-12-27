@@ -1,4 +1,4 @@
-# Force start — technical specification (not implemented)
+# Force start — technical specification
 
 Implements [force-start F](force-start_spec_functional.md). Changes [agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle) (one more step), [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) (a second pass over the types) and [agents T§6.4](workflowagents_spec_technical.md#64-assignment) (one more after-lock step). It adds no setting, no command and no field to a card record or a state file: the item on the card is the whole state. The board calls are those of `Stop test suite` and `Question done` (live card read, checklist and item created, item deleted), so the feature needs no new endpoint. [kanban_requirements.md](kanban_requirements.md) names the items each capability is used for, so C7 (the checklist created for an offer) and C8 (the item added and deleted) get this one too.
 

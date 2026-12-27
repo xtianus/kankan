@@ -17,6 +17,7 @@ KANKAN = "kankan"
 SKIP_AFFECTED_FILES_CHECK = "skip affected files check"
 QUESTION_DONE = "Question done"  # in `User Commands`: a question card the user ends (workflow F§7)
 STOP_TEST_SUITE = "Stop test suite"  # in `User Commands` while an agent waits for a full test run (suitewarden F§5.3)
+FORCE_START = "Force start"  # in `User Commands` of a card that waits for a slot (force-start T§1)
 
 # The fixed-name items of the ``Workflow`` checklist, in the order of workflow functional §4.3. Each is also a
 # workflow default of the settings (``workflow.<item>``, spaces as ``-``).

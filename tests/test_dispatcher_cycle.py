@@ -88,7 +88,11 @@ def test_question_label_routed_to_impl_with_question_done(project, fake):
             (direct["id"], "question_done_added")} <= set(report.unheld)
     for raw in (asked, yielded, direct):
         assert list_of(fake, raw["id"]) == cfg.lists["impl"]
-        assert items(fake, raw["id"], checklists.USER_COMMANDS) == {checklists.QUESTION_DONE: False}
+        expected = {checklists.QUESTION_DONE: False}
+        if raw["id"] not in {assignment.card for assignment in report.assignments}:  # the implementer is taken
+            expected[checklists.FORCE_START] = False
+        assert items(fake, raw["id"], checklists.USER_COMMANDS) == expected
+    assert len(report.assignments) == 1
     assert record_of(project, asked["id"]) is None
     record = record_of(project, yielded["id"])
     assert (record.kind, record.stage, record.analysis, record.branch) == ("question", "impl", None, None)
@@ -346,7 +350,7 @@ def test_cycle_runs_the_steps_in_order(project):
     assert report.steps == ["read", "recovery", "limit_reassign", "convergence", "stale_prefixes", "suite_tickets",
                             "normalization", "unheld", "control_cards", "global_commands", "label_reports", "branch_reports", "heading_reports",
                             "repairs", "resume_gc", "settings", "implementer_labels", "agent_reports", "inspector", "obsolete_instances", "dispatch",
-                            "overlap_reports", "dependency_reports", "idle"]
+                            "overlap_reports", "dependency_reports", "force_start", "idle"]
     assert report.errors == {}
     assert dispatcherstate.load(project.paths).cycle == 1
 
@@ -834,7 +838,7 @@ def test_the_recheck_keeps_the_usage_of_the_walk(project, fake, readings, monkey
     ctx = replace(ctx, usage=usage.UsageView(ctx.usage.now))
     monkeypatch.setattr(usage, "view",
                         lambda project: usage.UsageView(ctx.usage.now, {}, frozenset(["claude"])))
-    chosen = dispatcher.decide(snapshot.cards[raw["id"]], "impl", ctx)
+    chosen = dispatcher.decide(snapshot.cards[raw["id"]], "impl", ctx).result
     assert dispatcher.assign(project, snapshot.cards[raw["id"]], "impl", chosen, actor, ctx) is not None
 
 

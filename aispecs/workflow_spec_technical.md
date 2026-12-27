@@ -52,7 +52,7 @@ Git refs hold everything that must change atomically with a branch (a merge, a b
 | `launcher.py`, `supervisor.py` (also supervises `--dispatcher`), `seatstate.py` → `instancestate.py`, `seats.py` → `instances.py`, `forward.py`, `labels.py`, `login.py`, `boardsettings.py`, `boardconfig.py`, `settings_setup.py`, `adapters.py` | changed | [agents T](workflowagents_spec_technical.md) |
 | `agents_cmd.py` → `agents_up.py`, `stopall.py` | changed | `up`, autostart and stop; the seat commands removed |
 | `init.py`, `doctor.py`, `diag.py`, `destroy.py`, `skill_install.py` | changed | setup, checks, reconcile and administration, destruction, skill installation |
-| `dispatcher.py`, `normalize.py`, `analysis.py`, `overlap.py`, `ibranches.py`, `controlcards.py`, `checklists.py`, `prefix.py`, `tune.py`, `migrate.py`, `teamreview.py` | new | the dispatcher, normalization, analysis steps, overlap, integration branches, control cards, checklist access, title prefixes, `kankan.tune`, migration, team review command lines |
+| `dispatcher.py`, `normalize.py`, `analysis.py`, `overlap.py`, `ibranches.py`, `controlcards.py`, `checklists.py`, `prefix.py`, `tune.py`, `migrate.py`, `teamreview.py`, `forcestart.py` ([force-start T§1](force-start_spec_technical.md#1-overview)) | new | the dispatcher, normalization, analysis steps, overlap, integration branches, control cards, checklist access, title prefixes, `kankan.tune`, migration, team review command lines |
 | `qapool.py`, `qa_launcher.py`, `seatremove.py`, `listnames.py`, `seeds.py` | removed | replaced by phases, instances, the dispatcher and `up` seeds in `config.json`; `qapool.plain_title` moves to `prefix.py` |
 
 ## 2. Trello access
@@ -183,6 +183,8 @@ kankan recognizes lists by ID only (`config.json` `lists`: `normalization` when 
 ### 4.3 Checklists
 
 [suite warden T§8](suitewarden_spec_technical.md#8-the-comment-and-the-item) adds the item `Stop test suite` of `User Commands`.
+
+[force-start T§3](force-start_spec_technical.md#3-when-the-item-is-offered) and [T§4](force-start_spec_technical.md#4-the-step-force_start) add and delete the item `Force start` of `User Commands`.
 
 **Implements F§4.3.** New: `checklists.py`.
 

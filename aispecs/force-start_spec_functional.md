@@ -1,4 +1,4 @@
-# Force start — functional specification (not implemented)
+# Force start — functional specification
 
 Card [`mEX9ezvX`](https://trello.com/c/mEX9ezvX). A card that waits only because every agent is taken, or because the usage allowance of a harness is reserved, gets a `Force start` checkbox. Ticking it makes kankan give the card to an agent all the same, starting an extra one when needed.
 
