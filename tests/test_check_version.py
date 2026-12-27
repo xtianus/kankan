@@ -246,17 +246,27 @@ def test_an_invalid_version_is_told_the_version_of_a_moved_integration_branch(re
                                        "without rewriting the existing commits.\n")
 
 
-def test_an_invalid_version_names_the_meeting_point_when_it_is_the_highest(repo):
+@pytest.mark.parametrize("version", ["0.3.1", "0.4"])
+def test_an_invalid_version_names_the_meeting_point_when_it_is_the_highest(repo, version):
     repo.commit("change", {"kankan/a.py": "a = 2\n"}, version="0.4")
-    move_main(repo, "0.3.1")
+    move_main(repo, version)
     assert refused(repo) == INVALID + ("Set kankan/VERSION above 0.3.32, the version where this branch last met "
                                        "`main`, in a new commit, without rewriting the existing commits.\n")
 
 
-def test_a_moved_integration_branch_does_not_change_what_passes(repo):
+@pytest.mark.parametrize("version", ["0.3.36", "0.4"])
+def test_a_moved_integration_branch_does_not_change_what_passes(repo, version):
     repo.commit("change", {"kankan/a.py": "a = 2\n"}, version="0.3.33")
-    move_main(repo, "0.3.36")
+    move_main(repo, version)
     passes(repo)
+
+
+def test_an_integration_branch_that_moved_to_an_invalid_version_is_told_as_such(repo):
+    repo.commit("change", {"kankan/a.py": "a = 2\n"})
+    move_main(repo, "0.4")
+    out = refused(repo)
+    assert "The version 0.3.32 is not higher than 0.3.32, the version where this branch last met `main`." in out
+    assert "above 0.3.32 (this branch has 0.3.32, `main` has (no valid version))" in out
 
 
 # ---------------------------------------------------------------------- F§5 test 23
