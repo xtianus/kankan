@@ -16,14 +16,15 @@ The time limit is the constant `phasecheck.TIME_LIMIT`, 120 seconds.
 
 ## 3. Running the command
 
-`phasecheck.run(ctx)` does the following, without the project lock ([workflow T§3.4](workflow_spec_technical.md#34-locks)):
+`phasecheck.run(ctx)` does the following. The project lock is held only in step 2, never while the command runs ([workflow T§3.4](workflow_spec_technical.md#34-locks)):
 
 1. returns at once when the setting is empty or blank, or when `ctx.rerun` is true. A rerun means that the first run of the same agent command already moved the card: its phase ended with the check passed, and the worktree may be detached;
-2. requires a clean worktree (`agentcmds.require_clean`) and records the activity (`agentcmds.record_activity`);
-3. runs the command with `integrate.run_command` in the agent's worktree: `bash -c`, its own process group, input from `/dev/null`, output to a file, the group killed at the end, the last 4,000 characters kept;
-4. logs `phase_check` with the phase, `ok`, `timed_out` and the exit code;
-5. raises the refusal of [§5](#5-the-refusal) when the command failed or ran out of time;
-6. requires a clean worktree again. What a passing command left behind gives the existing message that names the files.
+2. calls `agentcmds.locked_card` under the project lock, so a card on `HOLD` or moved by the user gives the usual `on_hold` or `ineligible` and the command does not run (F§2.2);
+3. requires the card branch to be checked out (`AGENT_NOT_ON_BRANCH` otherwise) and a clean worktree (`agentcmds.require_clean`), notes `HEAD` and records the activity (`agentcmds.record_activity`). Without this, an agent that left another commit checked out would have that commit checked instead of its branch;
+4. runs the command with `integrate.run_command` in the agent's worktree: `bash -c`, its own process group, input from `/dev/null`, output to a file, the group killed at the end. It keeps the last 16,000 characters instead of the usual 4,000, room for a list of more than 150 commits;
+5. logs `phase_check` with the phase, `ok`, `timed_out` and the exit code;
+6. raises the refusal of [§5](#5-the-refusal) when the command failed or ran out of time;
+7. requires the same branch, the same `HEAD` and a clean worktree again. What a passing command left behind gives the existing message that names the files; a commit or a checkout made by the command gives `PHASE_CHECK_MOVED`, which names the commit to go back to.
 
 **Environment.** `integrate.run_command` gets an optional `env` parameter, passed to `Popen`; without it the environment is inherited, as now, so its other callers do not change. The phase check passes the agent's environment plus:
 
@@ -53,13 +54,15 @@ These names and the working directory are the contract with the projects' comman
 - A hand-over whose last effect is `RequestApproval` ends it when `on_tick` on the resulting progress gives `Complete`, which means that no other file is selected. A revision handed over again at this step gives the same answer, so it is checked again.
 - A bare `done` ends it at `classify`, when every file is skipped. At `complete` the check does not run: the last file already passed it.
 
-The approval's tick, handled by the launcher or the dispatcher, does not call the check (F§2.2). The answer is computed once, before the lock. A skip item ticked while the command runs can therefore complete an analysis without a check, like one ticked during an approval; this is accepted.
+The call depends on `ends_analysis`, not on the existing `_completes`, which is false when the last file waits for approval. In that case the check also makes the clean worktree a condition of the hand-over, which today holds only for one that completes the analysis.
 
-**Synchronization.** The check runs at every successful `sync`, also when there was nothing to merge. After conflicts, the integrator commits the resolution and runs `kankan sync` again ([§6](#6-skills)): this merges nothing unless the integration branch moved, and runs the check. The merge commit and `synced_with` stay after a refusal.
+The approval's tick, handled by the launcher or the dispatcher, does not call the check (F§2.2). The answer is computed again under the lock, where the outcome is already computed again: when the hand-over has become the last one in the meantime, because the user ticked a skip item, and the check did not run, `done` answers `needs_action` (`PHASE_CHECK_NOW_LAST`) asking to run the same command again. Nothing has been uploaded at that point.
 
-**Merge.** `integrate` runs the check only when the merge can go ahead: the record's stage is not `done`, `<hash>` is the tip of the card branch, no merge is in progress, the tip of the integration branch is an ancestor of `<hash>`, and `<hash>` is not already in the integration branch. In all other cases it goes on to the existing code, which returns the merge already made, repairs a crash, or refuses with its own message. When the integration branch moves while the command runs, the existing check under the lock answers `main_moved`, so a merge is always made onto the tip that was checked.
+**Synchronization.** The check runs at every successful `sync`, also when there was nothing to merge. After conflicts, the integrator commits the resolution and runs `kankan sync` again ([§6](#6-skills)): this merges nothing unless the integration branch moved, and runs the check. The merge commit and `synced_with` stay after a refusal. kankan does not enforce the second `sync`: an integrator that skips it is stopped at the merge, after the tests.
 
-The checks under the lock do not change. A `HOLD`, a user move or a lost lease during the command is found there.
+**Merge.** `integrate` runs the check when `<hash>` is a tip that can be merged: the record's stage is not `done`, `<hash>` is the tip of the card branch, no merge is in progress, the tip of the integration branch is an ancestor of `<hash>`, and `<hash>` is not already in the integration branch. In all other cases it goes on to the existing code, which returns the merge already made, repairs a crash, or refuses with its own message. When kankan integrates another card while the command runs, the integration branch gets a new merge commit that the card branch cannot contain, and the existing check under the lock answers `main_moved`. Only a fast-forward made by hand to a commit already in the card branch would escape this; it is not handled.
+
+A missing verification is not among the conditions: the existing code refuses it after the check, which then runs again at the next attempt. The checks under the lock do not change. A `HOLD`, a user move or a lost lease during the command is found there.
 
 ## 5. The refusal
 
@@ -81,7 +84,7 @@ An answer from `sync` with the data key `conflicts` still means a conflict. A re
 
 - **`kankan-workflow`:** a short section "Phase check". `done`, `sync` and `integrate` can run the project's own check for up to 2 minutes, so they need a command time limit of at least 3 minutes. A refusal is a `needs_action` whose message gives the reason. `kankan fail` is for a broken check, in integration too.
 - **`kankan-analysis`:** the last hand-over can be refused; correct, commit and hand over again.
-- **`kankan-implementation`:** step 8 says that a refusal is answered with a new commit and the same `done`. The merge-request section says that a merge stays plain when the only commit added satisfies the check, so it is declared again with `--skip-review`. A commit that only satisfies the check, such as a version increment, needs no new team review or test run.
+- **`kankan-implementation`:** step 8 says that a refusal is answered with a new commit and the same `done`. In the merge-request section, the definition of a plain merge changes to: without conflicts, and without additional edits other than a commit made only to satisfy the phase check. The sentence on edits that require team review excludes the same commit, so the two do not contradict each other, and the merge is declared again with `--skip-review`. A commit that only satisfies the check, such as a version increment, needs no new team review or test run.
 - **`kankan-review`:** a refused `done` becomes an objection of the report, with the check's output. It is rated `Likelihood: certain` and `Effects: serious`, because the implementer skips low-rated objections by rule ([review-skip F](review-skip_spec_functional.md)) and the card could not go on without the correction.
 - **`kankan-integration`:** in step 1, after committing resolved conflicts, run `kankan sync` again. A refusal of `sync` or `integrate` is answered as in [§5](#5-the-refusal), with every correction followed by a new start from step 1. The sentence that allows `kankan fail` in one case names the broken check as a second one.
 
@@ -125,12 +128,18 @@ The rule was tried as a prototype on the last 80 merges of `kankan-agents`: it r
 
 - Each row of the table of [§4](#4-where-it-is-called) with a passing and a refusing command: the card's list, comments, labels, attachments, holder and counters after a refusal are those before it, and the same command succeeds after a new commit.
 - The places where it must not run: `done --plan`, `changes`, `tests-failed`, question cards, a hand-over that is not the last, an approval's tick, `sync` of a merge request in implementation, a rerun after a crash, `integrate` repeated after its merge and its repair after a crash.
+- The last file handed over with and without an approval of its own: refused before the upload in both cases.
+- Conflicts resolved and committed without a second `sync`: the check refuses at the merge.
 - Several synchronizations in one task, each checked; a merge request that changes no file; a card that changes only documentation.
 - The integration branch moved by the command itself while `integrate` runs: `main_moved` and no merge.
+- `HOLD` set, or the card moved, before each of the five commands: the command does not run, and the answer is `on_hold` or `ineligible`. Set while the command runs and passes: the same answer from the existing checks, and nothing moves.
+- A detached `HEAD` or another branch checked out, in implementation and at the merge: refused without running the command. A command that makes a commit or changes branch: refused.
+- A skip item ticked while a hand-over that is not the last is under way: `needs_action`, and the repeated command runs the check.
 - The time limit, with the constant lowered: the refusal says so and no process is left.
+- An output of more than 4,000 characters is kept whole up to the new limit.
 - A command that leaves a file; one that prints nothing; one changed between two agent commands.
 
-**`tests/test_analysis_steps.py`**: `ends_analysis` for every combination of selected files and approvals.
+**`tests/test_analysis_steps.py`**: `ends_analysis` for every combination of selected files and approvals, the technical specification and the plan handed over together among them.
 
 **`tests/test_check_version.py`** runs the script on small repositories, one for each case of F§5 tests 15 to 23, plus: a merge that takes over the higher version, a merge that raises above both sides, `0.3.10` after `0.3.9`, an invalid version on the integration branch, and a failing Git command. One test reads the setting in this repository's `config.properties` and runs that very command from a path with a space.
 

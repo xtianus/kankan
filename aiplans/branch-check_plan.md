@@ -12,13 +12,13 @@ Each step leaves the program working. In each step write the tests first and see
    - `kankan/tune.py` and `kankan/messages.py`: `phase_check_command`. `kankan.tune/config.properties`: only its documentation lines, as `kankan doctor` writes them; the value comes in step 6. `docs/user-manual.md`: its row in Appendix B, which a test compares with the settings.
    - Tests: `tests/test_tune_settings.py`, `tests/test_acceptance_index.py`.
 2. **Running the command** (T§3, T§5).
-   - `kankan/integrate.py`: the `env` parameter of `run_command`. New `kankan/phasecheck.py`. `kankan/messages.py`: `PHASE_CHECK_REFUSED` and `PHASE_CHECK_NEXT`.
-   - Tests: `tests/test_integrate.py`; new `tests/test_phase_check.py` for the variables, the time limit, the clean worktree and the messages.
+   - `kankan/integrate.py`: the `env` parameter of `run_command`. New `kankan/phasecheck.py`. `kankan/messages.py`: the messages `PHASE_CHECK_*`.
+   - Tests: `tests/test_integrate.py`; new `tests/test_phase_check.py` for the variables, the time limit, `HOLD`, the branch and `HEAD`, the clean worktree and the messages.
 3. **Implementation and review** (T§4).
    - `kankan/agentcmds.py`: `impl_done` and `review_done`.
    - Tests: `tests/test_phase_check.py`; `tests/test_agentcmds.py` and `tests/test_merge_request.py` unchanged.
 4. **Analysis** (T§4).
-   - `kankan/analysis.py`: `ends_analysis`. `kankan/agentcmds.py`: `analysis_done`.
+   - `kankan/analysis.py`: `ends_analysis`. `kankan/agentcmds.py`: `analysis_done`, which runs the check when `ends_analysis` says so and not only in the branch of `_completes`.
    - Tests: `tests/test_analysis_steps.py`, `tests/test_phase_check.py`; `tests/test_approval_wait.py` unchanged.
 5. **Integration** (T§4).
    - `kankan/integrate.py`: `sync` and `integrate`.
