@@ -231,11 +231,15 @@ def test_hold_removed_routes_without_requiring_items(project, fake):
     assert ordered(fake, project.cfg.lists["analysis"])[-1] == plain["id"]  # the bottom
     impl = project.cfg.lists["impl"]
     assert ordered(fake, impl)[-2:] in ([skip["id"], question["id"]], [question["id"], skip["id"]])
-    assert items(fake, question["id"], checklists.USER_COMMANDS) == {checklists.QUESTION_DONE: False}
+    taken = {assignment.card for assignment in report.assignments}
+    assert len(taken & {skip["id"], question["id"]}) == 1  # one implementer: the other card waits with `Force start`
+    offer = {raw["id"]: {} if raw["id"] in taken else {checklists.FORCE_START: False} for raw in (skip, question)}
+    assert items(fake, question["id"], checklists.USER_COMMANDS) == {
+        checklists.QUESTION_DONE: False, **offer[question["id"]]}
     question_checklists = [c for c in fake.state["checklists"].values() if c["idCard"] == question["id"]]
     assert [c["name"] for c in sorted(question_checklists, key=lambda c: c["pos"])] == [
         checklists.USER_COMMANDS, checklists.WORKFLOW]
-    assert items(fake, skip["id"], checklists.USER_COMMANDS) == {}
+    assert items(fake, skip["id"], checklists.USER_COMMANDS) == offer[skip["id"]]
     # routing creates no record: the only one is the analyst's assignment in the same cycle's dispatch
     assert Record.from_blob(project.refs.read(card_ref(plain["id"])).meta).held == "assigned"
 

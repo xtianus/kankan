@@ -54,4 +54,5 @@ Steps 1 to 4 each start with their tests, seen failing before the code is writte
 - `tests/test_eligibility.py`
 - `tests/test_force_start.py`
 - `tests/test_launcher_activation.py`
+- `tests/test_normalize.py`
 - `tests/test_status.py`
