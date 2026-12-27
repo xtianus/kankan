@@ -2,7 +2,7 @@
 
 Implements the [functional](../aispecs/branch-check_spec_functional.md) (`F§`) and [technical](../aispecs/branch-check_spec_technical.md) (`T§`) specifications.
 
-Checked against `kankan-agents` fdc737d (0.3.32). The files keep the name `branch-check` they had on the card; the feature is called phase check everywhere else.
+Checked against `kankan-agents` 45d2019 (0.3.33), which adds the usage reserve to the version this branch starts from (fdc737d, 0.3.32). The functions this plan changes are the same in both. The card branch does not merge it: the integrator does. Where both branches add to the same lines (the number of settings in `tests/test_tune_settings.py`, `SECTIONS` in `tests/test_acceptance_index.py`), the merge keeps both additions, and the number of settings is the sum. The files keep the name `branch-check` they had on the card; the feature is called phase check everywhere else.
 
 Each step leaves the program working. In each step write the tests first and see them fail, then keep `.venv/bin/mypy` at exit 0 and the files named under "Tests" green. Commit once, at the end, unless the work is shared with partners.
 
@@ -33,7 +33,7 @@ Each step leaves the program working. In each step write the tests first and see
    - Remove "(not implemented)" from both titles and make the changes listed in T§8. The user manual has no reference to the specifications, the plan or the developer manual.
    - `aiknowledge/architecture.md`: `kankan/phasecheck.py` among the modules, and that `integrate` and `agentcmds` import it inside functions. `aiknowledge/workflow.md`: where the check runs in each phase.
    - `tests/test_acceptance_index.py`: the scenarios of F§5, with the key `branch-check` and section 5.
-   - `kankan/VERSION`: the next version after the one of `kankan-agents` at that moment.
+   - `kankan/VERSION`: the next version after the one of `kankan-agents` at that moment (0.3.34 while it is at 0.3.33).
 9. **Verify.** Create the worktree's `.venv` if it is missing. Run `.venv/bin/mypy`, then the full suite as in the [developer manual §1](../docs/developer-manual.md#1-setup-and-tests), or as the card's workflow asks. After the commit, run the script by hand on this card's own branch: it passes. Outside `aiplans/`, `git grep -n branch_check` finds nothing.
 
 The check starts on this repository's own cards only when the user's checkout has the merged setting and script and the installed kankan is updated (F§3.4). Say so in the final comment on the card.
