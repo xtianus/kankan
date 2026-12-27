@@ -30,21 +30,20 @@ Steps 1 to 3 do not depend on each other. Step 4 needs 1 and 2, step 5 needs 3 a
 
 ### 3. Teammates keep their conversation until it is counted
 
-- Add `teamreview_unsaved` to `Adapter`, its validation and the shipped values. `teammates` leaves these arguments out, `releasefind` keeps them (T§5).
+- Add `teamreview_unsaved` to `Adapter`, its validation and the shipped values. `teammates` can leave these arguments out, `releasefind` keeps them (T§5). They are left out only from step 4 on, when the round is recorded.
 - Before relying on it, run one minimal read-only teammate of Claude Code and one of Codex without the arguments, check that the records appear for the working folder, and delete these two sessions.
-- This step and the deletion of step 4 must reach users together: without the deletion, conversations would be left behind.
 - **Files:** `kankan/adapters.py`, `kankan/adapters_default.json`, `kankan/teamreview.py`, `tests/test_adapters_v2.py`, `tests/test_teamreview.py`, `tests/test_release_find.py`.
 
 ### 4. Record the work and settle it
 
 - Launcher: the calls of the table in T§3.3. `give_back` passes `worked=False` through `end_task`.
 - `qa_answer.make_task`: the change of row after the transaction.
-- Partners: `row` in the attempt, the count at the end of the runner and before deletion (T§4).
-- `_cmd_teamreview`: the round (T§5).
+- Partners: `row` in the attempt, its entry at the start, the count at the end of the runner and before deletion (T§4).
+- `teamreview.prepare`: the round, then the commands without the unsaved arguments (T§5). The deletion of the sessions belongs in the same commit: without it, conversations would be left behind.
 - `cards._complete` and `unheld._question_impl`: the finish (T§7.1).
 - Dispatcher: the step `costs`, with settling and deletion (T§6).
 - `kankan destroy`: the pending rounds (T§5).
-- **Files:** `kankan/launcher.py`, `kankan/qa_answer.py`, `kankan/partners.py`, `kankan/cli.py`, `kankan/cards.py`, `kankan/unheld.py`, `kankan/dispatcher.py`, `kankan/destroy.py`, `kankan/costs.py`, `tests/fakes/fake_partner.py`, `tests/partner_helpers.py`, `tests/test_costs.py`, `tests/test_launcher_activation.py`, `tests/test_launcher_resume.py`, `tests/test_launcher_stop.py`, `tests/test_limit_reassign.py`, `tests/test_partner_runner.py`, `tests/test_partner_ending.py`, `tests/test_qa_answer.py`, `tests/test_question_cards.py`, `tests/test_dispatcher_cycle.py`, `tests/test_destroy_final.py`.
+- **Files:** `kankan/launcher.py`, `kankan/qa_answer.py`, `kankan/partners.py`, `kankan/teamreview.py`, `kankan/cards.py`, `kankan/unheld.py`, `kankan/dispatcher.py`, `kankan/destroy.py`, `kankan/costs.py`, `tests/fakes/fake_partner.py`, `tests/partner_helpers.py`, `tests/test_costs.py`, `tests/test_launcher_activation.py`, `tests/test_launcher_resume.py`, `tests/test_launcher_stop.py`, `tests/test_limit_reassign.py`, `tests/test_partner_runner.py`, `tests/test_partner_ending.py`, `tests/test_teamreview.py`, `tests/test_qa_answer.py`, `tests/test_question_cards.py`, `tests/test_dispatcher_cycle.py`, `tests/test_destroy_final.py`.
 
 ### 5. File and comment on the finished card
 
