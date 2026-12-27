@@ -526,10 +526,53 @@ def test_suite_warden_integration_partners_and_teamreview():
     integration = skill_text("kankan-integration")
     assert "on `waiting: true`, end your turn" in integration
     assert "run the same `kankan verify` command again" in integration
-    assert "a test run the user stopped, which is a `kankan fail`" in integration
+    assert ("Two obstacles are a `kankan fail` instead: a broken phase check (see Phase check) and, when "
+            "`workflow.suite_warden` is true, a test run the user stopped (step 3).") in integration
     partners = skill_text("kankan-partners")
     assert "`test runs: <p> by partners, <w> by the suite warden, <s> taken over`" in partners
     assert "Such a run needs no snapshot." in partners
     assert "applies to a new `kankan suite submit` of the same state" in partners
     assert "give `focused` as the teammates' test policy" in skill_text("kankan-teamreview")
     assert "a full test run's ticket is not such a process" in skill_text("kankan-workflow")
+
+
+def test_phase_check_section_says_the_time_limit_and_the_broken_check():
+    """Phase check T§6: the commands that run the check need a longer limit, and only a broken check is a failure."""
+    section = skill_text("kankan-workflow").split("## Phase check\n", 1)[1].split("\n## ", 1)[0]
+    assert "`done`, `sync` and `integrate`" in section
+    assert "for up to 2 minutes" in section and "at least 3 minutes" in section
+    assert "A refusal is a `needs_action`" in section
+    assert "`kankan fail` is for a check that is itself broken" in section
+    assert "in integration too" in section
+
+
+def test_each_phase_skill_answers_a_refused_phase_check():
+    """Phase check T§6: every phase skill says what its agent does with a refusal."""
+    for skill in ("kankan-analysis", "kankan-implementation", "kankan-review", "kankan-integration"):
+        assert "Phase check in `kankan-workflow`" in skill_text(skill), skill
+    assert "correct, commit and hand over again" in skill_text("kankan-analysis")
+    assert "answer with a new commit and the same `done`" in skill_text("kankan-implementation")
+
+
+def test_a_commit_only_for_the_phase_check_leaves_a_merge_plain():
+    text = skill_text("kankan-implementation")
+    assert "without additional edits other than a commit made only to satisfy the phase check, is plain" in text
+    assert "made additional edits other than such a commit, follow `kankan-teamreview`" in text
+    assert "declare the merge again in the same way" in text
+    assert "needs no new team review or test run" in text
+
+
+def test_review_turns_a_refused_done_into_a_highly_rated_objection():
+    """Phase check T§6: a low rating would let the implementer skip the only correction that lets the card go on."""
+    text = skill_text("kankan-review")
+    assert "change nothing on the branch: the refusal is an objection" in text
+    assert "rated `Likelihood: certain` and `Effects: serious`" in text
+
+
+def test_integration_synchronizes_again_and_returns_implementation_work():
+    text = skill_text("kankan-integration")
+    assert "commit, and run `kankan sync --json` again" in text
+    section = text.split("## Phase check\n", 1)[1].split("\n## ", 1)[0]
+    for words in ("in a new commit and start again from step 1", "`kankan tests-failed --file <path> --json`",
+                  "`kankan fail \"<reason>\" --json`"):
+        assert words in section, words

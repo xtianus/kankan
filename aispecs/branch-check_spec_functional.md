@@ -1,4 +1,4 @@
-# Phase check, and the version increment of this repository — functional specification (not implemented)
+# Phase check, and the version increment of this repository — functional specification
 
 A project can give kankan a command of its own that runs at the end of every phase of a card. kankan tells it which phase is ending, and does not let the card go on while the command refuses. This repository uses it to stop a card that changes the installed program without a new version number.
 

@@ -54,6 +54,8 @@ They hold the **workflow defaults**, which `kankan init` asks for ([§2.1](#21-k
 
 The user may edit either file at any time, also while agents run: kankan picks up the change without being stopped and without the file being committed. A changed workflow default applies to the cards normalized afterwards. `overlap_ignore` lists the paths and globs to skip during overlap checks. `overlap_small_bytes` gives the size limit for skipping existing paths on the integration branch, 100 bytes by default. A value of 0 disables the size rule. [Overlap-wait F§3](overlap-wait_spec_functional.md#3-files-left-out-of-the-overlap-check)
 
+`phase_check_command` is the project's own command that runs at the end of every phase of a card ([phase check F§2.1](branch-check_spec_functional.md#21-the-setting)).
+
 ## 3. Board version and `kankan migrate`
 
 **Board version.** The board layout has a version, recorded as `board-version: <n>` in the `kankan-registry` block. It is not kankan's version: a new board version is defined only when kankan changes the board layout drastically (new or removed lists, a different meaning of the lists); cosmetic changes keep the board version. The board version of the phase workflow is **2**; a board without the line is version 1 (the seat-based layout: `Backlog`, `Q&A`, per-seat lists).
@@ -203,6 +205,8 @@ The agents' own commands are part of kankan's implementation, not of this specif
 ### 9.2 Version
 
 `kankan --version` shows the installed version; every change to the installed program gets a new one. The board version ([§3](#3-board-version-and-kankan-migrate)) is independent of it. Releases are published under these versions, and kankan says when a newer one exists ([release-install F§2](release-install_spec_functional.md#2-releases), [F§5](release-install_spec_functional.md#5-new-version-notice)).
+
+This repository checks the increment with its [phase check](branch-check_spec_functional.md#3-the-check-of-this-repository).
 
 ## 10. Acceptance tests
 

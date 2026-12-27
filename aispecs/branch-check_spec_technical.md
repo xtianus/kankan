@@ -1,4 +1,4 @@
-# Phase check, and the version increment of this repository — technical specification (not implemented)
+# Phase check, and the version increment of this repository — technical specification
 
 Implements the [functional specification](branch-check_spec_functional.md) (`F§`). It has two independent parts: the phase check, which is kankan's and serves any project (§1–§6), and the script of this repository (§7).
 
@@ -132,7 +132,7 @@ The rule was tried as a prototype on the last 80 merges of `kankan-agents`: it r
 - Conflicts resolved and committed without a second `sync`: the check refuses at the merge.
 - Several synchronizations in one task, each checked; a merge request that changes no file; a card that changes only documentation.
 - The integration branch moved by the command itself while `integrate` runs: `main_moved` and no merge.
-- `HOLD` set, or the card moved, before each of the five commands: the command does not run, and the answer is `on_hold` or `ineligible`. Set while the command runs and passes: the same answer from the existing checks, and nothing moves.
+- `HOLD` set, or the card moved, before each of the five commands: the command does not run, and the answer is `on_hold` or `ineligible`. Set while the command runs and passes: the same answer from the existing checks, and nothing moves; `sync`, which moves nothing on the card, succeeds, and the next command finds it.
 - A detached `HEAD` or another branch checked out, in implementation and at the merge: refused without running the command. A command that makes a commit or changes branch: refused.
 - A skip item ticked while a hand-over that is not the last is under way: `needs_action`, and the repeated command runs the check.
 - The time limit, with the constant lowered: the refusal says so and no process is left.

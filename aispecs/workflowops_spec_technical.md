@@ -77,6 +77,7 @@ The `integration:` branches kankan created are recorded by ownership refs ([work
 | Tests | `test_command` | shell command, run by `bash -c` in the worktree; empty: no tests | empty | |
 | Tests | `test_timeout` | seconds, ≥ 1 | `1800` | |
 | Tests | `release_prepare_command` | shell command run by `bash -c` in the release folder; empty: none ([release T§4.2](release_spec_technical.md#42-preparation)) | empty | |
+| Tests | `phase_check_command` | shell command run at the end of every phase of a card; empty: none ([phase check T§2](branch-check_spec_technical.md#2-the-setting)) | empty | |
 | Documents | `doc_globs` | Git pathspec globs | `*.md`, `*.txt`, `*.doc`, `*.docx`, `*.pdf`, `docs/**`, `aispecs/**`, `aiplans/**`, `aiknowledge/**` | |
 | Documents | `spec_dir` | path relative to the repository root, inside it (no absolute path or `..`) | `aispecs` | |
 | Documents | `plan_dir` | path relative to the repository root, inside it (no absolute path or `..`) | `aiplans` | |

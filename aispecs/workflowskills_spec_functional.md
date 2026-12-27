@@ -40,6 +40,8 @@ The general skill tells the agent to:
 
 Phase-specific instructions are not in this skill.
 
+The skill tells how to answer a refusal of the phase check ([phase check T§6](branch-check_spec_technical.md#6-skills)).
+
 ### 3.2 `kankan-analysis`
 
 The analysis skill tells the analyst to:
@@ -48,6 +50,8 @@ The analysis skill tells the analyst to:
 3. prepare the files selected by the card's workflow in order, following the content and path rules of [workflow §6.3](workflow_spec_functional.md#63-specification-files). Use the requirements and any earlier files that were produced. Put the affected files in the plan when writing one ([workflow §6.4](workflow_spec_functional.md#64-affected-files));
 4. have the produced files reviewed by teammates when enabled, commit them and hand them to kankan. Wait for any required approvals and revise the attachments when the user requests changes ([workflow §6.2](workflow_spec_functional.md#62-acceptance));
 5. leave implementation to the implementer.
+
+The analyst answers a refused hand-over with a new commit and hands over again ([phase check T§6](branch-check_spec_technical.md#6-skills)).
 
 ### 3.3 `kankan-implementation`
 
@@ -58,6 +62,8 @@ The implementation skill tells the implementer to:
 4. for a merge-request card, follow its description ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)); for a plain merge, skip team review and, after the usual commit and test steps, declare the card done as a plain merge;
 5. for a question card: answer the newest unanswered user input (the description on the first turn), keeping the checkout clean and read-only while answering; when the user asks for a code change or removed the `question` label, hand the card over with a self-contained summary; when the user asks for a non-code file, continue with the same conversation and switch to the card branch before writing the requested file ([workflow §7](workflow_spec_functional.md#7-question-cards)); ask for confirmation in an answer when a request is ambiguous; on `HOLD` or a suspension request, give the card back.
 
+The implementer answers a refused `done` with a new commit and declares the card done again ([phase check T§6](branch-check_spec_technical.md#6-skills)).
+
 ### 3.4 `kankan-review`
 
 The review skill tells the reviewer to:
@@ -65,6 +71,8 @@ The review skill tells the reviewer to:
 2. judge the implementation against the card's specification and the technical specification: correctness, missing parts, tests, security; the description's actions were the implementer's task and are never carried out again;
 3. change nothing on the branch and not use team review;
 4. with no problems, declare the card done; with problems, write a self-contained report (each problem numbered, with its place, why it is a problem and what to change, most severe first, one objection per numbered problem so that they can be counted) and hand it to kankan; the reviewer writes no header naming itself: kankan adds it ([workflow §6.6](workflow_spec_functional.md#66-review)).
+
+The reviewer turns a refused `done` into a problem of the review report ([phase check T§6](branch-check_spec_technical.md#6-skills)).
 
 ### 3.5 `kankan-integration`
 
@@ -74,6 +82,8 @@ The integration skill tells the integrator to:
 3. have kankan merge that tip; when the integration branch moved meanwhile, repeat from step 1;
 4. declare the card done;
 5. never ask the user: an obstacle is a block.
+
+The integrator corrects what the phase check refuses, or sends the card back to `Implementation` ([phase check T§6](branch-check_spec_technical.md#6-skills)).
 
 ## 4. Team review
 

@@ -260,7 +260,8 @@ def _live_card(ctx: AgentContext) -> Card:
 def sync(ctx: AgentContext) -> dict[str, Any]:
     """``kankan sync``: a clean worktree on the card branch merges the tip of the card's integration branch
     (``git merge --no-edit``), without the project lock; conflicts are ``needs_action`` with the files, the merge left
-    in progress. The tip merged is recorded (``synced_with``)."""
+    in progress. The tip merged is recorded (``synced_with``) and stays after a refusal of the phase check, which runs
+    last in integration."""
     record = ctx.record
     branch = record.branch or ""
     base = integration_branch(ctx)
@@ -286,6 +287,9 @@ def sync(ctx: AgentContext) -> dict[str, Any]:
         raise KankanError(Status.INTERNAL_ERROR, messages.SYNC_FAILED.format(error=proc.stderr.strip()[-500:]))
     _for_task(ctx, lambda state: setattr(state, "synced_with", tip))
     ctx.log("synced", integration_branch=base, tip=tip)
+    if ctx.phase == "integration":  # not a merge request in implementation, whose phase has not ended
+        from kankan import phasecheck  # phasecheck imports this module
+        phasecheck.run(ctx)
     return {"branch": branch, "head": gitutil.rev(worktree, "HEAD"), "integration_branch": base, "synced_with": tip}
 
 
@@ -332,14 +336,16 @@ def _kill_group(pgid: int) -> None:
             clock.sleep(0.5)
 
 
-def run_command(command: str, worktree: Path, timeout: float, tail: int = OUTPUT_TAIL) -> tuple[bool, bool, int, str]:
+def run_command(command: str, worktree: Path, timeout: float, tail: int = OUTPUT_TAIL,
+                env: Optional[Mapping[str, str]] = None) -> tuple[bool, bool, int, str]:
     """``bash -c <command>`` in the worktree, its own process group, stdin from ``/dev/null``, output to a temporary
     file (never a pipe: a background child keeping it open must not block), the group killed at the end, also when the
-    wait is interrupted: (ok, timed out, exit code, the output's last ``tail`` characters)."""
+    wait is interrupted; ``env``, when given, replaces the inherited environment: (ok, timed out, exit code, the
+    output's last ``tail`` characters)."""
     timed_out = False
     with tempfile.TemporaryFile() as output_file:
         proc = subprocess.Popen(["bash", "-c", command], cwd=str(worktree), stdout=output_file,
-                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True, env=env)
         try:
             try:
                 proc.wait(timeout=timeout)
@@ -525,12 +531,26 @@ def _integrated(project: Project, ctx: AgentContext, record: Record, card: Card,
                                                                                  "text": text})
 
 
+def _phase_check(ctx: AgentContext, tested: str) -> None:
+    """The phase check before the merge (branch-check T§4), only when ``tested`` is a tip that can be merged: otherwise
+    the code under the lock returns the merge already made, repairs a crash or refuses with its own message."""
+    repo = ctx.project.paths.repo
+    tip = gitutil.rev(repo, f"refs/heads/{integration_branch(ctx)}")
+    if ctx.record.stage == "done" or tip is None or gitutil.rev(repo, f"refs/heads/{ctx.record.branch}") != tested \
+            or worktrees.merge_in_progress(ctx.worktree) or not gitutil.is_ancestor(repo, tip, tested) \
+            or gitutil.is_ancestor(repo, tested, tip):
+        return
+    from kankan import phasecheck  # phasecheck imports this module
+    phasecheck.run(ctx)
+
+
 def integrate(ctx: AgentContext, tested: str) -> dict[str, Any]:
     """``kankan integrate --tested <hash>`` (workflow T§10.4), under the project lock: a repeat returns the recorded
     merge; ownership, `Integration`, no `HOLD`, unchanged `integration:` labels; the repair of a crash after the
     branch moved; the checks; then the merge commit and one transaction moving the integration branch and recording
-    the integration. Publishing (``push_main``) runs after the lock."""
+    the integration. The phase check runs before the lock, publishing (``push_main``) after it."""
     tested = _commit(ctx, tested)
+    _phase_check(ctx, tested)
     board_labels: Mapping[str, Label] = {}
     if ctx.record.stage != "done":
         snapshot = ctx.project.board.snapshot(LIVE)
