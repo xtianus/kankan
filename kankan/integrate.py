@@ -470,7 +470,8 @@ def _return_card(ctx: AgentContext, summary: str, key: Optional[str]) -> dict[st
         n = record.test_failures + 1
         stage = "blocked" if n >= TEST_FAILURE_LIMIT else "impl"
         changes: dict[str, Any] = {"claim_order": None, "claim_assignment": None} if stage == "blocked" else {}
-        new = record.evolve(stage=stage, test_failures=n, cause="tests_failed", **changes, **agentcmds.HOLDER_FIELDS)
+        new = record.evolve(stage=stage, test_failures=n, test_failure_seq=max(record.test_failure_seq, record.test_failures) + 1,
+                            cause="tests_failed", **changes, **agentcmds.HOLDER_FIELDS)
         text = messages.TESTS_FAILED.format(n=n, limit=TEST_FAILURE_LIMIT, summary=summary)
         # only the failure that blocks the card needs the user (card-members F§3)
         text = notify.with_mention(project, ctx.card_id, text, notify.COMMENT_ROOM) if stage == "blocked" \

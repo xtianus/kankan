@@ -1,4 +1,4 @@
-# Team review loop before the Review phase — functional specification (not implemented)
+# Team review loop before the Review phase — functional specification
 
 Before a card goes to `Review`, the implementer repeats the team review of its changes up to three times: it fixes what the teammates found, has the fixes checked by the teammates that asked for them, and has the whole change looked at again by a teammate that starts afresh.
 

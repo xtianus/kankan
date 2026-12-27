@@ -1,4 +1,4 @@
-# Team review loop before the Review phase — technical specification (not implemented)
+# Team review loop before the Review phase — technical specification
 
 Implements [teamreview-loop F§1–§9](teamreview-loop_spec_functional.md). It changes [skills T§4.3](workflowskills_spec_technical.md#43-kankan-implementation) step 3, [skills T§5.2](workflowskills_spec_technical.md#52-commands) (`teamreview`), [skills T§6](workflowskills_spec_technical.md#6-the-task) (`workflow`) and [skills T§9](workflowskills_spec_technical.md#9-team-review), and extends the session cleanup of [partner-continue T§6](partner-continue_spec_technical.md#6-session-cleanup-and-teardown-fencing). [devin-teamreview T§3](devin-teamreview_spec_technical.md#3-the-rounds-instruction) (the round's instruction) stays in force for analysis.
 
@@ -77,12 +77,12 @@ New module `kankan/reviewloop.py` holds the record, the choice of who is asked a
 **Where.** `<gcd>/kankan/partners/<instance>/<task_id>/teamreview/`: in the task's folder of the partners, whose functions look only at entries with a numeric name. It belongs to one task, so a new task starts a new loop.
 
 - `prompt.md`: the `--file` request of round 1, without the round's instruction.
-- `loop.json`: `rounds` (for each, its requests: conversation, role, folder number) and `conversations` (number, first request folder, `type`, `harness`, `model`, `effort`, `worktree` (the snapshot's path), `session`, `lead_session`, `session_store`, `session_deleted`).
+- `loop.json`: `rounds` (for each, its requests: conversation, role, folder number, and `report`: whether the template has `{report}`) and `conversations` (number, first request folder, `type`, `harness`, `model`, `effort`, `worktree` (the snapshot's path), `session`, `lead_session`, `session_store`, `session_deleted`, and `kept`: whether the command came from `teamreview_keep`; without it no session is looked for).
 - `<k>/`: one request, numbered from 1 through the whole loop, with `prompt.md` (instruction and request), and, written when it runs, `output.log`, `report.md`, `export.json` and `exit`. Neither folder numbers nor conversation numbers are used again: a repeated round gets new ones, and the folders of the dropped one stay until the task ends.
 
 Files are created with mode `0o600` and folders with `0o700`.
 
-**The wrapper.** `kankan/scripts/teamreview-keep.sh <request folder> -- <command> [argument …]` runs the command with `prompt.md` on its standard input and its output and errors in `output.log`. It then writes the exit code to `exit`, prints `report.md` when it is there and not empty, else `output.log`, and exits with the command's code. It sets no trap, so a request that was stopped has no `exit` file (§1), and it exports `KANKAN_TEAMREVIEW_DIR=<request folder>`, which marks the teammate's processes (§6). The agent runs it like today's commands, under `timeout`. `argv` is `["bash", <wrapper>, <folder>, "--", *template]`. A harness without `teamreview_keep` uses the wrapper too, with its `teamreview` template, so that its answer is recorded.
+**The wrapper.** `kankan/scripts/teamreview-keep.sh <request folder> -- <command> [argument …]` runs the command with `prompt.md` on its standard input and its output and errors in `output.log`. It then writes the exit code to `exit`, prints `report.md` when it is there and not empty, else `output.log`, and exits with the command's code. Its own files are private, while the command keeps the caller's umask. It sets no trap, so a request that was stopped has no `exit` file (§1), and it exports `KANKAN_TEAMREVIEW_DIR=<request folder>`, which marks the teammate's processes (§6). The agent runs it like today's commands, under `timeout`. `argv` is `["bash", <wrapper>, <folder>, "--", *template]`. A harness without `teamreview_keep` uses the wrapper too, with its `teamreview` template, so that its answer is recorded.
 
 A request is **answered** when `exit` holds 0 and its answer is not empty: `report.md` for a template with `{report}`, whose `output.log` holds events also without an answer, else `output.log`.
 

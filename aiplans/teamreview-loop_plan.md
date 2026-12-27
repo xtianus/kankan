@@ -16,7 +16,7 @@ The steps are in order; only steps 1 and 2 are independent of each other. They f
 ## 2. The wrapper
 
 - Add `kankan/scripts/teamreview-keep.sh` (T§4). `teamreview-run.sh` stays for analysis. The scripts folder is packaged already; add the new file to the packaging test.
-- **Files:** `kankan/scripts/teamreview-keep.sh`, `tests/test_teamreview_loop.py` (new), `tests/test_packaging.py`.
+- **Files:** `kankan/scripts/teamreview-keep.sh`, `tests/test_teamreview_keep.py` (new), `tests/test_packaging.py`.
 - **Tests:** the Wrapper item of T§9, with a stand-in command and a short `timeout`.
 
 ## 3. The loop's record and the command
@@ -27,19 +27,19 @@ The steps are in order; only steps 1 and 2 are independent of each other. They f
 - In `kankan/teamreview.py`, extend `prepare`, `Teammate` and `TeamReview` as in T§3, in the order of T§5. The calls that behave as today keep their code path.
 - In `kankan/cli.py`, add `--round`, `--fixes` and `--check`, and the new fields in the text output. In `kankan/messages.py`, add the help texts, `TEAMREVIEW_LIMIT`, `TEAMREVIEW_CHECK_PREAMBLE` (with the text it shares with `TEAMREVIEW_PREAMBLE`) and the refusals and reasons.
 - In `kankan/agentcmds.py`, add `workflow.teamreview_rounds` to `task_data`.
-- **Files:** `kankan/cards.py`, `kankan/integrate.py`, `kankan/reviewloop.py`, `kankan/partners.py`, `kankan/teamreview.py`, `kankan/cli.py`, `kankan/messages.py`, `kankan/agentcmds.py`, `tests/test_records.py`, `tests/test_integrate.py`, `tests/test_teamreview_loop.py`, `tests/test_teamreview.py`, `tests/test_task_json.py`, `tests/test_cli_entry.py`, `tests/test_partner_runner.py`.
+- **Files:** `kankan/cards.py`, `kankan/integrate.py`, `kankan/reviewloop.py`, `kankan/partners.py`, `kankan/teamreview.py`, `kankan/cli.py`, `kankan/messages.py`, `kankan/agentcmds.py`, `tests/test_records.py`, `tests/test_integrate.py`, `tests/test_teamreview_loop.py` (new), `tests/test_teamreview.py`.
 - **Tests:** the Command, Requests, Sessions (finding the id), Failure and Task data items of T§9. In `tests/test_teamreview.py`, `activate` prepares an implementation card by default. The tests of the combined prompt in the snapshot's Git directory and of the `teamreview-run.sh` command line (wrapper, budget, write failure, cleanup and replacement, skipped round, prompt mode) go to the analysis phase, where that behaviour stays; `tests/test_teamreview_loop.py` covers the same points for implementation. The other tests hold for both and change only where they compare the whole result.
 
 ## 4. Deleting the conversations
 
 - Add `reviewloop.delete_sessions`, which first ends the teammates still running, and call it from `partners.delete_task_sessions`; count its conversations in `partners.instances_with_sessions` (T§6). No other cleanup path changes.
-- **Files:** `kankan/reviewloop.py`, `kankan/partners.py`, `tests/test_teamreview_loop.py`, `tests/test_partner_ending.py`.
+- **Files:** `kankan/reviewloop.py`, `kankan/partners.py`, `tests/test_teamreview_loop.py`.
 - **Tests:** the deletion part of the Sessions item of T§9, with transcripts written by the test in a temporary store and a stand-in teammate that is still running.
 
 ## 5. Skills
 
 - Change `kankan-teamreview`, `kankan-implementation` and `kankan-workflow` as in T§7. Keep the analysis procedure and its comment format word for word where possible: `tests/test_skill_texts.py` checks it.
-- **Files:** `kankan/skills/kankan-teamreview/SKILL.md`, `kankan/skills/kankan-implementation/SKILL.md`, `kankan/skills/kankan-workflow/SKILL.md`, `tests/test_skill_texts.py`, `tests/test_skill_files.py`.
+- **Files:** `kankan/skills/kankan-teamreview/SKILL.md`, `kankan/skills/kankan-implementation/SKILL.md`, `kankan/skills/kankan-workflow/SKILL.md`, `tests/test_skill_texts.py`.
 - **Tests:** the commands with their options, the three outcome formats (analysis, loop, no round), the ends of the loop, the definition of a new valid finding, and that a new look mentions no earlier review.
 
 ## 6. Documentation, version and specification
@@ -81,14 +81,10 @@ The steps are in order; only steps 1 and 2 are independent of each other. They f
 - `kankan/teamreview.py`
 - `tests/test_acceptance_index.py`
 - `tests/test_adapters_v2.py`
-- `tests/test_cli_entry.py`
 - `tests/test_integrate.py`
 - `tests/test_packaging.py`
-- `tests/test_partner_ending.py`
-- `tests/test_partner_runner.py`
 - `tests/test_records.py`
-- `tests/test_skill_files.py`
 - `tests/test_skill_texts.py`
-- `tests/test_task_json.py`
 - `tests/test_teamreview.py`
+- `tests/test_teamreview_keep.py`
 - `tests/test_teamreview_loop.py`

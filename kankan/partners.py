@@ -218,10 +218,15 @@ def active_instances(paths: Paths) -> list[str]:
 
 
 def instances_with_sessions(paths: Paths) -> list[str]:
-    """Include finished attempts when an immediate stop inventories work left to clean up."""
-    return sorted({instance for instance, directory, record in every_attempt(paths)
-                   if record.get("harness") in SESSION_STORES and not record.get("session_deleted")
-                   and _session_ids(directory, record)})
+    """Include finished attempts, and the conversations of a team review loop, when an immediate stop inventories work
+    left to clean up."""
+    from kankan import reviewloop
+    found = {instance for instance, directory, record in every_attempt(paths)
+             if record.get("harness") in SESSION_STORES and not record.get("session_deleted")
+             and _session_ids(directory, record)}
+    found.update(folder.name for folder in _entries(root(paths))
+                 if any(reviewloop.has_sessions(task) for task in _entries(folder)))
+    return sorted(found)
 
 
 def active(paths: Paths, instance: str, task_id: str) -> list[int]:
@@ -382,7 +387,7 @@ def continuability(records: Sequence[Mapping[str, Any]], found: Availability
                     or (agent_type.harness, agent_type.model, agent_type.effort) != (harness, r.get("model"), r.get("effort")) \
                     or (template and shutil.which(template[0], path=found.path) is None):
                 reason = "type unavailable"
-            elif not template or not _owned_session(r, r.get("partner_session")) or r.get("session_deleted"):
+            elif not template or not owned_session(r, r.get("partner_session")) or r.get("session_deleted"):
                 reason = "session not kept"
             elif n != latest:
                 reason = f"superseded by {latest}"
@@ -536,7 +541,7 @@ def partner_env(instance: str, task_id: str, n: int, directory: Path, env: Optio
     return result
 
 
-def _check_start_owner(ctx: AgentContext, task_id: str, folder: Path) -> None:
+def check_start_owner(ctx: AgentContext, task_id: str, folder: Path) -> None:
     from kankan import instances
     instances.verify_owner(ctx.project, ctx.instance, ctx.session)
     if (ctx.state().task or {}).get("id") != task_id or (folder / ".ended").is_file():
@@ -590,7 +595,7 @@ def start(ctx: AgentContext, type_name: str, brief_path: str) -> dict[str, Any]:
         context = context_text(data)
         folder = task_dir(paths, ctx.instance, task_id)
         with partner_lock(paths, ctx.instance):
-            _check_start_owner(ctx, task_id, folder)
+            check_start_owner(ctx, task_id, folder)
             current = [(d, _settled(d, r)) for d, r in attempts(paths, ctx.instance, task_id)]
             records = [r for _, r in current]
             _check_parallel(ctx, records)
@@ -639,7 +644,7 @@ def continue_attempt(ctx: AgentContext, parent_id: int, brief_path: str) -> dict
         found = availability(project, ctx.instance, task_id, ctx.lease.harness)
         folder = task_dir(paths, ctx.instance, task_id)
         with partner_lock(paths, ctx.instance):
-            _check_start_owner(ctx, task_id, folder)
+            check_start_owner(ctx, task_id, folder)
             current = [(d, _settled(d, r)) for d, r in attempts(paths, ctx.instance, task_id)]
             records = [r for _, r in current]
             parent = next((r for r in records if r["id"] == parent_id), None)
@@ -660,7 +665,7 @@ def continue_attempt(ctx: AgentContext, parent_id: int, brief_path: str) -> dict
             session = parent["partner_session"]
             record = _new_record(ctx, n, directory, agent_type, brief, mode="continue", mode_reason=None,
                                  continues=parent_id, session=session, lead_session=_lead_session(parent),
-                                 partner_session=None if _has_placeholder(template, "export") else session,
+                                 partner_session=None if has_placeholder(template, "export") else session,
                                  session_store=parent.get("session_store"))
             atomic_write_json(directory / "attempt.json", record)
             record = _launch(directory, record, partner_env(ctx.instance, task_id, n, directory), ctx.worktree)
@@ -874,11 +879,11 @@ def delete_session(harness: str, partner_session: str, worktree: str, *,
                    lead_session: Optional[str] = None, session_store: Optional[str] = None,
                    env: Optional[Mapping[str, str]] = None) -> bool:
     """Delete a recorded Claude transcript or Codex rollout, or leave it for a later retry on I/O failure."""
-    if not _owned_session({"lead_session": lead_session}, partner_session):
+    if not owned_session({"lead_session": lead_session}, partner_session):
         return False
     try:
         store = Path(session_store) if session_store else \
-            _resolve_store(harness, os.environ if env is None else env, worktree)
+            resolve_store(harness, os.environ if env is None else env, worktree)
         if store is not None and store != store.resolve():
             return False
         if harness == "claude" and store is not None:
@@ -929,7 +934,7 @@ def _session_ids(directory: Path, record: Mapping[str, Any]) -> set[str]:
     session = record.get("partner_session")
     if session is None and record.get("harness") == "codex" and record.get("session_store"):
         # A hard-killed runner may have written the event before it could record the id.
-        session = _extract_codex_thread_id(directory / "output.log")
+        session = extract_codex_thread_id(directory / "output.log")
     candidates = [session, *(record.get("abandoned_sessions") or [])]
     return {sid for sid in candidates if isinstance(sid, str) and sid and sid != _lead_session(record)}
 
@@ -943,7 +948,16 @@ def _mark_session_deleted(directory: Path) -> None:
 
 
 def delete_task_sessions(paths: Paths, instance: str, task_id: str) -> bool:
-    """Clean up session ids after processes end, while the caller holds the partner lock."""
+    """Clean up the sessions of the task's partners and of its team review loop (teamreview-loop T§6), while the
+    caller holds the partner lock."""
+    from kankan import reviewloop
+    results = [_delete_attempt_sessions(paths, instance, task_id),
+               reviewloop.delete_sessions(task_dir(paths, instance, task_id))]
+    return all(results)
+
+
+def _delete_attempt_sessions(paths: Paths, instance: str, task_id: str) -> bool:
+    """Clean up session ids after processes end."""
     current = attempts(paths, instance, task_id)
     if any(members(record) for _, record in current):
         # Continuations share a transcript with earlier attempts. Keep it until every writer has stopped.
@@ -1058,11 +1072,11 @@ def _lead_session(record: Mapping[str, Any]) -> Optional[str]:
     return session if isinstance(session, str) else None
 
 
-def _owned_session(record: Mapping[str, Any], session: Any) -> bool:
+def owned_session(record: Mapping[str, Any], session: Any) -> bool:
     return isinstance(session, str) and SESSION_ID.fullmatch(session) is not None and session != _lead_session(record)
 
 
-def _resolve_store(harness: str, env: Mapping[str, str], worktree: str) -> Optional[Path]:
+def resolve_store(harness: str, env: Mapping[str, str], worktree: str) -> Optional[Path]:
     if harness not in SESSION_STORES:
         return None
     variable, default = SESSION_STORES[harness]
@@ -1071,7 +1085,7 @@ def _resolve_store(harness: str, env: Mapping[str, str], worktree: str) -> Optio
     return (Path(worktree) / folder).resolve()
 
 
-def _has_placeholder(template: Sequence[str], field: str) -> bool:
+def has_placeholder(template: Sequence[str], field: str) -> bool:
     return any("{" + field + "}" in arg for arg in template)
 
 
@@ -1088,7 +1102,7 @@ def _output_events(output: Path) -> Iterator[tuple[str, Optional[dict[str, Any]]
         return
 
 
-def _extract_codex_thread_id(output: Path) -> Optional[str]:
+def extract_codex_thread_id(output: Path) -> Optional[str]:
     for _, event in _output_events(output):
         if event is None:
             continue
@@ -1130,8 +1144,8 @@ def _codex_report(output: Path) -> str:
 
 def _capture_codex_session(directory: Path, record: dict[str, Any], output: Path) -> None:
     if record.get("partner_session") is None:
-        session = _extract_codex_thread_id(output)
-        if _owned_session(record, session):
+        session = extract_codex_thread_id(output)
+        if owned_session(record, session):
             change_attempt(directory, lambda r: r.update(partner_session=session) is None)
             record["partner_session"] = session
 
@@ -1144,7 +1158,7 @@ def _capture_export(directory: Path, record: Mapping[str, Any], export: Path) ->
     if isinstance(data, dict):
         session = data.get("session_id")
         expected = record.get("partner_session") or (record.get("session") if record["mode"] == "continue" else None)
-        if _owned_session(record, session) and (expected is None or session == expected):
+        if owned_session(record, session) and (expected is None or session == expected):
             change_attempt(directory, lambda r: r.update(partner_session=session) is None)
     with contextlib.suppress(OSError):
         export.unlink(missing_ok=True)
@@ -1167,14 +1181,14 @@ def _run_partner(paths: Paths, directory: Path, record: dict[str, Any], stop: _S
         template = {"fork": adapter.partner_fork, "continue": adapter.partner_continue}.get(mode, adapter.partner)
         if not template:
             return {"status": "failed", "failure": "launch_failed"}
-        new_session = _has_placeholder(template, "partner_session")
+        new_session = has_placeholder(template, "partner_session")
         codex_json = harness == "codex" and "--json" in template
         capture_codex = codex_json and mode != "continue"
-        capture_export = _has_placeholder(template, "export")
+        capture_export = has_placeholder(template, "export")
         if mode == "continue" and record.get("session_store") and harness in SESSION_STORES:
             env[SESSION_STORES[harness][0]] = str(record["session_store"])
         if new_session or capture_codex:
-            store = _resolve_store(harness, env, worktree)
+            store = resolve_store(harness, env, worktree)
             session = str(uuid.uuid4()) if new_session else None
             while session is not None and session == _lead_session(record):
                 session = str(uuid.uuid4())
@@ -1226,7 +1240,7 @@ def _run_partner(paths: Paths, directory: Path, record: dict[str, Any], stop: _S
                 and failure is None:
             abandoned = list(record.get("abandoned_sessions") or [])
             session = record.get("partner_session")
-            if isinstance(session, str) and _owned_session(record, session):
+            if isinstance(session, str) and owned_session(record, session):
                 abandoned.append(session)
                 change_attempt(directory, lambda r: r.update(abandoned_sessions=abandoned) is None)
                 if not _has_live_partner(record):

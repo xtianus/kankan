@@ -1,0 +1,357 @@
+"""The team review loop of an implementation (teamreview-loop T§3–§6): the rounds a card may have, who is asked in each,
+the record of the requests, and the deletion of the teammates' conversations.
+
+A loop belongs to one task and lives in ``<gcd>/kankan/partners/<instance>/<task_id>/teamreview/``: ``prompt.md`` (the
+request of every new look), ``loop.json`` (the rounds and the conversations) and one numbered folder per request
+(``prompt.md``, and ``output.log``, ``report.md``, ``export.json`` and ``exit`` once it ran). ``loop.json`` is written
+under the instance's partner lock."""
+
+from __future__ import annotations
+
+import os
+import shutil
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
+
+from kankan import messages, partners, procutil
+from kankan.adapters import Adapter, expand
+from kankan.config_io import atomic_write_json, read_json
+from kankan.errors import KankanError, Status
+
+if TYPE_CHECKING:
+    from kankan.agentcmds import AgentContext
+    from kankan.cards import Record
+    from kankan.model_catalog import AgentType
+
+MAX_ROUNDS = 3
+FOLDER = "teamreview"
+DIR_VAR = "KANKAN_TEAMREVIEW_DIR"  # set by the wrapper: the request's folder, which marks the teammate's processes
+WRAPPER = Path(__file__).resolve().parent / "scripts" / "teamreview-keep.sh"
+
+
+def returns(record: Record) -> int:
+    """How many times the card came back to `Implementation` from a review or a test failure. The ``max`` covers records
+    older than ``test_failure_seq``."""
+    return record.review_seq + max(record.test_failure_seq, record.test_failures)
+
+
+def max_rounds(record: Record) -> int:
+    return 1 if returns(record) > 0 else MAX_ROUNDS
+
+
+# ---------------------------------------------------------------------- the options of the command (T§3)
+
+@dataclass(frozen=True)
+class Options:
+    """A checked call of the command that belongs to the loop."""
+    round: int
+    max_rounds: int
+    returns: int
+    checks: dict[int, Path]  # conversation -> its request
+
+
+def options(record: Record, task_folder: Path, round_number: Optional[int], prompt: Optional[Path],
+            fixes: Optional[Path], checks: Sequence[str]) -> Optional[Options]:
+    """The options checked against the card and the rounds recorded; None for a round 1 without a request, which only
+    lists the commands and records nothing."""
+    number = 1 if round_number is None else round_number
+    rounds = max_rounds(record)
+    if number > rounds:
+        raise KankanError(Status.NEEDS_ACTION, messages.TEAMREVIEW_LIMIT.format(round=number, rounds=rounds))
+    recorded = _load(task_folder / FOLDER)["rounds"]
+    if not 1 <= number <= len(recorded) + 1:
+        raise _usage(messages.TEAMREVIEW_ROUND_ORDER.format(round=number, next=min(len(recorded) + 1, rounds)))
+    if prompt is not None and number > 1:
+        raise _usage(messages.TEAMREVIEW_FILE_ROUND)
+    if checks and number == 1:
+        raise _usage(messages.TEAMREVIEW_CHECK_ROUND)
+    if fixes is not None and (rounds > 1 or prompt is None):
+        raise _usage(messages.TEAMREVIEW_FIXES_USAGE)
+    if number == 1 and prompt is None:
+        return None
+    asked = {request["conversation"] for request in recorded[number - 2]["requests"]} if number > 1 else set()
+    wanted: dict[int, Path] = {}
+    for value in checks:
+        name, separator, path = value.partition("=")
+        if not separator or not path or not (name.isascii() and name.isdigit()):
+            raise _usage(messages.TEAMREVIEW_CHECK_USAGE.format(value=value))
+        conversation = int(name)
+        if conversation not in asked:
+            raise _usage(messages.TEAMREVIEW_CHECK_UNKNOWN.format(conversation=conversation, round=number - 1))
+        if conversation in wanted:
+            raise _usage(messages.TEAMREVIEW_CHECK_TWICE.format(conversation=conversation))
+        wanted[conversation] = Path(path)
+    return Options(number, rounds, returns(record), wanted)
+
+
+def _usage(text: str) -> KankanError:
+    return KankanError(Status.USAGE_ERROR, text)
+
+
+# ---------------------------------------------------------------------- the record (T§4)
+
+def _load(folder: Path) -> dict[str, Any]:
+    try:
+        data = read_json(folder / "loop.json", None)
+    except (ValueError, NotADirectoryError):
+        data = None
+    return data if isinstance(data, dict) else {"rounds": [], "conversations": []}
+
+
+def _numbered(folder: Path) -> list[Path]:
+    """The request folders, also those of a dropped round or of an interrupted command."""
+    try:
+        return [entry for entry in folder.iterdir() if entry.name.isdigit()]
+    except (FileNotFoundError, NotADirectoryError):
+        return []
+
+
+def _answered(folder: Path, request: Mapping[str, Any]) -> bool:
+    """Whether the request ran to a successful end with an answer. The output of a template with ``{report}`` holds
+    events also when there is no answer."""
+    directory = folder / str(request["folder"])
+    try:
+        return (directory / "exit").read_text(encoding="ascii").strip() == "0" and bool(
+            (directory / ("report.md" if request["report"] else "output.log")).read_bytes().strip())
+    except (OSError, ValueError):
+        return False
+
+
+def _find_session(folder: Path, conversation: dict[str, Any]) -> Optional[str]:
+    """The conversation's session: the one kankan generated, or the one its first request reported, which is then
+    recorded in ``conversation``. Never the caller's own."""
+    session = conversation["session"]
+    if session is None and conversation["kept"]:
+        directory = folder / str(conversation["folder"])
+        try:
+            export = read_json(directory / "export.json", None)
+        except (OSError, ValueError):
+            export = None
+        if isinstance(export, dict):
+            session = export.get("session_id")
+        elif conversation["harness"] == "codex":
+            session = partners.extract_codex_thread_id(directory / "output.log")
+    if not partners.owned_session(conversation, session):
+        return None
+    conversation["session"] = session
+    return str(session)
+
+
+# ---------------------------------------------------------------------- who is asked (T§3)
+
+@dataclass
+class Candidates:
+    """The teammates selected on the board: those that can be asked, in the order of the selection, with the adapters
+    of their harnesses, and why each of the others cannot."""
+    available: list[AgentType] = field(default_factory=list)
+    adapters: dict[str, Adapter] = field(default_factory=dict)
+    selected: dict[str, AgentType] = field(default_factory=dict)
+    reasons: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def notes(self) -> list[str]:
+        return list(self.reasons.values())
+
+
+@dataclass(frozen=True)
+class Request:
+    agent_type: AgentType
+    role: str  # ``new``, ``check`` or ``fixes``
+    conversation: int
+    argv: list[str]
+
+
+@dataclass
+class Round:
+    requests: list[Request] = field(default_factory=list)
+    not_continued: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _why_not_continued(folder: Path, conversation: dict[str, Any], last: Mapping[str, Any], candidates: Candidates
+                       ) -> Optional[str]:
+    name, harness = conversation["type"], conversation["harness"]
+    agent_type = candidates.selected.get(name)
+    if agent_type is None or (agent_type.harness, agent_type.model, agent_type.effort) != (
+            harness, conversation["model"], conversation["effort"]):
+        return messages.TEAMREVIEW_NOT_SELECTED
+    if name in candidates.reasons:
+        return candidates.reasons[name]
+    if not candidates.adapters[harness].teamreview_continue:
+        return messages.TEAMREVIEW_NOT_CONTINUABLE.format(harness=harness)
+    if not _answered(folder, last):
+        return messages.TEAMREVIEW_NOT_ANSWERED
+    if conversation["session_deleted"] or _find_session(folder, conversation) is None:
+        return messages.TEAMREVIEW_NOT_KEPT
+    return None
+
+
+def _new_look(folder: Path, data: Mapping[str, Any], earlier: Sequence[Mapping[str, Any]],
+              available: Sequence[AgentType]) -> AgentType:
+    """Who takes the new look of a round after the first: a teammate that answered its last request before one that did
+    not, then the one with fewer new looks after round 1, then the order of the selection."""
+    types = {entry["number"]: entry["type"] for entry in data["conversations"]}
+
+    def rank(item: tuple[int, AgentType]) -> tuple[bool, int, int]:
+        position, agent_type = item
+        last: Optional[Mapping[str, Any]] = None
+        looks = 0
+        for number, entry in enumerate(earlier, 1):
+            for request in entry["requests"]:
+                if types[request["conversation"]] == agent_type.name:
+                    last = request
+                    looks += number > 1 and request["role"] == "new"
+        return last is not None and not _answered(folder, last), looks, position
+    return min(enumerate(available), key=rank)[1]
+
+
+# ---------------------------------------------------------------------- recording a round (T§5)
+
+def _write_private(path: Path, *parts: bytes) -> None:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, "wb") as handle:
+        handle.writelines(parts)
+
+
+class _Writer:
+    """The new requests of a round: their folders, and their entries in ``data``, which the caller publishes."""
+
+    def __init__(self, folder: Path, data: dict[str, Any], candidates: Candidates, snapshot: Path,
+                 preambles: Mapping[str, bytes]) -> None:
+        self.folder, self.data, self.candidates = folder, data, candidates
+        self.snapshot, self.preambles = snapshot, preambles
+        self.created: list[Path] = []
+        self.entries: list[dict[str, Any]] = []
+        self.round = Round()
+
+    def add(self, agent_type: AgentType, role: str, prompt: bytes,
+            conversation: Optional[dict[str, Any]] = None) -> None:
+        adapter = self.candidates.adapters[agent_type.harness]
+        number = 1 + max((int(entry.name) for entry in _numbered(self.folder)), default=0)
+        directory = self.folder / str(number)
+        directory.mkdir(mode=0o700)
+        self.created.append(directory)
+        _write_private(directory / "prompt.md", self.preambles[role], prompt)
+        if conversation is None:
+            template = adapter.teamreview_keep or adapter.teamreview
+            conversation = self._conversation(agent_type, adapter, number)
+        else:
+            template = adapter.teamreview_continue
+        session = str(conversation["session"] or "")
+        command = expand(template, model=agent_type.model, effort=agent_type.effort, session=session,
+                         partner_session=session, report=str(directory / "report.md"),
+                         export=str(directory / "export.json"))
+        self.entries.append({"conversation": conversation["number"], "role": role, "folder": number,
+                             "report": partners.has_placeholder(template, "report")})
+        self.round.requests.append(Request(agent_type, role, conversation["number"],
+                                           ["bash", str(WRAPPER), str(directory), "--", *command]))
+
+    def _conversation(self, agent_type: AgentType, adapter: Adapter, folder: int) -> dict[str, Any]:
+        keep = adapter.teamreview_keep
+        store = partners.resolve_store(agent_type.harness, os.environ, str(self.snapshot)) if keep else None
+        entry = {
+            "number": 1 + max((c["number"] for c in self.data["conversations"]), default=0), "folder": folder,
+            "type": agent_type.name, "harness": agent_type.harness, "model": agent_type.model,
+            "effort": agent_type.effort, "worktree": str(self.snapshot), "kept": bool(keep),
+            "session": str(uuid.uuid4()) if partners.has_placeholder(keep, "partner_session") else None,
+            "lead_session": os.environ.get(adapter.session_env) if adapter.session_env else None,
+            "session_store": str(store) if store is not None else None, "session_deleted": False,
+        }
+        self.data["conversations"].append(entry)
+        return entry
+
+
+def record_round(ctx: AgentContext, options: Options, candidates: Candidates, snapshot: Path,
+                 preambles: Mapping[str, bytes], prompt: Optional[bytes], fixes: Optional[bytes],
+                 checks: Mapping[int, bytes]) -> Round:
+    """Choose who is asked and publish the requests, or leave the loop as it was. The caller holds the snapshot lock."""
+    paths, task_id = ctx.project.paths, str(ctx.task["id"])
+    task_folder = partners.task_dir(paths, ctx.instance, task_id)
+    folder = task_folder / FOLDER
+    with partners.partner_lock(paths, ctx.instance):
+        partners.check_start_owner(ctx, task_id, task_folder)
+        data = _load(folder)
+        earlier = data["rounds"][:options.round - 1]
+        writer = _Writer(folder, data, candidates, snapshot, preambles)
+        continued = []
+        for number in checks:
+            conversation = next(c for c in data["conversations"] if c["number"] == number)
+            last = [r for r in earlier[-1]["requests"] if r["conversation"] == number][-1]
+            reason = _why_not_continued(folder, conversation, last, candidates)
+            if reason is None:
+                continued.append(conversation)
+            else:
+                writer.round.not_continued.append({"conversation": number, "type": conversation["type"],
+                                                   "reason": reason})
+        available = candidates.available
+        if not available:
+            return writer.round  # a conversation is continued only with an available teammate: nobody can be asked
+        pending = folder / ".prompt.new"
+        try:
+            folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            if prompt is not None:
+                pending.unlink(missing_ok=True)
+                _write_private(pending, prompt)
+                if fixes is not None:
+                    k = options.returns
+                    writer.add(available[(k - 1) % len(available)], "fixes", fixes)
+                    writer.add(available[k % len(available)], "new", prompt)
+                else:
+                    for agent_type in available:
+                        writer.add(agent_type, "new", prompt)
+            else:
+                for conversation in continued:
+                    writer.add(candidates.selected[conversation["type"]], "check", checks[conversation["number"]],
+                               conversation)
+                writer.add(_new_look(folder, data, earlier, available), "new", (folder / "prompt.md").read_bytes())
+            data["rounds"] = [*earlier, {"requests": writer.entries}]
+            if prompt is not None:
+                # before ``loop.json``, whose write publishes the round: a later round never misses its request
+                os.replace(pending, folder / "prompt.md")
+            atomic_write_json(folder / "loop.json", data)
+        except BaseException as err:
+            pending.unlink(missing_ok=True)
+            for directory in writer.created:
+                shutil.rmtree(directory, ignore_errors=True)
+            if isinstance(err, OSError):
+                raise KankanError(Status.INTERNAL_ERROR, messages.TEAMREVIEW_RECORD_FAILED.format(error=err)) from err
+            raise
+        return writer.round
+
+
+# ---------------------------------------------------------------------- deleting the conversations (T§6)
+
+def has_sessions(task_folder: Path) -> bool:
+    """Whether a conversation of the task's loop was not deleted yet."""
+    return any(not conversation["session_deleted"] for conversation in _load(task_folder / FOLDER)["conversations"])
+
+
+def delete_sessions(task_folder: Path) -> bool:
+    """End the teammates still running and delete the kept conversations; False when something is left for a retry. The
+    caller holds the partner lock."""
+    folder = task_folder / FOLDER
+    # a live teammate could write its conversation again after the deletion
+    survivors = [pid for directory in _numbered(folder) if not (directory / "exit").exists()
+                 for pid in _end_teammate(directory)]
+    if survivors:
+        return False
+    data = _load(folder)
+    left = [conversation for conversation in data["conversations"] if not conversation["session_deleted"]]
+    clean = True
+    for conversation in left:
+        session = _find_session(folder, conversation)
+        if session is None or partners.delete_session(
+                conversation["harness"], session, conversation["worktree"], lead_session=conversation["lead_session"],
+                session_store=conversation["session_store"]):
+            conversation["session_deleted"] = True
+        else:
+            clean = False
+    if left:
+        atomic_write_json(folder / "loop.json", data)
+    return clean
+
+
+def _end_teammate(directory: Path) -> list[int]:
+    marker = f"{DIR_VAR}={directory}"
+    return procutil.drain(lambda: procutil.pids_with_env(marker), partners.DRAIN_ROUNDS, partners.KILL_GRACE)
