@@ -42,7 +42,7 @@ def test_files_are_private(folder):
 
 
 def test_the_command_keeps_the_callers_umask(folder):
-    expected = subprocess.run(["bash", "-c", "umask"], capture_output=True, text=True).stdout
+    expected = subprocess.run(["bash", "-c", "umask"], capture_output=True).stdout
     assert run(folder, "umask").stdout == expected
 
 
