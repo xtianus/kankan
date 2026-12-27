@@ -5,9 +5,10 @@ from datetime import datetime
 
 import pytest
 
-from kankan import boardsettings, diag, inspector, inspector_dispatch, inspector_publish, inspector_run, \
-    inspectorstate, labels, workflow
+from kankan import boardsettings, clock, diag, inspector, inspector_dispatch, inspector_publish, inspector_run, \
+    inspectorstate, labels, usage, workflow
 from kankan import globalcommands
+from kankan.config import atomic_write_json
 from kankan.adapters import load_adapter
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
@@ -908,3 +909,30 @@ def test_light_context_reads_the_pauses(project):
     globalcommands.save(project.paths, {"claude": {"always": {"until": None, "name": None}}})
     ctx = inspector_dispatch.light_context(project, project.board.snapshot(LIVE), {})
     assert ctx.paused == {"claude": None}
+
+
+def reserve_on(project, *harnesses):
+    """The `reserve ...` items of ``harnesses`` ticked, as the dispatcher records it."""
+    atomic_write_json(globalcommands.state_path(project.paths), {"pauses": {}, "reserves": sorted(harnesses)})
+
+
+def reading(project, harness, used, resets_in=7200):
+    """A fresh reading of ``harness``: ``used`` percent of the short window; returns the window's reset."""
+    at = clock.now().timestamp()
+    reset = int(at) + resets_in
+    adapter = boardsettings.adapters_for(project)[harness]
+    usage._store(usage.cache_key(adapter), {"short": {"name": "5h", "used": used, "resets_at": reset},
+                                            "week": {"name": "week", "used": 20, "resets_at": reset + 86400},
+                                            "at": at, "tried_at": at, "error": None})
+    return reset
+
+
+def test_the_inspector_ignores_the_reserve_of_its_harness(project, fake, candidates, worker):
+    """usage-reserve F§8 test 17: an inspection starts as before while the reserve holds."""
+    turn_on(project)
+    fail_card(project, fake)  # the failed Claude agent leaves Codex to inspect
+    reading(project, "codex", 85)
+    reserve_on(project, "codex")
+    worker.outcomes.append(("done", ACTIONABLE))
+    step(project)
+    assert worker.launched and only(project).attempt.agent_type == CODEX

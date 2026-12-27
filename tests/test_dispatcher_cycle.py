@@ -12,7 +12,7 @@ from kankan import gitutil
 from kankan.boardreader import LIVE, BoardReader
 from kankan.refstore import card_ref, instance_ref
 from kankan import (analysis, boardconfig, boardsettings, checklists, clock, dispatcher, dispatcherstate, globalcommands,
-                    instances, model_catalog, teamreview, usage)
+                    instances, messages, model_catalog, teamreview, usage)
 from kankan.cards import Record
 from kankan.config import save_config
 from kankan.errors import KankanError, Status
@@ -346,7 +346,7 @@ def test_cycle_runs_the_steps_in_order(project):
     assert report.steps == ["read", "recovery", "limit_reassign", "convergence", "stale_prefixes", "suite_tickets",
                             "normalization", "unheld", "control_cards", "global_commands", "label_reports", "branch_reports", "heading_reports",
                             "repairs", "resume_gc", "settings", "implementer_labels", "agent_reports", "inspector", "obsolete_instances", "dispatch",
-                            "overlap_reports", "dependency_reports", "idle"]
+                            "overlap_reports", "dependency_reports", "reserve_reports", "idle"]
     assert report.errors == {}
     assert dispatcherstate.load(project.paths).cycle == 1
 
@@ -944,3 +944,409 @@ def test_excluding_a_begun_cards_harness_leaves_it_with_its_agent(project, fake)
     run(project)
     record = record_of(project, raw["id"])
     assert (record.holder, record.holder_type) == (holder, holder_type)
+
+
+# ---------------------------------------------------------------------- the usage reserve (usage-reserve T§5-§9)
+
+RESERVED_TEXT = "part of the usage allowance is reserved"
+DAY = 86400
+
+
+@pytest.fixture
+def later(monkeypatch, virtual_time):
+    """A clock that the test moves: ``later[0]`` seconds after the start."""
+    started = datetime.now(timezone.utc)
+    monkeypatch.setattr(clock, "now", lambda: started + timedelta(seconds=virtual_time[0]))
+    return virtual_time
+
+
+def reading(project, harness, short=85.0, short_in=7200, week=20.0, week_in=3 * DAY, age=0):
+    """A reading of ``harness``, ``age`` seconds old: the used percentages and the seconds to each reset (None when
+    not reported). Returns the two reset times."""
+    at = clock.now().timestamp() - age
+    resets = [None if seconds is None else int(clock.now().timestamp()) + seconds for seconds in (short_in, week_in)]
+    adapter = boardsettings.adapters_for(project)[harness]
+    usage._store(usage.cache_key(adapter), {"short": {"name": "5h", "used": short, "resets_at": resets[0]},
+                                            "week": {"name": "week", "used": week, "resets_at": resets[1]},
+                                            "at": at, "tried_at": at, "error": None})
+    return resets
+
+
+def reserve_item(harness, limit=80):
+    return f"reserve {harness} usage above {limit}%"
+
+
+def tick_reserve(project, fake, *harnesses):
+    """The cycle that creates the items of the `Global Commands` card, then the user's ticks."""
+    run(project)
+    for harness in harnesses:
+        tick_command(fake, project, reserve_item(harness))
+
+
+def reserve_comments(fake, raw):
+    return comments_with(fake, raw["id"], RESERVED_TEXT)
+
+
+def waiting_card(project, fake, list_name="impl", title="Card"):
+    return fake.add_card(project.cfg.lists[list_name], title)
+
+
+def release(project, fake, raw):
+    """The agent of ``raw`` is done with it: the card leaves the phases and nobody holds it."""
+    fake.user_move(raw["id"], project.cfg.lists["done"])
+    value = project.refs.read(card_ref(raw["id"]))
+    record = Record.from_blob(value.meta).evolve(holder=None, holder_type=None, assignment=None, held=None)
+    assert project.refs.update(card_ref(raw["id"]), project.refs.write_blob(record.to_dict()), value.oid)
+
+
+@pytest.mark.parametrize("short, short_in, week, week_in, holds", [
+    (85, 7200, 40, 3 * DAY, True), (85, 1500, 40, 3 * DAY, False), (85, 1500, 82, 3 * DAY, True),
+    (50, 7200, 90, 2700, False), (85, 1500, 95, 2400, False)])
+def test_a_card_waits_exactly_when_a_row_of_the_table_holds_the_reserve(project, fake, short, short_in, week,
+                                                                        week_in, holds):
+    """usage-reserve F§8 test 3."""
+    reading(project, "claude", short, short_in, week, week_in)
+    tick_reserve(project, fake, "claude")
+    raw = waiting_card(project, fake)
+    report = run(project)
+    if holds:
+        assert not report.assignments and report.reasons[raw["id"]].startswith("claude usage reserved above 80%")
+    else:
+        assert assigned_cards(report) == [raw["id"]] and not reserve_comments(fake, raw)
+
+
+def test_one_comment_for_a_reserved_wait_over_cycles_and_a_restart_until_the_item_is_unticked(project, fake):
+    """usage-reserve F§8 test 4."""
+    reset, _ = reading(project, "claude")
+    tick_reserve(project, fake, "claude")
+    raw = waiting_card(project, fake)
+    report = run(project)
+    assert report.reasons[raw["id"]] == f"claude {messages.reserved_reason(80, reset - 1800)}"
+    for _ in range(3):
+        run(project)  # each takes the dispatcher's lease anew, as a restart does
+    [comment] = reserve_comments(fake, raw)
+    commands = next(c for c in fake.state["cards"].values() if c["name"] == boardconfig.GLOBAL_TITLE)
+    assert f"- `claude`: reserved above 80%, 5h 85% used; takes new cards again from " \
+        f"{messages.local_time(reset - 1800)}" in comment
+    assert f"[Global Commands](https://trello.com/c/{commands['shortLink']})" in comment
+    assert "`usage_limits` in `kankan.tune/config.local.properties`" in comment and "Force start" not in comment
+    tick_command(fake, project, reserve_item("claude"), False)
+    assert assigned_cards(run(project)) == [raw["id"]]
+    assert len(reserve_comments(fake, raw)) == 1
+    assert not dispatcherstate.load(project.paths).reserve_reported
+
+
+@pytest.mark.parametrize("minutes, free_after", [(None, 7200 - 1800), (60, 7200 - 3600), (0, 7200)])
+def test_the_reserve_ends_the_configured_time_before_the_reset(project, fake, later, minutes, free_after):
+    """usage-reserve F§8 test 5: with 0 minutes only the reset itself ends it."""
+    if minutes is not None:
+        write_settings(project.main_checkout, {"usage_reserve_short_minutes": minutes})
+    reset, week_reset = reading(project, "claude")
+    tick_reserve(project, fake, "claude")
+    raw = waiting_card(project, fake)
+    end = reset - (30 if minutes is None else minutes) * 60
+    later[0] = free_after - 120
+    reading(project, "claude", short_in=reset - int(clock.now().timestamp()))
+    report = run(project)
+    assert report.reasons[raw["id"]] == f"claude {messages.reserved_reason(80, end)}"
+    later[0] = free_after + 120
+    reading(project, "claude", short_in=reset - int(clock.now().timestamp()))
+    assert assigned_cards(run(project)) == [raw["id"]]
+
+
+def test_no_comment_while_the_other_harness_is_busy_and_it_takes_the_card_when_free(project, fake):
+    """usage-reserve F§8 test 6."""
+    both_types(project)
+    reading(project, "claude")
+    reading(project, "codex", short=10)
+    tick_reserve(project, fake, "claude")
+    first = waiting_card(project, fake, title="First")
+    assert assigned_cards(run(project)) == [first["id"]]
+    second = waiting_card(project, fake, title="Second")
+    report = run(project)
+    assert report.reasons[second["id"]].startswith("claude usage reserved above 80%")
+    assert not reserve_comments(fake, second)
+    release(project, fake, first)
+    run(project)  # the released instance is idle, then removed, before the next card is given
+    run(project)
+    assert record_of(project, second["id"]).holder_type == CODEX
+
+
+def test_one_comment_names_both_harnesses_when_the_busy_one_becomes_reserved_too(project, fake):
+    """usage-reserve F§8 test 7."""
+    both_types(project)
+    reading(project, "claude")
+    reading(project, "codex", short=10)
+    tick_reserve(project, fake, "claude", "codex")
+    first = waiting_card(project, fake, title="First")
+    run(project)
+    second = waiting_card(project, fake, title="Second")
+    run(project)
+    assert not reserve_comments(fake, second)
+    reading(project, "codex", short=90, short_in=10800)
+    run(project)
+    run(project)
+    [comment] = reserve_comments(fake, second)
+    assert "- `claude`: reserved above 80%" in comment and "- `codex`: reserved above 80%, 5h 90% used" in comment
+    assert record_of(project, first["id"]).holder_type == CODEX
+
+
+def test_a_harness_reserved_after_the_comment_gets_a_second_one_naming_it(project, fake):
+    """usage-reserve F§6: another comment only for a harness not named before."""
+    both_types(project)
+    reading(project, "claude")
+    reading(project, "codex", short=10)
+    tick_reserve(project, fake, "claude", "codex")
+    add_item(project, (raw := waiting_card(project, fake))["id"], checklists.WORKFLOW,
+             "do not use codex for implementation", True)
+    run(project)
+    [first] = reserve_comments(fake, raw)
+    assert "codex" not in first
+    reading(project, "codex", short=90)
+    checklist = next(c for c in fake.state["checklists"].values()
+                     if c["idCard"] == raw["id"] and c["name"] == checklists.WORKFLOW)
+    fake.user_tick_check_item(raw["id"], checklist["checkItems"][-1]["id"], False)
+    run(project)
+    run(project)
+    [_, second] = reserve_comments(fake, raw)
+    assert "`codex`" in second and "`claude`" in second
+
+
+def test_a_card_sent_back_loses_the_label_of_a_reserved_harness_and_another_takes_it(project, fake):
+    """usage-reserve F§8 test 8."""
+    both_types(project)
+    reading(project, "claude")
+    reading(project, "codex", short=10)
+    tick_reserve(project, fake, "claude")
+    raw, label = sent_back(project, fake, "Back", review_cycle=1)
+    report = run(project)
+    assert (raw["id"], "implementer_label_removed") in report.unheld
+    assert label not in fake.state["cards"][raw["id"]]["idLabels"]
+    record = record_of(project, raw["id"])
+    assert record.holder_type == CODEX
+
+
+def test_a_card_restricted_to_the_reserved_harness_keeps_its_label_waits_and_is_commented(project, fake):
+    """usage-reserve F§8 test 8, with `only use claude`."""
+    both_types(project)
+    reading(project, "claude")
+    reading(project, "codex", short=10)
+    tick_reserve(project, fake, "claude")
+    raw, label = sent_back(project, fake, "Back")
+    add_item(project, raw["id"], checklists.WORKFLOW, "only use claude for implementation", True)
+    report = run(project)
+    assert (raw["id"], "implementer_label_removed") not in report.unheld and not report.assignments
+    assert label in fake.state["cards"][raw["id"]]["idLabels"]
+    assert len(reserve_comments(fake, raw)) == 1
+
+
+@pytest.mark.parametrize("other", ["paused", "used up", "reserved", "single type"])
+def test_the_label_stays_while_no_other_harness_can_take_over(project, fake, other):
+    """usage-reserve T§6."""
+    if other != "single type":
+        both_types(project)
+    reading(project, "claude")
+    if other != "single type":
+        reading(project, "codex", short={"paused": 10, "used up": 100, "reserved": 90}[other])
+    tick_reserve(project, fake, "claude", *(["codex"] if other == "reserved" else []))
+    if other == "paused":
+        tick_command(fake, project, "pause codex")
+    raw, label = sent_back(project, fake, "Back")
+    report = run(project)
+    assert (raw["id"], "implementer_label_removed") not in report.unheld and not report.assignments
+    assert label in fake.state["cards"][raw["id"]]["idLabels"]
+    assert record_of(project, raw["id"]).implementer_type == CLAUDE
+
+
+def test_a_held_card_keeps_its_label_and_agent_when_the_reserve_begins_and_no_other_is_taken(project, fake):
+    """usage-reserve F§8 test 12."""
+    project.cfg.agents = {"phases": {"impl": [{"type": CLAUDE, "max": 2}, {"type": CODEX, "max": 1}]}}
+    save_config(project.paths, project.cfg)
+    reading(project, "claude")
+    reading(project, "codex", short=10)
+    tick_reserve(project, fake, "claude")
+    held, label = sent_back(project, fake, "At work", holder="impl-claude-1", holder_type=CLAUDE,
+                            assignment="a" * 16, held="active", session="session")
+    other = waiting_card(project, fake, title="Other")
+    add_item(project, other["id"], checklists.WORKFLOW, "only use claude for implementation", True)
+    report = run(project)
+    assert not report.assignments
+    assert label in fake.state["cards"][held["id"]]["idLabels"]
+    assert record_of(project, held["id"]).holder == "impl-claude-1"
+    assert record_of(project, other["id"]) is None
+
+
+def test_a_reading_too_old_leaves_the_item_ticked_and_the_harness_free(project, fake):
+    """usage-reserve F§8 test 13."""
+    reading(project, "claude")
+    tick_reserve(project, fake, "claude")
+    raw = waiting_card(project, fake)
+    run(project)
+    reading(project, "claude", age=usage.KEEP_SECONDS + 60)
+    assert assigned_cards(run(project)) == [raw["id"]]
+    commands = next(c for c in fake.state["cards"].values() if c["name"] == boardconfig.GLOBAL_TITLE)
+    assert items(fake, commands["id"], "Commands")[reserve_item("claude")] is True
+
+
+def test_a_used_up_harness_waits_without_a_reserve_comment(project, fake):
+    """usage-reserve F§8 test 14."""
+    reading(project, "claude", short=100)
+    tick_reserve(project, fake, "claude")
+    raw = waiting_card(project, fake)
+    report = run(project)
+    assert report.reasons[raw["id"]].startswith("claude allowance used up, resets ")
+    assert not reserve_comments(fake, raw)
+
+
+def test_a_card_in_integration_is_commented(project, fake):
+    """usage-reserve F§6 in the integration phase."""
+    reading(project, "claude")
+    tick_reserve(project, fake, "claude")
+    raw = waiting_card(project, fake, "integration")
+    run(project)
+    assert len(reserve_comments(fake, raw)) == 1
+    assert dispatcherstate.load(project.paths).reserve_reported[raw["id"]]["phase"] == "integration"
+
+
+def test_the_comment_names_every_window_that_holds_and_omits_an_unknown_end(project, fake):
+    """usage-reserve F§6."""
+    reading(project, "claude", short=85.9, short_in=None, week=91, week_in=3 * DAY)
+    tick_reserve(project, fake, "claude")
+    raw = waiting_card(project, fake)
+    run(project)
+    [comment] = reserve_comments(fake, raw)
+    assert "- `claude`: reserved above 80%, 5h 85% used, week 91% used\n" in comment
+    assert "takes new cards again" not in comment
+
+
+@pytest.mark.parametrize("name", ["config.properties", "config.local.properties"])
+def test_the_comment_names_the_file_that_sets_the_limit(project, fake, name):
+    """usage-reserve T§9."""
+    folder = project.main_checkout / "kankan.tune"
+    folder.mkdir(exist_ok=True)
+    (folder / name).write_text("usage_limits=claude: 70\n", encoding="utf-8")
+    reading(project, "claude", short=75)
+    run(project)
+    tick_command(fake, project, reserve_item("claude", 70))
+    raw = waiting_card(project, fake)
+    run(project)
+    [comment] = reserve_comments(fake, raw)
+    assert f"`usage_limits` in `kankan.tune/{name}`" in comment and "reserved above 70%" in comment
+
+
+def test_the_comment_has_no_link_with_two_global_commands_cards(project, fake):
+    """usage-reserve T§9: the name alone."""
+    reading(project, "claude")
+    tick_reserve(project, fake, "claude")
+    run(project)
+    fake.add_card(project.cfg.lists["kankan"], boardconfig.GLOBAL_TITLE)
+    raw = waiting_card(project, fake)
+    run(project)
+    [comment] = reserve_comments(fake, raw)
+    assert "item on Global Commands," in comment
+
+
+def test_a_card_that_left_its_list_and_waits_again_gets_a_new_comment(project, fake):
+    """usage-reserve F§6: one comment per wait."""
+    reading(project, "claude")
+    tick_reserve(project, fake, "claude")
+    raw = waiting_card(project, fake)
+    run(project)
+    fake.user_move(raw["id"], project.cfg.lists["done"])
+    run(project)
+    assert raw["id"] not in dispatcherstate.load(project.paths).reserve_reported
+    fake.user_move(raw["id"], project.cfg.lists["impl"])
+    run(project)
+    assert len(reserve_comments(fake, raw)) == 2
+
+
+@pytest.mark.parametrize("then", ["retried", "held", "only busy", "reserved too"])
+def test_a_failed_comment_is_retried_only_while_the_card_still_waits_for_the_reserve(project, fake, monkeypatch, then):
+    """usage-reserve T§9."""
+    both_types(project)
+    reading(project, "claude")
+    reading(project, "codex", short=10)
+    tick_reserve(project, fake, "claude", "codex")
+    raw = waiting_card(project, fake)
+    add_item(project, raw["id"], checklists.WORKFLOW, "do not use codex for implementation", True)
+    real = type(project.trello).comment_once
+
+    def failing(self, card_id, text, op_id):
+        raise KankanError(Status.NETWORK_ERROR, "down")
+    monkeypatch.setattr(type(project.trello), "comment_once", failing)
+    run(project)
+    assert not reserve_comments(fake, raw)
+    assert dispatcherstate.load(project.paths).reserve_reported[raw["id"]]["posted"] is False
+    monkeypatch.setattr(type(project.trello), "comment_once", real)
+    if then == "held":
+        fake.user_label(raw["id"], project.cfg.labels["hold"])
+    elif then != "retried":
+        checklist = next(c for c in fake.state["checklists"].values()
+                         if c["idCard"] == raw["id"] and c["name"] == checklists.WORKFLOW)
+        fake.user_tick_check_item(raw["id"], checklist["checkItems"][-1]["id"], False)
+        if then == "only busy":
+            fake.add_card(project.cfg.lists["impl"], "Busy", pos=1)  # above: it takes Codex first
+        else:
+            reading(project, "codex", short=90)
+    run(project)
+    posted = reserve_comments(fake, raw)
+    assert len(posted) == (0 if then in ("held", "only busy") else 1)
+    assert record_of(project, raw["id"]) is None  # still waiting
+    if then == "reserved too":
+        assert "`codex`" in posted[0]
+
+
+def test_a_dispatcher_that_lost_its_lease_posts_nothing(project, fake, monkeypatch):
+    """usage-reserve T§9."""
+    reading(project, "claude")
+    tick_reserve(project, fake, "claude")
+    raw = waiting_card(project, fake)
+    steps = dispatcher.STEPS
+    real = dict(steps)["reserve_reports"]
+
+    def fenced(cycle):
+        dispatcher.occupy_lease(project)
+        real(cycle)
+    monkeypatch.setattr(dispatcher, "STEPS", [(name, fenced if name == "reserve_reports" else step)
+                                              for name, step in steps])
+    run(project)
+    assert not reserve_comments(fake, raw)
+    assert not dispatcherstate.load(project.paths).reserve_reported
+
+
+@pytest.mark.parametrize("status, commented", [("needed", False), ("timeout", False), ("failed", False),
+                                               ("rejected", True)])
+def test_a_pending_model_check_of_another_harness_holds_the_comment_back(project, fake, monkeypatch, status,
+                                                                        commented):
+    """usage-reserve F§6."""
+    both_types(project)
+    monkeypatch.setattr(boardsettings, "check_status",
+                        lambda project, agent_type: status if agent_type.harness == "codex" else "ok")
+    reading(project, "claude")
+    tick_reserve(project, fake, "claude")
+    raw = waiting_card(project, fake)
+    run(project)
+    assert bool(reserve_comments(fake, raw)) is commented
+
+
+def test_a_logged_out_harness_does_not_hold_the_comment_back_even_with_a_pending_check(project, fake, monkeypatch):
+    """usage-reserve F§6."""
+    both_types(project)
+    monkeypatch.setattr(boardsettings, "check_status",
+                        lambda project, agent_type: "needed" if agent_type.harness == "codex" else "ok")
+    monkeypatch.setattr(dispatcher.login, "out", lambda paths: {"codex"})
+    reading(project, "claude")
+    tick_reserve(project, fake, "claude")
+    raw = waiting_card(project, fake)
+    run(project)
+    assert len(reserve_comments(fake, raw)) == 1
+
+
+def test_no_comment_while_the_usage_of_another_harness_is_being_read(project, fake, readings):
+    """usage-reserve F§6: the card waits for the reading."""
+    both_types(project)
+    reading(project, "claude")
+    tick_reserve(project, fake, "claude")
+    raw = waiting_card(project, fake)
+    report = run(project)
+    assert report.reasons[raw["id"]] == dispatcher.READING_USAGE and not reserve_comments(fake, raw)

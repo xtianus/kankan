@@ -14,9 +14,9 @@ from typing import TYPE_CHECKING, Any, ContextManager, Iterator, Optional
 from kankan import gitutil
 from kankan.config import FileLockTimeout, Paths, file_lock, project_lock
 from kankan.errors import KankanError, Status
-from kankan.model_catalog import AgentType
+from kankan.model_catalog import AgentType, is_free
 from kankan.trello import Card
-from kankan import boardsettings, checklists, globalcommands, instances, login, messages, worktrees
+from kankan import boardsettings, checklists, globalcommands, instances, login, messages, reserve as reserves, worktrees
 from kankan.adapters import expand, has_full_access, has_shipped_full_access, load_adapter
 
 if TYPE_CHECKING:
@@ -181,11 +181,13 @@ class Facts:
     paused: dict[str, Optional[float]]
     card_key: str  # the setting card whose type ``cost_refused`` judges
     prompt: bool  # whether the request reaches the harness in a prompt file
+    reserved: dict[str, str]  # harness -> why its paid types are left out (usage-reserve T§7), without its name
 
 
-def facts(project: Project, card_key: str, prompt: bool) -> Facts:
+def facts(project: Project, card_key: str, prompt: bool, *, reserve: bool) -> Facts:
+    """``reserve`` says whether the usage reserve leaves types out; it has no default so that every caller chooses."""
     return Facts(boardsettings.limit_blocks(project), set(login.out(project.paths)), globalcommands.paused(project),
-                 card_key, prompt)
+                 card_key, prompt, reserves.left_out(project) if reserve else {})
 
 
 def with_prompt(argv: list[str], prompt_file: Path) -> list[str]:
@@ -219,6 +221,8 @@ def unavailable(project: Project, agent_type: AgentType, facts: Facts) -> Option
                                                   reason=boardsettings.limit_text(episode, harness))
     if status == "rejected":
         return messages.TEAMREVIEW_MODEL_REJECTED.format(harness=harness)
+    if harness in facts.reserved and not is_free({harness: adapter}, agent_type):
+        return messages.TEAMREVIEW_LIMITED.format(harness=harness, reason=facts.reserved[harness])
     return None
 
 
@@ -228,7 +232,7 @@ def teammates(project: Project, prompt_file: Path | None = None, *, cwd: Path | 
     notes: list[str] = []
     available: list[Teammate] = []
     if skip_reason is None:
-        read = facts(project, boardsettings.TEAMREVIEW, prompt_file is not None)
+        read = facts(project, boardsettings.TEAMREVIEW, prompt_file is not None, reserve=True)
         for agent_type in boardsettings.teammates(project):
             reason = unavailable(project, agent_type, read)
             if reason is not None:

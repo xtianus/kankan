@@ -9,6 +9,8 @@ set, workflow T§4.2), ``ilabel_reported`` (card ID -> the label version reporte
 ``dependency_details`` (card ID -> ``{"phase", "dependencies"}`` of the last cycle's dependency wait, dependency-waits
 T§4), ``agents_reported`` (card ID -> ``{"key", "episode", "posted"}`` of the report of a card no configured agent
 may take, unavailable-agents T§3) and ``dependency_waits`` (card ID -> the comment journal of its current wait, dependency-waits T§3),
+``reserve_reported`` (card ID -> ``{"phase", "op", "named", "posted"}`` of the comment on its wait for a usage reserve,
+usage-reserve T§9),
 ``stop_requested`` (written by ``kankan stop --graceful`` and cleared by ``up``) and ``convergence_failures``.
 
 Every change is a read-modify-write under ``dispatcher.state.lock`` (an inner lock, like an instance's state lock:
@@ -46,6 +48,7 @@ class DispatcherState:
     stop_requested: bool = False
     convergence_failures: dict[str, int] = field(default_factory=dict)
     agents_reported: dict[str, Any] = field(default_factory=dict)
+    reserve_reported: dict[str, Any] = field(default_factory=dict)
     gc_at: Optional[float] = None  # the last `Resume` collection (every 10 minutes, workflow T§4.2)
 
     @classmethod

@@ -85,6 +85,8 @@ The user can ask for a release without tests. It needs no test command, prepares
 
 ## 4. The test command
 
+The usage reserve is ignored when choosing this agent ([usage-reserve F§5](usage-reserve_spec_functional.md#5-what-the-reserve-does)).
+
 Without a test command, `kankan release` stops:
 
 > This project has no test command, so kankan does not know how to run the full suite. Set `test_command` in `kankan.tune/config.local.properties`, or run `kankan release --find-test-command` to have an agent look for it. To release without tests, run `kankan release --skip-tests`.

@@ -663,6 +663,9 @@ def test_init_updates_outdated_global_commands(git_repo, env):
     run(git_repo, board, said=said)
     assert card["desc"] == messages.GLOBAL_DESC
     assert messages.GLOBAL_CARD_UPDATED in said
+    assert "reserve <harness> usage above" in card["desc"]
+    assert "#usage_limits=claude: 80, codex: 80, devin: 80\n" in props(git_repo).splitlines(keepends=True)
+    assert "#usage_reserve_week_minutes=60\n" in props(git_repo).splitlines(keepends=True)
 
 
 def test_init_explains_release_before_the_skip_full_question(git_repo, env):

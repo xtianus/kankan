@@ -24,7 +24,7 @@ Steps 1 to 6 each start with their tests from T§13, seen failing before the cod
 2. **Items and state** (T§3). `kankan/globalcommands.py`: the key `RESERVE`, `parse`, the item's name, `load_reserves`, `save` with both keys, the three rules in `run`, `wanted`, the deletion of a ticked item in `_write`, the log events. `kankan/messages.py`: `GLOBAL_DESC`. Tests: `tests/test_globalcommands.py`, `tests/test_init.py`, `tests/test_doctor.py`.
 3. **Whether a reserve holds** (T§4). `kankan/usage.py`: the window names of `Allowance`. `kankan/reserve.py`: `Reserve`, `in_force`, `left_out`. `kankan/messages.py`: the text of the reserve. Tests: `tests/test_usage.py`, `tests/test_reserve.py`.
 4. **Choosing a type** (T§5, T§6). `kankan/workflow.py`: `Context.reserved`. `kankan/model_catalog.py`: the function that tells whether a type is free, used by `dispatcher.context`. `kankan/dispatcher.py`: first extract the obstacles of a type from `_takers` without changing behaviour, and run `tests/test_choose_type.py`; then add the held types, the reason and the implementer label. Tests: `tests/test_choose_type.py`, `tests/test_dispatcher_cycle.py`.
-5. **The comment** (T§9). `kankan/dispatcher.py`: `reserve_waits`, the step `reserve_reports` and its place in `STEPS`. `kankan/dispatcherstate.py`: `reserve_reported`, also in the module's description. `kankan/messages.py`: the comment. Tests: `tests/test_dispatcher_cycle.py`.
+5. **The comment** (T§9). `kankan/dispatcher.py`: `reserve_waits`, the step `reserve_reports` and its place in `STEPS`. `kankan/dispatcherstate.py`: `reserve_reported`, also in the module's description. `kankan/messages.py`: the comment. Tests: `tests/test_dispatcher_cycle.py`, `tests/test_dispatcher_crash.py`.
 6. **Teammates, partners and status** (T§7, T§10). `kankan/teamreview.py`, `kankan/partners.py`, `kankan/releasefind.py`, `kankan/diag.py`, `kankan/messages.py`. Tests: `tests/test_teamreview.py`, `tests/test_partners.py`, `tests/test_release_find.py`, `tests/test_inspector_dispatch.py`, `tests/test_status.py`.
 7. **Acceptance index.** `tests/test_acceptance_index.py`: `usage-reserve` in `ACCEPTANCE` and in `SECTIONS` (section 8), with tests 18 to 20 in a mapping `LATER` of the tests that another card brings.
 8. **Documents.**
@@ -45,7 +45,6 @@ Steps 1 to 6 each start with their tests from T§13, seen failing before the cod
 ## Affected files
 
 - `aiknowledge/globalcommands.md`
-- `aiknowledge/index.md`
 - `aiknowledge/workflow.md`
 - `aiplans/usage-reserve_plan.md`
 - `aispecs/global-pause_spec_functional.md`
@@ -85,6 +84,7 @@ Steps 1 to 6 each start with their tests from T§13, seen failing before the cod
 - `kankan/workflow.py`
 - `tests/test_acceptance_index.py`
 - `tests/test_choose_type.py`
+- `tests/test_dispatcher_crash.py`
 - `tests/test_dispatcher_cycle.py`
 - `tests/test_doctor.py`
 - `tests/test_globalcommands.py`

@@ -47,6 +47,8 @@ The choice is **frozen per task**: the first agent command of an implementation 
 
 ## 5. The `kankan partner` command
 
+A paid type of a harness that is reserved or, with its reserve on, used up is also left out, with that reason ([usage-reserve T§7](usage-reserve_spec_technical.md#7-teammates-and-partners)).
+
 **Implements F§4, F§5, F§7.** One agent command with subcommands, registered in `agentcmds.COMMANDS` as `partner` for phase `impl` and kinds `task` and `merge_request`; a new module `partners.py` holds its logic.
 
 | Subcommand | Arguments | Result |

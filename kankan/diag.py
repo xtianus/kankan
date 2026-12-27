@@ -25,6 +25,7 @@ from kankan.model_catalog import AgentType, cost, parse_type
 from kankan import (adapters, boardconfig, boardsettings, cards, cardsections, config, controlcards, deps,
                     dispatcherstate, ibranches, instances, instancestate, login, messages, notify, prefix, promptcache,
                     tune, usage, workflow, worktrees)
+from kankan import reserve as reserves
 
 if TYPE_CHECKING:
     from kankan.tmux import Tmux
@@ -302,6 +303,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
                                for harness, episode in sorted(boardsettings.limit_blocks(project).items())},
         "paused": {harness: None if end is None else clock.iso(datetime.fromtimestamp(end, timezone.utc))
                    for harness, end in globalcommands.paused(project).items()},
+        "usage_reserve": [] if adapter_error else _reserve_entries(project),
         "usage": [] if adapter_error else usage.status_entries(project),
         "integration": integration_branches(project),
         "settings_problems": project.settings.problems(),
@@ -309,6 +311,22 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
         "inspector": _inspector_entries(project, snap),
         "settings_in_progress": settings_in_progress(project, settings_state) if not adapter_error else [],
     }
+
+
+def _reserve_entries(project: Project) -> List[Dict[str, Any]]:
+    """Usage-reserve T§10: the reserves that are on, with whether each holds and when it ends."""
+    return [{"harness": harness, "limit": found.limit, "holds": found.holds,
+             "until": None if found.until is None else clock.iso(datetime.fromtimestamp(found.until, timezone.utc))}
+            for harness, found in reserves.in_force(project).items()]
+
+
+def _reserve_item(entry: Mapping[str, Any]) -> str:
+    if not entry["holds"]:
+        return messages.STATUS_RESERVE_ITEM.format(harness=entry["harness"], limit=entry["limit"])
+    if entry["until"] is None:
+        return messages.STATUS_RESERVE_HOLDS.format(harness=entry["harness"], limit=entry["limit"])
+    return messages.STATUS_RESERVE_UNTIL.format(harness=entry["harness"], limit=entry["limit"],
+                                                until=_clock(entry["until"]))
 
 
 def _optional_settings(project: Project, state: boardconfig.SettingsState, loaded: Optional[Mapping[str, Adapter]]
@@ -524,6 +542,8 @@ def status_text(data: Dict[str, Any]) -> str:
         lines.append(messages.STATUS_PAUSED.format(harnesses=", ".join(
             harness if end is None else messages.STATUS_PAUSED_UNTIL.format(harness=harness, until=_clock(end))
             for harness, end in data["paused"].items())))
+    if data.get("usage_reserve"):
+        lines.append(messages.STATUS_RESERVE.format(harnesses=", ".join(map(_reserve_item, data["usage_reserve"]))))
     if data.get("usage"):
         lines.append(messages.STATUS_USAGE)
         lines += [f"  {_usage_line(entry)}" for entry in data["usage"]]
