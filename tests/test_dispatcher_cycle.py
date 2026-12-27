@@ -1296,6 +1296,17 @@ def test_a_failed_comment_is_retried_only_while_the_card_still_waits_for_the_res
         assert "`codex`" in posted[0]
 
 
+@pytest.mark.parametrize("entry", ["text", {"phase": "impl"}, {"phase": "impl", "op": "1", "posted": True, "named": 3}])
+def test_a_malformed_reserve_entry_is_replaced_and_the_comment_is_posted(project, fake, entry):
+    """usage-reserve T§9: it never stops the comments of the other cards."""
+    reading(project, "claude")
+    tick_reserve(project, fake, "claude")
+    raw = waiting_card(project, fake)
+    dispatcherstate.update(project.paths, lambda state: state.reserve_reported.update({raw["id"]: entry}))
+    assert "reserve_reports" not in run(project).errors
+    assert len(reserve_comments(fake, raw)) == 1
+
+
 def test_a_dispatcher_that_lost_its_lease_posts_nothing(project, fake, monkeypatch):
     """usage-reserve T§9."""
     reading(project, "claude")

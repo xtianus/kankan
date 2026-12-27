@@ -1931,7 +1931,9 @@ def _reserve_reports(cycle: Cycle) -> None:
     def ended(card_id: str, entry: Any) -> bool:
         card, record = cycle.snapshot.cards.get(card_id), cycle.records.get(card_id)
         return (card_id in assigned or (record is not None and bool(record.holder)) or card is None or card.closed
-                or not isinstance(entry, dict) or card.list_id != project.cfg.lists.get(str(entry.get("phase"))))
+                or not isinstance(entry, dict) or not isinstance(entry.get("named"), list)
+                or not {"op", "posted"} <= entry.keys()  # malformed: as if the wait began now
+                or card.list_id != project.cfg.lists.get(str(entry.get("phase"))))
 
     def advance(state: dispatcherstate.DispatcherState) -> dict[str, Any]:
         entries = state.reserve_reported
