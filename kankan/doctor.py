@@ -404,13 +404,13 @@ def _check_suite_folder(raw: str, fix: bool) -> Check:
     return Check("suite-folder", OK, messages.DOCTOR_SUITE_FOLDER_OK.format(folder=raw))
 
 
-_TUNE_ENTRIES = {"readme.md", ".gitignore", tune.COMMITTED_FILE, tune.LOCAL_FILE, "agents.json", "skills-override",
-                 "skills-extend"}
+_TUNE_FOLDERS = {"skills-override", "skills-extend"}
 
 
 def check_tune(main_checkout: Path, fix: bool) -> List[Check]:
     """The ``kankan.tune`` structure (skills technical §3.4): missing files created (never a user's file changed),
-    unknown folders reported, an unreadable or empty ``SKILL.md`` reported (it is ignored)."""
+    unknown folders reported, an unreadable or empty ``SKILL.md`` reported (it is ignored). Files are not reported: a
+    project may keep its own there, such as the script of ``phase_check_command``."""
     folder = main_checkout / tune.TUNE_DIR
     created = tune.ensure_structure(main_checkout, write=fix)
     checks: List[Check] = []
@@ -422,7 +422,7 @@ def check_tune(main_checkout: Path, fix: bool) -> List[Check]:
     empty: List[str] = []
     if folder.is_dir():
         unknown += [f"{tune.TUNE_DIR}/{entry.name}" for entry in sorted(folder.iterdir())
-                    if entry.name not in _TUNE_ENTRIES and not entry.name.startswith(".")]
+                    if entry.is_dir() and entry.name not in _TUNE_FOLDERS and not entry.name.startswith(".")]
         for kind in ("skills-override", "skills-extend"):
             base = folder / kind
             if not base.is_dir():

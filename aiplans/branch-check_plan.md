@@ -60,6 +60,7 @@ The check starts on this repository's own cards only when the user's checkout ha
 - `kankan/VERSION`
 - `kankan/agentcmds.py`
 - `kankan/analysis.py`
+- `kankan/doctor.py`
 - `kankan/integrate.py`
 - `kankan/messages.py`
 - `kankan/phasecheck.py`
@@ -72,6 +73,7 @@ The check starts on this repository's own cards only when the user's checkout ha
 - `tests/test_acceptance_index.py`
 - `tests/test_analysis_steps.py`
 - `tests/test_check_version.py`
+- `tests/test_doctor.py`
 - `tests/test_integrate.py`
 - `tests/test_phase_check.py`
 - `tests/test_skill_texts.py`

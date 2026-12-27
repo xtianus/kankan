@@ -176,6 +176,8 @@ kankan.tune/
 
 Files of the folder that are not about skills: `config.properties` and `config.local.properties`, the repository's and the clone's customization of kankan, its workflow defaults and every setting the user may edit ([ops §2.5](workflowops_spec_functional.md#25-workflow-customization)), with the `.gitignore` that keeps the local one out of Git; and `agents.json`, the project's override of the harness adapters ([agents §2](workflowagents_spec_functional.md#2-harnesses-and-adapters)), which the user creates when needed.
 
+A project may also keep files of its own at the top of the folder, such as the script its `phase_check_command` runs: kankan never changes them, and `doctor` does not report them. An unknown folder there is reported.
+
 **Creation.** `kankan init` and `kankan doctor` create the folder structure with every `readme.md` when they are missing, and never change a file the user wrote, except that `init` writes the keys of `config.properties` it asks about, and `init` and `doctor` keep both properties files documented, never changing a value the user set ([ops §2.5](workflowops_spec_functional.md#25-workflow-customization)); `doctor`, asked only to report, reports missing ones. The user commits the folder.
 
 **When it applies.** The folder is read from the working tree of the main checkout (the clone bound to the board) at the start of every task, so an edit applies from the next task (the settings of `config.properties` follow [ops §2.5](workflowops_spec_functional.md#25-workflow-customization)); an agent already working keeps the skills it read. Each task's claim comment says when the effective skills of the phase are overridden or extended. `kankan skill show <skill>` prints the effective text.

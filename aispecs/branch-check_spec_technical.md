@@ -90,7 +90,7 @@ An answer from `sync` with the data key `conflicts` still means a conflict. A re
 
 ## 7. The script of this repository
 
-`kankan.tune/check-version.py`, standard library only, in no package: kankan's checks of `kankan.tune` ignore it, and it changes nothing in the installed program. The setting in `kankan.tune/config.properties`:
+`kankan.tune/check-version.py`, standard library only, in no package: `kankan doctor` reports only unknown folders of `kankan.tune`, never files ([skills T§3.4](workflowskills_spec_technical.md#34-the-folder)), and it changes nothing in the installed program. The setting in `kankan.tune/config.properties`:
 
 ```
 phase_check_command=python3 -I "$KANKAN_MAIN_CHECKOUT/kankan.tune/check-version.py"
@@ -117,6 +117,7 @@ The rule was tried as a prototype on the last 80 merges of `kankan-agents`: it r
 - [workflow F§6.2, F§6.5, F§6.6, F§6.7 and F§9.1](workflow_spec_functional.md): a sentence each with the reference to F§2.2.
 - [workflow T§7.3, T§8.3, T§9, T§10.1 and T§10.4](workflow_spec_technical.md): the reference to [§4](#4-where-it-is-called).
 - [ops F§2.5](workflowops_spec_functional.md#25-workflow-customization) and [ops T§2.5](workflowops_spec_technical.md): the key. [ops F§9.2](workflowops_spec_functional.md#92-version): the version is checked by the phase check of this repository.
+- [skills F§7](workflowskills_spec_functional.md#7-kankantune-overriding-and-extending-skills) and [skills T§3.4](workflowskills_spec_technical.md#34-the-folder): a project's own files at the top of `kankan.tune` are not reported.
 - [skills F§3.1–§3.5](workflowskills_spec_functional.md#3-skill-contents) and [skills T§4.1–T§4.5](workflowskills_spec_technical.md#4-skill-contents): the reference to [§6](#6-skills).
 - `AGENTS.md`, last rule: the wording of F§3.1, that kankan checks it, that reviewers and teammates do not report a missing increment, and how to run the script by hand. `aiknowledge/project.md` repeats the rule and follows it.
 - `docs/user-manual.md`: §9.3 describes the check, its three variables and what a refusal does; Appendix B gets the row of the setting. `docs/developer-manual.md` §4 names the script.
@@ -143,4 +144,4 @@ The rule was tried as a prototype on the last 80 merges of `kankan-agents`: it r
 
 **`tests/test_check_version.py`** runs the script on small repositories, one for each case of F§5 tests 15 to 23, plus: a merge that takes over the higher version, a merge that raises above both sides, `0.3.10` after `0.3.9`, an invalid version on the integration branch, an integration branch that moved after the card branch started (without an increment, with an invalid version and with a sufficient one), the complete text of the message about an invalid version, and a failing Git command. One test reads the setting in this repository's `config.properties` and runs that very command from a path with a space.
 
-**Existing tests:** `test_tune_settings.py` (the key, its default and the number of keys), `test_acceptance_index.py` (the 23 scenarios of F§5 and the manual's table), `test_skill_texts.py` (the passages of [§6](#6-skills), the ratings in review among them), `test_integrate.py` (`run_command` with and without `env`).
+**Existing tests:** `test_doctor.py` (a script in `kankan.tune` is not reported, an unknown folder is), `test_tune_settings.py` (the key, its default and the number of keys), `test_acceptance_index.py` (the 23 scenarios of F§5 and the manual's table), `test_skill_texts.py` (the passages of [§6](#6-skills), the ratings in review among them), `test_integrate.py` (`run_command` with and without `env`).
