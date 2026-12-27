@@ -243,6 +243,8 @@ Moving a card back to `Analysis` from a later list resets its analysis and untic
 
 Once all selected files are attached and all required approvals are given, kankan posts the analysis summary, including the affected files when there is a plan ([§6.4](#64-affected-files)), then moves the card to the bottom of `Implementation` and releases the analyst. A card whose dependencies are unsatisfied stays in `Analysis` until they are satisfied ([§9.3](#93-dependencies)). When all files are skipped, classification and this same routing suffice.
 
+A project's phase check can refuse the hand-over that ends the analysis ([phase check F§2.2](branch-check_spec_functional.md#22-when-it-runs)).
+
 ### 6.3 Specification files
 
 By default, a task card's analysis produces three files, committed on the card branch ([§10](#10-branches-and-worktrees)) and attached to the card:
@@ -293,6 +295,8 @@ When the card carries a review report ([§6.6](#66-review)) or a test failure ([
 
 While a harness is paused on `Global Commands`, kankan removes its implementer label from any task card in `Implementation` that no instance holds, whether the card was already waiting or came back from another phase. Another implementer allowed by the card can then take it; when only the paused harness is allowed, the card waits for the pause to end ([global-pause F§3](global-pause_spec_functional.md#3-pausing-a-harness)).
 
+A project's phase check can keep a card that the implementer declares done in `Implementation` ([phase check F§2.2](branch-check_spec_functional.md#22-when-it-runs)).
+
 ### 6.6 Review
 
 A reviewer takes a card waiting in `Review`, preferring an agent type of another harness than the implementer's label when the review phase has one available ([agents §6](workflowagents_spec_functional.md#6-capacity-and-dispatch)).
@@ -306,6 +310,8 @@ The reviewer does not use team review. The review counter counts the reports att
 
 **Blocks answered by the user.** A comment by a board member written after kankan's comment announcing a block (`kankan: <instance> blocked this card: …`) answers that block. Every later agent of the card follows it: the issue it settles is never a reason to block, fail or ask again, also when the agent would word the issue differently; an agent that still disagrees says so once in a comment and goes on. When several comments answer a block, or several blocks were answered, the newest answer prevails on the issue it settles. Everything the answer does not settle is reviewed as usual.
 
+A project's phase check can refuse a review that finds no problems ([phase check F§2.2](branch-check_spec_functional.md#22-when-it-runs)).
+
 ### 6.7 Integration
 
 An integrator takes the card in `Integration`. It:
@@ -317,6 +323,8 @@ An integrator takes the card in `Integration`. It:
 The integrator never edits code to make failing tests pass. **A test failure** (the project's test command failing when kankan runs it, or a failure the integrator saw and reports with a summary) sends the card to the top of `Implementation` with the comment `kankan: tests failed (<n>/3)` and the failure summary; the fix then goes again through review (unless `skip review phase` is ticked) and integration. The third failure sends the card to `Blocked` instead, with the same comment. The test counter is separate from the review counter; both are reset only when the user moves the card out of `Blocked`.
 
 A card that reaches `Integration` with no commit beyond the integration branch (for example moved there by the user) is blocked by the integrator with that reason.
+
+A project's phase check runs after the synchronization, which is kept, and again before the merge; a refusal keeps the card from going on ([phase check F§2.2](branch-check_spec_functional.md#22-when-it-runs)).
 
 ## 7. Question cards
 
@@ -372,6 +380,8 @@ With [suite warden F§5](suitewarden_spec_functional.md#5-waiting-for-the-result
 - When verification is required, kankan saw the configured test command pass on that tip. When no test command is configured and the workflow calls for tests, the agent declares it ran them.
 - If the integration branch has advanced, the card is integrated and vice versa: a card is never merged twice.
 - The first-parent line of an integration branch holds one merge per card, so `git revert -m 1 <merge>` undoes exactly one card. The only other first-parent commits are the "Reopen" merges of an `integration:` branch ([§9.8.6](#986-reuse-after-the-merge)), which carry no `Kankan-Card` trailer and change no file of the branch's own work.
+
+A project's phase check, when set, has to pass before the merge ([phase check F§2.2](branch-check_spec_functional.md#22-when-it-runs)).
 
 ### 9.2 Cards without a description
 

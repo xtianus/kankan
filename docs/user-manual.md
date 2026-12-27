@@ -489,6 +489,16 @@ Set `test_command` to a shell command that runs your project's full suite from t
 
 To run the full suite once, at release, instead of on every card, set `workflow.skip-full-test-suite-and-kankan-verify=yes`: cards then run only focused tests, and [`kankan release`](#6-merging-agent-work) runs the full suite before their work reaches your branch. Untick the item on a card that deserves the full suite.
 
+Set `phase_check_command` to a shell command of your own that kankan runs at the end of every phase of a card, before the card goes on, for quick rules of your project. It is empty by default, which checks nothing. It runs with `bash -c` in the card's worktree, on the card branch with everything committed, with three variables: `KANKAN_PHASE` is the phase that is ending (`analysis`, `impl`, `review` or `integration`), `KANKAN_INTEGRATION_BRANCH` is the name of the card's integration branch, and `KANKAN_MAIN_CHECKOUT` is the full path of your checkout, so a script that you keep there checks every card with the same copy. A command that concerns only some phases ends successfully in the others.
+
+The command runs when the analyst hands over the last selected file (or completes an analysis whose files are all skipped), when the implementer declares a card done, when the reviewer finds no problems, and in integration twice: after the card branch is synchronized with its integration branch and before the merge. It runs for task cards and merge requests, also when they change only documentation. It does not run when a card is sent back, blocked or on `HOLD`, when a revised plan is handed over, for question cards, or in a skipped phase.
+
+The command passes by ending successfully. Any other ending is a refusal, and what it printed is the reason. A command that runs for more than 2 minutes is stopped and counts as a refusal. The command only checks: the card does not go on while the changes it leaves stay in the worktree, or when it commits or checks out another branch. A refusal moves no card and adds no label or comment. The analyst or implementer corrects the branch and tries again, the reviewer reports the refusal as a problem in a review, and the integrator makes a small correction or sends the card back to `Implementation`. For example, to require a change to `CHANGELOG.md` before a card leaves implementation:
+
+```
+phase_check_command=test "$KANKAN_PHASE" != impl || git diff --name-only "$KANKAN_INTEGRATION_BRANCH"...HEAD | grep -Fxq CHANGELOG.md || { echo "add an entry to CHANGELOG.md"; exit 1; }
+```
+
 ### 9.4 Starting over with `kankan destroy`
 
 Stop kankan first. `kankan destroy` shows the inventory, asks you to confirm any work at risk with `discard uncommitted work`, then asks for `destroy <board name>` using the exact current Trello title. It deletes cards from kankan's lists, including archived ones, removes its registry entry, all the agent type labels (`analysis:`, `impl:`, `review:`, `integ:`, and the Claude or Codex ones without prefix set by earlier versions, such as `claude-opus55-medium`; also when a card of yours carries them) and the `Resume` labels no card outside kankan's lists carries, and removes its worktrees, refs and project state. The lists, Git branches, `kankan.tune`, credentials and unrelated board content are kept. With only local cleanup available, the phrase is `remove local kankan state`. Rerun the command after an interruption to complete cleanup.
@@ -565,6 +575,7 @@ Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/con
 | Tests | `test_command` | shell command; empty: no tests | Empty | `config.properties` | Shell command that runs the project's tests, run by `bash -c` in the worktree; empty: no tests. |
 | Tests | `test_timeout` | seconds, >= 1 | `1800` | `config.properties` | Seconds after which a test run is stopped. |
 | Tests | `release_prepare_command` | shell command; empty: none | Empty | `config.properties` | Shell command that prepares the folder where `kankan release` runs the tests; empty: none. |
+| Tests | `phase_check_command` | shell command; empty: none | Empty | `config.properties` | Shell command that runs at the end of every phase of a card, in the agent's worktree: the card does not go on while it fails; empty: none. |
 | Tests | `suite_warden` | yes, no | `yes` | `config.properties` | Run full test suites one at a time, among all the projects that use the same turn folder. |
 | Tests | `suite_turn_folder` | path starting with `/` or `~/`, without `..` | `~/.config/kankan/suitewarden` | `config.local.properties` | Folder through which projects take turns at full test runs: a full path or `~/...`. |
 | Tests | `suite_longest_turn_minutes` | minutes, >= 1 | `120` | `config.properties` | Minutes after which a participant that keeps its turn is passed over. |

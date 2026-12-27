@@ -190,6 +190,8 @@ TUNE_DESCRIPTIONS = {
     "test_command": "Shell command that runs the project's tests, run by `bash -c` in the worktree; empty: no tests.",
     "test_timeout": "Seconds after which a test run is stopped.",
     "release_prepare_command": "Shell command that prepares the folder where `kankan release` runs the tests; empty: none.",
+    "phase_check_command": "Shell command that runs at the end of every phase of a card, in the agent's worktree: the "
+                           "card does not go on while it fails; empty: none.",
     "suite_warden": "Run full test suites one at a time, among all the projects that use the same turn folder.",
     "suite_turn_folder": "Folder through which projects take turns at full test runs: a full path or `~/...`.",
     "suite_longest_turn_minutes": "Minutes after which a participant that keeps its turn is passed over.",
@@ -1001,6 +1003,27 @@ AGENT_APPROVAL_FILE_CHANGED = ("`{path}` differs from the file handed over for a
                                "again with `kankan done {option} {path}` instead of `kankan wait`")
 AGENT_HEAD_MOVED = ("the reviewer changes nothing on the branch: HEAD is {head}, the review started at {review_head}; "
                     "reset the worktree to `{review_head}` and report the changes with `kankan changes --file <report>`")
+# the phase check (branch-check T§5): what the agent does after a refusal, by the phase that is ending
+PHASE_CHECK_REFUSED = "the project's phase check refused the end of `{phase}` ({how}):\n{output}\n\n{next}"
+PHASE_CHECK_EXIT = "exit code {code}"
+PHASE_CHECK_TIMED_OUT = "stopped because it ran for more than {seconds} seconds"
+PHASE_CHECK_NO_OUTPUT = "(the command printed nothing)"
+_PHASE_CHECK_CORRECT = ("Correct the branch with a new commit, without rewriting the earlier ones, and run the same "
+                        "command again. ")
+_PHASE_CHECK_BROKEN = "Use `kankan fail` only when the check command itself is broken."
+PHASE_CHECK_NEXT = {
+    "analysis": _PHASE_CHECK_CORRECT + _PHASE_CHECK_BROKEN,
+    "impl": _PHASE_CHECK_CORRECT + _PHASE_CHECK_BROKEN,
+    "review": ("Change nothing on the branch: report this refusal as an objection with `kankan changes --file "
+               "<report>`. " + _PHASE_CHECK_BROKEN),
+    "integration": ("Make a small and safe correction in a new commit and start again from `kankan sync`; when it is "
+                    "implementation work, return the card with `kankan tests-failed --file <summary>`. "
+                    + _PHASE_CHECK_BROKEN),
+}
+PHASE_CHECK_MOVED = ("the project's phase check changed the checkout: go back to the card branch `{branch}` at commit "
+                     "`{head}`. The command must only check: use `kankan fail` when it does this again")
+PHASE_CHECK_NOW_LAST = ("this hand-over became the last one of the analysis while it was under way, and the project's "
+                        "phase check has not run yet: nothing was attached; run the same command again")
 AGENT_REPORT_INSIDE = "the report `{path}` is inside the worktree: write it outside the worktree"
 AGENT_REPORT_UNREADABLE = "the report `{path}` cannot be read: {reason}"
 AGENT_REPORT_EMPTY = "the report `{path}` is empty"
@@ -1766,7 +1789,7 @@ DOCTOR_LOCAL_NOT_IGNORED_STEP = "list it in kankan.tune/.gitignore and, if it is
 DOCTOR_LOCAL_IGNORED_FIXED = "config.local.properties added to kankan.tune/.gitignore"
 DOCTOR_TUNE_CREATED = "created {files}"
 DOCTOR_TUNE_MISSING = "missing: {files}"
-DOCTOR_TUNE_UNKNOWN = "unknown folders or files, ignored: {paths}"
+DOCTOR_TUNE_UNKNOWN = "unknown folders, ignored: {paths}"
 DOCTOR_TUNE_UNKNOWN_STEP = "rename them after a kankan skill, or remove them (skills functional §7)"
 DOCTOR_TUNE_EMPTY = "empty or unreadable SKILL.md, ignored: {paths}"
 DOCTOR_TUNE_EMPTY_STEP = "write the skill's text, or delete the file"
