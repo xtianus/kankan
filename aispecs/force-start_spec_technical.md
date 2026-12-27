@@ -1,6 +1,6 @@
 # Force start — technical specification (not implemented)
 
-Implements [force-start F](force-start_spec_functional.md). Changes [agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle) (one more step), [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) (a second pass over the types) and [agents T§6.4](workflowagents_spec_technical.md#64-assignment) (one more after-lock step). It adds no setting, no command and no field to a card record or a state file: the item on the card is the whole state. The board calls are those of `Stop test suite` and `Question done` (live card read, checklist and item created, item deleted), so [kanban_requirements.md](kanban_requirements.md) needs no change.
+Implements [force-start F](force-start_spec_functional.md). Changes [agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle) (one more step), [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) (a second pass over the types) and [agents T§6.4](workflowagents_spec_technical.md#64-assignment) (one more after-lock step). It adds no setting, no command and no field to a card record or a state file: the item on the card is the whole state. The board calls are those of `Stop test suite` and `Question done` (live card read, checklist and item created, item deleted), so the feature needs no new endpoint. [kanban_requirements.md](kanban_requirements.md) names the items each capability is used for, so C7 (the checklist created for an offer) and C8 (the item added and deleted) get this one too.
 
 ## 1. Overview
 
@@ -72,7 +72,7 @@ The waiting reason cannot be the test. `_takers` answers `harness logged out` wh
 
 ## 4. The step `force_start`
 
-**Implements F§2 and F§4.** It runs after `dependency_reports` and before `idle`, and does nothing when `dispatch` is in the cycle's errors. It works on the snapshot and the records the `dispatch` step read, and does two things.
+**Implements F§2 and F§4.** It runs after `dependency_reports` and before `idle`. Like `_dependency_reports`, it does nothing when `dispatch` is in the cycle's errors or when the dispatcher's lease is no longer its own. It works on the snapshot and the records the `dispatch` step read, and does two things.
 
 **Adding.** For each card of `offers` without the item: `checklists.ensure_items(board, card, USER_COMMANDS, [(FORCE_START, False)])`. It creates the checklist above `Workflow` when it is missing, reads the card live before writing, and never changes a tick.
 
@@ -110,11 +110,11 @@ An assignment that ends before the activation (`release_unsent`: the card is no 
 - The rule that removes the implementer label of a reserved harness skips a card whose item is ticked (F§3).
 - Teammates and partners never read `IGNORED`, so the reserve stays in force for them.
 
-[Usage reserve](https://trello.com/c/09D6w8LB) still says, in §5 and test 20 of its functional specification, that `Integration` does not offer the item. The user's later decision ([F§8](force-start_spec_functional.md#8-decisions)) prevails.
+- **The reserve's comment** mentions `Force start` only on a card that has the item, and is posted once per wait. The item is added later in the same cycle, so the comment is posted after the step `force_start`, or decides from `CycleReport.force_watch.offers`. A look at the snapshot alone would leave the sentence out of every first comment.
 
 ## 7. Known limits
 
-- A tick is used up when the activation succeeds. If the task then ends before its prompt was delivered (a stop of kankan, or `HOLD` added in those seconds), the card goes back after its "started" comment and without its tick.
+- A tick is used up when the activation succeeds. If the task then ends before its prompt was delivered (`Launcher.give_back`: a stop of kankan, or `HOLD`, a move or the `question` label in those seconds, or a Devin prompt withdrawn for one of these reasons), the card goes back after its "started" comment and without its tick, and gets a new unticked item if it waits again. F§4 gives the tick back only when the agent could not begin the card. Restoring it here would need a field in the card record for a case that lasts seconds.
 - A tick made on an unticked item between the live read and its deletion is lost with it. The user ticks the item that appears later.
 - An offer is judged at the card's turn in the walk. A slot taken or freed later in the same cycle is seen in the next one.
 

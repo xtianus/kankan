@@ -22,11 +22,12 @@ Steps 1 to 4 each start with their tests, seen failing before the code is writte
    - Code: `kankan/activation.py` (`AFTER_LOCK_STEPS`, `activate`, `finish`), `forcestart.clear`.
 5. **The usage reserve, only when it is already implemented** ([T§6](../aispecs/force-start_spec_technical.md#6-the-usage-reserve)).
    - Tests: F§7 tests 21 to 27, in `tests/test_choose_type.py` and `tests/test_force_start.py`; the implementer label of a ticked card stays.
-   - Code: `RESERVE` in `kankan/forcestart.py`; the places in `kankan/dispatcher.py` where the reserve leaves types out and removes the implementer label; the sentence about `Force start` in the reserve's comment, as its own specification says. Correct its §5 and test 20 about `Integration`.
+   - Code: `RESERVE` in `kankan/forcestart.py`; the places in `kankan/dispatcher.py` where the reserve leaves types out and removes the implementer label; the sentence about `Force start` in the reserve's comment, decided as T§6 says.
 6. **Acceptance index.** In `tests/test_acceptance_index.py` add `force-start` to `ACCEPTANCE` and to `SECTIONS` (section 7), and `LATER` with tests 21 to 27 when step 5 was skipped.
 7. **Documents.**
-   - `docs/user-manual.md`: what [F§6](../aispecs/force-start_spec_functional.md#6-the-user-manual) lists, in §5.2 next to the other items of `User Commands`, with a mention in §4.1, where the limits on agents are explained, and in §7 at the waiting reasons. No links to specifications.
+   - `docs/user-manual.md`: what [F§6](../aispecs/force-start_spec_functional.md#6-the-user-manual) lists, in §5.2 next to the other items of `User Commands`, with a mention in §4.1, where the limits on agents are explained, and in §7 at the waiting reasons. No links to specifications. When step 5 was skipped, the manual says that a tick ignores the two limits and that `Integration` never offers the item, without naming the reserve: the other card adds that.
    - `aispecs/workflow_spec_functional.md` §4.3 and `aispecs/workflowagents_spec_functional.md` §6: one line each that points to the functional specification. `aispecs/workflow_spec_technical.md` §1.3 (the module) and §4.3 (the item). `aispecs/workflowagents_spec_technical.md` §6.2 (the step), §6.3 (the second pass) and §6.4 (the after-lock step).
+   - `aispecs/kanban_requirements.md`: `Force start` among the uses of C7 and C8.
    - `aiknowledge/workflow.md`: the waiting reason does not tell whether a slot is what is missing; `IGNORED` is the place to change what a tick ignores.
    - Drop "(not implemented)" from the titles of both new specifications. When step 5 was skipped, F§1 already says that the reserve part comes later.
 8. **Version and checks.** Increment the patch number in `kankan/VERSION` from the value on the integration branch. Run `.venv/bin/mypy`, the changed test files, then the full suite as in [developer manual §1](../docs/developer-manual.md#1-setup-and-tests), within what the task's `workflow.tests` allows. Existing tests in which a card waits for a busy agent may now find the new item in `User Commands`: correct the expectation there, not the behaviour.
@@ -36,6 +37,7 @@ Steps 1 to 4 each start with their tests, seen failing before the code is writte
 - `aiknowledge/workflow.md`
 - `aispecs/force-start_spec_functional.md`
 - `aispecs/force-start_spec_technical.md`
+- `aispecs/kanban_requirements.md`
 - `aispecs/workflow_spec_functional.md`
 - `aispecs/workflow_spec_technical.md`
 - `aispecs/workflowagents_spec_functional.md`
