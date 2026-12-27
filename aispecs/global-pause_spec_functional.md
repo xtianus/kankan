@@ -16,6 +16,8 @@ It builds on [harness usage and precedence](harness-usage_spec_functional.md) (c
 
 ## 2. The `Global Commands` card
 
+The same checklist also has a `reserve <harness> usage above N%` item for each harness whose usage kankan can read, and the card's description explains it ([usage-reserve F§2](usage-reserve_spec_functional.md#2-turning-the-reserve-on)).
+
 kankan creates the card in the `kankan` list, just below `Alerts`, or at the top when there is no `Alerts` card. After an upgrade it appears by itself once kankan runs again. kankan never moves it afterwards. `Global Commands` becomes a reserved name of the `kankan` list, like `Alerts`: two open cards with this name get `Error` on both, and until one of them is gone kankan does not follow the ticks of either. The pauses in force go on, and those with an end still end at their time.
 
 The description explains how to use the card:

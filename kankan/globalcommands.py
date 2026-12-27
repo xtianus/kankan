@@ -1,6 +1,6 @@
-"""The `Global Commands` card (global-pause T): the pauses of the harnesses, mirrored from the ticks of its `Commands`
-checklist into ``global-commands.json``, and the items kankan keeps there. Only the dispatcher writes them (``run``);
-everything that gives work to a harness asks ``paused``."""
+"""The `Global Commands` card (global-pause T, usage-reserve T§3): the pauses and the usage reserves of the harnesses,
+mirrored from the ticks of its `Commands` checklist into ``global-commands.json``, and the items kankan keeps there. Only
+the dispatcher writes them (``run``); everything that gives work to a harness asks ``paused`` and ``reserve``."""
 
 from __future__ import annotations
 
@@ -25,6 +25,8 @@ if TYPE_CHECKING:
 COMMANDS = "Commands"  # the checklist's exact name
 ALWAYS, SHORT, WEEK = "always", "short", "week"  # what a pause lasts for: until unticked, or a window of the usage
 WINDOWS = (ALWAYS, SHORT, WEEK)  # in the order of a harness's items
+RESERVE = "reserve"  # the key of a harness's `reserve` item, which follows its pauses (usage-reserve T§3)
+_RESERVE_ITEM = re.compile(r"reserve (\S+) usage above [0-9]+%")
 _TIME = "%Y-%m-%d %H:%M"
 _ITEM = re.compile(r"pause (\S+)(?: until (week|day|[0-9]+h) reset(?: \((.*)\))?)?")
 
@@ -52,7 +54,11 @@ def rounded(when: float) -> float:
 
 
 def parse(item: str, harnesses: Collection[str]) -> Optional[Command]:
-    """The command of an item's name, None when it is none or names a harness that is not in ``harnesses``."""
+    """The command of an item's name, None when it is none or names a harness that is not in ``harnesses``. A `reserve`
+    item's number is not read: the limit always comes from the settings."""
+    reserve = _RESERVE_ITEM.fullmatch(item.strip())
+    if reserve is not None:
+        return Command(reserve.group(1), RESERVE) if reserve.group(1) in harnesses else None
     found = _ITEM.fullmatch(item.strip())
     if found is None or found.group(1) not in harnesses:
         return None
@@ -73,6 +79,10 @@ def item_name(harness: str, name: Optional[str] = None, until: Optional[float] =
     if name is None or until is None:
         return f"pause {harness}"
     return f"pause {harness} until {name} reset ({local(until)})"
+
+
+def reserve_name(harness: str, limit: int) -> str:
+    return f"reserve {harness} usage above {limit}%"
 
 
 # ---------------------------------------------------------------------- the state (T§1)
@@ -110,8 +120,22 @@ def load(paths: Paths) -> Pauses:
     return pauses
 
 
-def save(paths: Paths, pauses: Pauses) -> None:
-    atomic_write_json(state_path(paths), {"pauses": {harness: windows for harness, windows in pauses.items() if windows}})
+def load_reserves(paths: Paths) -> set[str]:
+    """The harnesses whose reserve is on (usage-reserve T§3); a missing or malformed value has none."""
+    try:
+        data = read_json(state_path(paths), {})
+    except (OSError, ValueError):
+        return set()
+    raw = data.get("reserves") if isinstance(data, dict) else None
+    return {harness for harness in raw if isinstance(harness, str)} if isinstance(raw, list) else set()
+
+
+def save(paths: Paths, pauses: Pauses, reserves: Optional[Collection[str]] = None) -> None:
+    """Write the pauses and the reserves; without ``reserves`` the file keeps its own."""
+    if reserves is None:
+        reserves = load_reserves(paths)
+    atomic_write_json(state_path(paths), {"pauses": {harness: windows for harness, windows in pauses.items() if windows},
+                                          "reserves": sorted(reserves)})
 
 
 def ends(pauses: Pauses, now: float) -> dict[str, Optional[float]]:
@@ -220,10 +244,25 @@ def follow(pauses: Pauses, resets: Resets, now: float) -> None:
                 entry.update(until=reset, name=name)
 
 
+def mirror_reserves(reserves: set[str], items: Mapping[Key, list[tuple[CheckItem, Command]]],
+                    offered: Collection[str], limits: Mapping[str, int]) -> set[str]:
+    """usage-reserve T§3: an offered harness without a reserve (not in ``limits``) leaves; any other with an item is in
+    exactly when one of its items is ticked, and without an item it keeps its state."""
+    result = {harness for harness in reserves if harness not in offered or harness in limits}
+    for (harness, window), group in items.items():
+        if window != RESERVE or (harness in offered and harness not in limits):
+            continue
+        if any(_ticked(item) for item, _ in group):
+            result.add(harness)
+        else:
+            result.discard(harness)
+    return result
+
+
 def wanted(harnesses: Collection[str], offered: Collection[str], pauses: Pauses, resets: Resets,
-           now: float) -> list[Wanted]:
+           now: float, limits: Mapping[str, int], reserves: Collection[str]) -> list[Wanted]:
     """Step 6: the items of the card, in order. A paused window shows the end of its pause. A harness that is not
-    ``offered`` only has the items of its pauses in force."""
+    ``offered`` only has the items of its pauses in force. A harness in ``limits`` has its `reserve` item last."""
     result: list[Wanted] = []
     for harness in harnesses:
         entries = pauses.get(harness, {})
@@ -236,6 +275,8 @@ def wanted(harnesses: Collection[str], offered: Collection[str], pauses: Pauses,
                 result.append(Wanted((harness, window), item_name(harness, entry["name"], entry["until"]), True))
             elif known is not None and harness in offered:
                 result.append(Wanted((harness, window), item_name(harness, known[0], known[1]), False))
+        if harness in limits:
+            result.append(Wanted((harness, RESERVE), reserve_name(harness, limits[harness]), harness in reserves))
     return result
 
 
@@ -283,8 +324,9 @@ def _position(items: list[CheckItem], order: list[Wanted], key: Key, harnesses: 
 
 def _write(project: Project, card: Card, harnesses: Collection[str], offered: Collection[str], order: list[Wanted],
            due: set[Key]) -> set[Key]:
-    """Bring the items of ``card`` to ``order``; unwanted items of a harness that is not ``offered`` are left alone.
-    Returns the windows of ``due`` whose items have all lost the tick."""
+    """Bring the items of ``card`` to ``order``; unwanted items of a harness that is not ``offered`` are left alone, and
+    an unwanted `reserve` item goes also when it is ticked (usage-reserve F§2). Returns the windows of
+    ``due`` whose items have all lost the tick."""
     writer = _Writer(project, card.id)
     client = project.trello
     items = commands(card, harnesses)
@@ -316,7 +358,8 @@ def _write(project: Project, card: Card, harnesses: Collection[str], offered: Co
                 command = parse(item.name, harnesses)
                 # a tick given since the snapshot is mirrored by the next cycle
                 if (command is not None and command.harness in offered
-                        and (command.harness, command.window) not in names and not _ticked(item)):
+                        and (command.harness, command.window) not in names
+                        and (command.window == RESERVE or not _ticked(item))):
                     writer.attempt("delete", partial(client.delete_check_item, checklist.id, item.id, card_id=card.id))
         present = commands(fresh, harnesses)
         missing = [entry for entry in missing if entry.key not in present]
@@ -350,6 +393,12 @@ def _find(project: Project, cards: Collection[Card]) -> list[Card]:
             and fastpoll_titles.effective_name(card, journal) == boardconfig.GLOBAL_TITLE]
 
 
+def open_cards(project: Project, snapshot: Snapshot) -> list[Card]:
+    """The open `Global Commands` cards of the `kankan` list."""
+    list_id = project.cfg.lists["kankan"]
+    return _find(project, [card for card in snapshot.cards.values() if card.list_id == list_id])
+
+
 def _created(project: Project, list_id: str) -> list[Card]:
     """Create the missing card, unless the setting cards are being built: the next cycle tries again."""
     from kankan import settings_setup
@@ -361,37 +410,46 @@ def _created(project: Project, list_id: str) -> list[Card]:
 
 
 def run(project: Project, snapshot: Snapshot) -> None:
-    """The step ``global_commands`` of every dispatcher cycle: the ticks of the card become the pauses in force, the
-    pauses whose time has come lose their tick, and the items show the resets last read. Without the card, or with two,
-    the pauses go on as they are and still end at their time (``paused``)."""
-    from kankan import boardsettings, usage
+    """The step ``global_commands`` of every dispatcher cycle: the ticks of the card become the pauses and the reserves
+    in force, the pauses whose time has come lose their tick, and the items show the resets last read and the limits.
+    Without the card, or with two, the pauses go on as they are and still end at their time (``paused``)."""
+    from kankan import boardsettings, reserve, usage
     list_id = project.cfg.lists["kankan"]
     kankan_list = snapshot.lists.get(list_id)
     if kankan_list is None or kankan_list.closed:
         return
-    found = _find(project, [card for card in snapshot.cards.values() if card.list_id == list_id])
+    found = open_cards(project, snapshot)
     if not found:
         found = _created(project, list_id)
     if len(found) != 1:
         return
     card = found[0]
     now = clock.now().timestamp()
-    offered = list(boardsettings.adapters_for(project))
+    available = boardsettings.adapters_for(project)
+    offered = list(available)
+    every = {harness: reserve.limit(project.settings, harness) for harness in offered}
+    limits = {harness: every[harness] for harness in offered
+              if available[harness].usage and every[harness] < reserve.NO_RESERVE}
     resets = usage.resets(project)
     before, pauses = load(project.paths), load(project.paths)
+    reserved_before = load_reserves(project.paths)
     # a harness that is missing or has no adapter any more still has its items recognized
-    harnesses = list(dict.fromkeys([*adapters.adapter_types(project.main_checkout, installed_only=False), *before]))
+    harnesses = list(dict.fromkeys([*adapters.adapter_types(project.main_checkout, installed_only=False), *before,
+                                    *sorted(reserved_before)]))
     items = commands(card, harnesses)
-    mirror(pauses, items, resets)
-    due = expire(pauses, items, now)
+    paused_items = {key: group for key, group in items.items() if key[1] != RESERVE}
+    mirror(pauses, paused_items, resets)
+    due = expire(pauses, paused_items, now)
     follow(pauses, resets, now)
-    _save(project, before, pauses)
-    done = _write(project, card, harnesses, offered, wanted(harnesses, offered, pauses, resets, now), due)
+    reserves = mirror_reserves(reserved_before, items, offered, limits)
+    _save(project, before, pauses, reserved_before, reserves)
+    order = wanted(harnesses, offered, pauses, resets, now, limits, reserves)
+    done = _write(project, card, harnesses, offered, order, due)
     if done:
         before = load(project.paths)
         for harness, window in done:
             del pauses[harness][window]
-        _save(project, before, pauses)
+        _save(project, before, pauses, reserves, reserves)
 
 
 def _in_force(pauses: Pauses) -> dict[str, Optional[float]]:
@@ -404,12 +462,17 @@ def _in_force(pauses: Pauses) -> dict[str, Optional[float]]:
     return result
 
 
-def _save(project: Project, before: Pauses, pauses: Pauses) -> None:
-    """Write the state when it changed, and log the harnesses whose pause began or ended."""
+def _save(project: Project, before: Pauses, pauses: Pauses, reserved_before: set[str], reserves: set[str]) -> None:
+    """Write the state when it changed, and log the harnesses whose pause or reserve began or ended."""
+    from kankan import reserve
     after = {harness: windows for harness, windows in pauses.items() if windows}
-    if after == before:
+    if after == before and reserves == reserved_before:
         return
-    save(project.paths, after)
+    save(project.paths, after, reserves)
+    for event, changed in (("usage_reserve_on", reserves - reserved_before),
+                           ("usage_reserve_off", reserved_before - reserves)):
+        for harness in sorted(changed):
+            project.log(event, harness=harness, limit=reserve.limit(project.settings, harness))
     had, has = _in_force(before), _in_force(after)
     for harness in sorted(set(has) - set(had)):
         project.log("harness_paused", harness=harness, until=has[harness])

@@ -1396,6 +1396,33 @@ ACCEPTANCE = {
         8: ("normalize:waiting_card_is_left_alone_until_the_prefix_is_removed",),
         9: ("normalize:interrupted_normalization_of_a_returning_card_finishes",),
     },
+    "usage-reserve": {
+        1: ("globalcommands:an_upgraded_card_gets_one_unticked_reserve_item_for_each_readable_harness",
+            "doctor:doctor_explains_the_usage_reserve_on_an_upgraded_board"),
+        2: ("choose_type:reserved_harness_is_passed_over_for_another_that_can_take_the_card",),
+        3: ("reserve:the_reserve_holds_as_in_each_row_of_the_table",
+            "dispatcher_cycle:a_card_waits_exactly_when_a_row_of_the_table_holds_the_reserve"),
+        4: ("dispatcher_cycle:one_comment_for_a_reserved_wait_over_cycles_and_a_restart_until_the_item_is_unticked",),
+        5: ("dispatcher_cycle:the_reserve_ends_the_configured_time_before_the_reset",),
+        6: ("dispatcher_cycle:no_comment_while_the_other_harness_is_busy_and_it_takes_the_card_when_free",),
+        7: ("dispatcher_cycle:one_comment_names_both_harnesses_when_the_busy_one_becomes_reserved_too",),
+        8: ("dispatcher_cycle:a_card_sent_back_loses_the_label_of_a_reserved_harness_and_another_takes_it",
+            "dispatcher_cycle:a_card_restricted_to_the_reserved_harness_keeps_its_label_waits_and_is_commented"),
+        9: ("choose_type:reserved_harness_with_a_free_type_still_takes_the_card",),
+        10: ("globalcommands:a_new_limit_renames_the_item_and_keeps_its_tick",
+             "globalcommands:limit_100_removes_the_ticked_item_and_a_lower_limit_brings_it_back_unticked"),
+        11: ("globalcommands:a_deleted_or_renamed_ticked_reserve_item_comes_back_ticked",),
+        12: ("dispatcher_cycle:a_held_card_keeps_its_label_and_agent_when_the_reserve_begins_and_no_other_is_taken",),
+        13: ("globalcommands:a_failed_reading_keeps_the_ticked_reserve_item",
+             "dispatcher_cycle:a_reading_too_old_leaves_the_item_ticked_and_the_harness_free"),
+        14: ("choose_type:used_up_harness_alone_waits_as_used_up_without_a_comment",
+             "dispatcher_cycle:a_used_up_harness_waits_without_a_reserve_comment"),
+        15: ("teamreview:a_reserved_harness_is_no_teammate_and_the_note_says_why_but_a_free_type_is_asked",
+             "teamreview:team_review_is_skipped_when_the_only_teammate_is_reserved_or_used_up"),
+        16: ("partners:a_reserve_that_begins_lets_a_running_partner_finish_and_starts_no_other",),
+        17: ("inspector_dispatch:the_inspector_ignores_the_reserve_of_its_harness",
+             "release_find:the_reserve_does_not_keep_the_release_from_asking_a_claude_type"),
+    },
 }
 
 SECTIONS = {'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
@@ -1405,7 +1432,9 @@ SECTIONS = {'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills'
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
             'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11,
             'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4,
-            'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'release-install': 7, 'renormalize': 6}
+            'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'release-install': 7, 'renormalize': 6, 'usage-reserve': 8}
+# Numbers whose feature is not implemented yet: usage-reserve 18 to 20 need `Force start`.
+LATER = {"usage-reserve": {18, 19, 20}}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
@@ -1433,7 +1462,9 @@ def test_acceptance_index_has_every_number() -> None:
         scenarios = rest.split("\n## ", 1)[0]
         numbers = {int(number) for number in re.findall(r"^(\d+)\.", scenarios, re.MULTILINE)}
         assert numbers, path
-        assert set(ACCEPTANCE[spec]) == numbers, spec
+        later = LATER.get(spec, set())
+        assert later <= numbers and not later & set(ACCEPTANCE[spec]), spec
+        assert set(ACCEPTANCE[spec]) == numbers - later, spec
 
 
 def test_acceptance_index_names_test_functions_or_a_live_check() -> None:

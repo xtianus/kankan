@@ -11,9 +11,10 @@ import pytest
 
 from kankan import faults, gitutil
 from kankan.boardreader import LIVE
-from kankan.config import read_json
+from kankan.config import atomic_write_json, read_json
 from kankan.refstore import INSTANCE_PREFIX, card_ref, instance_ref
-from kankan import boardsettings, dispatcher, dispatcherstate, instances, instancestate, overlap
+from kankan import (boardsettings, clock, dispatcher, dispatcherstate, globalcommands, instances, instancestate, overlap,
+                    usage)
 from kankan.errors import KankanError, Status
 from kankan.cards import InstanceActor, Record
 from kankan.config import save_config
@@ -690,6 +691,26 @@ def test_crash_after_the_post_recovers_by_marker_without_a_second_comment(projec
     assert len(dependency_comments(fake, raw)) == 1
     journal = dispatcherstate.load(project.paths).dependency_waits[raw["id"]]
     assert journal["pending"] is None and journal["signature"]
+
+
+def test_a_stop_between_a_reserve_comment_and_its_record_posts_no_second_one(project, fake, monkeypatch):
+    """usage-reserve T§9: the next cycle finds the comment by its operation ID."""
+    at = clock.now().timestamp()
+    adapter = boardsettings.adapters_for(project)["claude"]
+    window = {"name": "5h", "used": 85, "resets_at": int(at) + 7200}
+    usage._store(usage.cache_key(adapter), {"short": window, "week": None, "at": at, "tried_at": at, "error": None})
+    atomic_write_json(globalcommands.state_path(project.paths), {"pauses": {}, "reserves": ["claude"]})
+    raw = fake.add_card(project.cfg.lists["impl"], "Waiting task")
+    actor = dispatcher.occupy_lease(project)
+    monkeypatch.setenv("KANKAN_FAULT", "reserve_after_post")
+    with pytest.raises(faults.SimulatedCrash):
+        dispatcher.cycle(project, actor, start=Starts())
+    monkeypatch.delenv("KANKAN_FAULT")
+    assert dispatcherstate.load(project.paths).reserve_reported[raw["id"]]["posted"] is False
+    dispatcher.cycle(project, actor, start=Starts())
+    dispatcher.cycle(project, actor, start=Starts())
+    assert len(comments_with(fake, raw["id"], "usage allowance is reserved")) == 1
+    assert dispatcherstate.load(project.paths).reserve_reported[raw["id"]]["posted"] is True
 
 
 def test_a_failed_post_is_retried_with_the_same_operation(project, fake, monkeypatch):

@@ -38,6 +38,8 @@ Git refs hold everything that must change atomically with a branch (a merge, a b
 
 ### 1.3 Modules
 
+`reserve.py` says whether the usage reserve of a harness holds; every reader of a reserve goes through it ([usage-reserve T§4](usage-reserve_spec_technical.md#4-whether-a-reserve-holds)).
+
 | Module | Status | Role in v0.2 |
 |---|---|---|
 | `boardreader.py`, `errors.py`, `clock.py`, `gitutil.py`, `procutil.py`, `tmux.py`, `build.py`, `codecheck.py`, `faults.py`, `auditlog.py`, `properties.py`, `notify.py`, `alerts.py`, `agentstatus.py`, `statusline.py`, `modelcheck.py` | reused (renames seat → instance where applicable) | as named in the sections below |
@@ -373,6 +375,8 @@ When the step reaches `complete` (or bare `done`), under the project lock: kanka
 ## 8. Implementation phase
 
 ### 8.1 The implementer label
+
+The label is also removed when its type is held by a usage reserve and another type can take over ([usage-reserve T§6](usage-reserve_spec_technical.md#6-the-implementer-label)).
 
 **Implements F§6.5 (the implementer label).** At the activation of an implementation task on a task card without `implementer_type`, kankan adds the instance's label `impl: <type>` (`labels.implementer_label_name`, created on demand, [§4.2](#42-labels)) and records `implementer_type`, which is always the bare type. When an unheld card comes back to `Implementation` and the dispatcher finds that the label's type no longer serves the phase (not the effective type of its harness in `impl`, [agents T§3.5](workflowagents_spec_technical.md#35-effective-values)), it removes the labels bound to that type, in both forms (`impl: <type>` and the bare name), and clears `implementer_type` before considering the card, never while an instance on the old type still holds the card (under the project lock, live read). The label on the board is authoritative: a label removed by the user frees the card; the dispatcher reads the implementer labels present on the card (any label whose name, through `labels.implementer_label_type`, parses as an agent type of a known harness: `impl: <type>` or the bare type of a card labelled by an earlier version) and requires that type when exactly one type is present, so a card carrying both forms of one type has one implementer type; two different types on a card make it wait with `workflow agents conflict`. Existing bare labels are not renamed, and are deleted only as any agent type label is ([§4.2](#42-labels)). The labels of the other phases are added by the same after-lock step ([phase labels T§2](phase-labels_spec_technical.md#2-adding-and-replacing-a-label)). `dispatcher._implementer_labels` applies the same removal when the labelled type's harness is in `Context.paused`, for every unheld task card in `Implementation`, without restoring the label when the pause ends ([global-pause T§5](global-pause_spec_technical.md#5-the-consumers)).
 

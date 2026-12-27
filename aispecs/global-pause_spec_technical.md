@@ -7,6 +7,8 @@ Implements [global-pause F](global-pause_spec_functional.md). It builds on [harn
 
 ## 1. State
 
+`global-commands.json` also holds `reserves`, the harnesses whose usage reserve is on ([usage-reserve T§3](usage-reserve_spec_technical.md#3-the-items-and-their-state)).
+
 `<gcd>/kankan/global-commands.json`, written atomically and only by the dispatcher; a missing or malformed file is empty, and `doctor._state_files` lists it:
 
 - `pauses`: harness → window → `{"until", "name"}`, with an entry for each ticked item only. The window is `always` (both null), `short` or `week`; `until` is in epoch seconds and `name` is the window's name in the item (such as `5h`, `day` or `week`), needed to create the item again while the usage is unknown. A timed entry whose time has passed and that waits for its untick also has `"ended": true`.
@@ -15,6 +17,8 @@ Implements [global-pause F](global-pause_spec_functional.md). It builds on [harn
 
 ## 2. The items
 
+The `reserve <harness> usage above N%` items are recognized and kept with the pause items ([usage-reserve T§3](usage-reserve_spec_technical.md#3-the-items-and-their-state)).
+
 **Implements F§2.** An item is recognized by its trimmed name: `pause <harness>`, optionally followed by ` until <window> reset` and a parenthesis with `YYYY-MM-DD hh:mm`. `week` is the `week` window; `day` and any number of hours (`5h`, and the other names `usage.parse_codex` gives a shorter window) are the `short` one. An `until` item without a readable time, which only a user can write, takes the reset of `usage.resets` and counts once that is known. Only names of a known harness count: every harness with an adapter, installed or not (`adapters.adapter_types(…, installed_only=False)`), and every harness that still has an entry in the state; every other item is left alone. Items are created only for the offered harnesses (`boardsettings.adapters_for`); a known harness that is not offered has only the items of its pauses in force, and its other items are neither renamed nor deleted. The items are read with `checklists.items(card, "Commands")`. When several items stand for one window, the window is ticked if any of them is, and an untick applies to all of them.
 
 When a pause starts from ticked items of one window that show different times, the latest counts; once in force it follows the readings only, and every item of the window is renamed to its end. A renamed checklist is no longer `Commands`: it is left alone and its items are missing.
@@ -22,6 +26,8 @@ When a pause starts from ticked items of one window that show different times, t
 Resets are rounded to the nearest minute as soon as they are read, and the rounded value is both displayed (in local time) and stored in `until`, so a pause ends at the minute shown. Claude Code's resets vary by some seconds between readings, and rounding avoids a rename for each of them. `usage.py` gains `resets(project)`: harness → window → `(name, reset, left)`, with only the windows whose reset is known and ahead under the rules of `usage.allowance`.
 
 ## 3. The dispatcher step
+
+The same step follows the ticks of the reserve items ([usage-reserve T§3](usage-reserve_spec_technical.md#3-the-items-and-their-state)).
 
 **Implements F§2–§4.** The step `global_commands` runs `globalcommands.run(project, snapshot)` after `control_cards`, thus before `implementer_labels`, `inspector` and `dispatch`. It works on the cycle's live snapshot, in this order:
 

@@ -130,6 +130,8 @@ A failure of the items (the text names the item to tick) or of the upload is rep
 
 ## 7. Finding the test command
 
+`kankan release` ignores the usage reserve: `teamreview.facts` is read with `reserve=False` ([usage-reserve T§7](usage-reserve_spec_technical.md#7-teammates-and-partners)).
+
 **Implements F§4.** `releasefind.run(project, ask, say)`, under `release/lock`:
 
 1. With a `test_command`, print it and succeed.

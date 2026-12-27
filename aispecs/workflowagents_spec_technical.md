@@ -234,6 +234,8 @@ The instance state is derived: `working` for `starting` with a task, `working`, 
 
 ### 6.2 The dispatch cycle
 
+The step `reserve_reports` comments on the cards that wait because of a usage reserve ([usage-reserve T§9](usage-reserve_spec_technical.md#9-the-comment)); it runs after `dependency_reports` and before `idle`.
+
 [suite warden T§8](suitewarden_spec_technical.md#8-the-comment-and-the-item) adds the step `suite_tickets` after `stale_prefixes`.
 
 [unavailable-agents T§2](unavailable-agents_spec_technical.md#2-the-step) adds the step `agent_reports`; the step order is `settings`, `implementer_labels`, `agent_reports`, `inspector`.
@@ -248,6 +250,8 @@ Every `wait_poll_seconds` (new cards are seen with `poll_seconds` freshness; hel
 5. **idle management** ([§6.6](#66-idle-instances)), then write `dispatcher.state.json`.
 
 ### 6.3 Choosing a type
+
+The types of a harness whose reserve holds are not takers, and are tested before room ([usage-reserve T§5](usage-reserve_spec_technical.md#5-choosing-a-type)).
 
 [suite warden T§7](suitewarden_spec_technical.md#7-the-launcher) adds `InstanceView.short_test_wait` to rule 2.
 

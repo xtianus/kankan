@@ -291,8 +291,9 @@ class Availability:
 
 def availability(project: Project, instance: str, task_id: str, lead_harness: str) -> Availability:
     """The partner types in force on `Partner Agents` that this task may use, and the others with their reason."""
-    from kankan import boardsettings, globalcommands, instances, login
+    from kankan import boardsettings, globalcommands, instances, login, reserve as reserves
     from kankan.adapters import load_adapter
+    from kankan.model_catalog import is_free
     excluded = {str(record.get("type")): FAILURES_EXCLUDING[str(record.get("failure"))]
                 for _, record in attempts(project.paths, instance, task_id)
                 if record.get("failure") in FAILURES_EXCLUDING}
@@ -301,6 +302,7 @@ def availability(project: Project, instance: str, task_id: str, lead_harness: st
     limits = boardsettings.limit_blocks(project)
     logged_out = set(login.out(project.paths))
     paused = globalcommands.paused(project)
+    reserved = reserves.left_out(project)
     for agent_type in boardsettings.partners(project):
         reason: Optional[str] = None
         try:
@@ -326,6 +328,10 @@ def availability(project: Project, instance: str, task_id: str, lead_harness: st
             reason = excluded[agent_type.name]
         if reason is None and boardsettings.cost_refused(project, boardsettings.PARTNERS, agent_type):
             reason = "no longer free"  # devin-harness T§8: `partner start` refuses it like any type left out
+        if reason is None and agent_type.harness in reserved:
+            assert adapter is not None
+            if not is_free({agent_type.harness: adapter}, agent_type):
+                reason = reserved[agent_type.harness]  # usage-reserve T§7: the last test
         if reason is not None:
             result.left_out.append({"type": agent_type.name, "reason": reason})
             continue
