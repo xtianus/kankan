@@ -2,7 +2,7 @@
 
 **Specifications:** [functional](../aispecs/teamreview-loop_spec_functional.md), [technical](../aispecs/teamreview-loop_spec_technical.md). Section numbers below refer to them as F§ and T§.
 
-Written against `45d2019` (kankan 0.3.33). Before starting, compare with the integration branch: `kankan/teamreview.py`, `kankan/partners.py`, the `teamreview` templates of `kankan/adapters_default.json` and the skills `kankan-teamreview` and `kankan-implementation` are the points that matter. Check also that the card `WFVa9qO5` (the review repeated inside `Review`) was not implemented meanwhile: the two exclude each other without the user's decision.
+Checked against `75f529a` (kankan 0.3.36), merged into the card branch. Since `45d2019`, where the plan was written, only the phase check was added: it changes `kankan/agentcmds.py`, `kankan/integrate.py`, `kankan/messages.py` and other steps of the skills, not `kankan/teamreview.py`, `kankan/partners.py`, the adapters or the card record, so the steps below hold as they are. The card `WFVa9qO5` (the review repeated inside `Review`) is not implemented. The version of the phase check of this repository refuses a branch that changes the program without a new version: the first commit that changes the program goes to 0.3.37.
 
 The steps are in order; only steps 1 and 2 are independent of each other. They form one commit of the program, with one increment of `kankan/VERSION`; when intermediate commits are needed, each one that changes the program increments it. Write the tests of a step with it, and run only the files it names; the full suite runs once, at the end.
 
