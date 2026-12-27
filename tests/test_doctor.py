@@ -268,10 +268,11 @@ def test_doctor_no_fix_offline_and_another_board_version_write_nothing(project, 
 
 def test_doctor_reports_tune_problems_and_stale_integration(project, fake_trello):
     """Skills F§7 and workflow T§16: unknown folders of `kankan.tune` and an empty `SKILL.md` are reported (and
-    ignored); the default integration branch with a merge 7 days old not yet in the user branch is a warning with the
-    step `git merge <default> on <user>`; a fresh one is not."""
+    ignored), a project's own file there is not; the default integration branch with a merge 7 days old not yet in the
+    user branch is a warning with the step `git merge <default> on <user>`; a fresh one is not."""
     folder = project.main_checkout / tune.TUNE_DIR
     (folder / "notes").mkdir()
+    (folder / "check-version.py").write_text("")
     (folder / "skills-extend" / "kankan-nonsense").mkdir()
     empty = folder / "skills-override" / tune.SKILLS[0] / tune.SKILL_FILE
     empty.write_text("---\nname: x\ndescription: y\n---\n\n")
@@ -279,6 +280,7 @@ def test_doctor_reports_tune_problems_and_stale_integration(project, fake_trello
     checks = doctor.run(project.paths.repo, fix=False, online=False)
     [unknown] = by_name(checks, "kankan.tune-unknown")
     assert "kankan.tune/notes" in unknown.detail and "kankan.tune/skills-extend/kankan-nonsense" in unknown.detail
+    assert "check-version.py" not in unknown.detail
     [blank] = by_name(checks, "kankan.tune-empty")
     assert f"skills-override/{tune.SKILLS[0]}/SKILL.md" in blank.detail
     assert statuses(checks, "divergence") == [doctor.OK]

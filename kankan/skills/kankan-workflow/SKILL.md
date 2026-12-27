@@ -88,6 +88,10 @@ To protect Markdown from the shell, write the new text to a file outside the wor
 - When the message says that repeating the edit is safe, repeat it once, then report the reason. Any other `trello_error` is a refusal of the board: report it without repeating.
 - A failed read or edit is never a reason to `fail` or `block` your own task. This takes the place of the action for `trello_error` in the status table. `config_error` and `internal_error` keep the general rule: stop and report.
 
+## Phase check
+
+A project can give kankan a check of its own that runs at the end of a phase. `done`, `sync` and `integrate` run it, for up to 2 minutes, so give these commands a time limit of at least 3 minutes. A refusal is a `needs_action` whose message gives the reason and says what to do: do it. `kankan fail` is for a check that is itself broken (for example a missing program), in integration too.
+
 ## Tests
 
 
