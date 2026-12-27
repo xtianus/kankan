@@ -597,3 +597,28 @@ def test_resets_gives_rounded_known_windows_ahead(project, reader, now):
     assert usage.resets(project) == {"claude": {"week": ("week", minute + 60, 80.0)}}
     now(usage.KEEP_SECONDS)  # the allowance is unknown
     assert usage.resets(project) == {}
+
+
+def test_allowance_carries_the_names_of_its_windows():
+    entry = {"at": 0.0, "short": {"name": "2h", "used": 10.0, "resets_at": None},
+             "week": {"name": "week", "used": 20.0, "resets_at": None}}
+    found = usage.allowance(entry, 1.0)
+    assert (found.short_name, found.week_name) == ("2h", "week")
+
+
+@pytest.mark.parametrize("window", [None, {"used": 10.0, "resets_at": None}, {"name": "", "used": 10.0, "resets_at": None}])
+def test_a_window_without_a_name_is_called_by_its_usual_one(window):
+    other = {"name": "day", "used": 5.0, "resets_at": None}
+    found = usage.allowance({"at": 0.0, "short": window, "week": other}, 1.0)
+    assert (found.short_name, found.week_name) == ("5h", "day")
+    found = usage.allowance({"at": 0.0, "short": other, "week": window}, 1.0)
+    assert (found.short_name, found.week_name) == ("day", "week")
+
+
+def test_the_names_of_the_windows_are_left_out_of_comparisons():
+    assert usage.Allowance(1, None, 2, None, "2h", "w") == usage.Allowance(1, None, 2, None)
+
+
+def test_codex_window_of_another_length_is_named_by_its_hours():
+    two = {"usedPercent": 1, "windowDurationMins": 120, "resetsAt": None}
+    assert usage.parse_codex(codex_answer(primary=two, secondary=None), NOW)["short"]["name"] == "2h"

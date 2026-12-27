@@ -59,6 +59,8 @@ The `integration:` branches kankan created are recorded by ownership refs ([work
 
 ### 2.5 Settings
 
+The section `Usage` has the settings `usage_limits`, `usage_reserve_short_minutes` and `usage_reserve_week_minutes` ([usage-reserve T§2](usage-reserve_spec_technical.md#2-the-settings)).
+
 [suite warden T§2](suitewarden_spec_technical.md#2-settings) adds the four `suite_*` settings and `Settings.source`.
 
 **Implements F§2.5.** `tune.py` defines the settings table and reads plain `key=value` text. The Java properties parser in `properties.py` is used for credentials. The tuning syntax preserves literal backslashes and colons in values.
@@ -236,6 +238,8 @@ With `--fix`, under the project lock, skipping cards a live instance holds: dele
 Removed: `kankan agent`, `kankan seat start|stop|remove|recover`, the `qa=` and `<type>=<n>` arguments of `up` and `autostart enable`; they answer `usage_error` naming their replacement.
 
 ### 9.1 `kankan status`
+
+`usage_reserve` and the `Usage reserve:` line are described in [usage-reserve T§10](usage-reserve_spec_technical.md#10-kankan-status).
 
 See the [Claude model-check amendment](claude-model-checks_spec_technical.md) and the [Codex model-check amendment](codex-model-checks_spec_technical.md) for how model checks handle usage limits, confirmed logouts and explicit rejections.
 

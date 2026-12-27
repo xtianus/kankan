@@ -2,13 +2,22 @@
 
 import time
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 import pytest
 
-from kankan import auditlog, boardsettings, clock, globalcommands as gc, usage
+from kankan import auditlog, boardsettings, clock, globalcommands as gc, tune, usage
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
 from tests.helpers import bind_project
+
+
+READABLE = SimpleNamespace(usage={"command": ["x"]})  # an adapter whose usage kankan can read
+UNREADABLE = SimpleNamespace(usage={})
+
+
+def offer(monkeypatch, **adapters):
+    monkeypatch.setattr(boardsettings, "adapters_for", lambda project: adapters)
 
 
 @pytest.fixture
@@ -18,7 +27,7 @@ def env(git_repo, fake_trello, monkeypatch):
     resets = {"claude": {"short": ("5h", now[0] + 3600, 50), "week": ("week", now[0] + 7200, 40)},
               "devin": {"short": ("day", now[0] + 1800, 30)}}
     monkeypatch.setattr(clock, "now", lambda: datetime.fromtimestamp(now[0], timezone.utc))
-    monkeypatch.setattr(boardsettings, "adapters_for", lambda project: {"claude": None, "devin": None})
+    offer(monkeypatch, claude=READABLE, devin=READABLE)
     monkeypatch.setattr(usage, "resets", lambda project: resets)
     return project, fake_trello, now, resets
 
@@ -76,7 +85,8 @@ def test_creation_position(env, placement):
         assert made["pos"] == alerts["pos"] + 65536
     else:
         assert made["pos"] < after["pos"]
-    assert [i.name.split(" until ")[0] for i in items(env)] == ["pause claude"] * 3 + ["pause devin"] * 2
+    assert [i.name.split(" until ")[0] for i in items(env)] == ["pause claude"] * 3 \
+        + ["reserve claude usage above 80%"] + ["pause devin"] * 2 + ["reserve devin usage above 80%"]
 
 
 def test_tick_untick_and_idempotent_writes(env):
@@ -291,7 +301,8 @@ def test_missing_items_are_inserted_in_order(env):
     project.trello.delete_check_item(checklist.id, target.id, card_id=current.id)
     run(env)
     found = items(env)
-    assert [gc.parse(i.name, {"claude", "devin"}).window for i in found] == ["always", "short", "week", "always", "short"]
+    assert [gc.parse(i.name, {"claude", "devin"}).window for i in found] == [
+        "always", "short", "week", "reserve", "always", "short", "reserve"]
     assert [i.pos for i in found] == sorted(i.pos for i in found)
 
 
@@ -313,7 +324,7 @@ def test_first_checklist_receives_missing_items_and_unknown_commands_stay(env):
 
 
 def devin_missing(monkeypatch):
-    monkeypatch.setattr(boardsettings, "adapters_for", lambda project: {"claude": None})
+    offer(monkeypatch, claude=READABLE)
 
 
 def writes(env, since):
@@ -508,3 +519,248 @@ def test_reset_in_the_repeated_hour_is_kept_exactly(env, rome):
     tick(env, "pause claude until 5h")
     run(env)
     assert gc.paused(env[0]) == {"claude": reset}
+
+
+# ---------------------------------------------------------------------- the usage reserve (usage-reserve T§3)
+
+CLAUDE_RESERVE = "reserve claude usage"
+DEVIN_RESERVE = "reserve devin usage"
+
+
+def reserves(env):
+    return gc.load_reserves(env[0].paths)
+
+
+def limits(env, value):
+    project = env[0]
+    tune.write_value(project.main_checkout / tune.TUNE_DIR / tune.LOCAL_FILE, "usage_limits", value)
+
+
+def reserve_items(env):
+    return {i.name: i.state for i in items(env) if i.name.startswith("reserve ")}
+
+
+def delete_item(env, prefix):
+    project = env[0]
+    current = project.board.card(card(env)["id"], LIVE)
+    checklist = next(c for c in current.checklists if c.name == "Commands")
+    project.trello.delete_check_item(checklist.id, item(env, prefix).id, card_id=current.id)
+
+
+def test_parse_reserve_items_ignore_the_number():
+    harnesses = {"claude"}
+    for name in ["reserve claude usage above 80%", " reserve claude usage above 5% "]:
+        command = gc.parse(name, harnesses)
+        assert (command.harness, command.window, command.until) == ("claude", gc.RESERVE, None)
+    assert gc.parse("reserve codex usage above 80%", harnesses) is None
+    assert gc.parse("reserve claude usage above 80", harnesses) is None
+    assert gc.reserve_name("claude", 90) == "reserve claude usage above 90%"
+
+
+def test_an_upgraded_card_gets_one_unticked_reserve_item_for_each_readable_harness(env, monkeypatch):
+    offer(monkeypatch, claude=UNREADABLE, devin=UNREADABLE)  # an earlier version: only the pause items
+    run(env)
+    assert reserve_items(env) == {}
+    tick(env, "pause claude")
+    run(env)
+    gc.state_path(env[0].paths).write_text(
+        '{"pauses": {"claude": {"always": {"until": null, "name": null}}}}')  # its state file has no reserves
+    assert reserves(env) == set()
+    offer(monkeypatch, claude=READABLE, devin=READABLE, codex=UNREADABLE)
+    run(env)
+    assert reserve_items(env) == {"reserve claude usage above 80%": "incomplete",
+                                  "reserve devin usage above 80%": "incomplete"}
+    assert reserves(env) == set() and gc.paused(env[0]) == {"claude": None}
+    names = [i.name.split(" until ")[0] for i in items(env)]
+    assert names == ["pause claude", "pause claude", "pause claude", "reserve claude usage above 80%",
+                     "pause codex", "pause devin", "pause devin", "reserve devin usage above 80%"]
+    assert [i.pos for i in items(env)] == sorted(i.pos for i in items(env))
+
+
+def test_reserve_tick_and_untick_are_saved_without_a_change_of_the_pauses(env):
+    run(env)
+    tick(env, CLAUDE_RESERVE)
+    run(env)
+    assert reserves(env) == {"claude"} and gc.paused(env[0]) == {}
+    before = len(env[1].requests)
+    run(env)
+    assert writes(env, before) == []
+    assert reserves(env) == {"claude"}  # it survives a restart: the state is on disk
+    tick(env, CLAUDE_RESERVE, False)
+    run(env)
+    assert reserves(env) == set()
+
+
+def test_a_pause_change_keeps_the_reserves(env):
+    run(env)
+    tick(env, CLAUDE_RESERVE)
+    run(env)
+    tick(env, "pause claude")
+    run(env)
+    assert reserves(env) == {"claude"} and gc.paused(env[0]) == {"claude": None}
+    tick(env, "pause claude", False)
+    run(env)
+    assert reserves(env) == {"claude"} and gc.paused(env[0]) == {}
+
+
+def test_an_expiring_pause_keeps_the_reserves(env):
+    run(env)
+    tick(env, CLAUDE_RESERVE)
+    tick(env, "pause claude until 5h")
+    run(env)
+    env[2][0] += 3600
+    run(env)
+    assert gc.paused(env[0]) == {} and reserves(env) == {"claude"}
+
+
+def test_a_new_limit_renames_the_item_and_keeps_its_tick(env):
+    run(env)
+    tick(env, CLAUDE_RESERVE)
+    run(env)
+    old = item(env, CLAUDE_RESERVE).id
+    limits(env, "claude: 90")
+    run(env)
+    assert item(env, CLAUDE_RESERVE).id == old
+    assert reserve_items(env)["reserve claude usage above 90%"] == "complete"
+    assert reserves(env) == {"claude"}
+
+
+def test_limit_100_removes_the_ticked_item_and_a_lower_limit_brings_it_back_unticked(env, monkeypatch):
+    offer(monkeypatch, claude=READABLE, codex=READABLE, devin=READABLE)
+    run(env)
+    tick(env, CLAUDE_RESERVE)
+    tick(env, "reserve codex")
+    run(env)
+    limits(env, "claude: 90, codex: 100")
+    run(env)
+    assert reserve_items(env) == {"reserve claude usage above 90%": "complete",
+                                  "reserve devin usage above 80%": "incomplete"}
+    assert reserves(env) == {"claude"}
+    limits(env, "claude: 90, codex: 70")
+    run(env)
+    assert reserve_items(env)["reserve codex usage above 70%"] == "incomplete"
+    assert reserves(env) == {"claude"}
+
+
+def test_limit_100_removes_an_unticked_item(env):
+    run(env)
+    limits(env, "claude: 100")
+    run(env)
+    assert list(reserve_items(env)) == ["reserve devin usage above 80%"]
+
+
+def test_a_harness_without_a_usage_reading_method_leaves_the_state(env, monkeypatch):
+    run(env)
+    tick(env, CLAUDE_RESERVE)
+    run(env)
+    offer(monkeypatch, claude=UNREADABLE, devin=READABLE)
+    run(env)
+    assert reserves(env) == set() and list(reserve_items(env)) == ["reserve devin usage above 80%"]
+
+
+def test_a_failed_reading_keeps_the_ticked_reserve_item(env):
+    run(env)
+    tick(env, CLAUDE_RESERVE)
+    run(env)
+    env[3].clear()
+    env[2][0] += 3600
+    run(env)
+    assert item(env, CLAUDE_RESERVE).state == "complete" and reserves(env) == {"claude"}
+
+
+@pytest.mark.parametrize("how", ["deleted", "renamed"])
+def test_a_deleted_or_renamed_ticked_reserve_item_comes_back_ticked(env, how):
+    run(env)
+    tick(env, CLAUDE_RESERVE)
+    run(env)
+    if how == "deleted":
+        delete_item(env, CLAUDE_RESERVE)
+    else:
+        env[0].trello.rename_check_item(card(env)["id"], item(env, CLAUDE_RESERVE).id, "my reminder")
+    run(env)
+    assert item(env, CLAUDE_RESERVE).state == "complete" and reserves(env) == {"claude"}
+
+
+def test_a_moved_reserve_item_is_left_where_it_is(env):
+    run(env)
+    project = env[0]
+    current = project.board.card(card(env)["id"], LIVE)
+    checklist = next(c for c in current.checklists if c.name == "Commands")
+    delete_item(env, CLAUDE_RESERVE)
+    project.trello.create_check_item(checklist.id, "reserve claude usage above 80%", True, pos=1.0,
+                                     card_id=current.id)
+    before = len(env[1].requests)
+    run(env)
+    assert writes(env, before) == []
+    assert items(env)[0].name.startswith(CLAUDE_RESERVE) and reserves(env) == {"claude"}
+
+
+def test_a_lost_state_file_is_rebuilt_from_the_reserve_ticks(env):
+    run(env)
+    tick(env, CLAUDE_RESERVE)
+    run(env)
+    gc.state_path(env[0].paths).unlink()
+    run(env)
+    assert reserves(env) == {"claude"}
+
+
+def test_a_harness_not_offered_for_a_while_keeps_its_ticked_reserve(env, monkeypatch):
+    run(env)
+    tick(env, DEVIN_RESERVE)
+    run(env)
+    devin_missing(monkeypatch)
+    before = len(env[1].requests)
+    run(env)
+    assert writes(env, before) == [] and reserves(env) == {"devin"}
+    delete_item(env, DEVIN_RESERVE)
+    run(env)
+    assert reserves(env) == {"devin"}  # no item: the state stays
+    offer(monkeypatch, claude=READABLE, devin=READABLE)
+    run(env)
+    assert item(env, DEVIN_RESERVE).state == "complete"
+
+
+def test_untick_of_a_harness_not_offered_ends_its_reserve(env, monkeypatch):
+    run(env)
+    tick(env, DEVIN_RESERVE)
+    run(env)
+    devin_missing(monkeypatch)
+    tick(env, DEVIN_RESERVE, False)
+    run(env)
+    assert reserves(env) == set()
+
+
+def test_a_reserve_item_follows_the_last_pause_item_without_a_week_item(env):
+    run(env)
+    names = [i.name.split(" until ")[0] for i in items(env)]
+    assert names == ["pause claude"] * 3 + ["reserve claude usage above 80%"] + ["pause devin"] * 2 \
+        + ["reserve devin usage above 80%"]
+
+
+def test_log_of_a_reserve_on_and_off(env):
+    run(env)
+    tick(env, CLAUDE_RESERVE)
+    run(env)
+    run(env)
+    tick(env, CLAUDE_RESERVE, False)
+    run(env)
+    found = [(e["event"], e["harness"], e["limit"]) for e in auditlog.read(env[0].paths)
+             if e["event"].startswith("usage_reserve")]
+    assert found == [("usage_reserve_on", "claude", 80), ("usage_reserve_off", "claude", 80)]
+    assert logged(env, "harness_paused") == []
+
+
+@pytest.mark.parametrize("content", ['{"pauses": {}}', '{"reserves": "claude"}', '[]', '{', '{"reserves": [1, "devin"]}'])
+def test_missing_or_malformed_reserves_in_the_state(env, content):
+    path = gc.state_path(env[0].paths)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content)
+    assert reserves(env) == ({"devin"} if "1" in content else set())
+
+
+def test_save_writes_both_keys(env):
+    paths = env[0].paths
+    pause = {"claude": {"always": {"until": None, "name": None}}}
+    gc.save(paths, pause, ["devin", "claude"])
+    assert gc.load(paths) == pause and gc.load_reserves(paths) == {"claude", "devin"}
+    assert '"reserves": [' in gc.state_path(paths).read_text()

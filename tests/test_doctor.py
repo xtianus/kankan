@@ -1520,3 +1520,21 @@ def test_doctor_reports_malformed_global_commands_state(project):
     path.write_text("{")
     checks = doctor.run(project.paths.repo, fix=False, online=False)
     assert any("global-commands.json" in check.detail for check in checks)
+
+
+def test_doctor_explains_the_usage_reserve_on_an_upgraded_board(project, fake_trello):
+    """usage-reserve F§8 test 1: `doctor` updates the `Global Commands` description and the properties files of a board
+    of an earlier version."""
+    found = board_cards(fake_trello, project, "Global Commands")
+    card = found[0] if found else fake_trello.add_card(project.cfg.lists["kankan"], "Global Commands")
+    card["desc"] = "old instructions"
+    paths = [project.main_checkout / tune.TUNE_DIR / name for name in (tune.COMMITTED_FILE, tune.LOCAL_FILE)]
+    for path in paths:
+        lines = path.read_text().splitlines(keepends=True)
+        path.write_text("".join(line for line in lines if "usage_" not in line and "=== Usage" not in line))
+    doctor.run(project.paths.repo, fix=True, online=True)
+    assert card["desc"] == messages.GLOBAL_DESC and "reserve <harness> usage above" in card["desc"]
+    for path in paths:
+        text = path.read_text()
+        assert "#usage_limits=claude: 80, codex: 80, devin: 80\n" in text
+        assert "#usage_reserve_short_minutes=30\n" in text and "Percentage of its usage allowance" in text

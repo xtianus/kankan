@@ -227,6 +227,15 @@ TUNE_DESCRIPTIONS = {
     "teamreview_timeout_minutes": "Minutes a team review round may take before it is stopped.",
     "partner_timeout_minutes": "Minutes a partner's attempt may take before it is stopped and counts as failed.",
     "partner_max_parallel": "Partner attempts an agent of implementation, review or integration may run at once in one task.",
+    "usage_limits": "Percentage of its usage allowance that kankan may use, for each harness. It applies only while the "
+                    "`reserve <harness> usage` item is ticked on the `Global Commands` card: from this percentage on, the "
+                    "harness takes no new card and is not used for team reviews or partners. A harness not listed has 80. "
+                    "100: no reserve, and no item on the card.",
+    "usage_reserve_short_minutes": "Minutes before the reset of the short usage window (5 hours, a day for Devin) at which "
+                                   "its reserve ends; 0: at the reset. As long as the window or longer: that window never "
+                                   "holds a reserve.",
+    "usage_reserve_week_minutes": "Minutes before the weekly reset of the usage at which its reserve ends; 0: at the reset. "
+                                  "As long as the week or longer: the week never holds a reserve.",
     "login_poll_minutes": "Minutes between the checks of the harnesses' logins.",
     "login_attempt_minutes": "Minutes a sign-in attempt started from the Login card waits for the user.",
     "login_probe_seconds": "Seconds a probe of a harness that was logged out may take to show it works again.",
@@ -559,8 +568,8 @@ SETTINGS_REJECTED_BY_KEY = {
 MODEL_CHECK_LIMIT = "{name} {cause}"
 MODEL_CHECK_LIMIT_RESET = "{name} {cause} until {reset}"
 # harness-usage F§4: why a card waits while its harnesses' allowances are used up
-USAGE_USED_UP = "{harness} allowance used up"
-USAGE_USED_UP_RESET = "{harness} allowance used up, resets {reset}"
+USED_UP = "allowance used up"
+USED_UP_RESET = "allowance used up, resets {reset}"
 # harness-usage F§5: the `Usage:` lines of `kankan status`
 STATUS_USAGE = "Usage:"
 STATUS_USAGE_LINE = "{harness}: {windows} (read {minutes} min ago)"
@@ -658,7 +667,12 @@ GLOBAL_DESC = ("Tick an item of the `Commands` checklist to give a command to ka
                "`pause <harness> until … reset`: the same, but kankan removes the tick at the time shown, when that "
                "usage allowance resets. The time follows what the harness reports. The item is missing while the reset "
                "time is not known.\n\n"
-               "If you tick more than one item of a harness, the longest pause counts.")
+               "If you tick more than one item of a harness, the longest pause counts.\n\n"
+               "`reserve <harness> usage above …%`: keeps part of the harness's usage allowance for you. Once the "
+               "percentage shown is reached, in the short window or in the week, the harness takes no new card and is not "
+               "used for team reviews or partners, except with free models. Work already started goes on to its end. The "
+               "reserve ends shortly before that window resets. The percentages (`usage_limits`) and the times are "
+               "settings of `kankan.tune`; a harness set to 100 has no item.")
 GLOBAL_CARD_CREATED = "Global Commands card created"
 GLOBAL_CARD_UPDATED = "Global Commands card updated"
 GLOBAL_CARD_MISSING = "Global Commands card missing"
@@ -668,13 +682,43 @@ PAUSED_UNTIL = "{harness} paused until {until}"
 STATUS_PAUSED = "Paused: {harnesses}"
 STATUS_PAUSED_UNTIL = "{harness} until {until}"
 PARTNER_PAUSED = "paused"
+# usage-reserve F§7: the line of `kankan status`
+STATUS_RESERVE = "Usage reserve: {harnesses}"
+STATUS_RESERVE_ITEM = "{harness} above {limit}%"
+STATUS_RESERVE_HOLDS = "{harness} above {limit}% (in force)"
+STATUS_RESERVE_UNTIL = "{harness} above {limit}% (in force until {until})"
+
+
+def local_time(when: float) -> str:
+    return datetime.fromtimestamp(when).strftime("%Y-%m-%d %H:%M")
+
+
+def used_up_reason(reset: Optional[float]) -> str:
+    """Why a harness with nothing left is not used, without its name: ``reset`` is when it is back, None if unknown."""
+    return USED_UP if reset is None else USED_UP_RESET.format(reset=local_time(reset))
+
+
+# usage-reserve F§5, F§6
+RESERVED = "usage reserved above {limit}%"
+RESERVED_UNTIL = "usage reserved above {limit}% until {until}"
+RESERVE_COMMENT = ("kankan: no agent can take this card now, because part of the usage allowance is reserved:\n{lines}\n\n"
+                   "To let a harness use its reserve, untick its `reserve …` item on {card}, or change `usage_limits` in "
+                   "`{file}`.")
+RESERVE_COMMENT_LINE = "- `{harness}`: reserved above {limit}%, {windows}"
+RESERVE_COMMENT_UNTIL = "; takes new cards again from {until}"
+RESERVE_COMMENT_WINDOW = "{name} {used}% used"
+
+
+def reserved_reason(limit: int, until: Optional[float]) -> str:
+    """Why a harness whose reserve holds is not used, without its name: ``until`` is when the reserve ends."""
+    return RESERVED.format(limit=limit) if until is None else RESERVED_UNTIL.format(limit=limit, until=local_time(until))
 
 
 def paused_reason(harness: str, end: Optional[float]) -> str:
     """Why a card waits, or no Inspector runs, for a harness paused on the `Global Commands` card (local time)."""
     if end is None:
         return PAUSED.format(harness=harness)
-    return PAUSED_UNTIL.format(harness=harness, until=datetime.fromtimestamp(end).strftime("%Y-%m-%d %H:%M"))
+    return PAUSED_UNTIL.format(harness=harness, until=local_time(end))
 
 
 ALERT_FIRST_LINE = "kankan alert: {title}"

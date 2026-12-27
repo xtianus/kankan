@@ -219,6 +219,8 @@ The integrator reads the task again after `sync`, since the policy depends on th
 
 ## 9. Team review
 
+The `teammates` and `notes` of `kankan teamreview` leave out, with their reason, the paid types of a harness that is reserved or, with its reserve on, used up ([usage-reserve T§7](usage-reserve_spec_technical.md#7-teammates-and-partners)).
+
 **Implements F§4.** New: `teamreview.py`; command templates in the adapters (new key `teamreview`).
 
 ### 9.1 `kankan teamreview`

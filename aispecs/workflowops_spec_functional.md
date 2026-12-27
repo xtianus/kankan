@@ -43,6 +43,8 @@ The project configuration (in `<git common dir>/kankan/`, private to the clone, 
 
 ### 2.5 Workflow customization
 
+[usage-reserve F§3](usage-reserve_spec_functional.md#3-the-settings) adds the settings `usage_limits`, `usage_reserve_short_minutes` and `usage_reserve_week_minutes`.
+
 [suite warden F§7.1](suitewarden_spec_functional.md#71-the-two-settings) adds the settings of the suite warden.
 
 Two files of the `kankan.tune` folder ([skills §7](workflowskills_spec_functional.md#7-kankantune-overriding-and-extending-skills)) customize kankan, with the same keys:
@@ -171,6 +173,8 @@ See the [Claude model-check amendment](claude-model-checks_spec_functional.md) a
 ## 9. Command reference
 
 ### 9.1 User commands
+
+While a usage reserve is on, `kankan status` also shows `Usage reserve:`, and a card can wait with the reason `<harness> usage reserved above N% until …` ([usage-reserve F§6](usage-reserve_spec_functional.md#6-when-no-agent-can-take-the-card), [usage-reserve F§7](usage-reserve_spec_functional.md#7-kankan-status)).
 
 Each command is named here without its parameters; its options are described in the section it links to.
 

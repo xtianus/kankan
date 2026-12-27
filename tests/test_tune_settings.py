@@ -52,8 +52,8 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     for setting in tune.SETTINGS:
         if setting.section not in sections:
             sections.append(setting.section)
-    assert sections == ["Workflow", "Tests", "Documents", "Board", "Integration", "Overlap", "Review", "Agents", "Login",
-                        "Board polling", "Alerts", "Attachments"]
+    assert sections == ["Workflow", "Tests", "Documents", "Board", "Integration", "Overlap", "Review", "Agents", "Usage",
+                        "Login", "Board polling", "Alerts", "Attachments"]
     keys = [setting.key for setting in tune.SETTINGS]
     assert len(keys) == len(set(keys))
     workflow = [s for s in tune.SETTINGS if s.section == "Workflow"]
@@ -61,7 +61,7 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     assert all(s.default == "no" and not s.local for s in workflow)
     setting = by_key()["workflow.skip-affected-files-check"]
     assert (setting.default, setting.local, setting.kind) == ("no", False, "bool")
-    assert len(keys) == 17 + 45  # the 17 workflow defaults and the 45 other rows of the table
+    assert len(keys) == 17 + 48  # the 17 workflow defaults and the 48 other rows of the table
 
 
 def test_table_defaults_and_local_markers_are_those_of_the_specification():
@@ -79,7 +79,10 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                 "settings_poll_seconds": "20", "fast_poll_seconds": "3", "fast_window_seconds": "30", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
                 "attachment_max_bytes": "26214400", "list_prefix": "kk:", "add_card_members": "no",
                 "overlap_ignore": "", "overlap_small_bytes": "100", "skip_objections_when": SKIP_DEFAULT,
-                "phase_check_command": ""}
+                "phase_check_command": "",
+
+                "usage_limits": "claude: 80, codex: 80, devin: 80", "usage_reserve_short_minutes": "30",
+                "usage_reserve_week_minutes": "60"}
     assert {key: table[key].default for key in expected} == expected
     assert table["doc_globs"].default == "*.md, *.txt, *.doc, *.docx, *.pdf, docs/**, aispecs/**, aiplans/**, aiknowledge/**"
     local = {s.key for s in tune.SETTINGS if s.local}
@@ -87,7 +90,8 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                      "screen_blocked_minutes", "ready_settle_seconds", "start_failure_threshold", "harness_ready_seconds",
                      "write_quiet_seconds", "tail_lines", "login_poll_minutes", "login_attempt_minutes", "login_probe_seconds",
                      "poll_seconds", "wait_poll_seconds", "settings_poll_seconds", "fast_poll_seconds", "fast_window_seconds", "trello_timeout",
-                     "alert_min_interval_minutes"}
+                     "alert_min_interval_minutes", "usage_limits", "usage_reserve_short_minutes",
+                     "usage_reserve_week_minutes"}
     assert all(s.description and s.values and "\n" not in s.description for s in tune.SETTINGS)
 
 
@@ -332,8 +336,8 @@ def test_maintain_creates_a_complete_commented_out_file(main):
     added = tune.maintain_file(path, local=False)
     text = path.read_text()
     assert sections_of(text) == [f"# === {name} ===" for name in [
-        "Workflow", "Tests", "Documents", "Board", "Integration", "Overlap", "Review", "Agents", "Login", "Board polling",
-        "Alerts", "Attachments"]]
+        "Workflow", "Tests", "Documents", "Board", "Integration", "Overlap", "Review", "Agents", "Usage", "Login",
+        "Board polling", "Alerts", "Attachments"]]
     assert text.endswith("\n") and "\r" not in text
     for setting in tune.SETTINGS:
         default_line = f"#{setting.key}={setting.default}"
@@ -646,3 +650,44 @@ def test_phase_check_command_is_a_shared_shell_command_of_the_tests_section(main
     assert "end of every phase" in setting.description
     put(main, COMMITTED, 'phase_check_command=python3 -I "$KANKAN_MAIN_CHECKOUT/kankan.tune/x.py"\n')
     assert tune.Settings.load(main).get("phase_check_command") == 'python3 -I "$KANKAN_MAIN_CHECKOUT/kankan.tune/x.py"'
+
+
+@pytest.mark.parametrize("value,expected", [
+    ("claude: 90, codex: 70", {"claude": 90, "codex": 70}),
+    ("  claude :1 ,codex:100  ", {"claude": 1, "codex": 100}),
+    ("", {}),
+    ("unknown_harness-2: 5", {"unknown_harness-2": 5}),
+])
+def test_usage_limits_valid_values(main, value, expected):
+    put(main, LOCAL, f"usage_limits={value}\n")
+    settings = tune.Settings.load(main)
+    assert settings.get("usage_limits") == expected and settings.problems() == []
+
+
+@pytest.mark.parametrize("value", ["claude: 0", "claude: 101", "claude: 80, claude: 90", "claude", "claude:",
+                                   ": 80", "claude: many", "claude: 80,", "claude: -5", "claude: 80.5", "a b: 80"])
+def test_invalid_usage_limits_take_the_default_and_are_reported(main, value):
+    put(main, LOCAL, f"usage_limits={value}\n")
+    settings = tune.Settings.load(main)
+    assert settings.get("usage_limits") == {"claude": 80, "codex": 80, "devin": 80}
+    assert "`usage_limits`" in "\n".join(settings.problems())
+
+
+def test_usage_reserve_minutes_accept_zero_and_take_the_default_below_it(main):
+    put(main, LOCAL, "usage_reserve_short_minutes=0\nusage_reserve_week_minutes=-1\n")
+    settings = tune.Settings.load(main)
+    assert settings.get("usage_reserve_short_minutes") == 0 and settings.get("usage_reserve_week_minutes") == 60
+
+
+def test_maintain_adds_the_usage_section_to_an_existing_file(main):
+    path = main / "kankan.tune" / COMMITTED
+    tune.maintain_file(path, local=False)
+    text = path.read_text()
+    start, end = text.index("# === Usage ==="), text.index("# === Login ===")
+    path.write_text(text[:start] + text[end:])
+    tune.maintain_file(path, local=False)
+    after = path.read_text()
+    assert sections_of(after) == sections_of(text)
+    for line in ("#usage_limits=claude: 80, codex: 80, devin: 80", "#usage_reserve_short_minutes=30",
+                 "#usage_reserve_week_minutes=60"):
+        assert after.splitlines().count(line) == 1

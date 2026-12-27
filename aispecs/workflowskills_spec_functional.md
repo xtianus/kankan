@@ -87,6 +87,8 @@ The integrator corrects what the phase check refuses, or sends the card back to 
 
 ## 4. Team review
 
+A harness whose usage reserve holds, or that has nothing left while its reserve item is ticked, is not asked for reviews with its paid types ([usage-reserve F§5](usage-reserve_spec_functional.md#5-what-the-reserve-does)).
+
 Analysts and implementers ask the **teammates selected on the board** ([own-harness F§2](own-harness_spec_functional.md#2-who-is-asked)) for a review of what they just produced, within their own session, through the `kankan-teamreview` skill:
 - the analyst on the files produced, unless the card ticks `skip teamreview in analysis`. It reviews the technical specification and plan together when neither needs a separate handover;
 - the implementer on its changes (the diff against the integration branch), before declaring the card done, except when the card ticks `skip teamreview in implementation` or is a plain merge ([workflow §9.6](workflow_spec_functional.md#96-merge-requests)).
