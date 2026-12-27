@@ -4,7 +4,7 @@ Implements the [functional specification](../aispecs/force-start_spec_functional
 
 Steps 1 to 4 each start with their tests, seen failing before the code is written. Create the worktree's own `.venv` first ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). Everything goes in one commit at the end.
 
-**First check whether [Usage reserve](https://trello.com/c/09D6w8LB) is already on the integration branch** (`aispecs/usage-reserve_spec_functional.md` there, without "(not implemented)"). If it is not, skip step 5. If it is, step 5 is part of this card.
+**[Usage reserve](https://trello.com/c/09D6w8LB) is not on the integration branch**: `kankan-agents` is still at `fdc737d` when the implementation starts, and has no `aispecs/usage-reserve_spec_functional.md`. Step 5 is therefore skipped: it belongs to that card. The conditions "when step 5 was skipped" below hold.
 
 ## Steps
 
