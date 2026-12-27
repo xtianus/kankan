@@ -2,16 +2,16 @@
 
 Implements [question-slots F](../aispecs/question-slots_spec_functional.md) and [question-slots T](../aispecs/question-slots_spec_technical.md). Runtime code stays standard library only.
 
-During the analysis, at `45d2019`, a throwaway prototype of step 2 passed mypy and the existing tests of `test_choose_type.py`, `test_dispatcher_crash.py`, `test_dispatcher_cycle.py`, `test_question_cards.py`, `test_limit_reassign.py`, `test_qa_e2e.py`, `test_eligibility.py` and `test_dirty_worktree.py`, together with drafts of most tests of step 1. Not tried: a slot freed by a released instance, the task card after an answer, and two paid types that both work.
+During the analysis, at `45d2019`, a throwaway prototype of step 2 passed mypy and the existing tests of `test_choose_type.py`, `test_dispatcher_crash.py`, `test_dispatcher_cycle.py`, `test_question_cards.py`, `test_limit_reassign.py`, `test_qa_e2e.py`, `test_eligibility.py` and `test_dirty_worktree.py`, together with drafts of the tests of step 1. Without the prototype the drafts on a question beside a working instance failed. Not tried: some parameters (a paused harness, a limited instance, a type not starting, an unfinished model check, a stale reading).
 
 ## 1. Tests first
 
 In `tests/test_choose_type.py`, with its helpers (`card(..., question=True)`, `view`, `choose`, `usage_choose`, `reserve_waits`):
 
 - `test_a_question_takes_a_free_slot_beside_a_working_instance` (F§4 tests 1 and 3): `CLAUDE` alone, one instance `waitinguser` and one `working`. With a maximum of 5 the question gets `CLAUDE` and a task card gets `type <type> busy`. With a single working instance and a maximum of 1 the question gets `MAX_REACHED`. The same for an instance that only holds an `assigned` record.
-- `test_a_question_waits_with_max_reached_when_no_slot_is_free` (tests 2 and 9): a maximum of 2 with both instances taken gives `MAX_REACHED`, also with `do not use codex for implementation` ticked, where a task card gets `UNAVAILABLE`.
+- `test_a_question_waits_with_max_reached_when_no_slot_is_free` (test 2): a maximum of 2 with both instances taken gives `MAX_REACHED`, also with `do not use codex for implementation` ticked, where a task card gets `UNAVAILABLE`.
 - `test_a_question_waits_for_the_same_obstacles_beside_a_working_instance` (test 8), parametrized: logged out, paused, a `limited` instance, a type not starting, a model check not finished, a reserve that holds. The reason is the same as for a task card.
-- `test_a_question_goes_to_the_preferred_of_two_working_types` (test 9): `CLAUDE` and `CODEX` both working with room, and allowances that prefer one. The question goes to that one, and to the other with `do not use <harness> for implementation` ticked. With that harness's reading stale (`stale`), the question waits with `READING_USAGE`.
+- `test_a_question_goes_to_the_preferred_of_two_working_types` (test 9): `CLAUDE` and `CODEX` both working with room, and allowances that prefer one. The question goes to that one, and to the other with `do not use <harness> for implementation` ticked. When the other type has no free slot either, the ticked question gets `MAX_REACHED`. With the preferred harness's reading stale (`stale`), the question without the item waits with `READING_USAGE`.
 - `test_a_question_goes_to_a_working_free_type` (test 10): `FREE` working with room and `CLAUDE` idle. The question goes to `FREE`, a task card to `CLAUDE`.
 
 In `tests/test_dispatcher_cycle.py`, with full cycles and a small helper that adds a question or a task card to `Implementation`:
@@ -19,8 +19,9 @@ In `tests/test_dispatcher_cycle.py`, with full cycles and a small helper that ad
 - `test_waiting_questions_take_one_free_slot_each` (test 4): maximum 3, a task card held by a working instance and three questions. One cycle assigns the two higher questions to two new instances, and the third has `max reached`.
 - `test_a_question_goes_to_the_idle_instance_before_a_new_one` (test 5): one instance working, one idle. The idle one gets the question and no instance is created.
 - `test_the_order_of_the_list_decides_between_a_task_card_and_a_question` (test 7), parametrized over the order and the free slots: the assigned cards and the reason of the one that waits (`max reached` for the question, `type <type> busy` for the task card).
-- `test_a_question_takes_the_slot_of_a_released_instance` (test 2): maximum 2, one instance working and one `waitinguser`. The question waits. Once the second record is released and its instance is idle, the next cycle gives it the question while the first still works.
+- `test_a_question_takes_the_slot_of_a_released_instance` (tests 2 and 3), parametrized. Maximum 2, one instance working and one `waitinguser`: the question has `max reached`, and once the second record is released and its instance is idle, the next cycle gives it the question while the first still works. Maximum 1, the only instance working: the question has `max reached` and gets that instance once it is released. Put `HOLD` on the released card, so that it does not compete for the slot.
 - `test_a_task_card_waits_only_until_the_question_is_answered` (test 6): maximum 2, one instance `working` on a question: the task card has `type <type> busy`. With that instance `waitinguser` the next cycle gives the task card to a second instance.
+- `test_a_question_given_back_takes_a_free_slot` (F§2), parametrized: an unheld record of kind `question` beside a working instance, maximum 2. Without `qa_reassigned` it is assigned to a second instance at once. With an answered `qa_reassigned` marker (its `at` in the past) it has `awaiting question input`, and is assigned in the cycle after a new comment of a board member.
 
 Run them and see that the tests on a question beside a working instance fail with `type <type> busy`, `workflow agent unavailable` or another type. The tests of the obstacles, of the task card after an answer and the cases of the list order with nothing working and the task card waiting describe behaviour that must not change, and pass already.
 
