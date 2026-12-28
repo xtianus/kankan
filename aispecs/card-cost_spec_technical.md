@@ -94,7 +94,7 @@ A ledger that cannot be parsed, or of a higher `version`, is left untouched: wri
 1. The pending ledgers are read without a lock, and only those with an unsettled holding of this instance, normally one at most, are locked and changed. The other holdings of the instance stop here: an `open` one is ended now, and `until` of one not yet settled becomes at most now.
 2. In the card's ledger, an `open` holding with the same assignment and row is kept, and a store not yet in `stores` is added. Otherwise a new `open` holding is added, with `started_at` now. An `open` holding with the same assignment and another row is ended by step 1.
 
-`costs.end(paths, task, instance, *, tail=TAIL_SECONDS, worked=True)` sets `ended_at` to now, `until` to `ended_at + tail` and the state to `ended`. `TAIL_SECONDS` is 120: the agent writes its last answer after its `kankan done`, and the launcher waits for it at most `CLOSING_SECONDS` (60). When the ledger has no such holding, because `begin` failed, `end` adds one already `settled` and `missing: unreadable`, so that the loss is visible.
+`costs.end(paths, task, instance, *, tail=TAIL_SECONDS, worked=True)` sets `ended_at` to now, `until` to `ended_at + tail` and the state to `ended`. `TAIL_SECONDS` is 120: the agent writes its last answer after its `kankan done`, and the launcher waits for it at most `CLOSING_SECONDS` (60). When the task has no `open` holding, because `begin` failed, `end` adds one already `settled` and `missing: unreadable`, so that the loss is visible.
 
 | Event | Call |
 |---|---|
@@ -133,6 +133,7 @@ A round of the [team review loop](teamreview-loop_spec_technical.md#4-the-record
 
 - Each conversation of `loop.json` gets `card`, `short` and `created_at`. After the round is published, `reviewloop.record_round` adds its new conversations to the ledger as `started`, with `row` `impl`.
 - `reviewloop.delete_sessions` takes `paths`. For each conversation not yet deleted, once its session is known and its teammates have ended, it calls `costs.count_conversation` before `partners.delete_session`. The count reads `by_id` with the recorded store and the snapshot's path, from `created_at` until now, so all the rounds of a continued conversation are in one entry. A repeated count replaces the earlier one only when it is not lower: a deletion that failed half way must not empty the entry.
+- The threads that a Codex teammate started are deleted with its own, before it, so that a retry finds them again.
 - A conversation whose session cannot be read yet keeps its state `started`, as it keeps its session, and is counted at the retry.
 - `missing` is `unreadable` when the reading is, and `not_run` when there is no session or it has no record. It stays empty for a conversation of a round that was dropped (it is in no round of `loop.json`) and left no record: kankan withdrew the request and asked it again.
 - A teammate whose harness has no `teamreview_keep` (a team review command of the user's own) has no known session: its entry is `not_run`, whose text is `not run, or no usage found`.
@@ -159,7 +160,7 @@ The dispatcher step `costs`, after `reserve_reports` and before `idle`, does thi
 
 The records are read before the ledger is locked. The result is written only when the holding is still `ended` with the same `until`.
 
-An `unreadable` reading leaves the holding `ended` and sets `first_error_at`. After 10 minutes the holding is settled with what could be read and `missing: unreadable`. Entries of `conversations` still `started` 10 minutes after the holding's `until`, or without a holding in the ledger and with no folder of their task left, become `unreadable` when no process of theirs is left. When everything was readable and there is no session, `missing` is `not_found` if `worked`, else empty.
+An `unreadable` reading leaves the holding `ended` and sets `first_error_at`. After 10 minutes the holding is settled with what could be read and `missing: unreadable`. Entries of `conversations` still `started` 10 minutes after the holding's `until`, or without a holding in the ledger and with no folder of their task left, are read once more, when no process of theirs is left: they get what their records still say, or `unreadable`. This covers the teammates of a stalled agent, whose conversations are counted and deleted only when it resumes. When everything was readable and there is no session, `missing` is `not_found` if `worked`, else empty.
 
 An error in one ledger is logged as `cost_failed` and does not stop the others.
 
@@ -210,7 +211,7 @@ A crash after step 3 uploads the file again in place of the first. A crash after
 
 ## 9. Board requirements
 
-No new Trello endpoint. [`kanban_requirements.md`](kanban_requirements.md) changes in the same commit: F4 and F5 also serve the usage file, and F4, F5, M1 and M2 are needed on archived cards too, which the implementer confirms on the live test board. If Trello refuses an upload to an archived card, the finish stays `due` until the card is opened again, and F§4.3 is corrected.
+No new Trello endpoint. [`kanban_requirements.md`](kanban_requirements.md) changes in the same commit: F4 and F5 also serve the usage file, and F4, F5, M1 and M2 are needed on archived cards too, which Trello allows (`test_live_archived_card_takes_the_usage_file_and_comment`).
 
 ## 10. Audit events
 
@@ -228,6 +229,6 @@ All tests are offline. Harness records are written under a temporary `CLAUDE_CON
 | Existing tests extended | launcher (begin, resume, end, give back, reassignment), partner runner and ending (count before deletion, a killed runner, an attempt that failed to start, a Devin export, a Devin run that was stopped, an attempt of an earlier version, a failing count that leaves the final status and the cleanup alone), team review (commands without the unsaved arguments, with them when the round cannot be recorded or for `releasefind`; the loop: a conversation of two rounds counted once before its deletion, a deletion retried, a dropped round, a harness without `teamreview_keep`, a count that fails and leaves the deletion alone), make-task, attachments, CLI, destroy |
 | `tests/test_acceptance_index.py` | the 14 tests of F§8 |
 
-`tests/fakes/fake_partner.py` gains an action that writes usage records. The live run with real agents ([developer manual §3.5](../docs/developer-manual.md#35-live-run-with-real-agents)) checks the saved teammate sessions with the installed harness versions, and the archived card of §9.
+`tests/fakes/fake_partner.py` gains an action that writes usage records. The live run with real agents ([developer manual §3.5](../docs/developer-manual.md#35-live-run-with-real-agents)) checks the saved teammate sessions with the installed harness versions.
 
 The readers depend on undocumented formats, which a harness update can change. A changed format would show itself as an empty count. To prevent this, a holding, attempt or round whose sessions have `answers` but no `requests` is `unreadable`. `docs/adapter-notes.md` records the versions checked.

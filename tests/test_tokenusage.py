@@ -103,6 +103,14 @@ def test_claude_advisor_iterations_are_counted_under_their_model(tmp_path):
     assert session.models == {"claude-a": Counts(1, 0, 0, 5), "claude-advisor": Counts(100, 0, 0, 7)}
 
 
+def test_claude_bad_iteration_leaves_the_others_counted(tmp_path):
+    record = answer("m1")
+    record["message"]["usage"] = usage(1, 0, 0, 5, iterations=[usage(1, 0, 0, 5), {"model": "x", "output_tokens": "?"}])
+    claude(tmp_path, "s1", record)
+    reading = read_claude(tmp_path)
+    assert reading.unreadable and reading.sessions[0].models == {"claude-a": Counts(1, 0, 0, 5)}
+
+
 def test_claude_synthetic_entries_and_answers_without_usage(tmp_path):
     silent = answer("m2")
     del silent["message"]["usage"]

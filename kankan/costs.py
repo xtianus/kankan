@@ -220,10 +220,10 @@ def end(paths: Paths, task: Mapping[str, Any], instance: str, harness: str, *, t
     card, assignment, now = str(task["card"]), str(task.get("assignment")), _now()
 
     def change(ledger: Ledger) -> bool:
-        own = [h for h in ledger["holdings"] if (h["instance"], h["assignment"]) == (instance, assignment)]
+        own = [h for h in ledger["holdings"] if h["state"] == "open"
+               and (h["instance"], h["assignment"]) == (instance, assignment)]
         for holding in own:
-            if holding["state"] == "open":
-                holding.update(state="ended", ended_at=now, until=now + tail, worked=worked)
+            holding.update(state="ended", ended_at=now, until=now + tail, worked=worked)
         if own or not worked:
             return bool(own)
         lost = _holding(ledger, instance, harness, task, row_of(task.get("kind"), task.get("phase")),
@@ -506,12 +506,24 @@ def settle(project: Project) -> None:
     """The dispatcher's step ``costs``: every pending ledger settled as far as it can be, then its reports posted."""
     paths = project.paths
     for card in pending(paths):
-        if card in _damaged or not guard(paths, "load", card, load, paths, card):
-            _damaged.add(card)  # logged once, not at every cycle; the file waits for the user
+        if not guard(paths, "load", card, _load_usable, paths, card) or card in _damaged:
             continue
         guard(paths, "settle", card, _settle_card, project, card)
         guard(paths, "delete", card, _delete_sessions, paths, card)
         guard(paths, "report", card, _report_card, project, card)
+
+
+def _load_usable(paths: Paths, card: str) -> None:
+    """Raise the error of a ledger that cannot be used once, not at every cycle, until it can be used again."""
+    try:
+        load(paths, card)
+    except KankanError as err:
+        if err.status is Status.NEEDS_RECONCILIATION and card in _damaged:
+            return
+        if err.status is Status.NEEDS_RECONCILIATION:
+            _damaged.add(card)
+        raise
+    _damaged.discard(card)
 
 
 def _settle_card(project: Project, card: str) -> None:
@@ -587,12 +599,30 @@ def _settle_holding(paths: Paths, card: str, ledger: Ledger, holding: Mapping[st
                         requests=count.requests)
 
 
+def _read_entry(paths: Paths, key: str) -> tuple[_Count, Optional[str]]:
+    """What the records say of an entry of ``conversations``; ``unreadable`` when kankan's own record is gone."""
+    from kankan import partners, reviewloop
+    instance, task_id, *rest = key.split("/")
+    task = partners.task_dir(paths, instance, task_id)
+    if rest[0] == reviewloop.FOLDER:
+        found = reviewloop.find_conversation(task, int(rest[1]))
+        if found is not None and found[0].get("created_at") is not None:
+            return _read_conversation(found[0], found[1], dropped=found[2])
+    else:
+        record = partners.read_attempt(task / rest[0])
+        if record is not None:
+            return _read_attempt(task / rest[0], record)
+    return _Count(), "unreadable"
+
+
 def _give_up_conversations(paths: Paths, card: str) -> None:
-    """Conversations whose count was lost: long after their task ended, nothing of it left running (T§6)."""
+    """Conversations nobody counted, long after their task ended with nothing of it left running (T§6): what their
+    records say now, if they can still be read. Those of a stalled agent are deleted, and counted again, only when it
+    resumes."""
     ledger = load(paths, card)
     if ledger is None:
         return
-    lost = []
+    lost: dict[str, tuple[_Count, Optional[str]]] = {}
     for key, entry in ledger["conversations"].items():
         if entry["state"] != "started":
             continue
@@ -605,12 +635,13 @@ def _give_up_conversations(paths: Paths, card: str) -> None:
         if since is None and any(f.name == task_id for f in _task_folders(paths, instance, assignment)):
             continue
         if _now() - (since if since is not None else entry["at"]) >= GIVE_UP_SECONDS:
-            lost.append(key)
+            lost[key] = _read_entry(paths, key)
     if lost:
         def change(ledger: Ledger) -> None:
-            for key in lost:
+            for key, (count, missing) in lost.items():
                 if ledger["conversations"][key]["state"] == "started":
-                    ledger["conversations"][key].update(state="counted", missing="unreadable")
+                    ledger["conversations"][key].update(state="counted", sessions=count.sessions, usage=count.usage,
+                                                        requests=count.requests, missing=missing)
         _change(paths, card, change)
 
 
@@ -644,9 +675,10 @@ def delete_rounds(paths: Paths) -> None:
 
     def clean(card: str) -> None:
         ledger = load(paths, card)
-        for entry in ledger["rounds"] if ledger is not None else []:
-            sessions = entry["delete"] if ledger is None or entry["state"] == "settled" \
-                else _read_round(ledger, entry, _now()).delete
+        if ledger is None:
+            return
+        for entry in ledger["rounds"]:
+            sessions = entry["delete"] if entry["state"] == "settled" else _read_round(ledger, entry, _now()).delete
             for s in sessions:
                 partners.delete_session(s["harness"], s["session"], entry["cwd"], session_store=s["store"])
     for card in pending(paths):
@@ -767,10 +799,9 @@ def tables(found: Report) -> str:
 def _missing_text(entry: Missing) -> str:
     if entry.since is not None:
         return messages.COST_EARLIER_WORK.format(since=messages.local_time(entry.since))
-    reason = "not_run" if entry.worker == "teamreview" and entry.reason == "not_found" else entry.reason
     return messages.COST_MISSING.format(phase=messages.COST_ROWS.get(str(entry.phase), str(entry.phase)).lower(),
                                         worker=messages.COST_WORKER_NAMES[str(entry.worker)], name=entry.name,
-                                        reason=messages.COST_REASONS[reason])
+                                        reason=messages.COST_REASONS[entry.reason])
 
 
 def comment_text(found: Report) -> str:
@@ -874,28 +905,16 @@ def _ledgers(paths: Paths) -> Iterator[Path]:
 def current(paths: Paths, ledger: Ledger) -> Ledger:
     """A copy with what is not settled read now, in memory. Of work in progress only an unreadable record is missing:
     the others may just not have been written yet."""
-    from kankan import partners, reviewloop
     ledger, now = copy.deepcopy(ledger), _now()
     going = {(h["instance"], h["assignment"]) for h in ledger["holdings"]
              if h["state"] == "open" or (h["state"] == "ended" and h["until"] > now)}
     for key, entry in ledger["conversations"].items():
         if entry["state"] != "started":
             continue
-        instance, task_id, *rest = key.split("/")
-        task = partners.task_dir(paths, instance, task_id)
-        count, missing = _Count(), "unreadable"
-        if rest[0] == reviewloop.FOLDER:
-            found = reviewloop.find_conversation(task, int(rest[1]))
-            if found is not None:
-                count, reason = _read_conversation(found[0], found[1], dropped=found[2])
-                missing = reason or ""
-        else:
-            record = partners.read_attempt(task / rest[0])
-            if record is not None:
-                count, reason = _read_attempt(task / rest[0], record)
-                missing = reason or ""
+        instance, task_id = key.split("/")[:2]
+        count, missing = _read_entry(paths, key)
         quiet = (instance, task_id.rsplit("-", 1)[0]) in going and missing != "unreadable"
-        entry.update(usage=count.usage, sessions=count.sessions, missing=None if quiet else missing or None)
+        entry.update(usage=count.usage, sessions=count.sessions, missing=None if quiet else missing)
     for holding in ledger["holdings"]:
         if holding["state"] == "settled":
             continue

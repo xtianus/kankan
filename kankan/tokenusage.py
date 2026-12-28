@@ -259,9 +259,11 @@ def _claude_answer(reading: Reading, session: Session, data: Mapping[str, Any], 
         values = _numbers(part, _CLAUDE_KEYS) if isinstance(part, dict) else None
         if values is None or all(value is None for value in values):
             reading.unreadable = True
-            return
+            continue
         model = part.get("model") or message.get("model")
         found.append((model if isinstance(model, str) else None, Counts(*values)))
+    if not found:
+        return
     counted.add(key)
     session.requests += 1
     for model, counts in found:

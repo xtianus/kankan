@@ -113,8 +113,9 @@ Steps 1 to 3 do not depend on each other. Step 4 needs 1 and 2, step 5 needs 3 a
 - `kankan/teamreview.py`
 - `kankan/tokenusage.py`
 - `kankan/unheld.py`
+- `tests/cost_helpers.py`
 - `tests/fakes/fake_partner.py`
-- `tests/partner_helpers.py`
+- `tests/live/test_trello_live.py`
 - `tests/test_acceptance_index.py`
 - `tests/test_adapters_v2.py`
 - `tests/test_agentcmds.py`

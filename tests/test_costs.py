@@ -90,7 +90,7 @@ def conversations(paths):
 
 # ---------------------------------------------------------------------- holdings
 
-def test_begin_twice_keeps_one_holding_and_end_twice_ends_it_once(paths, world, now):
+def test_begin_twice_keeps_one_holding_and_end_ends_it(paths, world, now):
     begin(paths, world)
     now[0] += 5
     begin(paths, world)
@@ -98,11 +98,18 @@ def test_begin_twice_keeps_one_holding_and_end_twice_ends_it_once(paths, world, 
     assert (holding["state"], holding["started_at"], holding["stores"]) == ("open", T0, [str(world.claude)])
     now[0] += 5
     end(paths, world)
-    now[0] += 50
-    end(paths, world)
     holding, = holdings(paths)
     assert (holding["state"], holding["ended_at"], holding["until"]) == ("ended", T0 + 10, T0 + 10 + 120)
     assert costs.pending(paths) == [CARD]
+
+
+def test_work_whose_begin_failed_after_an_earlier_holding_is_noted_as_lost(paths, world, now):
+    """`make-task` ended the question's holding and could not begin the task's."""
+    begin(paths, world, kind="question")
+    costs.stop_others(paths, INSTANCE)
+    now[0] += 50
+    end(paths, world)
+    assert [(h["row"], h["missing"]) for h in holdings(paths)] == [("question", None), ("impl", "unreadable")]
 
 
 def test_a_change_of_row_ends_the_holding_and_starts_another(paths, world, now):
@@ -189,6 +196,27 @@ def test_a_damaged_ledger_is_logged_once_and_the_others_are_settled(kproject, wo
     costs.settle(kproject)
     assert holdings(paths, CARD2)[0]["state"] == "settled"
     assert [e["card"] for e in events(paths, "cost_failed")] == [CARD]
+
+
+def test_a_passing_read_error_is_retried_and_a_repaired_ledger_goes_on(kproject, world, now, monkeypatch):
+    paths = kproject.paths
+    begin(paths, world)
+    end(paths, world)
+    now[0] += 200
+    real = costs.load
+
+    def failing(*_):
+        raise OSError("too many open files")
+    monkeypatch.setattr(costs, "load", failing)
+    costs.settle(kproject)
+    monkeypatch.setattr(costs, "load", real)
+    path = costs.folder(paths) / f"{CARD}.json"
+    text = path.read_text()
+    path.write_text("broken")
+    costs.settle(kproject)
+    path.write_text(text)
+    costs.settle(kproject)
+    assert holdings(paths)[0]["state"] == "settled"
 
 
 def test_guard_returns_whether_the_call_succeeded_and_never_raises(paths):
@@ -664,6 +692,20 @@ def test_a_conversation_waits_ten_minutes_after_the_holding(kproject, world, now
     assert state(paths) == ("counted", "unreadable")
 
 
+def test_a_conversation_nobody_counted_is_read_before_it_is_given_up(kproject, world, now):
+    """An agent stalled by a usage limit leaves its partners and teammates to be counted when it resumes."""
+    paths = kproject.paths
+    open_and_end(paths, world)
+    directory, record = attempt(paths, world, partner_session="p", status="done", ended_at=T0 + 60)
+    costs.start_attempt(paths, record, "short")
+    claude_session(world.claude, world.worktree, "p", claude_answer("m1", T0 + 1, o=9))
+    now[0] = T0 + 120 + 600
+    costs.settle(kproject)
+    assert state(paths) == ("counted", None)
+    entry, = conversations(paths).values()
+    assert entry["usage"]["claude-a"]["output"] == 9
+
+
 def test_a_conversation_of_an_open_holding_is_not_given_up(kproject, fake_trello, world, now, monkeypatch):
     paths = kproject.paths
     configure(kproject, monkeypatch)
@@ -769,7 +811,7 @@ def test_what_could_not_be_counted_is_listed_in_the_words_of_the_specification()
     data["conversations"] = {"1": {"row": "impl", "worker": "partners", "type": "codex-gpt62sol-high",
                                    "usage": {}, "missing": "not_found"},
                              "2": {"row": "analysis", "worker": "teamreview", "type": "devin-swe21-low",
-                                   "usage": {}, "missing": "not_found"}}
+                                   "usage": {}, "missing": "not_run"}}
     data["earlier_work"] = datetime(2026, 12, 28, 10, 15).timestamp()
     found = costs.report(data)
     text = costs.tables(found)

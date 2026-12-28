@@ -18,7 +18,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
-from kankan import costs, messages, partners, procutil
+from kankan import costs, messages, partners, procutil, tokenusage
 from kankan.adapters import Adapter, expand, template_program
 from kankan.config_io import atomic_write_json, read_json
 from kankan.errors import KankanError, Status
@@ -408,6 +408,17 @@ def find_conversation(task_folder: Path, number: int) -> Optional[tuple[dict[str
     return None
 
 
+def _with_descendants(conversation: Mapping[str, Any], session: str) -> list[str]:
+    """The conversation's session, after the threads a Codex teammate started from it (card-cost F§6), so that a failed
+    deletion finds them again."""
+    store = conversation["session_store"]
+    if conversation["harness"] != "codex" or not store:
+        return [session]
+    reading = tokenusage.by_id("codex", Path(store), conversation["worktree"], {session},
+                               float(conversation.get("created_at") or 0), time.time())
+    return [*(found.id for found in reading.sessions if found.id != session), session]
+
+
 def delete_sessions(paths: Paths, task_folder: Path) -> bool:
     """End the teammates still running, count and delete the kept conversations; False when something is left for a retry. The
     caller holds the partner lock."""
@@ -427,9 +438,9 @@ def delete_sessions(paths: Paths, task_folder: Path) -> bool:
         costs.guard(paths, "count_conversation", conversation.get("card"), costs.count_conversation, paths,
                     task_folder.parent.name, task_folder.name, conversation, session,
                     dropped=_is_dropped(data, conversation))
-        if session is None or partners.delete_session(
-                conversation["harness"], session, conversation["worktree"], lead_session=conversation["lead_session"],
-                session_store=conversation["session_store"]):
+        if session is None or all(partners.delete_session(
+                conversation["harness"], each, conversation["worktree"], lead_session=conversation["lead_session"],
+                session_store=conversation["session_store"]) for each in _with_descendants(conversation, session)):
             conversation["session_deleted"] = True
         else:
             clean = False

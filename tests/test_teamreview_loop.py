@@ -1228,3 +1228,27 @@ def test_a_count_that_fails_leaves_the_deletion_alone(loop, monkeypatch):
     monkeypatch.setattr(costs, "count_conversation", fail)
     assert delete(loop) is True and not path.exists()
     assert counted(loop)[1]["state"] == "started"
+
+
+def test_the_threads_of_a_codex_teammate_are_counted_and_deleted_with_its_own(loop):
+    loop.select(CODEX)
+    answered(loop)
+    root = loop.data()["conversations"][0]
+    session = partners.extract_codex_thread_id(loop.task_folder() / reviewloop.FOLDER / "1" / "output.log")
+    path = loop.transcript({**root, "session": session})
+    child = path.with_name("rollout-2026-10-01T10-00-01-child.jsonl")
+    other = path.with_name("rollout-2026-10-01T10-00-02-other.jsonl")
+    for target, name, source in ((path, session, "exec"), (other, "other", "exec"), (
+            child, "child", {"subagent": {"thread_spawn": {"parent_thread_id": session}}})):
+        now = datetime.now(timezone.utc).isoformat()
+        usage = {"input_tokens": 3, "cached_input_tokens": 1, "output_tokens": 4}
+        target.write_text("".join(json.dumps(line) + "\n" for line in (
+            {"timestamp": now, "type": "session_meta",
+             "payload": {"id": name, "cwd": root["worktree"], "timestamp": now, "source": source}},
+            {"timestamp": now, "type": "event_msg", "payload": {"type": "token_count", "info": {
+                "last_token_usage": usage, "total_token_usage": usage}}})))
+        os.utime(target, (time.time() + 1, time.time() + 1))
+    assert delete(loop) is True
+    assert not path.exists() and not child.exists() and other.exists()
+    entry = counted(loop)[1]
+    assert (entry["requests"], entry["usage"]["unknown"]["output"]) == (2, 8)
