@@ -27,8 +27,8 @@ Counting never stops or delays the work on a card. Every call from the launcher,
 `tokenusage.py` returns values and writes nothing:
 
 - `Counts`: `input`, `cache_write`, `cache_read`, `output`, each `int` or `None` (not reported). `add` treats `None` as absent: `None + None` is `None`, `None + n` is `n`. This gives the sums and `–` of F§2.1.
-- `Session`: `id`, `parent` (Codex subagent threads), `created_at`, `models: dict[str, Counts]` for the requests in the asked window, `requests` (their number) and `answers` (the model's messages in the window, with or without usage, `<synthetic>` ones excluded).
-- `Reading`: `sessions` (a list of `Session`) and `unreadable`, true when something that may belong to the answer could not be read.
+- `Session`: `id`, `parent` (Codex subagent threads), `created_at`, `models: dict[str, Counts]` for the requests in the asked window, `requests` (their number) and `uncounted` (the model's messages in the window for which no copy has usage, `<synthetic>` ones excluded).
+- `Reading`: `sessions` (a list of `Session`) and `unreadable`, true when something that may belong to the answer could not be read, and `failed`, true when the reason was an input/output error, which may pass.
 - `sessions(harness, store, cwd, since, until, leave_out=()) -> Reading`: every session started in `cwd` before `until` that was written at or after `since`, also with `requests == 0`. The limit on the start matters for the snapshot folder of a team review, which the instance's next card uses again: a session of that card must be neither matched to an earlier round nor deleted with it.
   With `leave_out`, the named sessions are skipped before requests are counted: the transcript of a forked partner repeats the entries of the agent's, which must stay the agent's.
 - `by_id(harness, store, cwd, ids, since, until) -> Reading`: the named sessions and the Codex threads that descend from them.
@@ -36,7 +36,7 @@ Counting never stops or delays the work on a card. Every call from the launcher,
 
 A request belongs to the window when `since <= time < until`. Times are aware UTC. Devin writes nanoseconds, which Python 3.10 cannot parse: the fraction is cut to six digits first.
 
-A last line that is not complete JSON is ignored, since the harness may be writing it. Anything else that cannot be read, a record of an unexpected shape included, sets `unreadable` and leaves the other sessions in the answer: the sessions of a teammate can then still be deleted (§5). A Codex rollout whose first line cannot be read is ignored, because it may belong to any folder. A model without a name becomes `unknown`.
+A last line that is not complete JSON is ignored, since the harness may be writing it. Anything else that cannot be read, a record of an unexpected shape included, sets `unreadable` and leaves the other sessions in the answer: the sessions of a teammate can then still be deleted (§5). A Codex rollout whose first line cannot be read is ignored, because it may belong to any folder, unless its name has an ID asked for. A model without a name becomes `unknown`.
 
 The facts of the following three sections were checked on this project's own records in December 2026 (376 Claude transcripts, 11,359 Codex token events, 23,281 Devin rows).
 
@@ -59,7 +59,7 @@ The facts of the following three sections were checked on this project's own rec
 
 ### 2.4 Devin
 
-- Database `<store>/sessions.db`, opened with the URI `mode=ro` and a busy timeout of 5 seconds. Sessions are those whose `working_directory` equals the folder and whose `last_activity_at` is not before `since`. The requests of a session's subagents are rows of the same session.
+- Database `<store>/sessions.db`, opened with the URI `mode=ro` and a busy timeout of 5 seconds. For a database with a write-ahead log and no `sessions.db-shm`, SQLite would create that file also with `mode=ro`. kankan then opens the database with `immutable=1` when there is no log content, and otherwise a temporary copy of the database and its log, because `immutable` ignores the log. Sessions are those whose `working_directory` equals the folder and whose `last_activity_at` is not before `since`. The requests of a session's subagents are rows of the same session.
 - A request is a `message_nodes` row whose `chat_message` has `role` `assistant` and `metadata.metrics`. **The same `metadata.request_id` is stored in two to six rows** of a session: each counts once. The time is `metadata.created_at`, not the row's.
 - Mapping: `input_tokens`, `cache_creation_tokens` (always null so far, hence `None`), `cache_read_tokens`, `output_tokens`. `input_tokens` already excludes the cache reads.
 - The model is `metadata.generation_model`, else `sessions.model`.
@@ -69,7 +69,8 @@ The facts of the following three sections were checked on this project's own rec
 ### 3.1 Files
 
 - `<gcd>/kankan/costs/<card id>.json`, mode 0600, written with `atomic_write_json` under `file_lock(<card id>.lock, timeout=2)` in the same folder. The ledger is never deleted, except by `kankan destroy` with the rest of the state (F§2.2, last paragraph).
-- `<gcd>/kankan/costs/pending/<card id>`: an empty file, present while the ledger has something to settle, delete or post. It is created before the ledger is written, and removed under the ledger's lock. The dispatcher and `begin` read only these ledgers.
+- `<gcd>/kankan/costs/pending/<card id>`: an empty file, present while the ledger has something to settle, delete or post. It is created before the ledger is written, and removed under the ledger's lock. The dispatcher and `begin` read only these ledgers. The dispatcher removes the file of a card without a ledger under the lock too, after looking for the ledger again: a writer may be about to publish it.
+- `<gcd>/kankan/costs/finishes/<card id>-<key>.json`: a finish that could not be written to the ledger (§7.1).
 
 The ledger lock is always the last lock taken: no other lock, board call or harness record read happens under it. Only one ledger is locked at a time, for the time of one small write. Readers take no lock.
 
@@ -86,7 +87,7 @@ The ledger lock is always the last lock taken: no other lock, board call or harn
 
 `usage` is a map from model to the four counts. `row` is `question` when the task's `kind` is `question`, else the task's phase (`analysis`, `impl`, `review`, `integration`). `missing` holds a reason code: `unreadable`, `not_found` or `not_run`.
 
-A ledger that cannot be parsed, or of a higher `version`, is left untouched: writers fail through `guard`, and `kankan cost` refuses with `needs_reconciliation`, naming the file.
+A ledger that cannot be parsed, of a higher `version`, or without the keys and collections above is left untouched: writers fail through `guard`, and `kankan cost` refuses with `needs_reconciliation`, naming the file.
 
 ### 3.3 Holdings
 
@@ -133,8 +134,9 @@ A round of the [team review loop](teamreview-loop_spec_technical.md#4-the-record
 
 - Each conversation of `loop.json` gets `card`, `short` and `created_at`. After the round is published, `reviewloop.record_round` adds its new conversations to the ledger as `started`, with `row` `impl`.
 - `reviewloop.delete_sessions` takes `paths`. For each conversation not yet deleted, once its session is known and its teammates have ended, it calls `costs.count_conversation` before `partners.delete_session`. The count reads `by_id` with the recorded store and the snapshot's path, from `created_at` until now, so all the rounds of a continued conversation are in one entry. A repeated count replaces the earlier one only when it is not lower: a deletion that failed half way must not empty the entry.
-- The threads that a Codex teammate started are deleted with its own, before it, so that a retry finds them again.
-- A conversation whose session cannot be read yet keeps its state `started`, as it keeps its session, and is counted at the retry.
+- The threads that a Codex teammate started are deleted with its own, each before the one that started it, so that a retry finds the rest again.
+- **Devin** gives the session ID only in the export of a completed run. The first prompt of a Devin conversation therefore ends with a line that names the request's folder, kept as `prompt_id` in `loop.json`. Without an export, the count uses the session whose first user messages contain it, as for partners (§4).
+- A conversation whose session cannot be read yet keeps its state `started`, as it keeps its session, and is counted at the retry. The same holds when its records cannot be read because of an input/output error (`failed`, §2.1): `unread_since` in `loop.json` is the time of the first failure. From 10 minutes after it, a cleanup that still cannot read them records `unreadable` and deletes the conversation. Records of an unexpected shape are not tried again.
 - `missing` is `unreadable` when the reading is, and `not_run` when there is no session or it has no record. It stays empty for a conversation of a round that was dropped (it is in no round of `loop.json`) and left no record: kankan withdrew the request and asked it again.
 - A teammate whose harness has no `teamreview_keep` (a team review command of the user's own) has no known session: its entry is `not_run`, whose text is `not run, or no usage found`.
 
@@ -144,14 +146,14 @@ These are the rounds of analysis, and an implementation round 1 without `--file`
 
 - **Conversations are kept until counted.** The shipped `teamreview` commands tell Claude Code and Codex to save nothing. The new adapter key `teamreview_unsaved` lists the arguments with this effect: `["--no-session-persistence"]` for Claude Code, `["--ephemeral"]` for Codex, empty for Devin. `releasefind`, which uses the same template, keeps them, so nothing changes for it. The key is validated as a list of non-empty strings, and an override of `teamreview` without these arguments needs no change. The commands of the loop never contain them.
 - **The round.** `teamreview.prepare` calls `costs.record_round` with the teammates of `teammates()`, the snapshot's path and the stores of the environment, which teammates inherit from the agent. It needs an `open` holding of the task. Only when the round is recorded are the unsaved arguments removed from the commands returned: when recording fails, the commands save nothing, as today, so that no conversation is left behind. Such a round cannot be counted, and only the log says so. A skipped round is not recorded.
-- **The sessions** of a round are those of `sessions(harness, store, cwd, …)` from its `at` until the next round of the same holding (one of the loop included), or until the holding's `until`. The snapshot folder is used only by teammates. Sessions of the ledger's `conversations` are left out: they belong to the loop.
+- **The sessions** of a round are those of `sessions(harness, store, cwd, …)` started from its `at` until the next round of the same holding (one of the loop included), or until the holding's `until`, with their Codex descendants. Limits are compared in whole seconds for Devin, which stores no fraction. The requests of these sessions count until the holding's `until`. The start decides, not the time of the file: a teammate of an earlier round may still be writing its own. The snapshot folder is used only by teammates. Sessions of the ledger's `conversations` are left out: they belong to the loop.
 - **Missing teammates.** For each harness, sessions without a parent are matched to the round's teammates: first those whose models include the teammate's model, then the others in the order of creation. A teammate left without a session is `not_run`. One whose session has no requests is not missing.
 - **Deletion** (F§6). When a round is settled, also as `unreadable`, the Claude and Codex sessions found, with their Codex descendants, are listed in `delete` in the same write, and then deleted with `partners.delete_session` for the folder `cwd` and their store. Those deleted leave the list. The rest are tried again in later cycles, for 10 minutes; then `cost_session_left` is logged with the session ID.
 - `kankan destroy` settles the pending rounds and deletes their sessions before it removes the state, best effort, next to `partners.remove_orphans`.
 
 ## 6. Settling
 
-The dispatcher step `costs`, after `reserve_reports` and before `idle`, does this for each pending ledger:
+The dispatcher step `costs`, after `reserve_reports` and before `idle`, first adds the finishes that could not be written before (§7.1), then does this for each pending ledger:
 
 1. End the holdings that nobody ended (§3.3).
 2. Settle each `ended` holding whose `until` has passed, with its rounds. The lead's sessions are `sessions(harness, store, worktree, started_at, until)` for each store, without the sessions of the attempts and their descendants. The attempts are those of the ledger and those still in the instance's partner folder. If an attempt of the holding is still active, the holding waits for the next cycle. An entry of `conversations` belongs to the holding whose instance and assignment are in its key.
@@ -171,6 +173,8 @@ An error in one ledger is logged as `cost_failed` and does not stop the others.
 `costs.finish(paths, card_id, short, key)` adds a `due` finish, unless the ledger has one with the same key or the card has no ledger. It is called in two places:
 - `cards._complete`, for a record in stage `done`, just before `_delete`. At this point the card is already in `Done`, moved there by kankan, so what the user does next does not matter. The key is the object ID of the record, which a rerun after a crash finds again. This is the only way in which kankan finishes a card that has a record: integration, merge requests, `Question done` and their crash repairs.
 - `unheld._question_impl`, after it moved a question card without a record. The key is `question-<id of the last holding>`. A crash between the move and this call loses the comment of this rare case; the command still has the counts.
+
+The card goes on when the ledger cannot be written. `finish` then leaves the finish, with its time, in `costs/finishes/`, and the step `costs` adds it to the ledger in a later cycle, also when the card was archived in the meantime.
 
 A card the user moves is handled by `cards._follow`, which does not call it (F§4.3).
 
@@ -203,7 +207,7 @@ A crash after step 3 uploads the file again in place of the first. A crash after
 
 `kankan cost <card> [--json]`, in `COMMANDS` and `EXEMPT_COMMANDS`: it finds the project with `Paths.discover(cwd, raw={})` and reads neither the configuration nor the board. The argument is read by `cardedit.parse_card` (`usage_error`, `CARD_REF_INVALID`). A 24-digit ID names the ledger file; a short link is looked for in the `short` of each ledger.
 
-- What is not settled is read in memory, as in §§4–6 with now as the end of the window. Nothing is written, no lock file included.
+- What is not settled is read in memory, as in §§4–6 with now as the end of the window. Nothing is written, no lock file included, also in the harness stores (§2.4).
 - For work still in progress (an `open` holding with its rounds, an active attempt, a loop conversation not deleted yet) only `unreadable` is reported. `not_found` and `not_run` may just mean that nothing was written yet, and the line `Work in progress` already says so.
 - `in_progress` is true when a holding is `open`.
 - Data of the JSON form: `card`, `short`, `in_progress`, `complete`, `rows` (list of `phase`, `worker`, `model`, `input`, `cache_write`, `cache_read`, `output`; null for a kind not reported) and `missing` (list of `phase`, `worker`, `name`, `reason`, `since`). `phase` has the values of `row`, `worker` is `agent`, `partners` or `teamreview`.
@@ -223,12 +227,12 @@ All tests are offline. Harness records are written under a temporary `CLAUDE_CON
 
 | Level | Covers |
 |---|---|
-| `tests/test_tokenusage.py` | each trap of §2 with its own case: repeated ids, copied fork entries, advisor iterations, synthetic entries, subagent files, cumulative totals, repeated events, model changes, repeated Devin rows, null kinds, nanoseconds, a partial last line, unexpected shapes, an unreadable file next to readable ones, the window's limits, another folder's sessions, a session started after the window |
-| `tests/test_costs.py` | the ledger: `begin` and `end` twice, change of row, the next activation cutting the tail, a missing `begin`, settling with retries and giving up, exclusion of partner sessions, matching of teammates, deletion and its retries, `earlier_work` for each function that can create the ledger, a busy lock, a damaged file; `report`, `short_number` and the texts, compared with the example of F§3.1 |
-| `tests/test_costs_report.py` | the dispatcher step with the fake Trello: file then comment, crash points after each step, archived, moved and deleted cards, two finishes, a person's file of the same name, nothing counted, only missing entries |
-| Existing tests extended | launcher (begin, resume, end, give back, reassignment), partner runner and ending (count before deletion, a killed runner, an attempt that failed to start, a Devin export, a Devin run that was stopped, an attempt of an earlier version, a failing count that leaves the final status and the cleanup alone), team review (commands without the unsaved arguments, with them when the round cannot be recorded or for `releasefind`; the loop: a conversation of two rounds counted once before its deletion, a deletion retried, a dropped round, a harness without `teamreview_keep`, a count that fails and leaves the deletion alone), make-task, attachments, CLI, destroy |
+| `tests/test_tokenusage.py` | each trap of §2 with its own case: repeated ids, copied fork entries, advisor iterations, synthetic entries, subagent files, cumulative totals, repeated events, model changes, repeated Devin rows, null kinds, nanoseconds, a partial last line, unexpected shapes, an answer without usage next to others, a Devin database with a log and no `-shm` left as it is, an unreadable file next to readable ones, the window's limits, another folder's sessions, a session started after the window |
+| `tests/test_costs.py` | the ledger: `begin` and `end` twice, change of row, the next activation cutting the tail, a missing `begin`, settling with retries and giving up, exclusion of partner sessions, matching of teammates, deletion and its retries, `earlier_work` for each function that can create the ledger, a busy lock, a damaged or incomplete file, a pending file seen before its ledger, a transcript of an earlier round written during the next; `report`, `short_number` and the texts, compared with the example of F§3.1 |
+| `tests/test_costs_report.py` | the dispatcher step with the fake Trello: file then comment, crash points after each step, archived, moved and deleted cards, two finishes, a finish that could not be written, a person's file of the same name, nothing counted, only missing entries |
+| Existing tests extended | launcher (begin, resume, end, give back, reassignment), partner runner and ending (count before deletion, a killed runner, an attempt that failed to start, a Devin export, a Devin run that was stopped, an attempt of an earlier version, a failing count that leaves the final status and the cleanup alone), team review (commands without the unsaved arguments, with them when the round cannot be recorded or for `releasefind`; the loop: a conversation of two rounds counted once before its deletion, a deletion retried, nested threads, records that cannot be read for a while, a Devin teammate without an export, a dropped round, a harness without `teamreview_keep`, a count that fails and leaves the deletion alone), make-task, attachments, CLI, destroy |
 | `tests/test_acceptance_index.py` | the 14 tests of F§8 |
 
 `tests/fakes/fake_partner.py` gains an action that writes usage records. The live run with real agents ([developer manual §3.5](../docs/developer-manual.md#35-live-run-with-real-agents)) checks the saved teammate sessions with the installed harness versions.
 
-The readers depend on undocumented formats, which a harness update can change. A changed format would show itself as an empty count. To prevent this, a holding, attempt or round whose sessions have `answers` but no `requests` is `unreadable`. `docs/adapter-notes.md` records the versions checked.
+The readers depend on undocumented formats, which a harness update can change. A changed format would show itself as an empty count. To prevent this, a holding, attempt, conversation or round with an answer that has no usage in any copy is `unreadable`, and the requests with usage are still counted. `docs/adapter-notes.md` records the versions checked.

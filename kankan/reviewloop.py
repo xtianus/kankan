@@ -286,12 +286,17 @@ class _Writer:
         directory = self.folder / str(number)
         directory.mkdir(mode=0o700)
         self.created.append(directory)
-        _write_private(directory / "prompt.md", self.preambles[role], prompt)
+        mark = b""
         if conversation is None:
             template = adapter.teamreview_keep or adapter.teamreview
             conversation = self._conversation(agent_type, adapter, number)
+            if agent_type.harness == "devin" and conversation["session"] is None:
+                # card-cost T§5.1: at the end, so that the cached start of the prompt stays the same
+                conversation["prompt_id"] = str(directory)
+                mark = ("\n\n" + messages.TEAMREVIEW_PROMPT_ID.format(folder=directory) + "\n").encode("utf-8")
         else:
             template = adapter.teamreview_continue
+        _write_private(directory / "prompt.md", self.preambles[role], prompt, mark)
         session = str(conversation["session"] or "")
         command = expand(template, model=agent_type.model, effort=agent_type.effort, session=session,
                          partner_session=session, report=str(directory / "report.md"),
@@ -312,7 +317,7 @@ class _Writer:
             "lead_session": os.environ.get(adapter.session_env) if adapter.session_env else None,
             "session_store": str(store) if store is not None else None,
             "store_set": store is not None and bool(os.environ.get(partners.SESSION_STORES[agent_type.harness][0])),
-            "session_deleted": False, "discarded": False,
+            "session_deleted": False, "discarded": False, "prompt_id": None,
             "card": self.card, "short": self.short, "created_at": time.time(),  # card-cost T§5.1
         }
         self.data["conversations"].append(entry)
@@ -409,14 +414,23 @@ def find_conversation(task_folder: Path, number: int) -> Optional[tuple[dict[str
 
 
 def _with_descendants(conversation: Mapping[str, Any], session: str) -> list[str]:
-    """The conversation's session, after the threads a Codex teammate started from it (card-cost F§6), so that a failed
-    deletion finds them again."""
+    """The conversation's session, after the threads a Codex teammate started from it (card-cost F§6), each before its
+    ancestors, so that a failed deletion finds the rest again."""
     store = conversation["session_store"]
     if conversation["harness"] != "codex" or not store:
         return [session]
     reading = tokenusage.by_id("codex", Path(store), conversation["worktree"], {session},
                                float(conversation.get("created_at") or 0), time.time())
-    return [*(found.id for found in reading.sessions if found.id != session), session]
+    parents = {found.id: found.parent for found in reading.sessions}
+
+    def depth(thread: str) -> int:
+        seen: set[str] = set()
+        current: Optional[str] = thread
+        while current is not None and current != session and current not in seen:
+            seen.add(current)
+            current = parents.get(current)
+        return len(seen)
+    return [*sorted((thread for thread in parents if thread != session), key=depth, reverse=True), session]
 
 
 def delete_sessions(paths: Paths, task_folder: Path) -> bool:
@@ -438,7 +452,9 @@ def delete_sessions(paths: Paths, task_folder: Path) -> bool:
         costs.guard(paths, "count_conversation", conversation.get("card"), costs.count_conversation, paths,
                     task_folder.parent.name, task_folder.name, conversation, session,
                     dropped=_is_dropped(data, conversation))
-        if session is None or all(partners.delete_session(
+        if costs.unread(conversation):  # card-cost T§5.1: kept until its records can be read
+            clean = False
+        elif session is None or all(partners.delete_session(
                 conversation["harness"], each, conversation["worktree"], lead_session=conversation["lead_session"],
                 session_store=conversation["session_store"]) for each in _with_descendants(conversation, session)):
             conversation["session_deleted"] = True

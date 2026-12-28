@@ -201,3 +201,11 @@ def test_a_damaged_ledger_is_refused_and_left_alone(work, capsys, ref):
     code, envelope = run(capsys, ref)
     assert code != 0 and envelope["status"] == "needs_reconciliation" and str(path) in envelope["message"]
     assert path.read_text() == "{broken"
+
+
+def test_a_ledger_of_the_wrong_shape_needs_reconciliation(work, capsys):
+    path = costs.folder(work.paths) / f"{CARD}.json"
+    path.parent.mkdir(parents=True)
+    path.write_text('{"version": 1}')
+    code, envelope = run(capsys, CARD)
+    assert code == 30 and str(path) in envelope["message"] and path.read_text() == '{"version": 1}'

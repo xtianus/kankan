@@ -6,9 +6,11 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sqlite3
 import stat
-from contextlib import closing
+import tempfile
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -56,7 +58,7 @@ class Session:
     created_at: Optional[float] = None
     models: dict[str, Counts] = field(default_factory=dict)
     requests: int = 0
-    answers: int = 0
+    uncounted: int = 0  # identifiable answers of the window of which no copy had usable usage
 
     def count(self, model: Optional[str], counts: Counts) -> None:
         self.models.setdefault(model or UNKNOWN_MODEL, Counts()).add(counts)
@@ -66,6 +68,10 @@ class Session:
 class Reading:
     sessions: list[Session] = field(default_factory=list)
     unreadable: bool = False
+    failed: bool = False  # an I/O error, which may pass; always with ``unreadable``
+
+    def fail(self) -> None:
+        self.unreadable = self.failed = True
 
 
 def sessions(harness: str, store: Path, cwd: str, since: float, until: float,
@@ -167,7 +173,7 @@ def _lines(reading: Reading, path: Path, wanted: tuple[str, ...] = ()) -> Iterat
                     else:
                         reading.unreadable = True  # valid JSON of an unexpected shape
     except OSError:
-        reading.unreadable = True
+        reading.fail()
 
 
 def _scan(reading: Reading, folder: Path) -> list[os.DirEntry[str]]:
@@ -177,7 +183,7 @@ def _scan(reading: Reading, folder: Path) -> list[os.DirEntry[str]]:
     except (FileNotFoundError, NotADirectoryError):
         return []
     except OSError:
-        reading.unreadable = True
+        reading.fail()
         return []
 
 
@@ -188,7 +194,7 @@ def _recent(reading: Reading, path: Path, since: float) -> bool:
     except FileNotFoundError:
         return False
     except OSError:
-        reading.unreadable = True
+        reading.fail()
         return False
     return stat.S_ISREG(found.st_mode) and found.st_mtime >= since
 
@@ -210,8 +216,8 @@ def _claude(reading: Reading, folder: Path, cwd: str, ids: Optional[frozenset[st
                 files.setdefault(entry.name, []).append(Path(sub.path))
     # a named session is read however old it is; the others only when written since the window began
     oldest = since if ids is None else float("-inf")
-    answered: set[str] = set()  # a fork copies earlier entries into its file: each id counts once per call
-    counted: set[str] = set()
+    unanswered: dict[str, Session] = {}  # ids without usage so far, with the session that first showed them
+    counted: set[str] = set()  # a fork copies earlier entries into its file: each id counts once per call
     for name, paths in sorted(files.items()):
         if name in leave_out or (ids is not None and name not in ids):
             continue
@@ -225,14 +231,16 @@ def _claude(reading: Reading, folder: Path, cwd: str, ids: Optional[frozenset[st
                 if first is None:
                     first = _time(data.get("timestamp"))
                 if data.get("type") == "assistant":
-                    _claude_answer(reading, session, data, since, until, answered, counted)
+                    _claude_answer(reading, session, data, since, until, unanswered, counted)
             if first is not None and (session.created_at is None or path == project / f"{name}.jsonl"):
                 session.created_at = first
         reading.sessions.append(session)
+    for session in unanswered.values():
+        session.uncounted += 1
 
 
 def _claude_answer(reading: Reading, session: Session, data: Mapping[str, Any], since: float, until: float,
-                   answered: set[str], counted: set[str]) -> None:
+                   unanswered: dict[str, Session], counted: set[str]) -> None:
     message = data.get("message")
     if not isinstance(message, dict):
         reading.unreadable = True
@@ -243,13 +251,11 @@ def _claude_answer(reading: Reading, session: Session, data: Mapping[str, Any], 
     if not isinstance(key, str) or at is None:
         reading.unreadable = True
         return
-    if not since <= at < until:
+    if not since <= at < until or key in counted:
         return
-    if key not in answered:
-        answered.add(key)
-        session.answers += 1
+    unanswered.setdefault(key, session)
     usage = message.get("usage")
-    if usage is None or key in counted:
+    if usage is None:
         return
     parts = usage.get("iterations") if isinstance(usage, dict) else None
     if not isinstance(parts, list) or not parts:
@@ -265,6 +271,7 @@ def _claude_answer(reading: Reading, session: Session, data: Mapping[str, Any], 
     if not found:
         return
     counted.add(key)
+    unanswered.pop(key, None)
     session.requests += 1
     for model, counts in found:
         session.count(model, counts)
@@ -280,16 +287,13 @@ def _rollouts(reading: Reading, folder: Path) -> Iterator[Path]:
             if name.startswith("rollout-") and name.endswith(".jsonl"):
                 yield Path(base) / name
     if any(not isinstance(err, (FileNotFoundError, NotADirectoryError)) for err in errors):
-        reading.unreadable = True
+        reading.fail()
 
 
 def _codex_meta(path: Path) -> Optional[dict[str, Any]]:
     """The ``session_meta`` of the first line; a rollout without a readable one may belong to any folder."""
-    try:
-        with path.open(encoding="utf-8", errors="replace") as stream:
-            data = _decode(stream.readline())
-    except OSError:
-        return None
+    with path.open(encoding="utf-8", errors="replace") as stream:
+        data = _decode(stream.readline())
     if data is None or data.get("type") != "session_meta":
         return None
     meta = data.get("payload")
@@ -311,7 +315,12 @@ def _codex(reading: Reading, folder: Path, cwd: str, ids: Optional[frozenset[str
         named = ids is not None and any(path.name.endswith(f"-{sid}.jsonl") for sid in ids)
         if not _recent(reading, path, float("-inf") if named else since):
             continue
-        meta = _codex_meta(path)
+        try:
+            meta = _codex_meta(path)
+        except OSError:
+            if named:  # one of the asked sessions; any other may belong to another folder (T§2.1)
+                reading.fail()
+            continue
         if meta is None or meta.get("cwd") != cwd:
             continue
         sid = meta.get("id")  # ``session_id`` is that of the root thread
@@ -361,7 +370,6 @@ def _codex_request(reading: Reading, session: Session, data: Mapping[str, Any], 
     if total is not None and total == previous:
         return previous
     if since <= at < until:
-        session.answers += 1
         last = info.get("last_token_usage")
         keys = ("input_tokens", "cached_input_tokens", "cache_write_input_tokens", "output_tokens")
         values = _numbers(last, keys) if isinstance(last, dict) else None
@@ -377,11 +385,29 @@ def _codex_request(reading: Reading, session: Session, data: Mapping[str, Any], 
 
 # ---------------------------------------------------------------------- Devin (T§2.4)
 
-def _devin_open(folder: Path) -> Optional[sqlite3.Connection]:
-    path = folder / "sessions.db"
+@contextmanager
+def _devin_open(folder: Path) -> Iterator[Optional[sqlite3.Connection]]:
+    """The database, or None when there is none, without creating or changing a file next to it: a WAL database
+    without ``-shm`` would get one even with ``mode=ro``. ``immutable`` avoids that but ignores the ``-wal``, so it
+    serves only when that is empty; else a copy of both is read."""
+    path = (folder / "sessions.db").resolve()
     if not path.is_file():
-        return None
-    return sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=DEVIN_BUSY_SECONDS)
+        yield None
+        return
+    with path.open("rb") as stream:
+        wal_mode = stream.read(20)[18:20] == b"\x02\x02"
+    query = "?mode=ro"
+    with tempfile.TemporaryDirectory() as scratch:
+        if wal_mode and not path.with_name(path.name + "-shm").exists():
+            wal = path.with_name(path.name + "-wal")
+            if wal.is_file() and wal.stat().st_size:
+                for source in (path, wal):
+                    shutil.copyfile(source, Path(scratch) / source.name)
+                path = Path(scratch).resolve() / path.name
+            else:
+                query += "&immutable=1"
+        with closing(sqlite3.connect(path.as_uri() + query, uri=True, timeout=DEVIN_BUSY_SECONDS)) as database:
+            yield database
 
 
 def _devin_sessions(database: sqlite3.Connection, cwd: str) -> list[tuple[Any, ...]]:
@@ -398,10 +424,9 @@ def _devin_messages(database: sqlite3.Connection, sid: str) -> Iterator[Any]:
 def _devin(reading: Reading, folder: Path, cwd: str, ids: Optional[frozenset[str]], since: float,
            until: float) -> None:
     try:
-        database = _devin_open(folder)
-        if database is None:
-            return
-        with closing(database):
+        with _devin_open(folder) as database:
+            if database is None:
+                return
             for sid, model, created, active in _devin_sessions(database, cwd):
                 if ids is not None and sid not in ids:
                     continue
@@ -414,8 +439,11 @@ def _devin(reading: Reading, folder: Path, cwd: str, ids: Optional[frozenset[str
                 seen: set[tuple[bool, str]] = set()
                 for text in _devin_messages(database, sid):
                     _devin_answer(reading, session, _decode(text), model, since, until, seen)
+                session.uncounted = len({key for _, key in seen}) - sum(counted for counted, _ in seen)
                 reading.sessions.append(session)
-    except (sqlite3.Error, OSError, ValueError):
+    except (sqlite3.OperationalError, OSError):
+        reading.fail()
+    except (sqlite3.Error, ValueError):
         reading.unreadable = True
 
 
@@ -438,9 +466,7 @@ def _devin_answer(reading: Reading, session: Session, message: Optional[dict[str
         return
     if not since <= at < until:
         return
-    if (False, key) not in seen:
-        seen.add((False, key))
-        session.answers += 1
+    seen.add((False, key))
     metrics = metadata.get("metrics")
     if metrics is None or (True, key) in seen:
         return
@@ -460,10 +486,9 @@ def prompted(store: Path, cwd: str, text: str, since: float) -> tuple[set[str], 
     found: set[str] = set()
     unreadable = False
     try:
-        database = _devin_open(store)
-        if database is None:
-            return found, False
-        with closing(database):
+        with _devin_open(store) as database:
+            if database is None:
+                return found, False
             for sid, _, _, active in _devin_sessions(database, cwd):
                 if not isinstance(sid, str) or not _is_count(active):
                     unreadable = True

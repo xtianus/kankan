@@ -281,3 +281,40 @@ def test_a_card_the_user_moves_to_done_has_no_finish(work, fake):
     report = dispatcher.cycle(work.project, start=lambda *a: None)
     assert report.errors == {} and work.ledger()["finishes"] == []
     assert work.files() == [] and work.comments() == []
+
+
+def fail_the_next_ledger_write(monkeypatch):
+    real, failed = costs.atomic_write_json, []
+
+    def write(path, *args, **kwargs):
+        if path.parent.name == "costs" and not failed:
+            failed.append(path)
+            raise OSError("disk full")
+        real(path, *args, **kwargs)
+    monkeypatch.setattr(costs, "atomic_write_json", write)
+    return failed
+
+
+@pytest.mark.parametrize("archived", [False, True])
+def test_a_finish_that_could_not_be_written_is_applied_later(work, fake, monkeypatch, archived):
+    work.hold()
+    failed = fail_the_next_ledger_write(monkeypatch)
+    work.finish()
+    assert failed and work.ledger()["finishes"] == []
+    if archived:
+        fake.state["cards"][work.id]["closed"] = True
+    settle(work)
+    settle(work)
+    assert work.states() == ["posted"]
+    assert len(work.files()) == 1 and len(work.comments()) == 1
+    assert list((costs.folder(work.project.paths) / "finishes").iterdir()) == []
+
+
+def test_a_finish_of_a_card_without_a_ledger_is_dropped(work):
+    folder = costs.folder(work.project.paths) / "finishes"
+    folder.mkdir(parents=True)
+    (folder / f"{work.id}-k.json").write_text(json.dumps({"card": work.id, "short": "s", "key": "k", "at": 1.0}))
+    (folder / "broken-k.json").write_text("{")
+    settle(work)
+    assert list(folder.iterdir()) == [] and work.ledger() is None
+    assert [e["event"] for e in auditlog.read(work.project.paths) if e["event"] == "cost_failed"] == ["cost_failed"]

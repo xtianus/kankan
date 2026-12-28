@@ -17,9 +17,12 @@ kankan counts the tokens agents, partners and team review teammates use on each 
 - Devin stores one `request_id` in several rows, and its sessions of subagents are rows of the same session.
 - The lead's sessions exclude those of its partners and loop conversations, with their Codex descendants, or a partner is counted twice.
 - A team review snapshot folder is reused by the instance's next card: sessions started after the window are left out.
-- A record that cannot be read, or answers without usage, give `unreadable`, never a silent zero.
+- A team review round owns the sessions by their start, not by their file time: a transcript of an earlier round can be written during the next.
+- A record that cannot be read, or an answer without usage in any copy, gives `unreadable`, never a silent zero.
 
 ## Rules of the program
 
-- Counting never stops work: callers go through `costs.guard`, which logs `cost_failed`.
+- Counting never stops work: callers go through `costs.guard`, which logs `cost_failed`. A finish that cannot be written goes to `costs/finishes/` and the dispatcher adds it later.
+- Reading leaves the harness stores unchanged. SQLite creates `-shm` next to a WAL database also with `mode=ro`, and `immutable=1` ignores the log, so `tokenusage` picks the way to open Devin's database from the files present.
+- `Reading.failed` marks an input/output error, which is worth a retry; `unreadable` alone means unexpected content, which is not.
 - The ledger lock is the last lock taken and held for one small write; records, board and log are read before it.

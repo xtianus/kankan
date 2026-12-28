@@ -1,9 +1,12 @@
 """The readers of the harness records (card-cost T§2, T§11), over invented records."""
 import json
 import os
+import shutil
 import sqlite3
 from datetime import datetime, timezone
 from pathlib import Path
+
+import pytest
 
 from kankan import partners, tokenusage
 from kankan.tokenusage import Counts
@@ -87,7 +90,7 @@ def test_claude_counts_each_message_id_once_also_across_files(tmp_path):
     claude(tmp_path, "s1", answer("m1"), answer("m1"), answer("m2"))
     claude(tmp_path, "s2", answer("m1"), answer("m3"))  # a fork copies the parent's entries
     reading = read_claude(tmp_path)
-    assert [(s.id, s.requests, s.answers) for s in reading.sessions] == [("s1", 2, 2), ("s2", 1, 1)]
+    assert [(s.id, s.requests, s.uncounted) for s in reading.sessions] == [("s1", 2, 0), ("s2", 1, 0)]
     assert reading.sessions[0].models == {"claude-a": Counts(2, 4, 6, 8)}
     assert not reading.unreadable
 
@@ -116,7 +119,47 @@ def test_claude_synthetic_entries_and_answers_without_usage(tmp_path):
     del silent["message"]["usage"]
     claude(tmp_path, "s1", answer("m1", model="<synthetic>"), silent, {"type": "user", "timestamp": iso(1)})
     session = read_claude(tmp_path).sessions[0]
-    assert (session.requests, session.answers, session.models) == (0, 1, {})
+    assert (session.requests, session.uncounted, session.models) == (0, 1, {})
+
+
+def silent_answer(key, at=10):
+    record = answer(key, at)
+    del record["message"]["usage"]
+    return record
+
+
+def test_claude_answers_without_usage_are_uncounted_not_unreadable(tmp_path):
+    claude(tmp_path, "s1", answer("m1"), silent_answer("m2"), silent_answer("m2"))
+    reading = read_claude(tmp_path)
+    assert [(s.requests, s.uncounted) for s in reading.sessions] == [(1, 1)]
+    assert not reading.unreadable and not reading.failed
+
+
+def test_claude_usage_on_a_later_copy_satisfies_the_answer(tmp_path):
+    claude(tmp_path, "s1", silent_answer("m1"), answer("m1"), silent_answer("m1"), silent_answer("m2"))
+    claude(tmp_path, "s2", answer("m2"))
+    reading = read_claude(tmp_path)
+    assert [(s.id, s.requests, s.uncounted) for s in reading.sessions] == [("s1", 1, 0), ("s2", 1, 0)]
+
+
+def refuse(monkeypatch, name):
+    """Opening the file ``name`` fails with an I/O error, also when the tests run as root."""
+    original = Path.open
+
+    def failing(self, *args, **kwargs):
+        if self.name == name:
+            raise OSError(5, "Input/output error")
+        return original(self, *args, **kwargs)
+    monkeypatch.setattr(Path, "open", failing)
+
+
+def test_claude_io_errors_fail_and_malformed_records_do_not(tmp_path, monkeypatch):
+    claude(tmp_path, "s1", "{broken", answer("m1"))
+    reading = read_claude(tmp_path)
+    assert reading.unreadable and not reading.failed
+    refuse(monkeypatch, "s1.jsonl")
+    reading = read_claude(tmp_path)
+    assert reading.unreadable and reading.failed
 
 
 def test_claude_subagent_files_count_in_their_session(tmp_path):
@@ -208,7 +251,7 @@ def test_codex_last_usage_repeats_model_changes_and_mapping(tmp_path):
     codex(tmp_path, "t1", meta("t1"), context("gpt-a"), tokens(100, info=False), tokens(100), tokens(100),
           context("gpt-b"), tokens(250, write_=None, i=20, cached=30, o=7), {"type": "response_item", "payload": {}})
     session, = read_codex(tmp_path).sessions
-    assert (session.requests, session.answers) == (2, 2)
+    assert (session.requests, session.uncounted) == (2, 0)
     assert session.models == {"gpt-a": Counts(30, 10, 60, 5), "gpt-b": Counts(0, None, 30, 7)}
 
 
@@ -245,7 +288,16 @@ def test_codex_bad_events_and_partial_line(tmp_path):
     codex(tmp_path, "t2", meta("t2"), bad, '"token_count"', tokens(1))
     reading = read_codex(tmp_path)
     second = reading.sessions[1]
-    assert reading.unreadable and (second.requests, second.answers) == (1, 2)
+    assert reading.unreadable and (second.requests, second.uncounted) == (1, 0) and not reading.failed
+
+
+def test_codex_unreadable_first_line_fails_only_for_a_named_session(tmp_path, monkeypatch):
+    path = codex(tmp_path, "t1", meta("t1"), tokens(1))
+    refuse(monkeypatch, path.name)
+    other = read_codex(tmp_path)
+    assert (other.sessions, other.unreadable, other.failed) == ([], False, False)
+    named = tokenusage.by_id("codex", tmp_path, CWD, ["t1"], SINCE, UNTIL)
+    assert (named.sessions, named.unreadable, named.failed) == ([], True, True)
 
 
 # ---------------------------------------------------------------------- Devin
@@ -282,7 +334,7 @@ def test_devin_repeated_rows_null_kinds_nanoseconds_and_models(tmp_path):
           reply("r3", metrics=False), {"role": "user", "content": "hi"})
     reading = tokenusage.sessions("devin", tmp_path, CWD, SINCE, UNTIL)
     session, = reading.sessions
-    assert (session.requests, session.answers, session.created_at) == (2, 3, BASE)
+    assert (session.requests, session.uncounted, session.created_at) == (2, 1, BASE)
     assert session.models == {"swe-a": Counts(5, None, 7, 2), "swe-default": Counts(5, None, 7, 2)}
     assert not reading.unreadable
 
@@ -301,12 +353,59 @@ def test_devin_window_folders_and_later_sessions(tmp_path):
 def test_devin_bad_rows_and_database(tmp_path):
     devin(tmp_path, "d1", "{broken", reply("a", i=-1), reply("b"), {"role": "assistant", "metadata": "x"})
     reading = tokenusage.sessions("devin", tmp_path, CWD, SINCE, UNTIL)
-    assert reading.unreadable and reading.sessions[0].requests == 1
+    assert reading.unreadable and not reading.failed and reading.sessions[0].requests == 1
     (tmp_path / "bad").mkdir()
     (tmp_path / "bad" / "sessions.db").write_text("not a database" * 100)
     broken = tokenusage.sessions("devin", tmp_path / "bad", CWD, SINCE, UNTIL)
-    assert broken.unreadable and broken.sessions == []
+    assert broken.unreadable and not broken.failed and broken.sessions == []
     assert tokenusage.prompted(tmp_path / "bad", CWD, "x", SINCE) == (set(), True)
+
+
+def test_devin_usage_on_another_row_satisfies_the_request(tmp_path):
+    devin(tmp_path, "d1", reply("a", metrics=False), reply("a"), reply("b", metrics=False))
+    reading = tokenusage.sessions("devin", tmp_path, CWD, SINCE, UNTIL)
+    assert [(s.requests, s.uncounted) for s in reading.sessions] == [(1, 1)]
+    assert not reading.unreadable
+
+
+def test_devin_io_error_fails(tmp_path, monkeypatch):
+    devin(tmp_path, "d1", reply("a"))
+
+    def locked(*args, **kwargs):
+        raise sqlite3.OperationalError("database is locked")
+    monkeypatch.setattr(sqlite3, "connect", locked)
+    reading = tokenusage.sessions("devin", tmp_path, CWD, SINCE, UNTIL)
+    assert reading.unreadable and reading.failed
+
+
+def snapshot(folder):
+    return {path.name: path.read_bytes() for path in folder.iterdir()}
+
+
+@pytest.mark.parametrize("retained", [True, False])
+def test_devin_wal_database_without_shm_is_read_and_left_alone(tmp_path, retained):
+    live, store = tmp_path / "live", tmp_path / "store"
+    live.mkdir()
+    store.mkdir()
+    devin(live, "d1", reply("a"))
+    holder = sqlite3.connect(live / "sessions.db")
+    holder.execute("pragma journal_mode=wal")
+    holder.execute("insert into message_nodes (session_id, chat_message) values (?, ?)",
+                   ("d1", json.dumps(reply("b"))))
+    holder.commit()
+    if retained:  # as after a crash: the second request is only in the -wal
+        for name in ("sessions.db", "sessions.db-wal"):
+            shutil.copyfile(live / name, store / name)
+        holder.close()
+    else:
+        holder.close()
+        shutil.copyfile(live / "sessions.db", store / "sessions.db")
+    before = snapshot(store)
+    assert set(before) == ({"sessions.db", "sessions.db-wal"} if retained else {"sessions.db"})
+    reading = tokenusage.sessions("devin", store, CWD, SINCE, UNTIL)
+    assert not reading.unreadable and [s.requests for s in reading.sessions] == [2]
+    assert tokenusage.prompted(store, CWD, "x", SINCE) == (set(), False)
+    assert snapshot(store) == before
 
 
 def test_devin_prompted_looks_at_the_first_user_messages_only(tmp_path):

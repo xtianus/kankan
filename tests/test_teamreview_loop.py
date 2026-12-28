@@ -8,13 +8,13 @@ import stat
 import subprocess
 import sys
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from kankan import (agentcmds, auditlog, boardconfig, boardsettings, checklists, costs, globalcommands, launcher, messages,
-                    partners, procutil, reviewloop, stopall, teamreview)
+from kankan import (agentcmds, auditlog, boardconfig, boardsettings, checklists, clock, costs, globalcommands,
+                    launcher, messages, partners, procutil, reviewloop, stopall, teamreview)
 from kankan.config import save_config
 from tests.agent_helpers import CODEX, Agents, configure
 from tests.helpers import bind_project, enable_devin
@@ -1252,3 +1252,80 @@ def test_the_threads_of_a_codex_teammate_are_counted_and_deleted_with_its_own(lo
     assert not path.exists() and not child.exists() and other.exists()
     entry = counted(loop)[1]
     assert (entry["requests"], entry["usage"]["unknown"]["output"]) == (2, 8)
+
+
+def test_a_devin_request_names_its_folder_for_the_count(agent_path, loop):
+    enable_devin(agent_path)
+    loop.select(DEVIN_MATE)
+    answered(loop)
+    conversation = loop.data()["conversations"][0]
+    folder = loop.task_folder() / reviewloop.FOLDER / "1"
+    line = messages.TEAMREVIEW_PROMPT_ID.format(folder=folder)
+    assert conversation["prompt_id"] == str(folder)
+    assert (folder / "prompt.md").read_text().endswith(f"\n\n{line}\n")
+    assert line not in (folder / "request.md").read_text()
+
+
+def codex_threads(loop, names):
+    """Rollouts of the first conversation and of the threads it started, ``names`` in the order of their nesting."""
+    root = loop.data()["conversations"][0]
+    session = partners.extract_codex_thread_id(loop.task_folder() / reviewloop.FOLDER / "1" / "output.log")
+    path = loop.transcript({**root, "session": session})
+    paths, parent = [path], session
+    for name, source in [(session, "exec")] + [(n, None) for n in names]:
+        target = path if source else path.with_name(f"rollout-2026-10-01T10-00-0{len(paths)}-{name}.jsonl")
+        if not source:
+            source = {"subagent": {"thread_spawn": {"parent_thread_id": parent}}}
+            paths.append(target)
+        now = datetime.now(timezone.utc).isoformat()
+        target.write_text(json.dumps({"timestamp": now, "type": "session_meta", "payload": {
+            "id": name, "cwd": root["worktree"], "timestamp": now, "source": source}}) + "\n")
+        os.utime(target, (time.time() + 1, time.time() + 1))
+        parent = name
+    return paths
+
+
+def test_nested_threads_are_deleted_deepest_first(loop, monkeypatch):
+    loop.select(CODEX)
+    answered(loop)
+    root, parent, child = codex_threads(loop, ["a-parent", "b-child"])
+    original, calls = partners.delete_session, []
+
+    def once(*args, **kwargs):
+        calls.append(args[1])
+        return len(calls) == 1 and original(*args, **kwargs)
+
+    monkeypatch.setattr(partners, "delete_session", once)
+    assert delete(loop) is False
+    assert not child.exists() and parent.exists() and root.exists()
+    monkeypatch.setattr(partners, "delete_session", original)
+    assert delete(loop) is True
+    assert not parent.exists() and not root.exists()
+
+
+def unreadable_transcript(loop):
+    loop.select(CLAUDE_MATE)
+    answered(loop)
+    path = transcript_with_usage(loop, loop.data()["conversations"][0], 5)
+    path.chmod(0)
+    return path
+
+
+def test_a_transcript_that_cannot_be_read_is_kept_and_counted_later(loop):
+    path = unreadable_transcript(loop)
+    assert delete(loop) is False and path.exists()
+    assert counted(loop)[1]["state"] == "started"
+    path.chmod(0o600)
+    assert delete(loop) is True and not path.exists()
+    entry = counted(loop)[1]
+    assert (entry["requests"], entry["missing"]) == (1, None)
+
+
+def test_a_transcript_that_stays_unreadable_is_given_up_after_ten_minutes(loop, monkeypatch):
+    path = unreadable_transcript(loop)
+    assert delete(loop) is False
+    real = clock.now
+    monkeypatch.setattr(clock, "now", lambda: real() + timedelta(seconds=costs.GIVE_UP_SECONDS + 1))
+    assert delete(loop) is True and not path.exists()
+    entry = counted(loop)[1]
+    assert (entry["state"], entry["missing"]) == ("counted", "unreadable")

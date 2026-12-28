@@ -3,6 +3,7 @@ settling and the report, over invented harness records (``tests/cost_helpers.py`
 import fcntl
 import json
 import os
+import threading
 from datetime import datetime, timezone
 
 import pytest
@@ -868,3 +869,108 @@ def test_finish_is_recorded_once_per_key_and_needs_a_ledger(paths, world, now):
     costs.finish(paths, CARD, "short")
     assert [(f["key"], f["state"]) for f in costs.load(paths, CARD)["finishes"]] == [("k1", "due"),
                                                                                      ("question-1", "due")]
+
+
+# ---------------------------------------------------------------------- review 1
+
+def test_a_first_write_keeps_its_mark_against_the_dispatcher(kproject, world, now, monkeypatch):
+    paths = kproject.paths
+    real, threads = costs.atomic_write_json, []
+
+    def interleaved(path, data, *args, **kwargs):
+        if not threads:
+            threads.append(threading.Thread(target=costs._settle_card, args=(kproject, CARD)))
+            threads[0].start()
+            threads[0].join(0.5)
+        real(path, data, *args, **kwargs)
+    monkeypatch.setattr(costs, "atomic_write_json", interleaved)
+    begin(paths, world)
+    threads[0].join(10)
+    assert costs.pending(paths) == [CARD]
+
+
+def test_a_mark_without_a_ledger_is_removed(kproject, world, now):
+    mark = costs.folder(kproject.paths) / "pending" / CARD
+    mark.parent.mkdir(parents=True)
+    mark.touch()
+    costs.settle(kproject)
+    assert costs.pending(kproject.paths) == []
+
+
+def stopped_devin(paths, world, cwd, number, *requests):
+    """A conversation of the loop whose Devin run left no export, and its stored session."""
+    conversation = {"number": number, "card": CARD, "type": "d", "harness": "devin", "worktree": cwd,
+                    "session_store": str(world.devin), "created_at": T0, "prompt_id": f"/loop/{number}"}
+    devin_session(world.devin, cwd, f"d{number}", T0 + 1, *requests,
+                  prompt="review it\n\n" + messages.TEAMREVIEW_PROMPT_ID.format(folder=f"/loop/{number}") + "\n")
+    return conversation
+
+
+def test_a_stopped_devin_teammate_is_found_by_its_request_folder(paths, world, now, cwd):
+    begin(paths, world)
+    now[0] = T0 + 100
+    one = stopped_devin(paths, world, cwd, 1, (T0 + 2, 1, 2, 3))
+    stopped_devin(paths, world, cwd, 10, (T0 + 3, 10, 20, 30))
+    devin_session(world.devin, cwd, "other", T0 + 1, (T0 + 2, 5, 5, 5), prompt="something else")
+    costs.count_conversation(paths, INSTANCE, f"{ASSIGN}-0", one, None, dropped=False)
+    entry, = conversations(paths).values()
+    assert (entry["sessions"], entry["requests"], entry["missing"]) == (["d1"], 1, None)
+
+
+def test_a_mixed_session_is_incomplete_but_keeps_its_counts(kproject, world, now):
+    paths = kproject.paths
+    bare = claude_answer("m2", T0 + 2)
+    del bare["message"]["usage"]
+    claude_session(world.claude, world.worktree, "s1", claude_answer("m1", T0 + 1), bare)
+    open_and_end(paths, world)
+    now[0] += 120 + 600
+    costs.settle(kproject)
+    now[0] += 600
+    costs.settle(kproject)
+    holding, = holdings(paths)
+    assert (holding["requests"], holding["missing"]) == (1, "unreadable")
+
+
+@pytest.mark.parametrize("harness", ["claude", "devin"])
+def test_a_transcript_of_an_earlier_round_is_not_that_of_a_later_one(kproject, world, now, cwd, harness):
+    paths = kproject.paths
+    begin(paths, world)
+    model = "claude-a" if harness == "claude" else "devin-a"
+    round_(paths, world, cwd, mate("a", model, harness))
+    now[0] = T0 + 100
+    round_(paths, world, cwd, mate("a", model, harness))
+    if harness == "claude":
+        path = claude_session(world.claude, cwd, "first", claude_answer("m1", T0 + 20, o=1),
+                              claude_answer("m2", T0 + 120, o=2))
+    else:
+        devin_session(world.devin, cwd, "first", T0 + 20, (T0 + 21, 1, 1, 1), (T0 + 120, 1, 1, 2))
+    first, second = settle_after_end(kproject, world, now)
+    assert (first["requests"], first["missing"]) == (2, [])
+    assert (second["requests"], second["delete"], second["missing"]) == (0, [], [{"type": "a", "reason": "not_run"}])
+    if harness == "claude":
+        assert not path.exists()
+
+
+def shaped(data):
+    return {"version": 1, "card": CARD, "short": "s", "earlier_work": None, "holdings": [], "conversations": {},
+            "rounds": [], "finishes": [], **data}
+
+
+BAD_SHAPES = [{"version": 1}, shaped({"holdings": {}}), shaped({"conversations": []}),
+              shaped({"rounds": [1]}), shaped({"finishes": [{"key": "k"}]})]
+
+
+@pytest.mark.parametrize("data", BAD_SHAPES)
+def test_a_ledger_of_the_wrong_shape_is_left_alone(kproject, world, now, data):
+    paths = kproject.paths
+    path = costs.folder(paths) / f"{CARD}.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(data))
+    (path.parent / "pending").mkdir()
+    (path.parent / "pending" / CARD).touch()
+    with pytest.raises(KankanError) as error:
+        costs.load(paths, CARD)
+    assert error.value.status == Status.NEEDS_RECONCILIATION and str(path) in error.value.message
+    costs.settle(kproject)
+    costs.settle(kproject)
+    assert path.read_text() == json.dumps(data) and len(events(paths, "cost_failed")) == 1

@@ -1315,6 +1315,7 @@ _TEAMREVIEW_RULES = (
     "Read the files the request names rather than exploring the whole repository.\n\n"
 )
 TEAMREVIEW_PREAMBLE = _TEAMREVIEW_RULES
+TEAMREVIEW_PROMPT_ID = "(kankan request: {folder})"  # card-cost T§5.1: finds a Devin session without an export
 TEAMREVIEW_CHECK_PREAMBLE = (  # teamreview-loop T§5
     "This continues your own earlier review in this conversation. The copy of the repository has been replaced by the "
     "current state of the change: files you read before may differ, so read them again before you judge.\n\n"

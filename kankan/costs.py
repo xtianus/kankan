@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, MutableMapping, Optional, Sequence
 
 from kankan import auditlog, clock, faults, messages, tokenusage
 from kankan.config_io import atomic_write_json, file_lock, read_json
@@ -39,6 +39,17 @@ _CARD = re.compile(r"[A-Za-z0-9_-]+")
 NEVER_ASKED = ("launch_failed", "logged_out", "usage_limit", "resume_refused")
 
 _damaged: set[str] = set()  # the ledgers this process could not read
+
+# card-cost T§3.2: the keys every ledger this module writes has; a file without them is not used
+_LEDGER_KEYS = ("card", "short", "earlier_work")
+_ENTRY_KEYS = {
+    "holdings": ("id", "assignment", "instance", "harness", "type", "row", "worktree", "stores", "started_at",
+                 "ended_at", "until", "worked", "state", "usage", "requests", "missing", "first_error_at"),
+    "conversations": ("worker", "row", "type", "harness", "state", "at", "sessions", "usage", "requests", "missing"),
+    "rounds": ("holding", "row", "at", "cwd", "stores", "teammates", "state", "usage", "requests", "missing",
+               "delete", "settled_at"),
+    "finishes": ("key", "at", "state", "comment"),
+}
 
 Ledger = dict[str, Any]
 Usage = dict[str, dict[str, Optional[int]]]  # model -> the four counts
@@ -88,9 +99,25 @@ def load(paths: Paths, card: str) -> Optional[Ledger]:
         data = ()
     if data is None:
         return None
-    if not isinstance(data, dict) or data.get("version") != VERSION:
+    if not isinstance(data, dict) or data.get("version") != VERSION or not _shaped(data):
         raise KankanError(Status.NEEDS_RECONCILIATION, messages.COST_LEDGER_INVALID.format(path=path))
     return data
+
+
+def _shaped(data: Mapping[str, Any]) -> bool:
+    """Whether the ledger holds what this module reads of it."""
+    if any(key not in data for key in _LEDGER_KEYS):
+        return False
+    for name, keys in _ENTRY_KEYS.items():
+        found = data.get(name)
+        if name == "conversations":
+            if not isinstance(found, dict):
+                return False
+            found = list(found.values())
+        if not isinstance(found, list) \
+                or not all(isinstance(entry, dict) and all(key in entry for key in keys) for entry in found):
+            return False
+    return True
 
 
 def pending(paths: Paths) -> list[str]:
@@ -235,14 +262,72 @@ def end(paths: Paths, task: Mapping[str, Any], instance: str, harness: str, *, t
 
 def finish(paths: Paths, card: str, short: Optional[str], key: Optional[str] = None) -> None:
     """kankan finished the card: a report is due (T§7.1). Without ``key`` (a question card without a record) the last
-    holding identifies the finish."""
+    holding identifies the finish. A finish that cannot be written is kept as an intent, which ``settle`` applies."""
+    at = _now()
+    try:
+        _add_finish(paths, card, short, key, at)
+    except Exception:
+        try:
+            atomic_write_json(_intent_path(paths, card, key), {"card": card, "short": short, "key": key, "at": at})
+        except OSError:
+            pass  # the first error is the one to report
+        raise
+
+
+def _add_finish(paths: Paths, card: str, short: Optional[str], key: Optional[str], at: float) -> None:
     def change(ledger: Ledger) -> bool:
         name = key or f"question-{len(ledger['holdings'])}"
-        if any(entry["key"] == name for entry in ledger["finishes"]):
+        if any(entry["key"] == name or (key is None and entry["at"] == at and entry["key"].startswith("question-"))
+               for entry in ledger["finishes"]):
             return False
-        ledger["finishes"].append({"key": name, "at": _now(), "state": "due", "comment": None})
+        ledger["finishes"].append({"key": name, "at": at, "state": "due", "comment": None})
         return True
     _change(paths, card, change, short=short)
+
+
+def _intent_path(paths: Paths, card: str, key: Optional[str]) -> Path:
+    path = folder(paths) / "finishes" / f"{card}-{key or 'question'}.json"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return path
+
+
+def _usable_intent(data: Any) -> bool:
+    return isinstance(data, dict) and isinstance(data.get("card"), str) and _CARD.fullmatch(data["card"]) is not None \
+        and isinstance(data.get("short"), (str, type(None))) and isinstance(data.get("key"), (str, type(None))) \
+        and isinstance(data.get("at"), (int, float))
+
+
+def _apply_finishes(paths: Paths) -> None:
+    """The finishes that could not be written when the card was finished, in the order they happened."""
+    intents: list[tuple[float, Path, dict[str, Any]]] = []
+    for path in sorted((folder(paths) / "finishes").glob("*.json")):
+        try:
+            data = read_json(path, None)
+        except ValueError:
+            data = ()
+        except OSError:
+            continue  # tried again at the next cycle
+        if data is None:
+            continue
+        if not _usable_intent(data):
+            guard(paths, "finish", None, _drop_intent, path)
+            continue
+        intents.append((float(data["at"]), path, data))
+    for at, path, data in sorted(intents, key=lambda item: item[:2]):
+        card = data["card"]
+        if not guard(paths, "load", card, _load_usable, paths, card) or card in _damaged:
+            continue
+        guard(paths, "finish", card, _apply_intent, paths, path, data, at)
+
+
+def _drop_intent(path: Path) -> None:
+    path.unlink(missing_ok=True)
+    raise KankanError(Status.INTERNAL_ERROR, f"not a usable finish, removed: {path}")
+
+
+def _apply_intent(paths: Paths, path: Path, intent: Mapping[str, Any], at: float) -> None:
+    _add_finish(paths, intent["card"], intent["short"], intent["key"], at)
+    path.unlink(missing_ok=True)
 
 
 # ---------------------------------------------------------------------- partners and the team review loop (T§4, T§5.1)
@@ -294,19 +379,21 @@ class _Count:
     requests: int = 0
     sessions: list[str] = field(default_factory=list)
     unreadable: bool = False
+    failed: bool = False  # an I/O error, which may pass
 
 
 def _count(readings: Sequence[Reading], leave_out: Callable[[str], bool] = lambda session: False) -> _Count:
-    """The sum of the sessions but those left out. Answers without any usage mean that the format changed (T§11)."""
+    """The sum of the sessions but those left out. An answer without usage means that something is missing (T§11)."""
     result, models = _Count(), dict[str, Counts]()
     for reading in readings:
         result.unreadable = result.unreadable or reading.unreadable
+        result.failed = result.failed or reading.failed
         for session in reading.sessions:
             if leave_out(session.id) or session.id in result.sessions:
                 continue
             result.sessions.append(session.id)
             result.requests += session.requests
-            result.unreadable = result.unreadable or bool(session.answers and not session.requests)
+            result.unreadable = result.unreadable or bool(session.uncounted)
             for model, counts in session.models.items():
                 models.setdefault(model, Counts()).add(counts)
     result.usage = {model: counts.as_dict() for model, counts in models.items()}
@@ -355,22 +442,40 @@ def _read_conversation(conversation: Mapping[str, Any], session: Optional[str], 
     harness, cwd = str(conversation["harness"]), str(conversation["worktree"])
     recorded = conversation.get("session_store")
     store = Path(recorded) if recorded else tokenusage.store(harness, os.environ, cwd)
-    count = _count([tokenusage.by_id(harness, store, cwd, {session}, float(conversation["created_at"]), _now())]
-                   if session is not None and store is not None else [])
+    since, unreadable = float(conversation["created_at"]), False
+    ids = {session} if session is not None else set()
+    prompt_id = conversation.get("prompt_id")
+    if not ids and prompt_id and store is not None:  # a Devin run that was stopped left no export
+        ids, unreadable = tokenusage.prompted(store, cwd, messages.TEAMREVIEW_PROMPT_ID.format(folder=prompt_id), since)
+    count = _count([tokenusage.by_id(harness, store, cwd, ids, since, _now())] if ids and store is not None else [])
+    count.unreadable = count.unreadable or unreadable
     if count.unreadable:
         return count, "unreadable"
     return count, None if count.sessions or dropped else "not_run"
 
 
-def count_conversation(paths: Paths, instance: str, task_id: str, conversation: Mapping[str, Any],
+def count_conversation(paths: Paths, instance: str, task_id: str, conversation: MutableMapping[str, Any],
                        session: Optional[str], *, dropped: bool) -> None:
     """Count a conversation of the team review loop, all its rounds together, before it is deleted (T§5.1).
-    ``dropped``: its round was repeated, so a request that never ran is not missing."""
+    ``dropped``: its round was repeated, so a request that never ran is not missing.
+    A record that could not be read is left uncounted and noted in ``conversation``, for a retry (``unread``)."""
     if conversation.get("card") is None:  # recorded by an earlier version
         return
     count, missing = _read_conversation(conversation, session, dropped=dropped)
+    if count.failed:
+        conversation.setdefault("unread_since", _now())
+        if unread(conversation):
+            return
+    else:
+        conversation.pop("unread_since", None)
     _counted(paths, str(conversation["card"]), loop_key(instance, task_id, conversation["number"]),
              _entry("teamreview", "impl", conversation["type"], conversation["harness"]), count, missing)
+
+
+def unread(conversation: Mapping[str, Any]) -> bool:
+    """Whether the conversation's records could not be read and are still to be tried again, before it is deleted."""
+    since = conversation.get("unread_since")
+    return since is not None and _now() - since < GIVE_UP_SECONDS
 
 
 def _counted(paths: Paths, card: str, key: str, fresh: dict[str, Any], count: _Count, missing: Optional[str]) -> None:
@@ -415,19 +520,19 @@ class _RoundCount(_Count):
 
 
 def _read_round(ledger: Ledger, entry: Mapping[str, Any], until: float) -> _RoundCount:
-    """The sessions of the round's folder from its start until the next round of the holding, or ``until``. A round of
-    the loop uses the same folder, so it ends this one too."""
+    """The sessions of the round's folder created from its start until the next round of the holding, with their
+    threads, and their requests until ``until``. A round of the loop uses the same folder, so it ends this one too."""
     holding = ledger["holdings"][entry["holding"] - 1]
     later = [r["at"] for r in ledger["rounds"] if r["holding"] == entry["holding"] and r["at"] > entry["at"]]
     later += [c["at"] for key, c in ledger["conversations"].items() if c["worker"] == "teamreview"
               and c["at"] > entry["at"] and key.startswith(f"{holding['instance']}/{holding['assignment']}-")]
-    until = min([until, *later])
+    end = min(later, default=None)
     named = {session for c in ledger["conversations"].values() for session in c["sessions"]}
     result = _RoundCount()
     models: dict[str, Counts] = {}
     for harness, store in entry["stores"].items():
         reading = tokenusage.sessions(harness, Path(store), entry["cwd"], entry["at"], until, named)
-        own = [s for s in reading.sessions if s.parent not in named]
+        own = _owned(harness, reading.sessions, entry["at"], end, named)
         count = _count([Reading(own, reading.unreadable)])
         result.requests += count.requests
         result.unreadable = result.unreadable or count.unreadable
@@ -453,6 +558,26 @@ def _read_round(ledger: Ledger, entry: Mapping[str, Any], until: float) -> _Roun
     if result.unreadable and not result.missing:
         result.missing = [{"type": mate["type"], "reason": "unreadable"} for mate in entry["teammates"]]
     result.usage = {model: counts.as_dict() for model, counts in models.items()}
+    return result
+
+
+def _owned(harness: str, sessions: Sequence[tokenusage.Session], start: float, end: Optional[float],
+           named: set[str]) -> list[tokenusage.Session]:
+    """The sessions of the round that began at ``start``: a thread belongs to the round of its topmost known ancestor,
+    and none of a session ``named`` elsewhere. Devin's creation times are whole seconds."""
+    known = {s.id: s for s in sessions}
+    if harness == "devin":
+        start, end = int(start), None if end is None else int(end)
+    result = []
+    for session in sessions:
+        top, seen = session, {session.id}
+        while top.parent in known and top.parent not in seen:
+            top = known[top.parent]
+            seen.add(top.id)
+        if top.parent in named:
+            continue
+        if top.created_at is None or (start <= top.created_at and (end is None or top.created_at < end)):
+            result.append(session)
     return result
 
 
@@ -505,6 +630,7 @@ def _lead_missing(holding: Mapping[str, Any], count: _Count) -> Optional[str]:
 def settle(project: Project) -> None:
     """The dispatcher's step ``costs``: every pending ledger settled as far as it can be, then its reports posted."""
     paths = project.paths
+    guard(paths, "finishes", None, _apply_finishes, paths)
     for card in pending(paths):
         if not guard(paths, "load", card, _load_usable, paths, card) or card in _damaged:
             continue
@@ -532,7 +658,7 @@ def _settle_card(project: Project, card: str) -> None:
     if ledger is None or not _unfinished(ledger):
         # the mark of a crash, or of a ledger with nothing left to do
         if ledger is None:
-            _pending_path(paths, card).unlink(missing_ok=True)
+            _unmark_orphan(paths, card)
         else:
             _change(paths, card, lambda _: False)
         return
@@ -544,6 +670,13 @@ def _settle_card(project: Project, card: str) -> None:
         if holding["state"] == "ended" and holding["until"] <= _now():
             _settle_holding(paths, card, ledger, holding)
     _give_up_conversations(paths, card)
+
+
+def _unmark_orphan(paths: Paths, card: str) -> None:
+    """A first write makes the mark before the ledger, under the lock: without it the mark may not be an orphan."""
+    with file_lock(folder(paths) / f"{card}.lock", timeout=LOCK_SECONDS, what="card cost lock"):
+        if not _path(paths, card).exists():
+            _pending_path(paths, card).unlink(missing_ok=True)
 
 
 def _abandoned(project: Project, card: str, holding: Mapping[str, Any]) -> bool:
