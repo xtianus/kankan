@@ -32,8 +32,8 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan.tmux import Tmux
 from kankan.trello import Card
-from kankan import (activation, alerts, approvalwait, boardsettings, cards, dirtyworktree, dispatcher, instances, labels,
-                    limit_reassign, login, messages, modelcheck, prefix, promptcache, reviewloop, screenwatch,
+from kankan import (activation, alerts, approvalwait, boardsettings, cards, costs, dirtyworktree, dispatcher, instances,
+                    labels, limit_reassign, login, messages, modelcheck, prefix, promptcache, reviewloop, screenwatch,
                     suitewait, suitewarden, teamreview, tmux_names)
 from kankan.adapters import DEVIN_QUOTA_BANNER, Adapter, Classification, classify, clean, expiring, harness_excerpt, \
     load_adapter, parse_resume, start_command, tail
@@ -600,6 +600,8 @@ class Launcher:
                 from kankan import qa
                 qa.dropped(self, previous)
                 self.log("task_dropped", task=previous.get("id"))
+            paths = self.project.paths
+            costs.guard(paths, "stop_others", None, costs.stop_others, paths, self.instance)
             def clear(s: InstanceState) -> None:
                 s.task = None
                 s.delivery = None
@@ -670,6 +672,7 @@ class Launcher:
                     else:
                         pending["status"] = "queued"
         self.update(put)
+        self.count_from_now(task)
         self.log("task_resumed", card=record.card, task=task["id"], waiting=waiting)
         if integrated:
             self.board_check(force=True)
@@ -1306,8 +1309,15 @@ class Launcher:
         self.spawn_agent()
         return True
 
+    def count_from_now(self, task: Dict[str, Any], activated: bool = False) -> None:
+        """The agent's tokens belong to the task's card (card-cost T§3.3)."""
+        paths = self.project.paths
+        costs.guard(paths, "begin", task["card"], costs.begin, paths, task, self.instance, self.harness, os.environ,
+                    activated=activated)
+
     def begin_task(self, task: Dict[str, Any]) -> None:
         self.forget_turn()
+        self.count_from_now(task, activated=True)
         self.task = task  # before a restart, so that `starting` is published with the card held
         restarted = self.restart_for_model(task)
         self.ready_since = None
@@ -1842,7 +1852,7 @@ class Launcher:
                                          detach=False):
                 self.log("released_unresumed", reason=reason)
                 self.reconcile = None
-                self.end_task(clear_prefix=True)
+                self.end_task(clear_prefix=True, worked=False)
             return
         if self.writes and not devin_delivery:  # Devin reconciles a write before suspending
             self.writes.clear()
@@ -1900,7 +1910,7 @@ class Launcher:
         self.writes.clear()
         self.reset_delivery()
         self.unsent_pending = None
-        self.end_task(clear_prefix=released)
+        self.end_task(clear_prefix=released, worked=False)
         if retire and reason != "stop":
             self.restart_fresh()
         return True
@@ -2368,16 +2378,18 @@ class Launcher:
         if cls.state in ("ready", "unknown", "limit") or clock.monotonic() - self.closing_since > CLOSING_SECONDS:
             self.set_state("idle")
 
-    def end_task(self, *, clear_prefix: bool, state: str = "idle") -> None:
+    def end_task(self, *, clear_prefix: bool, state: str = "idle", worked: bool = True) -> None:
         """The task is over (done, released, lost): the prefix removed when this launcher released the card, or lost it
         and no other holder has it (done-prefix T§2), the team-review worktree removed (skills T§9.1), the state
-        cleared; the next task opens a new conversation."""
+        cleared; the next task opens a new conversation. ``worked``: False when the agent never got the task."""
         task = self.task
         if task is None:
             return
         if clear_prefix:
             self.clear_prefix(task["card"])
         self.forget_turn()
+        paths = self.project.paths
+        costs.guard(paths, "end", task["card"], costs.end, paths, task, self.instance, self.harness, worked=worked)
         self.remove_teamreview(str(task["id"]))
         self.writes.clear()
         self.reset_delivery()
@@ -2429,6 +2441,8 @@ class Launcher:
                 s.prefix_written.pop(task["card"], None)
         self.update(clear)
         if task is not None:
+            paths = self.project.paths  # card-cost F§2.2: what the stalled agent does afterwards is not the card's
+            costs.guard(paths, "end", task["card"], costs.end, paths, task, self.instance, self.harness, tail=0)
             self.log("task_ended", card=task["card"], task=task["id"], reason="reassigned")
 
     def kill_grace(self) -> float:

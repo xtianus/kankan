@@ -3,8 +3,11 @@
 
 import json
 import os
+import re
 import shutil
 import subprocess
+import uuid
+from datetime import datetime, timezone
 
 import pytest
 
@@ -13,7 +16,7 @@ from kankan.config import Paths
 from kankan.errors import KankanError, Status
 from kankan.refstore import instance_ref
 from kankan.trello import TrelloClient
-from kankan import cli, destroy, init, instances, messages, tune
+from kankan import cli, costs, destroy, init, instances, messages, tune
 from kankan.config import load_config, save_config
 from kankan.project import Project
 from tests.conftest import git
@@ -642,3 +645,33 @@ def test_seats_directory_link_refused_before_question(full_project, tmp_path, fo
     with pytest.raises(KankanError) as caught:
         run(full.repo, script)
     assert caught.value.status == Status.NEEDS_ACTION and script.prompts == [] and not writes(full.fake)
+
+
+# --- the token count (card-cost T§5.2): the sessions of the rounds still to settle are deleted --------------
+
+def test_destroy_deletes_the_sessions_of_pending_rounds(full_project, tmp_path):
+    full = full_project
+    store, cwd = tmp_path / "claude", tmp_path / "round"
+    cwd.mkdir()
+    env = {"CLAUDE_CONFIG_DIR": str(store)}
+    task = {"card": "c" * 24, "short": SHORT, "assignment": "a" * 16, "kind": "task", "phase": "impl",
+            "type": "claude-opus55-medium", "worktree": str(full.impl_wt)}
+    costs.begin(full.paths, task, IMPL, "claude", env)
+    costs.record_round(full.paths, task, IMPL, [{"type": "claude-opus55-medium", "harness": "claude",
+                                                  "model": "claude-opus-5-5"}], str(cwd), env)
+    projects = store / "projects" / re.sub(r"[^A-Za-z0-9-]", "-", str(cwd))
+    projects.mkdir(parents=True)
+
+    def transcript(session, when):
+        entry = {"type": "assistant", "timestamp": when.isoformat(),
+                 "message": {"id": "m1", "model": "claude-opus-5-5",
+                             "usage": {"input_tokens": 1, "output_tokens": 1}}}
+        path = projects / f"{session}.jsonl"
+        path.write_text(json.dumps(entry) + "\n")
+        os.utime(path, (when.timestamp(), when.timestamp()))  # mtimes are coarser than the clock of the round
+        return path
+    teammate = transcript(str(uuid.uuid4()), datetime.now(timezone.utc))
+    earlier = transcript(str(uuid.uuid4()), datetime(2020, 1, 1, tzinfo=timezone.utc))  # not of the round
+    assert run(full.repo, Script(board_phrase()))["state_removed"]
+    assert not teammate.exists()
+    assert earlier.exists()

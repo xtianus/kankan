@@ -29,7 +29,7 @@ from kankan.refstore import (INSTANCE_PREFIX, Create, Delete, Op, RefValue, Upda
                              instance_ref)
 from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
-from kankan import (alerts, boardconfig, boardsettings, cards, fastpoll, fastpoll_titles, cardsections, cardsections_feedback,
+from kankan import (alerts, boardconfig, boardsettings, cards, costs, fastpoll, fastpoll_titles, cardsections, cardsections_feedback,
                        config, controlcards, deps, dirtyworktree, dispatcherstate, forcestart, globalcommands, ibranches, inspector, instances, instancestate, labels,
                        limit_reassign, login, messages, model_catalog, normalize, notify, overlap, prefix, reserve, teamreview,
                        tmux_names, trello, tune, unheld, usage, workflow, worktrees)
@@ -2021,6 +2021,11 @@ def _reserve_reports(cycle: Cycle) -> None:
         dispatcherstate.update(project.paths, lambda state: state.reserve_reported[card_id].update(posted=True))
 
 
+def _costs(cycle: Cycle) -> None:
+    """The token counts of cards settled, and the reports of finished cards posted (card-cost T§6, T§7)."""
+    costs.settle(cycle.project)
+
+
 Step = Callable[[Cycle], None]
 # Agents T§6.2, in this exact order: step 1 (read), step 2 (recovery), step 3 (the upkeep, ending with the stop of
 # obsolete idle instances so that their room is free for step 4), step 4 (dispatch, with the reports and the
@@ -2051,6 +2056,7 @@ STEPS: list[tuple[str, Step]] = [
     ("dependency_reports", _dependency_reports),
     ("force_start", _force_start),
     ("reserve_reports", _reserve_reports),
+    ("costs", _costs),
     ("idle", _idle),
 ]
 FATAL_STEPS = frozenset({"read"})  # an error there ends the cycle (and, for a configuration error, the dispatcher)

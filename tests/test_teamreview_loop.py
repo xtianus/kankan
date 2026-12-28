@@ -8,12 +8,13 @@ import stat
 import subprocess
 import sys
 import time
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
 
-from kankan import (agentcmds, auditlog, boardconfig, boardsettings, checklists, globalcommands, launcher, messages,
-                    partners, procutil, reviewloop, stopall, teamreview)
+from kankan import (agentcmds, auditlog, boardconfig, boardsettings, checklists, clock, costs, globalcommands,
+                    launcher, messages, partners, procutil, reviewloop, stopall, teamreview)
 from kankan.config import save_config
 from tests.agent_helpers import CODEX, Agents, configure
 from tests.helpers import bind_project, enable_devin
@@ -921,7 +922,7 @@ def test_a_teammate_still_running_is_ended_before_the_deletion(loop):
 def test_the_deletion_withdraws_a_request_never_started(loop):
     loop.start()
     result = loop.first()
-    assert reviewloop.delete_sessions(loop.task_folder()) is True
+    assert reviewloop.delete_sessions(loop.project.paths, loop.task_folder()) is True
     assert [run.returncode for run in loop.answer(result)] == [1, 1]
     assert not list(loop.folder().glob("*/output.log"))
 
@@ -934,14 +935,14 @@ def test_a_process_left_by_a_finished_teammate_is_ended(loop):
     assert done.returncode == 0
     marker = f"{reviewloop.DIR_VAR}={folder}"
     assert procutil.pids_with_env(marker)
-    assert reviewloop.delete_sessions(loop.task_folder()) is True
+    assert reviewloop.delete_sessions(loop.project.paths, loop.task_folder()) is True
     assert procutil.pids_with_env(marker) == []
 
 
 def test_a_survivor_keeps_the_conversations_for_a_retry(loop, monkeypatch):
     answered(loop)
     monkeypatch.setattr(reviewloop, "_end_teammate", lambda directory: [1])
-    assert reviewloop.delete_sessions(loop.task_folder()) is False
+    assert reviewloop.delete_sessions(loop.project.paths, loop.task_folder()) is False
     assert not any(c["session_deleted"] for c in loop.data()["conversations"])
 
 
@@ -963,7 +964,7 @@ def test_a_conversation_without_a_session_is_not_retried_for_ever(loop, monkeypa
     loop.start()
     loop.answer(loop.first())
     monkeypatch.setattr(partners, "delete_session", lambda *a, **k: pytest.fail("nothing to delete"))
-    assert reviewloop.delete_sessions(loop.task_folder()) is True
+    assert reviewloop.delete_sessions(loop.project.paths, loop.task_folder()) is True
     assert loop.data()["conversations"][0]["session_deleted"]
     assert not reviewloop.has_sessions(loop.task_folder())
 
@@ -975,7 +976,7 @@ def test_dropped_rounds_conversations_are_deleted_too(loop):
     loop.first()
     files = [loop.transcript(c) for c in loop.data()["conversations"]]
     assert first["number"] == 1 and len(files) == 2
-    assert reviewloop.delete_sessions(loop.task_folder()) is True
+    assert reviewloop.delete_sessions(loop.project.paths, loop.task_folder()) is True
     assert not any(path.exists() for path in files)
 
 
@@ -1086,11 +1087,11 @@ def test_a_session_that_cannot_be_read_is_retried(loop, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "open", unreadable)
-        assert reviewloop.delete_sessions(loop.task_folder()) is False
+        assert reviewloop.delete_sessions(loop.project.paths, loop.task_folder()) is False
         assert not loop.data()["conversations"][0]["session_deleted"] and transcript.exists()
         [refused] = loop.further(2, 1)["not_continued"]
         assert refused["reason"] == messages.TEAMREVIEW_NOT_KEPT
-    assert reviewloop.delete_sessions(loop.task_folder()) is True
+    assert reviewloop.delete_sessions(loop.project.paths, loop.task_folder()) is True
     assert not transcript.exists()
 
 
@@ -1128,3 +1129,203 @@ def test_an_executable_found_only_after_expansion_is_available(loop, command):
     loop.answer(loop.first())
     again = loop.further(2, 1)
     assert again["not_continued"] == [] and shape(again)[0] == (CLAUDE_MATE, "check", 1)
+
+
+# ---------------------------------------------------------------------- token counts (card-cost T§5.1)
+
+
+def transcript_with_usage(loop, conversation, *outputs):
+    """A transcript of a Claude conversation with one request for each of ``outputs``."""
+    path = loop.transcript(conversation)
+    path.write_text("".join(json.dumps({
+        "type": "assistant", "timestamp": datetime.now(timezone.utc).isoformat(),
+        "message": {"id": f"msg-{number}", "model": "claude-opus-5-6",
+                    "usage": {"input_tokens": 1, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0,
+                              "output_tokens": output}}}) + "\n" for number, output in enumerate(outputs)))
+    os.utime(path, (time.time() + 1, time.time() + 1))
+    return path
+
+
+def counted(loop):
+    """The loop's entries of the card's ledger, by conversation number."""
+    ledger = costs.load(loop.project.paths, loop.card["id"])
+    return {int(key.rsplit("/", 1)[1]): entry for key, entry in ledger["conversations"].items()}
+
+
+def delete(loop):
+    return reviewloop.delete_sessions(loop.project.paths, loop.task_folder())
+
+
+def test_a_conversation_of_two_rounds_is_counted_once_before_its_deletion(loop):
+    loop.select(CLAUDE_MATE)
+    answered(loop)
+    assert counted(loop)[1]["state"] == "started"
+    first = loop.data()["conversations"][0]
+    transcript_with_usage(loop, first, 5)
+    loop.further(2, 1)
+    path = transcript_with_usage(loop, first, 5, 7)
+    assert delete(loop) is True and not path.exists()
+    entry = counted(loop)[1]
+    assert (entry["state"], entry["requests"], entry["usage"]["claude-opus-5-6"]["output"]) == ("counted", 2, 12)
+    assert entry["missing"] is None
+
+
+def test_a_deletion_retried_does_not_lower_the_count(loop, monkeypatch):
+    loop.select(CLAUDE_MATE)
+    answered(loop)
+    path = transcript_with_usage(loop, loop.data()["conversations"][0], 5, 7)
+    original = partners.delete_session
+
+    def half(*args, **kwargs):
+        path.write_text("")  # a part of the records went before the deletion failed
+        return False
+
+    monkeypatch.setattr(partners, "delete_session", half)
+    assert delete(loop) is False
+    monkeypatch.setattr(partners, "delete_session", original)
+    assert delete(loop) is True
+    assert counted(loop)[1]["usage"]["claude-opus-5-6"]["output"] == 12
+
+
+def test_a_dropped_round_that_never_ran_is_not_missing(loop):
+    loop.select(CLAUDE_MATE)
+    loop.start()
+    loop.first()
+    loop.answer(loop.first())  # the first call's request is withdrawn and asked again
+    transcript_with_usage(loop, loop.data()["conversations"][1], 3)
+    assert delete(loop) is True
+    entries = counted(loop)
+    assert entries[1]["missing"] is None and entries[1]["requests"] == 0
+    assert entries[2]["missing"] is None and entries[2]["requests"] == 1
+
+
+def test_a_teammate_that_left_no_record_is_not_run(loop):
+    loop.select(CLAUDE_MATE)
+    answered(loop)
+    assert delete(loop) is True
+    assert counted(loop)[1]["missing"] == "not_run"
+
+
+def test_a_harness_without_a_keep_template_is_not_run(loop):
+    tune_dir = loop.project.main_checkout / "kankan.tune"
+    tune_dir.mkdir(exist_ok=True)
+    (tune_dir / "agents.json").write_text(json.dumps({"claude": {"teamreview": [
+        "claude", "-p", "--model", "{model}", "--effort", "{effort}"]}}))
+    loop.select(CLAUDE_MATE)
+    answered(loop)
+    assert delete(loop) is True
+    assert counted(loop)[1]["missing"] == "not_run"
+
+
+def test_a_count_that_fails_leaves_the_deletion_alone(loop, monkeypatch):
+    loop.select(CLAUDE_MATE)
+    answered(loop)
+    path = transcript_with_usage(loop, loop.data()["conversations"][0], 5)
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(costs, "count_conversation", fail)
+    assert delete(loop) is True and not path.exists()
+    assert counted(loop)[1]["state"] == "started"
+
+
+def test_the_threads_of_a_codex_teammate_are_counted_and_deleted_with_its_own(loop):
+    loop.select(CODEX)
+    answered(loop)
+    root = loop.data()["conversations"][0]
+    session = partners.extract_codex_thread_id(loop.task_folder() / reviewloop.FOLDER / "1" / "output.log")
+    path = loop.transcript({**root, "session": session})
+    child = path.with_name("rollout-2026-10-01T10-00-01-child.jsonl")
+    other = path.with_name("rollout-2026-10-01T10-00-02-other.jsonl")
+    for target, name, source in ((path, session, "exec"), (other, "other", "exec"), (
+            child, "child", {"subagent": {"thread_spawn": {"parent_thread_id": session}}})):
+        now = datetime.now(timezone.utc).isoformat()
+        usage = {"input_tokens": 3, "cached_input_tokens": 1, "output_tokens": 4}
+        target.write_text("".join(json.dumps(line) + "\n" for line in (
+            {"timestamp": now, "type": "session_meta",
+             "payload": {"id": name, "cwd": root["worktree"], "timestamp": now, "source": source}},
+            {"timestamp": now, "type": "event_msg", "payload": {"type": "token_count", "info": {
+                "last_token_usage": usage, "total_token_usage": usage}}})))
+        os.utime(target, (time.time() + 1, time.time() + 1))
+    assert delete(loop) is True
+    assert not path.exists() and not child.exists() and other.exists()
+    entry = counted(loop)[1]
+    assert (entry["requests"], entry["usage"]["unknown"]["output"]) == (2, 8)
+
+
+def test_a_devin_request_names_its_folder_for_the_count(agent_path, loop):
+    enable_devin(agent_path)
+    loop.select(DEVIN_MATE)
+    answered(loop)
+    conversation = loop.data()["conversations"][0]
+    folder = loop.task_folder() / reviewloop.FOLDER / "1"
+    line = messages.TEAMREVIEW_PROMPT_ID.format(folder=folder)
+    assert conversation["prompt_id"] == str(folder)
+    assert (folder / "prompt.md").read_text().endswith(f"\n\n{line}\n")
+    assert line not in (folder / "request.md").read_text()
+
+
+def codex_threads(loop, names):
+    """Rollouts of the first conversation and of the threads it started, ``names`` in the order of their nesting."""
+    root = loop.data()["conversations"][0]
+    session = partners.extract_codex_thread_id(loop.task_folder() / reviewloop.FOLDER / "1" / "output.log")
+    path = loop.transcript({**root, "session": session})
+    paths, parent = [path], session
+    for name, source in [(session, "exec")] + [(n, None) for n in names]:
+        target = path if source else path.with_name(f"rollout-2026-10-01T10-00-0{len(paths)}-{name}.jsonl")
+        if not source:
+            source = {"subagent": {"thread_spawn": {"parent_thread_id": parent}}}
+            paths.append(target)
+        now = datetime.now(timezone.utc).isoformat()
+        target.write_text(json.dumps({"timestamp": now, "type": "session_meta", "payload": {
+            "id": name, "cwd": root["worktree"], "timestamp": now, "source": source}}) + "\n")
+        os.utime(target, (time.time() + 1, time.time() + 1))
+        parent = name
+    return paths
+
+
+def test_nested_threads_are_deleted_deepest_first(loop, monkeypatch):
+    loop.select(CODEX)
+    answered(loop)
+    root, parent, child = codex_threads(loop, ["a-parent", "b-child"])
+    original, calls = partners.delete_session, []
+
+    def once(*args, **kwargs):
+        calls.append(args[1])
+        return len(calls) == 1 and original(*args, **kwargs)
+
+    monkeypatch.setattr(partners, "delete_session", once)
+    assert delete(loop) is False
+    assert not child.exists() and parent.exists() and root.exists()
+    monkeypatch.setattr(partners, "delete_session", original)
+    assert delete(loop) is True
+    assert not parent.exists() and not root.exists()
+
+
+def unreadable_transcript(loop):
+    loop.select(CLAUDE_MATE)
+    answered(loop)
+    path = transcript_with_usage(loop, loop.data()["conversations"][0], 5)
+    path.chmod(0)
+    return path
+
+
+def test_a_transcript_that_cannot_be_read_is_kept_and_counted_later(loop):
+    path = unreadable_transcript(loop)
+    assert delete(loop) is False and path.exists()
+    assert counted(loop)[1]["state"] == "started"
+    path.chmod(0o600)
+    assert delete(loop) is True and not path.exists()
+    entry = counted(loop)[1]
+    assert (entry["requests"], entry["missing"]) == (1, None)
+
+
+def test_a_transcript_that_stays_unreadable_is_given_up_after_ten_minutes(loop, monkeypatch):
+    path = unreadable_transcript(loop)
+    assert delete(loop) is False
+    real = clock.now
+    monkeypatch.setattr(clock, "now", lambda: real() + timedelta(seconds=costs.GIVE_UP_SECONDS + 1))
+    assert delete(loop) is True and not path.exists()
+    entry = counted(loop)[1]
+    assert (entry["state"], entry["missing"]) == ("counted", "unreadable")

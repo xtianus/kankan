@@ -14,4 +14,5 @@ kankan is a CLI that coordinates Claude Code and Codex agents through a Trello b
 - [destroy.md](destroy.md): `kankan destroy` safety rules and re-check boundaries.
 - [alerts.md](alerts.md): the `Alerts` card, `alerts.post` (record, lock, rate limit, repeats, members), the posting points and the client deadline.
 - [globalcommands.md](globalcommands.md): the `Global Commands` card, persistent harness pauses, timed resets and every consumer that excludes a paused harness.
+- [token-usage.md](token-usage.md): tokens used per card, the ledger, which harness record holds what and the traps of double counting.
 - [login.md](login.md): per-harness login state, coordinator, `Login` card, restart and harness prompts.

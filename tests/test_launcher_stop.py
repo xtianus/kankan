@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from kankan.refstore import card_ref
-from kankan import boardsettings, devindelivery, instancestate, screenwatch
+from kankan import boardsettings, costs, devindelivery, instancestate, screenwatch
 from kankan.errors import KankanError, Status
 from kankan.cards import Record
 from kankan.config import save_config
@@ -346,3 +346,26 @@ def test_a_board_action_cancelled_during_label_cleanup_resumes_with_a_fresh_agen
     assert len(launcher.writes) == 1 and launcher.writes[0].kind == "prompt" and launcher.writes[0].initial
     state = launcher.load()
     assert state.suspend_requested is None and state.suspension_logged is None
+
+
+# ---------------------------------------------------------------------- the token count (card-cost T§3.3)
+
+def test_a_finished_task_ends_its_holding_with_its_tail(project, fake_trello, launcher):
+    card = start_task(project, fake_trello, launcher)
+    holding, = costs.load(project.paths, card["id"])["holdings"]
+    assert holding["state"] == "open"
+    instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "done")
+    launcher.tmux.show("ready")
+    run_steps(launcher, 5)
+    holding, = costs.load(project.paths, card["id"])["holdings"]
+    assert (holding["state"], holding["worked"]) == ("ended", True)
+    assert holding["until"] - holding["ended_at"] == costs.TAIL_SECONDS
+
+
+def test_a_stop_that_keeps_the_card_leaves_its_holding_open(project, fake_trello, launcher):
+    card = start_task(project, fake_trello, launcher)
+    launcher.tmux.show("an unrecognized terminal")
+    request_stop(project, launcher.instance)
+    launcher.unknown_since = -100000
+    assert run_steps(launcher, 1) is True
+    assert [h["state"] for h in costs.load(project.paths, card["id"])["holdings"]] == ["open"]

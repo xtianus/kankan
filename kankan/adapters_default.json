@@ -166,6 +166,9 @@
       "--setting-sources", "", "--strict-mcp-config"
     ],
     "inspector_home": {"env": "HOME", "files": [".claude/.credentials.json"], "from": "~"},
+    "teamreview_unsaved": [
+      "--no-session-persistence"
+    ],
     "teamreview": [
       "claude",
       "-p",
@@ -453,6 +456,9 @@
       "codex", "exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never",
       "--model", "{model}", "-c", "model_reasoning_effort=\"{effort}\"", "-"
     ],
+    "teamreview_unsaved": [
+      "--ephemeral"
+    ],
     "teamreview": [
       "codex",
       "exec",
@@ -673,6 +679,7 @@
     },
     "label_color": "purple",
     "skills_dir": "~/.config/devin/skills",
+    "teamreview_unsaved": [],
     "teamreview": [
       "devin",
       "--process-model",

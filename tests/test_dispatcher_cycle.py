@@ -350,7 +350,8 @@ def test_cycle_runs_the_steps_in_order(project):
     assert report.steps == ["read", "recovery", "limit_reassign", "convergence", "stale_prefixes", "suite_tickets",
                             "normalization", "unheld", "control_cards", "global_commands", "label_reports", "branch_reports", "heading_reports",
                             "repairs", "resume_gc", "settings", "implementer_labels", "agent_reports", "inspector", "obsolete_instances", "dispatch",
-                            "overlap_reports", "dependency_reports", "force_start", "reserve_reports", "idle"]
+                            "overlap_reports", "dependency_reports", "force_start", "reserve_reports",
+                            "costs", "idle"]
     assert report.errors == {}
     assert dispatcherstate.load(project.paths).cycle == 1
 

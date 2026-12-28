@@ -15,7 +15,7 @@ import pytest
 from kankan import adapters, clock, gitutil, globalcommands, messages, usage
 from kankan.config import atomic_write_json, project_lock
 from kankan.refstore import instance_ref
-from kankan import boardconfig, boardsettings, checklists, dispatcher, instances, launcher, teamreview, tune, worktrees
+from kankan import boardconfig, boardsettings, checklists, costs, dispatcher, instances, launcher, teamreview, tune, worktrees
 from kankan.config import save_config
 from tests.agent_helpers import CLAUDE, CODEX, Agents, configure
 from tests.helpers import bind_project
@@ -844,3 +844,33 @@ def test_with_the_reserve_item_unticked_teammates_are_chosen_as_before(agents, a
     reading(agents.project, "claude", used)
     result = round_of(agent, tmp_path)
     assert result["notes"] == [] and [mate["type"] for mate in result["teammates"]] == [CLAUDE_MATE[0]]
+
+
+def analysis_round(agents, tmp_path, monkeypatch, *, held):
+    fake_harnesses(tmp_path, monkeypatch)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-store"))
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path / "codex-store"))
+    card, agent = activate(agents, "analysis")
+    if held:  # what the launcher does when it gives the task
+        costs.begin(agents.project.paths, agent.state().task, agent.instance, "claude", os.environ)
+    prompt = tmp_path / "prompt"
+    prompt.write_text("request")
+    return card, agent, agent.ok("teamreview", "--file", str(prompt))
+
+
+def test_a_recorded_round_lets_the_teammates_save_their_conversations(agents, tmp_path, monkeypatch):
+    """card-cost T§5.2: without the unsaved arguments, the prompt wrapper kept."""
+    card, _, result = analysis_round(agents, tmp_path, monkeypatch, held=True)
+    claude, codex = result["teammates"]
+    assert claude["argv"][:2] == ["bash", str(teamreview.WRAPPER)] and codex["argv"][:2] == claude["argv"][:2]
+    assert "--no-session-persistence" not in claude["argv"] and "--ephemeral" not in codex["argv"]
+    assert shlex.split(claude["display"]) == claude["argv"]
+    ledger = costs.load(agents.project.paths, card["id"])
+    [entry] = ledger["rounds"]
+    assert [mate["harness"] for mate in entry["teammates"]] == ["claude", "codex"] and entry["cwd"] == result["cwd"]
+
+
+def test_a_round_that_cannot_be_recorded_keeps_the_unsaved_arguments(agents, tmp_path, monkeypatch):
+    _, _, result = analysis_round(agents, tmp_path, monkeypatch, held=False)
+    claude, codex = result["teammates"]
+    assert "--no-session-persistence" in claude["argv"] and "--ephemeral" in codex["argv"]
