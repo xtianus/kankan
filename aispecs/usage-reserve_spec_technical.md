@@ -81,7 +81,7 @@ In `_takers`, the test for held types comes after the obstacles of a type (login
 
 The obstacles of one type move from the loop of `_takers` to a helper that returns the first one: its kind, its text and, for a model check, the status of the check. `_takers` and [§9](#9-the-comment) then judge a type in the same way. The order of the existing reasons does not change.
 
-Held types are never takers. Therefore `roomy_types`, `stale_for`, the free-type shortcut, the review independence and `prefer` see the other types only, as if the held ones did not serve the phase.
+Held types are never takers, except in the second pass of `Force start` ([§8](#8-force-start)). Therefore `roomy_types`, `stale_for`, the free-type shortcut, the review independence and `prefer` see the other types only, as if the held ones did not serve the phase.
 
 **The reason.** When there is no taker with room, or every taker is used up, and at least one type is held, the reason is that of the reserve. It comes before every other reason of rules 2 to 4, `harness logged out` and `max reached` included. `READING_USAGE` still wins, because a type with room may yet take the card. The harness named is the held one whose reserve ends first, one with an unknown end last, then the order of the types. `messages.py` builds the text `usage reserved above N%[ until <local time>]` in one function. The waiting reason puts `<harness> ` before it.
 

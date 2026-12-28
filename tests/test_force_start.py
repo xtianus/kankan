@@ -684,6 +684,17 @@ def test_a_tick_starts_a_second_reserved_agent(project, fake, leases):
     assert record_of(project, first).holder == "impl-claude-1"
 
 
+def test_the_comment_mentions_an_item_of_an_earlier_cycle(project, fake, leases):
+    """usage-reserve T§9: the item was offered for a missing slot, before the reserve began."""
+    busy_card(project, fake, leases)
+    card_id = add(project, fake, title="Second")
+    run(project)
+    assert items(fake, card_id) == [False] and not comments_with(fake, card_id, RESERVED_TEXT)
+    reserve_claude(project, fake)
+    run(project)
+    assert items(fake, card_id) == [False] and mentions_force_start(fake, card_id)
+
+
 def test_a_free_harness_takes_the_card_of_a_reserved_one(project, fake):
     """F§7 test 23."""
     configure(project, [CLAUDE, CODEX])
