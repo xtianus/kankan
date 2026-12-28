@@ -738,7 +738,7 @@ PREVIOUS_MARKER = "previous-version.marker"
 
 
 def build_wheel(tmp_path, version=None):
-    """The wheel of this checkout, also under another version."""
+    """The wheel of this checkout, also under another version, built by setuptools itself: pip would only call it."""
     source = tmp_path / f"source-{version}"
     shutil.copytree(ROOT / "kankan", source / "kankan", ignore=shutil.ignore_patterns("__pycache__"))
     if version is not None:
@@ -746,8 +746,9 @@ def build_wheel(tmp_path, version=None):
     for name in ("pyproject.toml", "README.md", "LICENSE", "NOTICE"):
         shutil.copyfile(ROOT / name, source / name)
     dist = tmp_path / f"dist-{version}"
-    build = subprocess.run([sys.executable, "-m", "pip", "wheel", str(source), "-w", str(dist), "--no-deps",
-                            "--no-build-isolation", "-q"], capture_output=True, text=True, cwd=tmp_path)
+    dist.mkdir()
+    build = subprocess.run([sys.executable, "-c", "import sys; from setuptools.build_meta import build_wheel; "
+                            "build_wheel(sys.argv[1])", str(dist)], capture_output=True, text=True, cwd=source)
     assert build.returncode == 0, build.stderr
     return next(dist.glob("kankan-*.whl"))
 
