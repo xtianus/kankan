@@ -248,7 +248,8 @@ def _takers(card: Card, phase: str, ctx: Context,
     """Rules 1 to 3 of agents T§6.3: the types that can take ``card`` and have room for it, or the reason none does.
     The types of a harness paused on the `Global Commands` card are left out right after rule 1 (global-pause T§5),
     those held by a usage reserve after the obstacles and before the room (usage-reserve T§5). A question card skips
-    only the `one-working` condition: the other rules still come before the room (question-slots T§1). With
+    only the `one-working` condition: the other checks made here still come before the room, and ``choose_type`` checks
+    the usage allowances after it (question-slots T§1). With
     ``forcestart.SLOTS`` in ``ignored`` (force-start T§2) neither a `working` instance nor the maximum counts, with
     ``forcestart.RESERVE`` no reserve holds a type."""
     allowed = _allowed(card, phase, ctx)
