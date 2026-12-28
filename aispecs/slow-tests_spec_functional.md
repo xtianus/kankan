@@ -46,14 +46,16 @@ The time of a test in a full run depends on what else runs at that moment: with 
 
 1. Own times:
 
-   | Test | Today, own time | Today, full run | Own time at most | Own time seen in a trial |
-   |---|---|---|---|---|
-   | Usage limit with a pending stop | 29 s | 91 s | 5 s | 2 s |
-   | First installation; replacement by hand | 18 s, one test | 43 s, one test | 10 s each | 5 and 6 s |
-   | Update to the latest; update to an older release | 25 s, one test | 64 s, one test | 10 s each | 6 s |
-   | Card from Analysis to Done | 25 s | 30 s | 16 s | 13 s |
-   | Question card | 19 s | 24 s | 16 s | 13 s |
-   | Ten `kankan up` at once | 3 to 22 s | 24 s | 12 s | 7 s |
+   | Test | Today, own time | Today, full run | Own time at most | Own time seen in a trial | Own time after the implementation |
+   |---|---|---|---|---|---|
+   | Usage limit with a pending stop | 29 s | 91 s | 5 s | 2 s | 3.4 s |
+   | First installation; replacement by hand | 18 s, one test | 43 s, one test | 10 s each | 5 and 6 s | 7.6 and 9.0 s |
+   | Update to the latest; update to an older release | 25 s, one test | 64 s, one test | 10 s each | 6 s | 10.0 and 9.3 s |
+   | Card from Analysis to Done | 25 s | 30 s | 16 s | 13 s | 14.6 s |
+   | Question card | 19 s | 24 s | 16 s | 13 s | 14.0 s |
+   | Ten `kankan up` at once | 3 to 22 s | 24 s | 12 s | 7 s | 8.2 s |
+
+   The last column holds the medians of 28 December 2026, measured as this section prescribes. The trial ran four tests at a time, so its times are lower. [T§6](slow-tests_spec_technical.md#6-verification) has the details.
 
 2. The test of the ten `kankan up`, run 20 times in a row on its own, never takes more than 12 seconds.
 3. In one full run with the documented command and nothing else busy on the machine, all tests pass, none of the tests of the table takes more than 35 seconds, and together they take less than 200 (276 today).

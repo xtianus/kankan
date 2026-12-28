@@ -796,13 +796,27 @@ def venv_site_packages(venv):
     return Path(answer.stdout.strip())
 
 
+def usable_pip(version: str) -> bool:
+    """Only a plain release number of 23.1 or later is used; a suffix (rc, local, dev) leaves it to pipx."""
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)*", version):
+        return False
+    return tuple(map(int, version.split(".")[:2])) >= (23, 1)
+
+
+@pytest.mark.parametrize("version, usable", [
+    ("23.1", True), ("24.0", True), ("23.3.2", True), ("24", True), ("23.0.1", False), ("22.3", False),
+    ("24.0rc1", False), ("25.2+local", False), ("23.1.dev0", False)])
+def test_only_a_plain_pip_release_is_copied_for_pipx(version, usable):
+    assert usable_pip(version) is usable
+
+
 def prepare_shared_pip(pipx_home):
-    """The shared pip pipx would create with ensurepip, copied from the test environment when it is new enough."""
+    """The shared pip pipx would create with ensurepip, copied from the test environment when its version is usable."""
     try:
         distribution = importlib.metadata.distribution("pip")
     except importlib.metadata.PackageNotFoundError:
         return
-    if tuple(map(int, distribution.version.split(".")[:2])) < (23, 1):
+    if not usable_pip(distribution.version):
         return
     shared = pipx_home / "shared"
     subprocess.run(["python3", "-m", "venv", "--without-pip", str(shared)], check=True)
