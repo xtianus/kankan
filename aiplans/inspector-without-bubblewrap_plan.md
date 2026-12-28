@@ -2,6 +2,8 @@
 
 Implement [the technical specification](../aispecs/inspector-without-bubblewrap_spec_technical.md) and verify the removal against the card.
 
+Checked against integration commit `dc1ea4e` (0.3.56). The Inspector runner and dispatch entry points are unchanged. Keep the integrated CLI commands and adapter profiles when editing those shared files. The existing functional specification needs only a correction to its isolation description.
+
 ## 1. Launch the harness directly
 
 In `kankan/inspector_run.py`, remove the external wrapper and probe. In `kankan/adapters_default.json`, set the verified profile flags. Reuse the private directory setup in `kankan/modelcheck.py` and add Inspector-specific credential copies. Restrict redirected settings roots and preserve evidence preparation, sanitization and report validation. Replace wrapper tests with direct argv, environment, credential, and report checks in `tests/test_inspector_run.py`. Use the real harnesses with disposable files to confirm authenticating, reading, rejecting writes, and ignoring repository instruction files as specified in technical §2.
