@@ -38,7 +38,7 @@ Today one test installs, updates and goes back in sequence, and the other instal
 
 - **What is lost:** no test replaces an installation that pipx or `kankan update` made.
 - **Why it is acceptable:** the installation script moves the previous environment away before it calls pipx, so pipx meets only the command link. The test of the first installation checks that the real pipx still produces what the other tests lay out, so a change of pipx makes it fail.
-- **Alternative:** keep two tests with two installations each, which loses almost nothing. By estimate, not measured, they would take about 9 seconds each on their own instead of the 5 to 6 of the trial (§5), and 30 to 35 in a full run instead of 11 to 28. The four tests as implemented take 7.6 to 10 seconds, so this estimate is probably too low as well.
+- **Alternative:** keep two tests with two installations each, which loses almost nothing. By estimate, not measured, they would take about 9 seconds each on their own instead of the 5 to 6 of the trial (§5), and 30 to 35 in a full run instead of 11 to 28. The four tests as implemented take 6.7 to 9 seconds, so this estimate is probably too low as well.
 
 ## 5. Acceptance criteria
 
@@ -48,14 +48,14 @@ The time of a test in a full run depends on what else runs at that moment: with 
 
    | Test | Today, own time | Today, full run | Own time at most | Own time seen in a trial | Own time after the implementation |
    |---|---|---|---|---|---|
-   | Usage limit with a pending stop | 29 s | 91 s | 5 s | 2 s | 3.4 s |
-   | First installation; replacement by hand | 18 s, one test | 43 s, one test | 10 s each | 5 and 6 s | 7.6 and 9.0 s |
-   | Update to the latest; update to an older release | 25 s, one test | 64 s, one test | 10 s each | 6 s | 10.0 and 9.3 s |
-   | Card from Analysis to Done | 25 s | 30 s | 16 s | 13 s | 14.6 s |
-   | Question card | 19 s | 24 s | 16 s | 13 s | 14.0 s |
-   | Ten `kankan up` at once | 3 to 22 s | 24 s | 12 s | 7 s | 8.2 s |
+   | Usage limit with a pending stop | 29 s | 91 s | 5 s | 2 s | 2.7 s |
+   | First installation; replacement by hand | 18 s, one test | 43 s, one test | 10 s each | 5 and 6 s | 6.7 and 7.9 s |
+   | Update to the latest; update to an older release | 25 s, one test | 64 s, one test | 10 s each | 6 s | 9.0 and 8.4 s |
+   | Card from Analysis to Done | 25 s | 30 s | 16 s | 13 s | 15.3 s |
+   | Question card | 19 s | 24 s | 16 s | 13 s | 13.3 s |
+   | Ten `kankan up` at once | 3 to 22 s | 24 s | 12 s | 7 s | 8.1 s |
 
-   The last column holds the medians of 28 December 2026, measured as this section prescribes and recorded in commit `563ca1e`, before the small corrections of the reviews. The trial ran four tests at a time, so its times are lower. [T§6](slow-tests_spec_technical.md#6-verification) has the details.
+   The last column holds the medians of 28 December 2026, measured as this section prescribes at commit `6acd95a`, after the corrections of the reviews. The trial ran four tests at a time, so its times are lower. [T§6](slow-tests_spec_technical.md#6-verification) has the details.
 
 2. The test of the ten `kankan up`, run 20 times in a row on its own, never takes more than 12 seconds.
 3. In one full run with the documented command and nothing else busy on the machine, all tests pass, none of the tests of the table takes more than 35 seconds, and together they take less than 200 (276 today).

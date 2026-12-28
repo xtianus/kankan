@@ -58,18 +58,18 @@ Every call of `run_steps` still has to return False. `virtual_time` adds the rea
 ## 6. Verification
 
 - The tests of the table of F§5 and `tests/test_process_speed.py` are the tests of this feature. [`tests/test_acceptance_index.py`](../tests/test_acceptance_index.py) names the new pipx tests in case 1 of release-install.
-- **Own times (F§5.1):** the eight tests with `-n 8 --dist worksteal --durations=0`, three times. A test's time is the sum of its setup, call and teardown. Before each run no other suite may be running: during a full run of another agent the pipx tests of the trial took twice as long. Medians measured this way, in the trial of the analysis and after the implementation (28 December 2026, recorded in commit `563ca1e`, before the corrections of the reviews), more exact than the trial column of F§5.1, which came from four tests at a time:
+- **Own times (F§5.1):** the eight tests with `-n 8 --dist worksteal --durations=0`, three times. A test's time is the sum of its setup, call and teardown. Before each run no other suite may be running: during a full run of another agent the pipx tests of the trial took twice as long. Medians measured this way, in the trial of the analysis and after the implementation (28 December 2026, at commit `6acd95a`, after the corrections of the reviews), more exact than the trial column of F§5.1, which came from four tests at a time:
 
   | Test | Trial | Implementation | Limit |
   |---|---|---|---|
-  | Usage limit | 3.3 s | 3.4 s | 5 s |
-  | First installation; replacement by hand | 6.9 s; 7.9 s | 7.6 s; 9.0 s | 10 s |
-  | Update to the latest; to an older release | 9.9 s; 9.1 s | 10.0 s; 9.3 s | 10 s |
-  | Card from Analysis to Done | 15.4 s | 14.6 s | 16 s |
-  | Question card | 13.9 s | 14.0 s | 16 s |
-  | Ten `kankan up` | 7.9 s | 8.2 s | 12 s |
+  | Usage limit | 3.3 s | 2.7 s | 5 s |
+  | First installation; replacement by hand | 6.9 s; 7.9 s | 6.7 s; 7.9 s | 10 s |
+  | Update to the latest; to an older release | 9.9 s; 9.1 s | 9.0 s; 8.4 s | 10 s |
+  | Card from Analysis to Done | 15.4 s | 15.3 s | 16 s |
+  | Question card | 13.9 s | 13.3 s | 16 s |
+  | Ten `kankan up` | 7.9 s | 8.1 s | 12 s |
 
-  The margin is small for the update to the latest release and for the card journey. If a limit is exceeded on a quiet machine, look for avoidable work first and report the figures on the card; the limits are the user's.
+  The margin is small for the card journey, whose single runs took 14.2 to 15.8 s. If a limit is exceeded on a quiet machine, look for avoidable work first and report the figures on the card; the limits are the user's.
 - **Faults (F§5.5),** each introduced in the working copy, seen to fail and reverted:
 
 | Fault | Where |
