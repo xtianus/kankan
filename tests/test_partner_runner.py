@@ -5,16 +5,18 @@ import json
 import os
 import re
 import subprocess
+import sys
 import time
 from pathlib import Path
 
 import pytest
 
-from kankan import partners, procutil
+from kankan import auditlog, costs, partners, procutil, tune
+from kankan.config import save_config
 from kankan.errors import KankanError, Status
-from tests.helpers import bind_project
-from tests.partner_helpers import (CLAUDE_PARTNER, CODEX_PARTNER, SESSION, brief, implementer, record, set_up,
-                                   wait_final)
+from tests.helpers import bind_project, enable_devin
+from tests.partner_helpers import (CLAUDE_PARTNER, CODEX_PARTNER, FAKE, SESSION, brief, implementer, record, set_up,
+                                   templates, wait_final)
 
 
 @pytest.fixture
@@ -311,3 +313,97 @@ def test_codex_cleanup_recovers_the_thread_id_and_only_deletes_its_exact_rollout
         "rollout-2026-12-18T12-00-00-not-partner.jsonl", "rollout-2026-12-18T12-00-00-lead.jsonl",
     }
     assert len(list((wrong_store / "sessions").rglob("*.jsonl"))) == 3
+
+
+# ---------------------------------------------------------------------- the token count (card-cost T§4)
+
+def conversations(project, lead):
+    """The card's partner entries, by attempt number."""
+    ledger = costs.load(project.paths, lead.state().task["card"])
+    return {int(key.rsplit("/", 1)[1]): entry for key, entry in ledger["conversations"].items()}
+
+
+def usage(model, *numbers):
+    return {model: dict(zip(("input", "cache_write", "cache_read", "output"), numbers))}
+
+
+def cost_events(project):
+    return [e for e in auditlog.read(project.paths) if e["event"] == "cost_failed"]
+
+
+@pytest.mark.parametrize("partner", [CLAUDE_PARTNER, CODEX_PARTNER])
+def test_the_runner_counts_the_partner_before_its_final_status(project, fake_trello, agents, tmp_path, partner):
+    _, lead = implementer(project, fake_trello, agents)
+    lead.ok("partner", "start", "--type", partner, "--brief",
+            brief(tmp_path, "usage model-a 10 20 30 40", "usage model-a 1 2 3 4", "usage model-b 5 0 0 7"))
+    assert wait_final(project, lead)["status"] == "done"
+    entry = conversations(project, lead)[1]
+    assert (entry["state"], entry["worker"], entry["row"], entry["type"]) == ("counted", "partners", "impl", partner)
+    assert entry["usage"] == {**usage("model-a", 11, 22, 33, 44), **usage("model-b", 5, 0, 0, 7)}
+    assert (entry["requests"], entry["missing"], len(entry["sessions"])) == (3, None, 1)
+
+
+@pytest.mark.parametrize("partner", [CLAUDE_PARTNER, CODEX_PARTNER])
+def test_a_continued_attempt_counts_only_its_own_requests(project, fake_trello, agents, tmp_path, partner):
+    _, lead = implementer(project, fake_trello, agents)
+    lead.ok("partner", "start", "--type", partner, "--brief", brief(tmp_path, "usage model-a 10 0 0 1"))
+    assert wait_final(project, lead)["status"] == "done"
+    lead.ok("partner", "continue", "--id", "1", "--brief",
+            brief(tmp_path, "usage model-a 200 0 0 2", name="again.md"))
+    assert wait_final(project, lead, 2)["status"] == "done"
+    found = conversations(project, lead)
+    assert found[1]["usage"] == usage("model-a", 10, 0, 0, 1)
+    assert found[2]["usage"] == usage("model-a", 200, 0, 0, 2)
+    assert found[1]["sessions"] == found[2]["sessions"]
+
+
+def test_a_partner_without_any_record_is_not_found(project, fake_trello, agents, tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say done"))
+    assert wait_final(project, lead)["status"] == "done"
+    entry = conversations(project, lead)[1]
+    assert (entry["state"], entry["usage"], entry["missing"]) == ("counted", {}, "not_found")
+
+
+def test_a_partner_that_ended_before_asking_anything_misses_nothing(project, fake_trello, agents, tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "logout"))
+    assert wait_final(project, lead)["failure"] == "logged_out"
+    entry = conversations(project, lead)[1]
+    assert (entry["state"], entry["usage"], entry["missing"]) == ("counted", {}, None)
+
+
+def test_a_failing_count_leaves_the_final_status_and_the_cleanup_alone(project, fake_trello, agents, tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    card = lead.state().task["card"]
+    costs.folder(project.paths).mkdir(parents=True, exist_ok=True)
+    ledger = costs.folder(project.paths) / f"{card}.json"
+    ledger.write_text("damaged")
+    lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "usage model-a 1 1 1 1"))
+    final = wait_final(project, lead)
+    assert (final["status"], final["exit_code"]) == ("done", 0)
+    assert {e["operation"] for e in cost_events(project)} == {"start_attempt", "count_attempt"}
+    transcript = (Path(final["session_store"]) / "projects" / re.sub(r"[^A-Za-z0-9-]", "-", str(lead.worktree))
+                  / f"{final['partner_session']}.jsonl")
+    assert transcript.is_file()
+    partners.remove_task(project.paths, lead.instance, lead.state().task["id"])
+    assert not transcript.exists() and ledger.read_text() == "damaged"
+
+
+def test_the_export_of_a_devin_run_is_counted(project, fake_trello, agents, agent_path, tmp_path, monkeypatch):
+    """T§4: the runner reads the session only from the export, which it captures after the run."""
+    enable_devin(agent_path)
+    devin_partner = "devin-swe21-medium"
+    project.cfg.agents["partners"] = [devin_partner]
+    save_config(project.paths, project.cfg)
+    devin = [sys.executable, FAKE, "--permission-mode", "dangerous", "--model", "{model}", "--export", "{export}"]
+    data = {**templates(), "devin": {"partner": devin, "partner_continue": devin + ["-r", "{session}"]}}
+    (project.paths.repo / tune.TUNE_DIR / "agents.json").write_text(json.dumps(data))
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path / "xdg"))
+    _, lead = implementer(project, fake_trello, agents)
+    lead.ok("partner", "start", "--type", devin_partner, "--brief", brief(tmp_path, "usage swe 9 0 5 3"))
+    final = wait_final(project, lead)
+    assert final["status"] == "done"
+    entry = conversations(project, lead)[1]
+    assert entry["usage"] == usage("swe", 9, 0, 5, 3) and entry["missing"] is None
+    assert entry["sessions"] == [final["partner_session"]]

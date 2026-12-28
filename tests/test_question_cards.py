@@ -4,7 +4,7 @@ label and the restarts (workflow functional §15 tests 19, 21, 32)."""
 import pytest
 
 from kankan import gitutil
-from kankan import activation, instancestate, qa, worktrees
+from kankan import activation, costs, instancestate, qa, worktrees
 from tests.agent_helpers import Agents, configure, record_of
 from tests.helpers import bind_project
 
@@ -698,3 +698,36 @@ def test_hold_during_question_turn_preparation_stops_task_prompt(lproject, fake,
     run_steps(launcher, 3)
     assert launcher.tmux.pastes == []
     assert lproject.refs.read(card_ref(card["id"])).meta.get("holder") is None
+
+
+# ---------------------------------------------------------------------- the token count (card-cost T§7.1)
+
+def test_question_done_is_a_finish(lproject, fake, launcher, monkeypatch):
+    from kankan import checklists
+    from tests.launcher_fakes import run_steps
+    card, agent = held_question(lproject, fake, launcher, monkeypatch)
+    answered_and_waiting(launcher, agent)
+    assert costs.load(lproject.paths, card["id"])["finishes"] == []  # an answer is no finish
+    tick(fake, card["id"], checklists.QUESTION_DONE)
+    run_steps(launcher, 6)
+    ledger = costs.load(lproject.paths, card["id"])
+    [finish] = ledger["finishes"]
+    assert finish["state"] == "due"
+    assert [h["row"] for h in ledger["holdings"]] == ["question"]
+
+
+def test_question_done_without_a_record_is_a_finish(project, fake):
+    """A question card nobody holds has no record: its last holding identifies the finish, reported once."""
+    from kankan import checklists, dispatcher
+    card = question_card(project, fake)
+    with_question_done(project, card)
+    task = {"card": card["id"], "short": card["shortLink"], "assignment": "a" * 16, "kind": "question",
+            "phase": "impl", "type": "claude-opus55-medium", "worktree": str(project.paths.repo)}
+    costs.begin(project.paths, task, "impl-claude-1", "claude", {})
+    costs.end(project.paths, task, "impl-claude-1", "claude", tail=0)
+    tick(fake, card["id"], checklists.QUESTION_DONE)
+    report = dispatcher.cycle(project, start=lambda *args, **kwargs: None)
+    assert (card["id"], "question_done") in report.unheld
+    assert record_of(project, card["id"]) is None
+    [finish] = costs.load(project.paths, card["id"])["finishes"]
+    assert finish["key"] == "question-1"

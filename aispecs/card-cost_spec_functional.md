@@ -1,4 +1,4 @@
-# Tokens used by a card — functional specification (not implemented)
+# Tokens used by a card — functional specification
 
 kankan counts the tokens that the agents use on each card. When it finishes a card, it posts a comment with the totals and attaches a file with the details. A command shows the same details at any time. This feature adds a comment and an attachment to [workflow F§14.2](workflow_spec_functional.md#142-what-kankan-comments), a command to [operations F§9.1](workflowops_spec_functional.md#91-user-commands) and the counting of teammates to [skills F§4](workflowskills_spec_functional.md#4-team-review) and of partners to [strong-weak F§8](strong-weak_spec_functional.md#8-what-the-user-sees). How it works is in the [technical specification](card-cost_spec_technical.md).
 

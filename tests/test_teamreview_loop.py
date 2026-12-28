@@ -8,11 +8,12 @@ import stat
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 
 import pytest
 
-from kankan import (agentcmds, auditlog, boardconfig, boardsettings, checklists, globalcommands, launcher, messages,
+from kankan import (agentcmds, auditlog, boardconfig, boardsettings, checklists, costs, globalcommands, launcher, messages,
                     partners, procutil, reviewloop, stopall, teamreview)
 from kankan.config import save_config
 from tests.agent_helpers import CODEX, Agents, configure
@@ -1128,3 +1129,102 @@ def test_an_executable_found_only_after_expansion_is_available(loop, command):
     loop.answer(loop.first())
     again = loop.further(2, 1)
     assert again["not_continued"] == [] and shape(again)[0] == (CLAUDE_MATE, "check", 1)
+
+
+# ---------------------------------------------------------------------- token counts (card-cost T§5.1)
+
+
+def transcript_with_usage(loop, conversation, *outputs):
+    """A transcript of a Claude conversation with one request for each of ``outputs``."""
+    path = loop.transcript(conversation)
+    path.write_text("".join(json.dumps({
+        "type": "assistant", "timestamp": datetime.now(timezone.utc).isoformat(),
+        "message": {"id": f"msg-{number}", "model": "claude-opus-5-6",
+                    "usage": {"input_tokens": 1, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0,
+                              "output_tokens": output}}}) + "\n" for number, output in enumerate(outputs)))
+    os.utime(path, (time.time() + 1, time.time() + 1))
+    return path
+
+
+def counted(loop):
+    """The loop's entries of the card's ledger, by conversation number."""
+    ledger = costs.load(loop.project.paths, loop.card["id"])
+    return {int(key.rsplit("/", 1)[1]): entry for key, entry in ledger["conversations"].items()}
+
+
+def delete(loop):
+    return reviewloop.delete_sessions(loop.project.paths, loop.task_folder())
+
+
+def test_a_conversation_of_two_rounds_is_counted_once_before_its_deletion(loop):
+    loop.select(CLAUDE_MATE)
+    answered(loop)
+    assert counted(loop)[1]["state"] == "started"
+    first = loop.data()["conversations"][0]
+    transcript_with_usage(loop, first, 5)
+    loop.further(2, 1)
+    path = transcript_with_usage(loop, first, 5, 7)
+    assert delete(loop) is True and not path.exists()
+    entry = counted(loop)[1]
+    assert (entry["state"], entry["requests"], entry["usage"]["claude-opus-5-6"]["output"]) == ("counted", 2, 12)
+    assert entry["missing"] is None
+
+
+def test_a_deletion_retried_does_not_lower_the_count(loop, monkeypatch):
+    loop.select(CLAUDE_MATE)
+    answered(loop)
+    path = transcript_with_usage(loop, loop.data()["conversations"][0], 5, 7)
+    original = partners.delete_session
+
+    def half(*args, **kwargs):
+        path.write_text("")  # a part of the records went before the deletion failed
+        return False
+
+    monkeypatch.setattr(partners, "delete_session", half)
+    assert delete(loop) is False
+    monkeypatch.setattr(partners, "delete_session", original)
+    assert delete(loop) is True
+    assert counted(loop)[1]["usage"]["claude-opus-5-6"]["output"] == 12
+
+
+def test_a_dropped_round_that_never_ran_is_not_missing(loop):
+    loop.select(CLAUDE_MATE)
+    loop.start()
+    loop.first()
+    loop.answer(loop.first())  # the first call's request is withdrawn and asked again
+    transcript_with_usage(loop, loop.data()["conversations"][1], 3)
+    assert delete(loop) is True
+    entries = counted(loop)
+    assert entries[1]["missing"] is None and entries[1]["requests"] == 0
+    assert entries[2]["missing"] is None and entries[2]["requests"] == 1
+
+
+def test_a_teammate_that_left_no_record_is_not_run(loop):
+    loop.select(CLAUDE_MATE)
+    answered(loop)
+    assert delete(loop) is True
+    assert counted(loop)[1]["missing"] == "not_run"
+
+
+def test_a_harness_without_a_keep_template_is_not_run(loop):
+    tune_dir = loop.project.main_checkout / "kankan.tune"
+    tune_dir.mkdir(exist_ok=True)
+    (tune_dir / "agents.json").write_text(json.dumps({"claude": {"teamreview": [
+        "claude", "-p", "--model", "{model}", "--effort", "{effort}"]}}))
+    loop.select(CLAUDE_MATE)
+    answered(loop)
+    assert delete(loop) is True
+    assert counted(loop)[1]["missing"] == "not_run"
+
+
+def test_a_count_that_fails_leaves_the_deletion_alone(loop, monkeypatch):
+    loop.select(CLAUDE_MATE)
+    answered(loop)
+    path = transcript_with_usage(loop, loop.data()["conversations"][0], 5)
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(costs, "count_conversation", fail)
+    assert delete(loop) is True and not path.exists()
+    assert counted(loop)[1]["state"] == "started"

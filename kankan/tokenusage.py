@@ -68,9 +68,12 @@ class Reading:
     unreadable: bool = False
 
 
-def sessions(harness: str, store: Path, cwd: str, since: float, until: float) -> Reading:
-    """Every session started in ``cwd`` before ``until`` that was written at or after ``since``."""
-    return _read(harness, store, cwd, None, since, until)
+def sessions(harness: str, store: Path, cwd: str, since: float, until: float,
+             leave_out: Collection[str] = ()) -> Reading:
+    """Every session started in ``cwd`` before ``until`` that was written at or after ``since``, but those of
+    ``leave_out``. They are left out before the requests are counted: the file of a fork repeats those of its parent,
+    which must stay the parent's."""
+    return _read(harness, store, cwd, None, since, until, frozenset(leave_out))
 
 
 def by_id(harness: str, store: Path, cwd: str, ids: Collection[str], since: float, until: float) -> Reading:
@@ -96,12 +99,14 @@ def store(harness: str, env: Mapping[str, str], worktree: str) -> Optional[Path]
     return (Path(worktree) / data / "devin" / "cli").resolve()
 
 
-def _read(harness: str, folder: Path, cwd: str, ids: Optional[frozenset[str]], since: float, until: float) -> Reading:
-    reader = {"claude": _claude, "codex": _codex, "devin": _devin}.get(harness)
+def _read(harness: str, folder: Path, cwd: str, ids: Optional[frozenset[str]], since: float, until: float,
+          leave_out: frozenset[str] = frozenset()) -> Reading:
     reading = Reading()
-    if reader is None:
-        return reading
-    reader(reading, folder, cwd, ids, since, until)
+    if harness == "claude":  # the only one whose requests are told apart across files
+        _claude(reading, folder, cwd, ids, since, until, leave_out)
+    elif harness in ("codex", "devin"):
+        (_codex if harness == "codex" else _devin)(reading, folder, cwd, ids, since, until)
+        reading.sessions = [s for s in reading.sessions if s.id not in leave_out]
     if ids is None:  # a session of the folder's next card must not be taken for one of this window
         reading.sessions = [s for s in reading.sessions if s.created_at is None or s.created_at < until]
     return reading
@@ -191,7 +196,7 @@ def _recent(reading: Reading, path: Path, since: float) -> bool:
 # ---------------------------------------------------------------------- Claude Code (T§2.2)
 
 def _claude(reading: Reading, folder: Path, cwd: str, ids: Optional[frozenset[str]], since: float,
-            until: float) -> None:
+            until: float, leave_out: frozenset[str]) -> None:
     # the slug of ``partners.delete_session``
     project = folder / "projects" / re.sub(r"[^A-Za-z0-9-]", "-", cwd)
     files: dict[str, list[Path]] = {}
@@ -208,7 +213,7 @@ def _claude(reading: Reading, folder: Path, cwd: str, ids: Optional[frozenset[st
     answered: set[str] = set()  # a fork copies earlier entries into its file: each id counts once per call
     counted: set[str] = set()
     for name, paths in sorted(files.items()):
-        if ids is not None and name not in ids:
+        if name in leave_out or (ids is not None and name not in ids):
             continue
         readable = [path for path in paths if _recent(reading, path, oldest)]
         if not readable:

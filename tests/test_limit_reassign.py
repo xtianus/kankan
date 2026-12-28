@@ -6,7 +6,7 @@ from datetime import timedelta
 import pytest
 
 from kankan import activation, admin, analysis, boardsettings, checklists, clock, dispatcher, faults, gitutil, instancestate, labels
-from kankan import limit_reassign, login, worktrees
+from kankan import costs, limit_reassign, login, worktrees
 from kankan.adapters import classify, load_adapter
 from kankan.cards import Record
 from kankan.config import save_config
@@ -1887,3 +1887,20 @@ def test_label_that_never_gets_written_does_not_block_offer_or_release(project, 
     assert worktrees.detached(path) and worktrees.dirty_files(path) == []
     assert git(project.paths.repo, "rev-parse", f"refs/heads/{branch}^") == tip
     assert len(comments_with(fake, card["id"], "given back for another agent")) == 1
+
+
+# ---------------------------------------------------------------------- the token count (card-cost T§3.3)
+
+def test_releasing_a_stalled_agent_ends_its_holding_without_a_tail(project, fake, launchers):
+    """The stalled agent asks nothing more: what its worktree records from the release on is not the card's."""
+    launcher = launchers()
+    card = held(project, fake, launcher)
+    [holding] = costs.load(project.paths, card["id"])["holdings"]
+    assert holding["state"] == "open"
+    stall(launcher)
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    assert record_of(project, card["id"]).holder is None
+    [holding] = costs.load(project.paths, card["id"])["holdings"]
+    assert holding["state"] != "open"
+    assert holding["until"] == holding["ended_at"]

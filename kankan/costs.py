@@ -415,15 +415,19 @@ class _RoundCount(_Count):
 
 
 def _read_round(ledger: Ledger, entry: Mapping[str, Any], until: float) -> _RoundCount:
-    """The sessions of the round's folder from its start until the next round of the holding, or ``until``."""
+    """The sessions of the round's folder from its start until the next round of the holding, or ``until``. A round of
+    the loop uses the same folder, so it ends this one too."""
+    holding = ledger["holdings"][entry["holding"] - 1]
     later = [r["at"] for r in ledger["rounds"] if r["holding"] == entry["holding"] and r["at"] > entry["at"]]
+    later += [c["at"] for key, c in ledger["conversations"].items() if c["worker"] == "teamreview"
+              and c["at"] > entry["at"] and key.startswith(f"{holding['instance']}/{holding['assignment']}-")]
     until = min([until, *later])
     named = {session for c in ledger["conversations"].values() for session in c["sessions"]}
     result = _RoundCount()
     models: dict[str, Counts] = {}
     for harness, store in entry["stores"].items():
-        reading = tokenusage.sessions(harness, Path(store), entry["cwd"], entry["at"], until)
-        own = [s for s in reading.sessions if s.id not in named and s.parent not in named]
+        reading = tokenusage.sessions(harness, Path(store), entry["cwd"], entry["at"], until, named)
+        own = [s for s in reading.sessions if s.parent not in named]
         count = _count([Reading(own, reading.unreadable)])
         result.requests += count.requests
         result.unreadable = result.unreadable or count.unreadable
@@ -475,7 +479,8 @@ def _read_lead(paths: Paths, ledger: Ledger, holding: Mapping[str, Any], until: 
     for task in _task_folders(paths, holding["instance"], holding["assignment"]):
         for directory, record in partners.attempts(paths, holding["instance"], task.name):
             named |= partners.session_ids(directory, record)
-    readings = [tokenusage.sessions(holding["harness"], Path(store), holding["worktree"], holding["started_at"], until)
+    readings = [tokenusage.sessions(holding["harness"], Path(store), holding["worktree"], holding["started_at"], until,
+                                    named)
                 for store in holding["stores"]]
     parents = {s.id: s.parent for reading in readings for s in reading.sessions}
 

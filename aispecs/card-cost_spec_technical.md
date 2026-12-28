@@ -1,4 +1,4 @@
-# Tokens used by a card — technical specification (not implemented)
+# Tokens used by a card — technical specification
 
 Implements the [functional specification](card-cost_spec_functional.md). Extends [agents T§5 (the launcher)](workflowagents_spec_technical.md#5-the-launcher), [agents T§6.2 (the dispatch cycle)](workflowagents_spec_technical.md#62-the-dispatch-cycle), [workflow T§5.1 (stages and transitions)](workflow_spec_technical.md#51-stages-and-transitions), [skills T§8 (attachments)](workflowskills_spec_technical.md#8-attachments), [skills T§9.1 (`kankan teamreview`)](workflowskills_spec_technical.md#91-kankan-teamreview), [teamreview-loop T§6 (deleting the conversations)](teamreview-loop_spec_technical.md#6-deleting-the-conversations), [strong-weak T§6 (partner attempts)](strong-weak_spec_technical.md#61-files) and [operations T§9 (commands)](workflowops_spec_technical.md#9-command-reference).
 
@@ -29,7 +29,8 @@ Counting never stops or delays the work on a card. Every call from the launcher,
 - `Counts`: `input`, `cache_write`, `cache_read`, `output`, each `int` or `None` (not reported). `add` treats `None` as absent: `None + None` is `None`, `None + n` is `n`. This gives the sums and `–` of F§2.1.
 - `Session`: `id`, `parent` (Codex subagent threads), `created_at`, `models: dict[str, Counts]` for the requests in the asked window, `requests` (their number) and `answers` (the model's messages in the window, with or without usage, `<synthetic>` ones excluded).
 - `Reading`: `sessions` (a list of `Session`) and `unreadable`, true when something that may belong to the answer could not be read.
-- `sessions(harness, store, cwd, since, until) -> Reading`: every session started in `cwd` before `until` that was written at or after `since`, also with `requests == 0`. The limit on the start matters for the snapshot folder of a team review, which the instance's next card uses again: a session of that card must be neither matched to an earlier round nor deleted with it.
+- `sessions(harness, store, cwd, since, until, leave_out=()) -> Reading`: every session started in `cwd` before `until` that was written at or after `since`, also with `requests == 0`. The limit on the start matters for the snapshot folder of a team review, which the instance's next card uses again: a session of that card must be neither matched to an earlier round nor deleted with it.
+  With `leave_out`, the named sessions are skipped before requests are counted: the transcript of a forked partner repeats the entries of the agent's, which must stay the agent's.
 - `by_id(harness, store, cwd, ids, since, until) -> Reading`: the named sessions and the Codex threads that descend from them.
 - `store(harness, env, worktree) -> Path`: for Claude and Codex, `partners.resolve_store`, moved here with `SESSION_STORES`. `partners` exports both again, for its own use and that of `reviewloop`. For Devin, `<XDG_DATA_HOME or ~/.local/share>/devin/cli`.
 
@@ -138,11 +139,11 @@ A round of the [team review loop](teamreview-loop_spec_technical.md#4-the-record
 
 ### 5.2 The other rounds
 
-These are the rounds of analysis, and an implementation round 1 without `--file`, which only lists the commands.
+These are the rounds of analysis, and an implementation round 1 without `--file`, which only lists the commands. For them this replaces the rule of [teamreview-loop F§8](teamreview-loop_spec_functional.md#8-kept-conversations) that nothing is kept: a conversation is kept until it is counted.
 
 - **Conversations are kept until counted.** The shipped `teamreview` commands tell Claude Code and Codex to save nothing. The new adapter key `teamreview_unsaved` lists the arguments with this effect: `["--no-session-persistence"]` for Claude Code, `["--ephemeral"]` for Codex, empty for Devin. `releasefind`, which uses the same template, keeps them, so nothing changes for it. The key is validated as a list of non-empty strings, and an override of `teamreview` without these arguments needs no change. The commands of the loop never contain them.
 - **The round.** `teamreview.prepare` calls `costs.record_round` with the teammates of `teammates()`, the snapshot's path and the stores of the environment, which teammates inherit from the agent. It needs an `open` holding of the task. Only when the round is recorded are the unsaved arguments removed from the commands returned: when recording fails, the commands save nothing, as today, so that no conversation is left behind. Such a round cannot be counted, and only the log says so. A skipped round is not recorded.
-- **The sessions** of a round are those of `sessions(harness, store, cwd, …)` from its `at` until the next round of the same holding, or until the holding's `until`. The snapshot folder is used only by teammates. Sessions of the ledger's `conversations` are left out: they belong to the loop.
+- **The sessions** of a round are those of `sessions(harness, store, cwd, …)` from its `at` until the next round of the same holding (one of the loop included), or until the holding's `until`. The snapshot folder is used only by teammates. Sessions of the ledger's `conversations` are left out: they belong to the loop.
 - **Missing teammates.** For each harness, sessions without a parent are matched to the round's teammates: first those whose models include the teammate's model, then the others in the order of creation. A teammate left without a session is `not_run`. One whose session has no requests is not missing.
 - **Deletion** (F§6). When a round is settled, also as `unreadable`, the Claude and Codex sessions found, with their Codex descendants, are listed in `delete` in the same write, and then deleted with `partners.delete_session` for the folder `cwd` and their store. Those deleted leave the list. The rest are tried again in later cycles, for 10 minutes; then `cost_session_left` is logged with the session ID.
 - `kankan destroy` settles the pending rounds and deletes their sessions before it removes the state, best effort, next to `partners.remove_orphans`.
@@ -182,7 +183,7 @@ A `due` finish is posted when the card's ref no longer has the object ID of the 
 4. The state becomes `attached`, with the text of the comment stored in `comment`: the comment then has the totals of the file, also if it is posted later.
 5. The comment is posted with `comment_once` and the op id `cost-<first 16 characters of the SHA-256 of card and key>`, and the state becomes `posted`.
 
-A crash after step 3 uploads the file again in place of the first. A crash after step 5 finds the comment by its op id. A Trello or network error is logged as `cost_report_failed`, and the step is repeated in the next cycle; a 404 on a write becomes `dropped`.
+A crash after step 3 uploads the file again in place of the first. A crash after step 5 finds the comment by its op id. A Trello or network error is logged as `cost_report_failed`, and the step is repeated in the next cycle, whose live read makes the finish `dropped` when the card was deleted meanwhile.
 
 ### 7.3 Rendering
 

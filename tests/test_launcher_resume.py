@@ -12,7 +12,7 @@ import pytest
 from kankan import gitutil
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
-from kankan import activation, boardsettings, forward, instances, instancestate, messages, notify, worktrees
+from kankan import activation, boardsettings, costs, forward, instances, instancestate, messages, notify, worktrees
 from kankan.adapters import load_adapter
 from kankan import launcher as launcher_mod
 from kankan.cards import Record
@@ -617,3 +617,33 @@ def test_restart_clears_the_delivery_error_left_by_a_retired_initial_prompt(proj
     launcher.retry_delivery_cleanup(immediate=True)
     assert "Error" not in label_names(fake, card["id"])
     assert launcher.load().delivery_cleanup is None
+
+
+# ---------------------------------------------------------------------- the token count (card-cost T§3.3)
+
+def holdings(project, card_id):
+    return costs.load(project.paths, card_id)["holdings"]
+
+
+def test_a_resumed_task_goes_on_in_the_same_holding(project, fake, made, monkeypatch):
+    card = fake.add_card(project.cfg.lists["impl"], "Resumed")
+    activated(project, card)
+    first, _ = restarted(project, made, monkeypatch)
+    before, = holdings(project, card["id"])
+    release(project, first)
+    second, _ = restarted(project, made, monkeypatch)
+    after, = holdings(project, card["id"])
+    assert (after["id"], after["state"], after["started_at"]) == (before["id"], "open", before["started_at"])
+
+
+def test_a_restart_without_a_card_ends_the_instances_holding(project, fake, made, monkeypatch):
+    card = fake.add_card(project.cfg.lists["impl"], "Lost")
+    activated(project, card)
+    first, _ = restarted(project, made, monkeypatch)
+    release(project, first)
+    current = project.refs.read(card_ref(card["id"]))
+    record = Record.from_blob(current.meta).evolve(holder=None, held=None, assignment=None)
+    assert project.refs.update(card_ref(card["id"]), project.refs.write_blob(record.to_dict()), current.oid)
+    restarted(project, made, monkeypatch)
+    holding, = holdings(project, card["id"])
+    assert holding["state"] == "ended" and holding["until"] == holding["ended_at"]
