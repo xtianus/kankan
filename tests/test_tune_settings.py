@@ -61,7 +61,7 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     assert all(s.default == "no" and not s.local for s in workflow)
     setting = by_key()["workflow.skip-affected-files-check"]
     assert (setting.default, setting.local, setting.kind) == ("no", False, "bool")
-    assert len(keys) == 17 + 47  # the 17 workflow defaults and the 47 other rows of the table
+    assert len(keys) == 17 + 48  # the 17 workflow defaults and the 48 other rows of the table
 
 
 def test_table_defaults_and_local_markers_are_those_of_the_specification():
@@ -79,6 +79,8 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                 "settings_poll_seconds": "20", "fast_poll_seconds": "3", "fast_window_seconds": "30", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
                 "attachment_max_bytes": "26214400", "list_prefix": "kk:", "add_card_members": "no",
                 "overlap_ignore": "", "overlap_small_bytes": "100", "skip_objections_when": SKIP_DEFAULT,
+                "phase_check_command": "",
+
                 "usage_limits": "claude: 80, codex: 80, devin: 80", "usage_reserve_short_minutes": "30",
                 "usage_reserve_week_minutes": "60"}
     assert {key: table[key].default for key in expected} == expected
@@ -636,6 +638,18 @@ def test_source_names_the_file_in_force(main):
     assert settings.source("suite_warden") == "kankan.tune/config.properties"
     put(main, LOCAL, "suite_turn_folder=nowhere\n")  # the invalid local value wins: the default is in force
     assert tune.Settings.load(main).source("suite_turn_folder") is None
+
+
+def test_phase_check_command_is_a_shared_shell_command_of_the_tests_section(main):
+    """branch-check T§2: after ``release_prepare_command``, empty by default, not local, read from the file in force."""
+    setting = by_key()["phase_check_command"]
+    assert (setting.section, setting.default, setting.local, setting.values) == ("Tests", "", False,
+                                                                                "shell command; empty: none")
+    keys = [s.key for s in tune.SETTINGS]
+    assert keys.index("phase_check_command") == keys.index("release_prepare_command") + 1
+    assert "end of every phase" in setting.description
+    put(main, COMMITTED, 'phase_check_command=python3 -I "$KANKAN_MAIN_CHECKOUT/kankan.tune/x.py"\n')
+    assert tune.Settings.load(main).get("phase_check_command") == 'python3 -I "$KANKAN_MAIN_CHECKOUT/kankan.tune/x.py"'
 
 
 @pytest.mark.parametrize("value,expected", [

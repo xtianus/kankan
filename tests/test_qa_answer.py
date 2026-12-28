@@ -1,12 +1,13 @@
 """Answers and handoffs of question cards (workflow technical §11.4-§11.6), ported from ``tests/test_qa_answer.py``:
 the parts of a long text, the journal and its crash points, `answer`, `handoff`, the checkout checks and the commit
 check (workflow functional §15 test 20)."""
+import os
 import threading
 from types import SimpleNamespace
 
 import pytest
 
-from kankan import auditlog, faults, gitutil
+from kankan import auditlog, costs, faults, gitutil
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
 from kankan.trello import COMMENT_MAX, comment_text
@@ -608,3 +609,17 @@ def test_make_task_reads_the_board_outside_the_project_lock(conv, monkeypatch):
     monkeypatch.setattr(conv.project.board, "snapshot", snapshot)
     qa_answer.make_task(holding(conv), conv.token)
     assert reads and not any(reads)
+
+
+# ---------------------------------------------------------------------- the token count (card-cost T§3.3)
+
+def test_make_task_goes_on_in_a_new_row_of_the_same_assignment(conv):
+    """The question's holding ends and a holding of the implementation begins, both of the same assignment."""
+    task = conv.agent.state().task
+    costs.begin(conv.project.paths, task, conv.agent.instance, "claude", os.environ, activated=True)
+    conv.agent.ok("make-task", "--turn", conv.token)
+    first, second = costs.load(conv.project.paths, conv.card["id"])["holdings"]
+    assert (first["row"], second["row"]) == ("question", "impl")
+    assert first["assignment"] == second["assignment"] == task["assignment"]
+    assert (first["state"] != "open", second["state"]) == (True, "open")
+    assert first["until"] <= second["started_at"]  # no tail: the same conversation goes on

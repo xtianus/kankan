@@ -1295,3 +1295,15 @@ def test_comment_longer_than_the_limit_keeps_its_mention(project, fake, agents, 
     [text] = comments_with(fake, card["id"], "yyyy")
     assert len(text) <= 16384 and "… (truncated)" in text
     assert text.count("@boardowner") == 1
+
+
+def test_replace_upload_replaces_only_kankan_own_attachment(project, fake):
+    """card-cost T§7.2: the upload without an agent's context keeps a person's file of the same name."""
+    card = card_in(project, fake, "done", "Finished")
+    fake.upload(card["id"], "card-cost.md", b"mine")
+    live = project.board.card(card["id"], LIVE)
+    agentcmds.replace_upload(project, live, "card-cost.md", b"first")
+    agentcmds.replace_upload(project, project.board.card(card["id"], LIVE), "card-cost.md", b"second")
+    own = kankan_attachments(fake, card["id"], "card-cost.md")
+    assert len(own) == 1 and fake.contents[own[0]["id"]][0] == b"second"
+    assert len(fake.state["cards"][card["id"]]["attachments"]) == 2

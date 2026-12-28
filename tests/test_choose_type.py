@@ -8,7 +8,7 @@ import pytest
 
 from kankan.boardreader import LIVE
 from kankan.refstore import card_ref
-from kankan import boardsettings, checklists, dispatcher, labels, messages
+from kankan import boardsettings, checklists, dispatcher, forcestart, labels, messages
 from kankan.cards import Record
 from kankan.config import save_config
 from kankan.model_catalog import parse_type
@@ -64,7 +64,7 @@ def view(name, agent_type, state="working", liveness="alive", **changes):
                         launcher_state=state, **changes)
 
 
-def card(project, fake, list_key="impl", labels=(), ticks=(), question=False):
+def card(project, fake, list_key="impl", labels=(), ticks=(), question=False, force=None):
     raw = fake.add_card(project.cfg.lists[list_key], "Card")
     for name in labels:
         found = [label for label in fake.state["labels"].values() if label["name"] == name]
@@ -75,6 +75,9 @@ def card(project, fake, list_key="impl", labels=(), ticks=(), question=False):
     for item in ticks:
         checklist = project.trello.create_checklist(raw["id"], checklists.WORKFLOW)
         project.trello.create_check_item(checklist.id, item, True, card_id=raw["id"])
+    if force is not None:  # the `Force start` item of `User Commands`, ticked or not
+        checklist = project.trello.create_checklist(raw["id"], checklists.USER_COMMANDS)
+        project.trello.create_check_item(checklist.id, checklists.FORCE_START, force, card_id=raw["id"])
     return raw["id"]
 
 
@@ -661,6 +664,147 @@ def test_a_paused_harness_is_not_read_before_a_card_is_handed_over(project, fake
     assert dispatcher.stale_for(shown, "impl", ctx) == {"claude"}
 
 
+# ---------------------------------------------------------------------- force start (force-start T§2, T§3)
+
+SLOTS = frozenset({forcestart.SLOTS})
+FORCED = forcestart.IGNORED["impl"]  # what a tick ignores outside `Integration`
+EITHER = {"impl": [CLAUDE, CODEX]}
+
+
+def second(project, types, card_id, phase="impl", **kwargs):
+    ctx = ctx_for(project, types, **kwargs)
+    result = dispatcher.choose_type(ctx.snapshot.cards[card_id], phase, ctx, SLOTS)
+    return result if isinstance(result, str) else result.name
+
+
+@pytest.mark.parametrize("views, maxima", [
+    ([view("impl-claude-1", CLAUDE)], 3),  # a busy harness
+    ([view(f"impl-claude-{n}", CLAUDE, "waitinguser") for n in (1, 2)], 1),  # a reached maximum
+    ([view("impl-claude-1", CLAUDE)], 1),  # both
+])
+def test_the_second_pass_ignores_both_limits(project, fake, types, views, maxima):
+    ident = card(project, fake)
+    kwargs = dict(phase_types={"impl": [CLAUDE]}, views=views, maxima={("impl", "claude"): maxima})
+    assert choose(project, types, ident, **kwargs) in (f"type {CLAUDE} busy", dispatcher.MAX_REACHED)
+    assert second(project, types, ident, **kwargs) == CLAUDE
+
+
+@pytest.mark.parametrize("card_kwargs, kwargs, reason", [
+    (dict(ticks=["only use codex for implementation"]), {}, dispatcher.UNAVAILABLE),
+    (dict(labels=[CODEX]), {}, dispatcher.UNAVAILABLE),
+    ({}, dict(paused={"claude": None}), messages.paused_reason("claude", None)),
+    ({}, dict(logged_out=["claude"]), dispatcher.LOGGED_OUT),
+    ({}, dict(check=lambda t: "timeout"), dispatcher.NOT_VERIFIED),
+    ({}, dict(views=[view("impl-claude-1", CLAUDE, not_starting=True)]), f"type {CLAUDE} not starting"),
+    ({}, dict(views=[view("impl-claude-1", CLAUDE, "limited")]), "claude usage limit (impl-claude-1)"),
+])
+def test_the_second_pass_keeps_every_other_rule(project, fake, types, card_kwargs, kwargs, reason):
+    ident = card(project, fake, **card_kwargs)
+    result = second(project, types, ident, phase_types={"impl": [CLAUDE]}, **kwargs)
+    assert result == reason
+
+
+def test_the_second_pass_keeps_the_cost_rule(project, fake, types):
+    ident = card(project, fake)
+    ctx = ctx_for(project, types, {"impl": [CLAUDE]})
+    ctx = replace(ctx, cost_refused=lambda phase, agent_type: True)
+    assert dispatcher.choose_type(ctx.snapshot.cards[ident], "impl", ctx, SLOTS) == dispatcher.NO_LONGER_FREE
+
+
+def forced_ctx(project, types, phase="impl", allowances=None, stale=(), phase_types=None, views=(), reserved=None,
+               **kwargs):
+    ctx = ctx_for(project, types, phase_types or {phase: [CLAUDE]}, views=views, **kwargs)
+    return replace(ctx, usage=UsageView(NOW, allowances or {}, frozenset(stale)), reserved=reserved or {})
+
+
+def decide(ctx, card_id, phase="impl"):
+    decision = dispatcher.decide(ctx.snapshot.cards[card_id], phase, ctx)
+    result = decision.result
+    return decision, result if isinstance(result, str) else result.name
+
+
+BUSY_CLAUDE = view("impl-claude-1", CLAUDE)
+
+
+def test_a_tick_runs_the_second_pass(project, fake, types):
+    unticked, ticked = card(project, fake, force=False), card(project, fake, force=True)
+    ctx = forced_ctx(project, types, views=[BUSY_CLAUDE])
+    decision, result = decide(ctx, unticked)
+    assert (result, decision.eligible, decision.ignored) == (f"type {CLAUDE} busy", True, frozenset())
+    decision, result = decide(ctx, ticked)
+    assert (result, decision.eligible, decision.ignored) == (CLAUDE, True, FORCED)
+    used = forced_ctx(project, types, views=[BUSY_CLAUDE], allowances={"claude": allow(0, 4, 50)})
+    decision, result = decide(used, ticked)
+    assert result.startswith("claude allowance used up") and decision.ignored == FORCED
+
+
+def test_the_regular_pass_comes_first(project, fake, types):
+    """A free slot wins, in review also against a more independent busy type."""
+    ident = card(project, fake, "review", labels=[CLAUDE], force=True)
+    ctx = forced_ctx(project, types, "review", phase_types={"review": [CLAUDE, CODEX]},
+                     views=[view("review-codex-1", CODEX)], maxima={("review", "claude"): 2})
+    decision, result = decide(ctx, ident, "review")
+    assert result == CLAUDE and decision.ignored == frozenset()
+
+
+def test_reading_usage_in_either_pass(project, fake, types):
+    ident = card(project, fake, force=True)
+    free = forced_ctx(project, types, stale=["claude"])
+    decision, result = decide(free, ident)
+    assert result == dispatcher.READING_USAGE and decision.ignored == frozenset()
+    assert dispatcher.stale_for(free.snapshot.cards[ident], "impl", free, decision.ignored) == {"claude"}
+    busy = forced_ctx(project, types, views=[BUSY_CLAUDE], stale=["claude"])
+    decision, result = decide(busy, ident)
+    assert result == dispatcher.READING_USAGE and decision.ignored == FORCED
+    assert dispatcher.stale_for(busy.snapshot.cards[ident], "impl", busy, decision.ignored) == {"claude"}
+    assert dispatcher.stale_for(busy.snapshot.cards[ident], "impl", busy) == set()
+
+
+def test_integration_never_ignores_a_slot(project, fake, types):
+    ident = card(project, fake, "integration", force=True)
+    ctx = forced_ctx(project, types, "integration", views=[view("integration-claude-1", CLAUDE)])
+    decision, result = decide(ctx, ident, "integration")
+    assert result == f"type {CLAUDE} busy" and decision.ignored == {forcestart.RESERVE}
+    assert not dispatcher.offered(ctx.snapshot.cards[ident], "integration", ctx, decision)
+
+
+def is_offered(ctx, card_id, phase="impl"):
+    decision = dispatcher.decide(ctx.snapshot.cards[card_id], phase, ctx)
+    return dispatcher.offered(ctx.snapshot.cards[card_id], phase, ctx, decision)
+
+
+@pytest.mark.parametrize("kwargs, card_kwargs, expected", [
+    (dict(views=[BUSY_CLAUDE]), {}, True),
+    (dict(views=[view("impl-claude-1", CLAUDE, "waitinguser")]), {}, True),  # maximum of 1
+    ({}, {}, False),  # taken at once
+    (dict(logged_out=["claude"]), {}, False),
+    (dict(paused={"claude": None}), {}, False),
+    (dict(views=[view("impl-claude-1", CLAUDE, "limited")]), {}, False),
+    (dict(views=[view("impl-claude-1", CLAUDE, not_starting=True)]), {}, False),
+    (dict(check=lambda t: "timeout"), {}, False),
+    (dict(views=[BUSY_CLAUDE], allowances={"claude": allow(0, 4, 50)}), {}, False),  # used up
+    (dict(views=[BUSY_CLAUDE], allowances={"claude": allow(40, 4, 50)}), {}, True),
+    (dict(stale=["claude"]), {}, False),  # reading
+    # the waiting reason hides the busy type
+    (dict(phase_types=EITHER, views=[BUSY_CLAUDE], logged_out=["codex"]), {}, True),
+    (dict(phase_types=EITHER, views=[BUSY_CLAUDE]), dict(ticks=["only use claude for implementation"]), True),
+])
+def test_offered(project, fake, types, kwargs, card_kwargs, expected):
+    ident = card(project, fake, **card_kwargs)
+    assert is_offered(forced_ctx(project, types, **kwargs), ident) is expected
+
+
+@pytest.mark.parametrize("change", ["hold", "description"])
+def test_an_ineligible_card_is_not_offered(project, fake, types, change):
+    ident = card(project, fake)
+    if change == "hold":
+        fake.user_label(ident, project.cfg.labels["hold"])
+    else:
+        fake.state["cards"][ident]["desc"] = ""
+    ctx = forced_ctx(project, types, views=[BUSY_CLAUDE])
+    assert not is_offered(ctx, ident)
+
+
 # ------------------------------------------------------------------- usage reserve (usage-reserve T§5, T§9)
 
 BOTH = [CLAUDE, CODEX]
@@ -829,3 +973,67 @@ def test_reserved_harness_is_not_read_before_a_card_is_handed_over(project, fake
     assert dispatcher.stale_for(shown, "impl", ctx) == {"codex"}
     assert [t.name for t in dispatcher.roomy_types(shown, "impl", ctx)] == [CODEX]
     assert usage_choose(project, types, ident, {}, BOTH, stale=["claude"], reserved={"claude": held()}) == CODEX
+
+
+# ---------------------------------------------------------------------- force start with a reserve (force-start T§6)
+
+@pytest.mark.parametrize("views", [[], [BUSY_CLAUDE]], ids=["reserve alone", "reserve and busy"])
+def test_a_tick_ignores_the_reserve(project, fake, types, views):
+    unticked, ticked = card(project, fake, force=False), card(project, fake, force=True)
+    ctx = forced_ctx(project, types, views=views, reserved={"claude": held()})
+    assert decide(ctx, unticked)[1] == reason("claude")
+    assert is_offered(ctx, unticked)
+    decision, result = decide(ctx, ticked)
+    assert (result, decision.ignored) == (CLAUDE, FORCED)
+
+
+@pytest.mark.parametrize("kwargs, expected", [
+    (dict(paused={"claude": None}), messages.paused_reason("claude", None)),
+    (dict(allowances={"claude": allow(0, 4, 50)}), "claude allowance used up"),
+])
+def test_a_tick_starts_no_paused_or_used_up_reserved_harness(project, fake, types, kwargs, expected):
+    ident = card(project, fake, force=True)
+    ctx = forced_ctx(project, types, reserved={"claude": held()}, **kwargs)
+    assert decide(ctx, ident)[1].startswith(expected)
+    assert not is_offered(ctx, ident)
+
+
+def test_a_free_unreserved_harness_takes_a_ticked_card_in_the_regular_pass(project, fake, types):
+    ident = card(project, fake, force=True)
+    ctx = forced_ctx(project, types, phase_types=EITHER, reserved={"claude": held()})
+    decision, result = decide(ctx, ident)
+    assert (result, decision.ignored) == (CODEX, frozenset())
+    assert not is_offered(ctx, ident)
+
+
+@pytest.mark.parametrize("views, taken", [([], True), ([view("integration-claude-1", CLAUDE)], False)],
+                         ids=["idle integrator", "busy integrator"])
+def test_integration_offers_only_for_the_reserve(project, fake, types, views, taken):
+    ident = card(project, fake, "integration", force=True)
+    ctx = forced_ctx(project, types, "integration", views=views, reserved={"claude": held()})
+    decision, result = decide(ctx, ident, "integration")
+    assert decision.ignored == {forcestart.RESERVE}
+    assert result == (CLAUDE if taken else f"type {CLAUDE} busy")
+    unticked = card(project, fake, "integration", force=False)
+    ctx = forced_ctx(project, types, "integration", views=views, reserved={"claude": held()})
+    assert is_offered(ctx, unticked, "integration") is taken
+
+
+@pytest.mark.parametrize("claude, expected", [(None, CLAUDE), (allow(0, 4, 50), "codex allowance used up")])
+def test_a_ticked_card_never_gets_the_reserves_reason(project, fake, types, claude, expected):
+    """Codex is used up; Claude is reserved, and in the second row used up too."""
+    ident = card(project, fake, force=True)
+    allowances = {"codex": allow(0, 2, 50), **({"claude": claude} if claude else {})}
+    ctx = forced_ctx(project, types, phase_types=EITHER, allowances=allowances, reserved={"claude": held()})
+    result = decide(ctx, ident)[1]
+    assert result.startswith(expected) and "reserved" not in result
+
+
+def test_the_forced_pass_reads_the_reserved_harness(project, fake, types):
+    ident = card(project, fake, force=True)
+    ctx = forced_ctx(project, types, stale=["claude"], reserved={"claude": held()})
+    decision, result = decide(ctx, ident)
+    assert (result, decision.ignored) == (dispatcher.READING_USAGE, FORCED)
+    shown = ctx.snapshot.cards[ident]
+    assert dispatcher.stale_for(shown, "impl", ctx, decision.ignored) == {"claude"}
+    assert dispatcher.stale_for(shown, "impl", ctx) == set()

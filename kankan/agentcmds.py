@@ -707,14 +707,18 @@ def upload(ctx: AgentContext, card: Card, name: str, content: bytes) -> Attachme
     """Attach ``content`` as ``name``, replacing kankan's own attachments of that name (a person's are kept,
     workflow T§7.4): a repeat after a crash converges to one attachment. An ambiguous failure inside the upload is
     resolved by ``upload_attachment`` from the time this call started."""
-    project = ctx.project
+    found = replace_upload(ctx.project, card, name, content)
+    ctx.log("attachment_uploaded", name=name, attachment=found.id)
+    return found
+
+
+def replace_upload(project: Project, card: Card, name: str, content: bytes) -> Attachment:
+    """``upload`` without an agent's context."""
     started = datetime.now(timezone.utc)
     for old in _own_uploads(project, card, name):
         project.trello.delete_attachment(card.id, old.id)
-    found = project.trello.upload_attachment(card.id, name, content, op_started=started,
-                                             member_id=notify.kankan_member_id(project))
-    ctx.log("attachment_uploaded", name=name, attachment=found.id)
-    return found
+    return project.trello.upload_attachment(card.id, name, content, op_started=started,
+                                            member_id=notify.kankan_member_id(project))
 
 
 def _file_content(ctx: AgentContext, file: Committed) -> bytes:
@@ -768,16 +772,21 @@ def _complete(ctx: AgentContext, fresh: Card, value: RefValue, record: Record, p
 
 def analysis_done(ctx: AgentContext, artifacts: Sequence[tuple[str, str]], key: str) -> dict[str, Any]:
     """``kankan done`` in analysis: hand over the files (``artifacts``: (artifact, path), in the order of the
-    analysis), or complete the analysis (none)."""
+    analysis), or complete the analysis (none). The last hand-over runs the phase check before anything is
+    attached."""
+    from kankan import phasecheck  # phasecheck imports this module
     project = ctx.project
     files = {}
     for artifact, path in artifacts:
         check_name(ctx, artifact, path)
         files[artifact] = committed(ctx, ctx.record, path)
     found: Optional[unheld.Dependencies] = None
-    preview = _analysis_outcome(ctx, ctx.record, project.board.card(ctx.card_id, LIVE), [a for a, _ in artifacts])
+    preview, checked = _analysis_outcome(ctx, ctx.record, project.board.card(ctx.card_id, LIVE),
+                                         [a for a, _ in artifacts])
     if isinstance(preview, analysis.Refuse):
         raise KankanError(Status.NEEDS_ACTION, preview.message)
+    if checked:
+        phasecheck.run(ctx)
     if _completes(preview):
         require_clean(ctx.worktree)
         found = _dependencies(ctx)
@@ -785,9 +794,11 @@ def analysis_done(ctx: AgentContext, artifacts: Sequence[tuple[str, str]], key: 
     note = cache_note(ctx)
     with project_lock(project.paths):
         fresh, value, record = locked_card(ctx)
-        result = _analysis_outcome(ctx, record, fresh, [a for a, _ in artifacts])
+        result, last = _analysis_outcome(ctx, record, fresh, [a for a, _ in artifacts])
         if isinstance(result, analysis.Refuse):
             raise KankanError(Status.NEEDS_ACTION, result.message)
+        if last and not checked and phasecheck.command(ctx):  # a skip item was ticked meanwhile
+            raise KankanError(Status.NEEDS_ACTION, messages.PHASE_CHECK_NOW_LAST)
         effects = result.effects if isinstance(result, analysis.HandOver) else (result,)
         progress = result.progress.copy()
         progress.files.update({a: f for a, f in analysis.Progress.from_dict(record.analysis).files.items()
@@ -853,14 +864,14 @@ def _uploaded_by_first_run(ctx: AgentContext, card: Card, artifact: str, file: C
 
 
 def _analysis_outcome(ctx: AgentContext, record: Record, card: Optional[Card], artifacts: Sequence[str]
-                      ) -> analysis.HandOver | analysis.Complete | analysis.Refuse:
+                      ) -> tuple[analysis.HandOver | analysis.Complete | analysis.Refuse, bool]:
+    """What the hand-over does, and whether it is the last of the analysis (the phase check runs)."""
     if card is None:
         raise KankanError(Status.INELIGIBLE, messages.AGENT_CARD_LEFT.format(short=ctx.short, list="Analysis"))
     progress = analysis.Progress.from_dict(record.analysis)
     options = unheld.options(ctx.project, card)
-    if not artifacts:
-        return analysis.bare_done(progress, options)
-    return analysis.hand_over(progress, artifacts, options)
+    result = analysis.hand_over(progress, artifacts, options) if artifacts else analysis.bare_done(progress, options)
+    return result, not isinstance(result, analysis.Refuse) and analysis.ends_analysis(progress.step, result, options)
 
 
 def _completes(result: analysis.HandOver | analysis.Complete | analysis.Refuse) -> bool:
@@ -955,6 +966,8 @@ def impl_done(ctx: AgentContext, skip_review: bool, key: str) -> dict[str, Any]:
     step = plan_step(record)
     if step in ("check_plan", "approve_revised_plan"):
         raise KankanError(Status.NEEDS_ACTION, messages.AGENT_PLAN_STEP.format(step=step))
+    from kankan import phasecheck  # phasecheck imports this module
+    phasecheck.run(ctx)
     with project_lock(project.paths):
         fresh, value, record = locked_card(ctx)
         step = plan_step(record)
@@ -986,6 +999,9 @@ def _check_review_head(ctx: AgentContext) -> None:
 
 def review_done(ctx: AgentContext, key: str) -> dict[str, Any]:
     """``kankan done`` in review: no problem found; the card goes to the bottom of `Integration`."""
+    from kankan import phasecheck  # phasecheck imports this module
+    _check_review_head(ctx)
+    phasecheck.run(ctx)
     _check_review_head(ctx)
     project = ctx.project
     with project_lock(project.paths):
@@ -1357,6 +1373,8 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
     elif phase == "impl":
         if not is_question:  # review-skip T§4: read from the main checkout at each `kankan task`
             workflow["skip_objections"] = [rule.as_json() for rule in settings.get("skip_objections_when")]
+            from kankan import reviewloop  # reviewloop imports partners
+            workflow["teamreview_rounds"] = reviewloop.max_rounds(record) if workflow["teamreview"] else None
         step = plan_step(record)
         workflow["revised_plan_approval"] = step is not None and not (record.plan or {}).get("revised_approved") \
             and not options.get(AUTO_REVISED_PLAN, False)

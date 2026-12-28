@@ -278,6 +278,18 @@ def bare_done(progress: Progress, options: Options) -> Complete | Refuse:
     return _refuse(progress, options)
 
 
+def ends_analysis(before: str, result: HandOver | Complete, options: Options) -> bool:
+    """Whether an accepted ``done`` is the last of the analysis, when the phase check runs (branch-check T§4):
+    ``before`` is the step before it, ``result`` the answer of ``hand_over`` or ``bare_done``. A last file that waits
+    for its approval counts; a bare ``done`` at ``complete`` does not, since the last file already passed the check."""
+    if isinstance(result, Complete):
+        return before == CLASSIFY
+    last = result.effects[-1]
+    if isinstance(last, RequestApproval):
+        return isinstance(on_tick(result.progress, last.artifact, options), Complete)
+    return isinstance(last, Complete)
+
+
 def on_tick(progress: Progress, artifact: str, options: Options) -> Advance | Complete | None:
     """The approval item of ``artifact`` was seen ticked. While the step is ``approve_<artifact>`` the artifact is
     approved and the step moves on, reading the next artifact's skip option: ``Advance`` to it, or ``Complete`` when

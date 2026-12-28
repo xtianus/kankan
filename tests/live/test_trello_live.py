@@ -490,3 +490,21 @@ def test_live_rename_check_item_preserves_state_and_position(live_board, run_pre
     assert [i.id for i in found.items] == [first.id, target.id, last.id]
     renamed = found.items[1]
     assert renamed.name == "new" and renamed.state == "complete" and renamed.pos == target.pos
+
+
+def test_live_archived_card_takes_the_usage_file_and_comment(live_board, run_prefix):
+    """card-cost T§9: F4, F5, M1 and M2 on an archived card, which a finished card may be when its report is posted."""
+    client, board, created = live_board
+    lst = client.create_list(board["id"], f"{run_prefix} usage")
+    created["lists"].append(lst.id)
+    card = client.create_card(lst.id, f"{run_prefix} usage")
+    created["cards"].append(card.id)
+    client.archive_card(card.id)
+    first = client.upload_attachment(card.id, "card-cost.md", b"one\n")
+    client.delete_attachment(card.id, first.id)
+    second = client.upload_attachment(card.id, "card-cost.md", b"three\n")
+    assert [(a.id, a.bytes) for a in client.attachments(card.id)] == [(second.id, 6)]
+    posted = client.comment_once(card.id, "tokens", f"{run_prefix}-usage")
+    assert client.comment_once(card.id, "tokens", f"{run_prefix}-usage").id == posted.id
+    live = client.card(card.id)
+    assert live is not None and live.closed

@@ -54,7 +54,7 @@ Git refs hold everything that must change atomically with a branch (a merge, a b
 | `launcher.py`, `supervisor.py` (also supervises `--dispatcher`), `seatstate.py` → `instancestate.py`, `seats.py` → `instances.py`, `forward.py`, `labels.py`, `login.py`, `boardsettings.py`, `boardconfig.py`, `settings_setup.py`, `adapters.py` | changed | [agents T](workflowagents_spec_technical.md) |
 | `agents_cmd.py` → `agents_up.py`, `stopall.py` | changed | `up`, autostart and stop; the seat commands removed |
 | `init.py`, `doctor.py`, `diag.py`, `destroy.py`, `skill_install.py` | changed | setup, checks, reconcile and administration, destruction, skill installation |
-| `dispatcher.py`, `normalize.py`, `analysis.py`, `overlap.py`, `ibranches.py`, `controlcards.py`, `checklists.py`, `prefix.py`, `tune.py`, `migrate.py`, `teamreview.py` | new | the dispatcher, normalization, analysis steps, overlap, integration branches, control cards, checklist access, title prefixes, `kankan.tune`, migration, team review command lines |
+| `dispatcher.py`, `normalize.py`, `analysis.py`, `overlap.py`, `ibranches.py`, `controlcards.py`, `checklists.py`, `prefix.py`, `tune.py`, `migrate.py`, `teamreview.py`, `forcestart.py` ([force-start T§1](force-start_spec_technical.md#1-overview)) | new | the dispatcher, normalization, analysis steps, overlap, integration branches, control cards, checklist access, title prefixes, `kankan.tune`, migration, team review command lines |
 | `qapool.py`, `qa_launcher.py`, `seatremove.py`, `listnames.py`, `seeds.py` | removed | replaced by phases, instances, the dispatcher and `up` seeds in `config.json`; `qapool.plain_title` moves to `prefix.py` |
 
 ## 2. Trello access
@@ -185,6 +185,8 @@ kankan recognizes lists by ID only (`config.json` `lists`: `normalization` when 
 ### 4.3 Checklists
 
 [suite warden T§8](suitewarden_spec_technical.md#8-the-comment-and-the-item) adds the item `Stop test suite` of `User Commands`.
+
+[force-start T§3](force-start_spec_technical.md#3-when-the-item-is-offered) and [T§4](force-start_spec_technical.md#4-the-step-force_start) add and delete the item `Force start` of `User Commands`.
 
 **Implements F§4.3.** New: `checklists.py`.
 
@@ -364,6 +366,8 @@ The record's `analysis` object:
 
 **File names.** The agent chooses `<topic>`; `done` checks that the path is under `spec_dir` (functional and technical) or `plan_dir` (plan) and ends with `_spec_functional.md`, `_spec_technical.md` or `_plan.md` respectively (`needs_action` otherwise).
 
+The hand-over that ends the analysis runs the phase check ([phase check T§4](branch-check_spec_technical.md#4-where-it-is-called)).
+
 ### 7.4 Attachments of analysis files
 
 kankan uploads the committed file (`git show <commit>:<path>`, not the working file) as an attachment named after the file's base name (`upload_attachment`). Before uploading, it deletes every attachment of the card with the same name that kankan's account uploaded (replacement; attachments of the same name added by people are kept). The upload's op is idempotent by checking, after an ambiguous failure, for an attachment of that name and size added by kankan after the hand-over started.
@@ -376,7 +380,7 @@ When the step reaches `complete` (or bare `done`), under the project lock: kanka
 
 ### 8.1 The implementer label
 
-The label is also removed when its type is held by a usage reserve and another type can take over ([usage-reserve T§6](usage-reserve_spec_technical.md#6-the-implementer-label)).
+The label is also removed when its type is held by a usage reserve, the card's `Force start` is not ticked and another type can take over ([usage-reserve T§6](usage-reserve_spec_technical.md#6-the-implementer-label)).
 
 **Implements F§6.5 (the implementer label).** At the activation of an implementation task on a task card without `implementer_type`, kankan adds the instance's label `impl: <type>` (`labels.implementer_label_name`, created on demand, [§4.2](#42-labels)) and records `implementer_type`, which is always the bare type. When an unheld card comes back to `Implementation` and the dispatcher finds that the label's type no longer serves the phase (not the effective type of its harness in `impl`, [agents T§3.5](workflowagents_spec_technical.md#35-effective-values)), it removes the labels bound to that type, in both forms (`impl: <type>` and the bare name), and clears `implementer_type` before considering the card, never while an instance on the old type still holds the card (under the project lock, live read). The label on the board is authoritative: a label removed by the user frees the card; the dispatcher reads the implementer labels present on the card (any label whose name, through `labels.implementer_label_type`, parses as an agent type of a known harness: `impl: <type>` or the bare type of a card labelled by an earlier version) and requires that type when exactly one type is present, so a card carrying both forms of one type has one implementer type; two different types on a card make it wait with `workflow agents conflict`. Existing bare labels are not renamed, and are deleted only as any agent type label is ([§4.2](#42-labels)). The labels of the other phases are added by the same after-lock step ([phase labels T§2](phase-labels_spec_technical.md#2-adding-and-replacing-a-label)). `dispatcher._implementer_labels` applies the same removal when the labelled type's harness is in `Context.paused`, for every unheld task card in `Implementation`, without restoring the label when the pause ends ([global-pause T§5](global-pause_spec_technical.md#5-the-consumers)).
 
@@ -388,6 +392,8 @@ The label is also removed when its type is held by a usage reserve and another t
 
 **Implements F§6.5, F§9.6.** Changed from `agentcmds.done`. Checks, in order (`needs_action` on failure, nothing changed): clean worktree ([§17](#17-branches-and-worktrees)); at least one commit on the card branch beyond the card's integration branch; no pending plan step. Then, under the project lock with a live read: the destination is `Integration` when `skip review phase` is ticked (or defaulted), or for `done --skip-review` on a merge-request card (which ticks `skip review phase` when the item exists), otherwise `Review`; the worktree is detached; the transition moves the card to the bottom of the destination and releases the instance. `--skip-review` on another kind of card answers `usage_error`. The final implementation comment and the review outcome comments are the agent's (posted with `kankan note`); kankan does not check them.
 
+`done` runs the phase check before it takes the project lock ([phase check T§4](branch-check_spec_technical.md#4-where-it-is-called)).
+
 ## 9. Review phase
 
 **Implements F§6.6, skills F§4.1.**
@@ -398,11 +404,15 @@ The label is also removed when its type is held by a usage reserve and another t
 - **Reports in the task.** `kankan task` lists the attachments named `review_<n>.md` uploaded by kankan's account, parsing the type from the first line with `^# Review (\d+) by (\S+) \(` (`unknown` otherwise), downloaded like any attachment.
 - **Answered blocks.** A block comment starts with `kankan: <instance> blocked this card` (with the phase named for a non-merge block) and carries the op-id `block-<transition id>` of its transition ([§5.1](#51-stages-and-transitions)). `kankan task` marks, in the comment thread, each block comment (`role: kankan`, `block: true`) and each later comment by a board member (`answers_block: <block comment id>` for the newest preceding block), so the skill can tell which answers settle which blocks ([skills T§6](workflowskills_spec_technical.md#6-the-task)).
 
+`done` in review runs the phase check ([phase check T§4](branch-check_spec_technical.md#4-where-it-is-called)).
+
 ## 10. Integration phase
 
 ### 10.1 Sync
 
 **Implements F§6.7 step 1, F§9.1 step 1.** Reused: `integrate.sync`, changed to the card's integration branch; `sync` is also allowed in `impl` for merge-request cards. `kankan sync` checks that the worktree is clean and on the card branch, then runs `git merge --no-edit <integration_branch>` in the worktree. On conflict it answers `needs_action` with the conflicting files (`git diff --name-only --diff-filter=U`), leaving the merge in progress; the agent resolves and commits, or blocks ([§13](#13-blocks-and-resolve)). It records the integration branch tip it merged (`synced_with`) in the instance state.
+
+After recording `synced_with`, `sync` in the integration phase runs the phase check ([phase check T§4](branch-check_spec_technical.md#4-where-it-is-called)).
 
 ### 10.2 Verification policy
 
@@ -440,6 +450,8 @@ The label is also removed when its type is held by a usage reserve and another t
 After the lock, when `push_main` is `yes`, run `git push origin <merge>:refs/heads/<integration_branch>` with `KANKAN_PUSH=1` (the hook's exception, [§15.1](#151-the-pre-push-hook)). Repeat and repair paths attempt publication too, and an origin tip containing the merge counts as already published. A push failure is logged and commented without undoing the merge. Before deleting the record, `done` and convergence also attempt publication so they can close the gap left by a crash immediately after the transaction. Both check their lease again under the project lock before continuing closeout.
 
 `kankan done` in integration requires the record's `merge` and completes the pending move to `Done` top (op-id from the merge), then deletes the record once the move is confirmed. The instance state's task stores `integration_branch`, so integration `done` can also recognize a card already converged to `Done` after its record was deleted, using `integrate.done_after_convergence` and bypassing [skills T§5.1](workflowskills_spec_technical.md#51-identification-and-checks-common-to-all)'s active-record check only for that fallback. A `HOLD` set after integration is reported during closeout. The integration command's `done` and a launcher recovering a held integrated record detach the clean card worktree before optional `delete_card_branches`. Recovery finishes closeout without a phase prompt.
+
+Before the board snapshot and the lock, `integrate` runs the phase check on a tip that can be merged ([phase check T§4](branch-check_spec_technical.md#4-where-it-is-called)).
 
 ### 10.5 Main moved
 

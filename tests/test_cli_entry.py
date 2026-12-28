@@ -133,3 +133,13 @@ def test_release_leaves_an_ignored_signal_ignored():
     finally:
         for number, handler in previous.items():
             signal.signal(number, handler)
+
+
+@pytest.mark.parametrize("argv", [["--json", "cost", "AbCd1234"], ["cost", "AbCd1234", "--json"]])
+def test_cost_needs_no_board_check(argv, git_repo, monkeypatch, capsys):
+    """card-cost T§8: the command is exempt, so it runs in a clone that was never initialised."""
+    monkeypatch.chdir(git_repo)
+    monkeypatch.setattr(cli, "check_board_version", lambda: pytest.fail("the board is not read"))
+    assert cli.main(argv) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["ok"] and result["data"]["rows"] == []
