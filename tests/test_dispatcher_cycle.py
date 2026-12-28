@@ -12,7 +12,7 @@ from kankan import gitutil
 from kankan.boardreader import LIVE, BoardReader
 from kankan.refstore import card_ref, instance_ref
 from kankan import (analysis, boardconfig, boardsettings, checklists, clock, dispatcher, dispatcherstate, globalcommands,
-                    instances, messages, model_catalog, teamreview, usage)
+                    instances, instancestate, messages, model_catalog, teamreview, usage)
 from kankan.cards import Record
 from kankan.config import save_config
 from kankan.errors import KankanError, Status
@@ -1393,3 +1393,143 @@ def test_no_comment_while_the_usage_of_another_harness_is_being_read(project, fa
     raw = waiting_card(project, fake)
     report = run(project)
     assert report.reasons[raw["id"]] == dispatcher.READING_USAGE and not reserve_comments(fake, raw)
+
+
+# ---------------------------------------------------------------------- question cards take any free slot (question-slots T§1)
+
+
+def set_instance_state(project, name, value):
+    def put(state):
+        state.state = state.launcher_state = value
+    instancestate.update_state(project.paths, name, put)
+
+
+def maximum(project, count):
+    project.cfg.agents["phases"]["impl"] = [{"type": CLAUDE, "max": count}]
+    save_config(project.paths, project.cfg)
+
+
+def impl_card(project, fake, title, question=False, **record):
+    """A task or question card at the bottom of `Implementation`, with a record when ``record`` is given."""
+    raw = fake.add_card(project.cfg.lists["impl"], title)
+    if question:
+        fake.user_label(raw["id"], project.cfg.labels["question"])
+    if record:
+        store(project, Record(card=raw["id"], short=raw["shortLink"], stage="impl",
+                              kind="question" if question else "task", **record))
+    return raw["id"]
+
+
+@pytest.fixture
+def agents(project, fake):
+    """Running instances: ``agents(n, state)`` starts `impl-claude-<n>`, holding an active card unless idle."""
+    fds = []
+
+    def start(number, state="working", question=False):
+        name = f"impl-claude-{number}"
+        fds.append(idle_instance(project, name))
+        if state == "idle":
+            return None
+        set_instance_state(project, name, state)
+        return impl_card(project, fake, f"Held by {name}", question, holder=name, holder_type=CLAUDE,
+                         assignment=str(number) * 16, held="active", session="session")
+    yield start
+    close_all(fds)
+
+
+def release_card(project, fake, card_id):
+    """The agent's card is released and put on `HOLD`; its instance is idle."""
+    record = record_of(project, card_id)
+    value = project.refs.read(card_ref(card_id))
+    released = record.evolve(holder=None, holder_type=None, held=None, assignment=None, session=None)
+    assert project.refs.update(card_ref(card_id), project.refs.write_blob(released.to_dict()), value.oid)
+    fake.user_label(card_id, project.cfg.labels["hold"])
+    set_instance_state(project, record.holder, "idle")
+
+
+def taken(report):
+    return {a.card: a.instance for a in report.assignments}
+
+
+def test_waiting_questions_take_one_free_slot_each(project, fake, agents):
+    """question-slots F§4 test 4."""
+    maximum(project, 3)
+    agents(1)
+    first, second, third = [impl_card(project, fake, f"Why {n}?", question=True) for n in range(3)]
+    report = run(project)
+    assert taken(report) == {first: "impl-claude-2", second: "impl-claude-3"}
+    assert all(a.new for a in report.assignments)
+    assert report.reasons[third] == dispatcher.MAX_REACHED
+
+
+def test_a_question_goes_to_the_idle_instance_before_a_new_one(project, fake, agents):
+    """question-slots F§4 test 5."""
+    maximum(project, 3)
+    agents(1)
+    agents(2, "idle")
+    question = impl_card(project, fake, "Why?", question=True)
+    report = run(project)
+    [assigned] = report.assignments
+    assert (assigned.card, assigned.instance, assigned.new) == (question, "impl-claude-2", False)
+    assert project.refs.read(instance_ref("impl-claude-3")) is None
+
+
+@pytest.mark.parametrize("question_first, slots, waiting", [
+    (False, 2, dispatcher.MAX_REACHED),
+    (True, 2, f"type {CLAUDE} busy"),
+    (False, 3, None),
+    (True, 3, f"type {CLAUDE} busy"),
+], ids=["task above, one slot", "question above, one slot", "task above, two slots", "question above, two slots"])
+def test_the_order_of_the_list_decides_between_a_task_card_and_a_question(project, fake, agents, question_first,
+                                                                          slots, waiting):
+    """question-slots F§4 test 7."""
+    maximum(project, slots)
+    agents(1, "waitinguser")
+    cards = [impl_card(project, fake, "First", question_first), impl_card(project, fake, "Second", not question_first)]
+    report = run(project)
+    if waiting is None:
+        assert taken(report) == {cards[0]: "impl-claude-2", cards[1]: "impl-claude-3"}
+    else:
+        assert taken(report) == {cards[0]: "impl-claude-2"}
+        assert report.reasons[cards[1]] == waiting
+
+
+@pytest.mark.parametrize("slots", [2, 1])
+def test_a_question_takes_the_slot_of_a_released_instance(project, fake, agents, slots):
+    """question-slots F§4 tests 2 (maximum 2: the other instance still works) and 3 (maximum 1)."""
+    maximum(project, slots)
+    held = agents(1)
+    if slots == 2:
+        held = agents(2, "waitinguser")
+    question = impl_card(project, fake, "Why?", question=True)
+    report = run(project)
+    assert report.assignments == [] and report.reasons[question] == dispatcher.MAX_REACHED
+    release_card(project, fake, held)
+    assert taken(run(project)) == {question: f"impl-claude-{slots}"}
+
+
+def test_a_task_card_waits_only_until_the_question_is_answered(project, fake, agents):
+    """question-slots F§4 test 6."""
+    maximum(project, 2)
+    asked = agents(1, question=True)
+    task = impl_card(project, fake, "Task")
+    report = run(project)
+    assert report.assignments == [] and report.reasons[task] == f"type {CLAUDE} busy"
+    set_instance_state(project, "impl-claude-1", "waitinguser")
+    assert taken(run(project)) == {task: "impl-claude-2"}
+    assert record_of(project, asked).holder == "impl-claude-1"
+
+
+@pytest.mark.parametrize("reassigned", [False, True], ids=["given back", "reassigned and answered"])
+def test_a_question_given_back_takes_a_free_slot(project, fake, agents, reassigned):
+    """question-slots F§2."""
+    maximum(project, 2)
+    agents(1)
+    marker = {"qa_reassigned": {"at": "2000-01-01T00:00:00.000Z", "answered": True}} if reassigned else {}
+    question = impl_card(project, fake, "Why?", question=True, holder=None, **marker)
+    report = run(project)
+    if reassigned:
+        assert report.assignments == [] and report.reasons[question] == "awaiting question input"
+        fake.user_comment(question, "And the other case?")
+        report = run(project)
+    assert taken(report) == {question: "impl-claude-2"}

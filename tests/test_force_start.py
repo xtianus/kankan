@@ -402,6 +402,19 @@ def test_question_and_merge_request_cards(project, fake, leases):
     assert {a.card for a in run(project).assignments} == {question, merge}
 
 
+def test_a_question_with_a_free_slot_is_never_offered_the_item(project, fake, leases):
+    """question-slots T§1: only a question that waits for a slot gets the item."""
+    configure(project, [CLAUDE], 2)
+    busy_card(project, fake, leases)
+    first, second = add(project, fake, title="Why?"), add(project, fake, title="How?")
+    for question in (first, second):
+        fake.user_label(question, project.cfg.labels["question"])
+    report = run(project)
+    assert [(a.card, a.instance) for a in report.assignments] == [(first, "impl-claude-2")]
+    assert report.reasons[second] == dispatcher.MAX_REACHED
+    assert items(fake, first) == [] and items(fake, second) == [False]
+
+
 def test_the_extra_instance_is_stopped_once_idle(project, fake, leases):
     """F§7 test 15."""
     first = busy_card(project, fake, leases)

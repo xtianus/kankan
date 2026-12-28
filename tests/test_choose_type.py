@@ -1037,3 +1037,85 @@ def test_the_forced_pass_reads_the_reserved_harness(project, fake, types):
     shown = ctx.snapshot.cards[ident]
     assert dispatcher.stale_for(shown, "impl", ctx, decision.ignored) == {"claude"}
     assert dispatcher.stale_for(shown, "impl", ctx) == set()
+
+
+# ---------------------------------------------------------------------- question cards take any free slot (question-slots T§1)
+
+
+def question_and_task(project, fake, **kwargs):
+    """A question card and a task card with the same items."""
+    return card(project, fake, question=True, **kwargs), card(project, fake, **kwargs)
+
+
+@pytest.mark.parametrize("busy", [
+    view("impl-claude-2", CLAUDE),
+    view("impl-claude-2", CLAUDE, "idle", assigned=True, holds=["x"]),
+], ids=["working", "assigned"])
+def test_a_question_takes_a_free_slot_beside_a_working_instance(project, fake, types, busy):
+    """question-slots F§4 tests 1 and 3."""
+    question, task = question_and_task(project, fake)
+    kwargs = dict(phase_types={"impl": [CLAUDE]}, views=[view("impl-claude-1", CLAUDE, "waitinguser"), busy],
+                  maxima={("impl", "claude"): 5})
+    assert choose(project, types, question, **kwargs) == CLAUDE
+    assert choose(project, types, task, **kwargs) == f"type {CLAUDE} busy"
+    alone = dict(phase_types={"impl": [CLAUDE]}, views=[busy], maxima={("impl", "claude"): 1})
+    assert choose(project, types, question, **alone) == dispatcher.MAX_REACHED
+    assert choose(project, types, task, **alone) == f"type {CLAUDE} busy"
+
+
+def test_a_question_waits_with_max_reached_when_no_slot_is_free(project, fake, types):
+    """question-slots F§4 test 2."""
+    kwargs = dict(phase_types={"impl": [CLAUDE]}, maxima={("impl", "claude"): 2},
+                  views=[view("impl-claude-1", CLAUDE), view("impl-claude-2", CLAUDE, "waitinguser")])
+    question, task = question_and_task(project, fake)
+    assert choose(project, types, question, **kwargs) == dispatcher.MAX_REACHED
+    assert choose(project, types, task, **kwargs) == f"type {CLAUDE} busy"
+    question, task = question_and_task(project, fake, ticks=["do not use codex for implementation"])
+    assert choose(project, types, question, **kwargs) == dispatcher.MAX_REACHED
+    assert choose(project, types, task, **kwargs) == dispatcher.UNAVAILABLE
+
+
+BESIDE = view("impl-claude-1", CLAUDE)
+
+
+@pytest.mark.parametrize("kwargs, expected, named", [
+    (dict(logged_out=["claude"], views=[BESIDE]), dispatcher.LOGGED_OUT, []),
+    (dict(paused={"claude": None}, views=[BESIDE]), "claude paused", []),
+    (dict(views=[BESIDE, view("impl-claude-2", CLAUDE, "limited")]), "claude usage limit (impl-claude-2)", []),
+    (dict(views=[BESIDE, not_starting("impl-claude-2", CLAUDE)]), f"type {CLAUDE} not starting", []),
+    (dict(check=lambda t: "needed", views=[BESIDE]), dispatcher.NOT_VERIFIED, []),
+    (dict(reserved={"claude": held()}, views=[BESIDE]), reason("claude"), ["claude"]),
+], ids=["logged out", "paused", "limited", "not starting", "check not finished", "reserved"])
+def test_a_question_waits_for_the_same_obstacles_beside_a_working_instance(project, fake, types, kwargs, expected,
+                                                                           named):
+    """question-slots F§4 test 8."""
+    for ident in question_and_task(project, fake):
+        assert reserve_waits(project, types, ident, serving=[CLAUDE], **kwargs) == (expected, named)
+
+
+def test_a_question_goes_to_the_preferred_of_two_working_types(project, fake, types):
+    """question-slots F§4 test 9: Claude resets first and is preferred."""
+    allowances = {"claude": allow(15, 2, 80), "codex": allow(10, 3, 80)}
+    working = [view("impl-claude-1", CLAUDE), view("impl-codex-1", CODEX)]
+    question, task = question_and_task(project, fake)
+    ticked = card(project, fake, question=True, ticks=["do not use claude for implementation"])
+
+    def pick(ident, views=working, **kwargs):
+        return usage_choose(project, types, ident, allowances, BOTH, views=views, **kwargs)
+    assert pick(question) == CLAUDE
+    assert pick(task) == f"type {CLAUDE} busy"
+    assert pick(ticked) == CODEX
+    full = working + [view(f"impl-codex-{n}", CODEX, "waitinguser") for n in (2, 3)]  # usage_ctx's maximum is 3
+    assert pick(ticked, full) == dispatcher.MAX_REACHED
+    assert pick(question, stale=("claude",)) == dispatcher.READING_USAGE
+
+
+def test_a_question_goes_to_a_working_free_type(project, fake, types):
+    """question-slots F§4 test 10."""
+    question, task = question_and_task(project, fake)
+    views = [view("impl-devin-1", FREE), view("impl-claude-1", CLAUDE, "idle")]
+
+    def pick(ident):
+        return usage_choose(project, types, ident, {}, [CLAUDE, FREE], views=views, room=2)
+    assert pick(question) == FREE
+    assert pick(task) == CLAUDE

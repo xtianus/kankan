@@ -1,4 +1,4 @@
-# Question cards take any free agent slot — functional specification (not implemented)
+# Question cards take any free agent slot — functional specification
 
 A question card waiting in `Implementation` is given to an agent as soon as an agent type that may take it has fewer instances than its maximum, even while another instance of that type is working.
 

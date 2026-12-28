@@ -7,7 +7,7 @@ It changes [workflow F§4.3](workflow_spec_functional.md#43-card-checklists) (a 
 ## 1. Problem and terms
 
 In each phase, kankan limits the agents at work in two ways ([agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch)):
-- **one working agent per harness:** while a Claude agent works in `Implementation`, no other Claude agent takes a card there;
+- **one working agent per harness:** while a Claude agent works in `Implementation`, no other Claude agent takes a card there, except a question card ([question-slots F§2](question-slots_spec_functional.md#2-when-a-question-card-is-taken));
 - **the harness's maximum:** a harness has at most the configured number of agents in that phase, including those that wait for the user.
 
 In this file, a **slot** is the room these two limits leave for one more agent. A card that finds no slot waits, even when it is urgent or needs only a short answer. Today the user can only raise the maximum, which does not lift the first limit, or wait.
@@ -75,7 +75,7 @@ The user manual explains when `Force start` appears, that a tick is good for one
 11. The user ticks the item and unticks it before the next poll: the card does not start.
 12. A forced card finishes `Analysis` and finds the implementers busy: it waits in `Implementation` with a new unticked item.
 13. A card waits in `Integration` while the integrator works: it gets no item. An item that the user adds by hand and ticks does not start a second integrator: the card is taken when the first one is free.
-14. A question card and a merge-request card that wait for a busy implementer get the item, and a tick starts them.
+14. A question card that waits for an implementer at its maximum and a merge-request card that waits for a busy implementer get the item, and a tick starts them.
 15. The forced card is finished and no card waits: within a few polls the phase keeps at most one idle agent of that type.
 16. Two waiting cards without files in common are ticked together: both start.
 17. In `Review`, Claude is busy and Codex is free and may take the card: Codex takes it at once, and the card never has the item.

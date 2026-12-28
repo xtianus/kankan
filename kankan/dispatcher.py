@@ -77,13 +77,19 @@ def label_types(card: Card, ctx: Context) -> list[AgentType]:
     return list(found.values())
 
 
+def _question(card: Card, phase: str, ctx: Context) -> bool:
+    """Whether the type rules treat ``card`` as a question (question-slots T§1): its implementer label does not bind
+    it, and it does not wait for a type without a `working` instance."""
+    return phase == "impl" and ctx.kind(card, ctx.records.get(card.id)) == "question"
+
+
 def _allowed(card: Card, phase: str, ctx: Context) -> Union[list[AgentType], str]:
     """Rule 1 of agents T§6.3: the types of the phase the card's agent items and implementer label allow, or
     `workflow agents conflict` / `workflow agent unavailable`; `no agent type enabled` when no harness serves it."""
     if phase in ctx.unserved:
         return NO_TYPE
     labelled: Optional[list[AgentType]] = None
-    if phase == "impl" and ctx.kind(card, ctx.records.get(card.id)) != "question":
+    if phase == "impl" and not _question(card, phase, ctx):
         labelled = label_types(card, ctx)
     return static_types(card, phase, ctx.phase_types.get(phase, []), labelled)
 
@@ -241,7 +247,8 @@ def _takers(card: Card, phase: str, ctx: Context,
             ignored: frozenset[str] = frozenset()) -> Union[list[AgentType], str]:
     """Rules 1 to 3 of agents T§6.3: the types that can take ``card`` and have room for it, or the reason none does.
     The types of a harness paused on the `Global Commands` card are left out right after rule 1 (global-pause T§5),
-    those held by a usage reserve after the obstacles and before the room (usage-reserve T§5). With
+    those held by a usage reserve after the obstacles and before the room (usage-reserve T§5). For a question card a
+    `working` instance does not count, only the maximum (question-slots T§1). With
     ``forcestart.SLOTS`` in ``ignored`` (force-start T§2) neither a `working` instance nor the maximum counts, with
     ``forcestart.RESERVE`` no reserve holds a type."""
     allowed = _allowed(card, phase, ctx)
@@ -251,6 +258,7 @@ def _takers(card: Card, phase: str, ctx: Context,
     if not working:
         return _paused(allowed, ctx)
     allowed = working  # global-pause T§5: as if a paused harness did not serve the phase
+    beside_working = forcestart.SLOTS in ignored or _question(card, phase, ctx)
     takers: list[AgentType] = []
     held: list[AgentType] = []
     obstacles: list[Obstacle] = []
@@ -260,7 +268,7 @@ def _takers(card: Card, phase: str, ctx: Context,
             obstacles.append(obstacle)
         elif forcestart.RESERVE not in ignored and _held(agent_type, ctx):
             held.append(agent_type)
-        elif forcestart.SLOTS in ignored or not any(
+        elif beside_working or not any(
                 view.working() for view in _in_phase(ctx, phase, agent_type.harness)):
             takers.append(agent_type)
     roomy = takers if forcestart.SLOTS in ignored else [
@@ -352,7 +360,7 @@ def _used_up(types: Sequence[AgentType], ctx: Context) -> str:
 def choose_type(card: Card, phase: str, ctx: Context,
                 ignored: frozenset[str] = frozenset()) -> Union[AgentType, str]:
     """The type that takes ``card`` in ``phase`` (agents T§6.3, harness-usage T§6), or the reason none does: rule 1
-    (allowed, without the paused harnesses), rule 2 (can take: no `working` instance of its harness in the phase, none `limited`, none of the type not
+    (allowed, without the paused harnesses), rule 2 (can take: no `working` instance of its harness in the phase unless the card is a question, none `limited`, none of the type not
     starting, harness logged in and not paused by a model check's usage limit, check `ok`; a free type is stopped only
     by a usage limit of a free type; a type held by a usage reserve cannot take), rule 3 (room: an idle unblocked instance of the type, or fewer instances of its
     harness in the phase than its maximum). Then a free type that no paid one beats as a reviewer takes the card at

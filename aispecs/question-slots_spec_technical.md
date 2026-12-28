@@ -1,4 +1,4 @@
-# Question cards take any free agent slot — technical specification (not implemented)
+# Question cards take any free agent slot — technical specification
 
 Implements [question-slots F](question-slots_spec_functional.md). Changes [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) rule 2 and [workflow T§11.1](workflow_spec_technical.md#111-assignment).
 
