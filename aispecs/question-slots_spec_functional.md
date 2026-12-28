@@ -1,6 +1,6 @@
 # Question cards take any free agent slot — functional specification
 
-A question card waiting in `Implementation` is given to an agent as soon as an agent type that may take it has fewer instances than its maximum, even while another instance of that type is working.
+A question card waiting in `Implementation` is given to an agent as soon as an agent type that may take it has a [free slot](#2-when-a-question-card-is-taken), even while another instance of that type is working.
 
 Changes [agents F§5.2](workflowagents_spec_functional.md#52-states), [agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch), [agents F§12](workflowagents_spec_functional.md#12-acceptance-tests), [workflow F§7](workflow_spec_functional.md#7-question-cards), [harness-usage F§4](harness-usage_spec_functional.md#4-which-type-takes-a-card) and [excluded-agents F§3](excluded-agents_spec_functional.md#3-what-a-tick-means).
 
@@ -36,7 +36,7 @@ This also holds for a question that its agent gave back and that waits in `Imple
 
 ## 4. Acceptance tests
 
-In all tests the cards are in `Implementation` and nothing but the capacity holds them back.
+In all tests the cards are in `Implementation`. Nothing but the capacity holds them back, unless the test names another constraint.
 
 1. One type with a maximum of 5 has one instance waiting for the user and one working on a task card. A question card is given to a third instance at the next check. A task card in its place waits with `type <type> busy`.
 2. One type with a maximum of 2 has two instances, one working and one waiting for the user. A question card waits with `max reached`. When the instance waiting for the user releases its card, the question is taken, while the other instance is still working.
