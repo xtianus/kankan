@@ -58,7 +58,7 @@ Every call of `run_steps` still has to return False. `virtual_time` adds the rea
 ## 6. Verification
 
 - The tests of the table of F§5 and `tests/test_process_speed.py` are the tests of this feature. [`tests/test_acceptance_index.py`](../tests/test_acceptance_index.py) names the new pipx tests in case 1 of release-install.
-- **Own times (F§5.1):** the eight tests with `-n 8 --dist worksteal --durations=0`, three times. A test's time is the sum of its setup, call and teardown. Before each run no other suite may be running: during a full run of another agent the pipx tests of the trial took twice as long. Medians measured this way, in the trial of the analysis and after the implementation (28 December 2026), more exact than the trial column of F§5.1, which came from four tests at a time:
+- **Own times (F§5.1):** the eight tests with `-n 8 --dist worksteal --durations=0`, three times. A test's time is the sum of its setup, call and teardown. Before each run no other suite may be running: during a full run of another agent the pipx tests of the trial took twice as long. Medians measured this way, in the trial of the analysis and after the implementation (28 December 2026, recorded in commit `563ca1e`, before the corrections of the reviews), more exact than the trial column of F§5.1, which came from four tests at a time:
 
   | Test | Trial | Implementation | Limit |
   |---|---|---|---|
