@@ -188,6 +188,8 @@ The line about kankan's last write appears only when a write was sent less than 
 
 ## 6. Capacity and dispatch
 
+A harness whose usage reserve holds takes no new card with its paid types ([usage-reserve F§5](usage-reserve_spec_functional.md#5-what-the-reserve-does)).
+
 [suite warden F§6](suitewarden_spec_functional.md#6-other-cards-meanwhile) says when an instance in `waitingtests` counts as working.
 
 [false-usage-limits F§3](false-usage-limits_spec_functional.md#3-finishing-and-recovering-without-a-card) restores cross-phase dispatch after a cardless false stall recovers while preserving the retirement block.
@@ -195,6 +197,8 @@ The line about kankan's last write appears only when a write was sent less than 
 [unavailable-agents F§2](unavailable-agents_spec_functional.md#2-when-a-card-is-stuck) distinguishes a card whose matching agents are only unavailable for a while from one that no configured agent of the phase may take, which [unavailable-agents F§3](unavailable-agents_spec_functional.md#3-what-the-user-sees) reports with `Error` and a comment giving the fix.
 
 [global-pause F§3](global-pause_spec_functional.md#3-pausing-a-harness) excludes a paused harness from every new assignment while work it already holds continues.
+
+[force-start F§3](force-start_spec_functional.md#3-when-the-user-ticks-it) lets a card with a ticked `Force start` item be taken despite a usage reserve and, outside `Integration`, beyond the two limits on agents below.
 
 **Assignment.** Each phase is served by the agent types in force of the harnesses enabled on its card, at most one per harness, each with a **maximum number of instances** ([§7.1](#71-kankan-up)): the one `kankan up` saved, or 5 for a harness enabled only on the card ([harness-enable F§4](harness-enable_spec_functional.md#4-enabling-a-harness)). A phase with no enabled harness takes no card ([harness-enable F§3](harness-enable_spec_functional.md#3-disabling-a-harness)). The analysis, implementation, review and integration phases all follow the same rules.
 

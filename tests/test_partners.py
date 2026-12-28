@@ -8,7 +8,8 @@ import time
 
 import pytest
 
-from kankan import instancestate, messages, partners
+from kankan import boardsettings, clock, globalcommands, instancestate, messages, partners, usage
+from kankan.config import atomic_write_json
 from tests.conftest import ROOT
 from tests.helpers import bind_project, write_settings
 from tests.partner_helpers import (CLAUDE_PARTNER, CODEX_PARTNER, SESSION, brief, implementer, record, set_up,
@@ -745,3 +746,75 @@ def test_a_paused_harness_is_no_partner(project, fake_trello, agents, tmp_path):
     assert len(lead.ok("partner", "list")["attempts"]) == 1
     globalcommands.save(project.paths, {})
     assert lead.ok("partner", "list")["left_out"] == []
+
+
+# ---------------------------------------------------------------------- the usage reserve (usage-reserve F§5, T§7)
+
+def reserve_on(project, *harnesses):
+    """The `reserve ...` items of ``harnesses`` ticked, as the dispatcher records it."""
+    atomic_write_json(globalcommands.state_path(project.paths), {"pauses": {}, "reserves": sorted(harnesses)})
+
+
+def reading(project, harness, used, resets_in=7200):
+    """A fresh reading of ``harness``: ``used`` percent of the short window; returns the window's reset."""
+    at = clock.now().timestamp()
+    reset = int(at) + resets_in
+    adapter = boardsettings.adapters_for(project)[harness]
+    usage._store(usage.cache_key(adapter), {"short": {"name": "5h", "used": used, "resets_at": reset},
+                                            "week": {"name": "week", "used": 20, "resets_at": reset + 86400},
+                                            "at": at, "tried_at": at, "error": None})
+    return reset
+
+
+def test_a_reserve_that_begins_lets_a_running_partner_finish_and_starts_no_other(project, fake_trello, agents,
+                                                                                 tmp_path):
+    """usage-reserve F§8 test 16: a Claude partner of a Codex implementer finishes; no other one starts or continues,
+    the other partners stay, and after the reserve Claude partners are available again."""
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Implement me", desc="Build the thing.")
+    lead = agents.activate(card, "impl", agent_type="codex-gpt61sol-medium")
+    lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief",
+            brief(tmp_path, "sleep 2", "say finished", name="first.md"))
+    reset = reading(project, "claude", 85)
+    reserve_on(project, "claude")
+    listed = lead.ok("partner", "list")
+    assert [entry["type"] for entry in listed["available"]] == [CODEX_PARTNER]
+    assert listed["left_out"] == [{"type": CLAUDE_PARTNER, "reason": messages.reserved_reason(80, reset - 1800)}]
+    assert wait_final(project, lead)["status"] == "done"
+    code, envelope = lead.run("partner", "start", "--type", CLAUDE_PARTNER, "--brief",
+                              brief(tmp_path, "say again", name="again.md"))
+    assert code == 41 and envelope["status"] == "usage_error"
+    code, envelope = lead.run("partner", "continue", "--id", "1", "--brief",
+                              brief(tmp_path, "say more", name="more.md"))
+    assert envelope["status"] == "needs_action"
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "say other", name="other.md"))
+    assert wait_final(project, lead, 2)["status"] == "done"
+    reserve_on(project)
+    listed = lead.ok("partner", "list")
+    assert listed["left_out"] == []
+    assert listed["attempts"][0]["can_continue"] is True
+
+
+def test_a_used_up_harness_is_no_partner_while_its_reserve_item_is_ticked(project, fake_trello, agents):
+    """usage-reserve F§5: left out with the used-up reason; with the item unticked it is offered as before."""
+    _, lead = implementer(project, fake_trello, agents)
+    reset = reading(project, "codex", 100)
+    assert lead.ok("partner", "list")["left_out"] == []
+    reserve_on(project, "codex")
+    assert lead.ok("partner", "list")["left_out"] == [{"type": CODEX_PARTNER,
+                                                      "reason": messages.used_up_reason(reset)}]
+
+
+def test_a_free_partner_type_ignores_the_reserve_of_its_harness(project, fake_trello, agents, agent_path):
+    """usage-reserve F§5: a free model does not use the allowance."""
+    from kankan.config import save_config
+    from tests.helpers import enable_devin
+    enable_devin(agent_path)
+    free = "devin-swe21-medium"
+    project.cfg.agents["partners"] = [free, CLAUDE_PARTNER]
+    save_config(project.paths, project.cfg)
+    _, lead = implementer(project, fake_trello, agents)
+    reading(project, "devin", 85)
+    reserve_on(project, "devin")
+    listed = lead.ok("partner", "list")
+    assert free in [entry["type"] for entry in listed["available"]]
+    assert free not in [entry["type"] for entry in listed["left_out"]]

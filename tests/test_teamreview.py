@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from kankan import adapters, gitutil, globalcommands, messages
-from kankan.config import project_lock
+from kankan import adapters, clock, gitutil, globalcommands, messages, usage
+from kankan.config import atomic_write_json, project_lock
 from kankan.refstore import instance_ref
 from kankan import boardconfig, boardsettings, checklists, dispatcher, instances, launcher, teamreview, tune, worktrees
 from kankan.config import save_config
@@ -121,6 +121,25 @@ def test_snapshot_has_uncommitted_work_and_author_untouched(agents, tmp_path):
     assert not (snapshot / "extra-review-file").exists()
 
 
+def test_snapshot_diff_shows_the_untracked_files_and_the_author_keeps_its_index(agents):
+    _, agent = activate(agents)
+    author = agent.worktree
+    head = gitutil.out(author, ["rev-parse", "HEAD"])
+    (author / "new file").write_text("new content\n")
+    (author / "sub/dir").mkdir(parents=True)
+    (author / "sub/dir/other").write_text("other content\n")
+    index = Path(gitutil.out(author, ["rev-parse", "--path-format=absolute", "--git-path", "index"]))
+    before = index.read_bytes()
+
+    snapshot = Path(agent.ok("teamreview")["cwd"])
+
+    diff = gitutil.out(snapshot, ["diff", head])
+    assert "+new content" in diff and "+other content" in diff
+    assert gitutil.out(snapshot, ["diff", "--name-only", head]).splitlines() == ["new file", "sub/dir/other"]
+    assert index.read_bytes() == before
+    assert gitutil.out(author, ["diff", "--name-only", "--cached"]) == ""
+
+
 CLAUDE_MATE = ("claude-opus55-high", "claude", "claude-opus-5-5", "high")
 CODEX_MATE = (CODEX, "codex", "gpt-6.1-sol", "high")
 
@@ -136,7 +155,7 @@ def test_every_ticked_harness_is_asked_whoever_asks(agents, tmp_path, monkeypatc
     assert result["skipped"] is None and result["notes"] == []
     assert mates(result) == [CLAUDE_MATE, CODEX_MATE]
     codex = result["teammates"][1]
-    assert codex["argv"][4:6] == ["codex", "exec"]
+    assert codex["argv"][codex["argv"].index("codex"):][:2] == ["codex", "exec"]
     assert codex["argv"][codex["argv"].index("--color") + 1] == "never"
     assert shlex.split(codex["display"]) == codex["argv"]
 
@@ -275,7 +294,7 @@ def test_unavailable_gives_the_reason_of_one_type(agents, tmp_path, monkeypatch,
     elif reason == "rejected":
         monkeypatch.setattr(boardsettings, "check_status", lambda *_: "rejected")
         expected = messages.TEAMREVIEW_MODEL_REJECTED.format(harness=harness)
-    facts = teamreview.facts(project, boardsettings.TEAMREVIEW, True)
+    facts = teamreview.facts(project, boardsettings.TEAMREVIEW, True, reserve=True)
     assert teamreview.unavailable(project, agent_type, facts) == expected
 
 
@@ -307,7 +326,7 @@ def test_skip_option_per_phase(agents, skipped_phase, use_default, tmp_path, mon
 
 def test_teamreview_wrapper_redirects_prompt_to_stdin_and_preserves_exit_code(agents, tmp_path, monkeypatch):
     fake_harnesses(tmp_path, monkeypatch)
-    _, agent = activate(agents, kind="merge_request")
+    _, agent = activate(agents, "analysis", kind="merge_request")
     prompt = tmp_path / "a prompt with 'single' and \"double\" quotes.md"
     data = "Review café.\r\nSecond line".encode()
     prompt.write_bytes(data)
@@ -444,7 +463,7 @@ def test_prompt_budget(agents, tmp_path):
     assert [teamreview.budget_minutes(n) for n in (15, 30, 1)] == [10, 20, 1]
     tune.write_value(agents.project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE,
                      "teamreview_timeout_minutes", "30")
-    _, agent = activate(agents)
+    _, agent = activate(agents, "analysis")
     prompt = tmp_path / "prompt"
     prompt.write_bytes(b"request")
     result = agent.ok("teamreview", "--file", str(prompt))
@@ -458,7 +477,7 @@ def test_prompt_budget(agents, tmp_path):
 def test_prompt_and_result_share_one_timeout_read(agents, tmp_path, monkeypatch):
     setting = agents.project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE
     tune.write_value(setting, "teamreview_timeout_minutes", "30")
-    _, agent = activate(agents)
+    _, agent = activate(agents, "analysis")
     prompt = tmp_path / "prompt"
     prompt.write_bytes(b"request")
     original = teamreview._write_prompt
@@ -515,7 +534,7 @@ def test_unreadable_prompt_preserves_snapshot(agents, tmp_path, monkeypatch, kin
 
 @pytest.mark.parametrize("failure", ["open", "write"])
 def test_prompt_write_failure_removes_snapshot(agents, tmp_path, monkeypatch, failure):
-    _, agent = activate(agents)
+    _, agent = activate(agents, "analysis")
     prompt = tmp_path / "prompt"
     prompt.write_text("request")
     original_open = os.open
@@ -560,7 +579,7 @@ def test_prompt_write_failure_removes_snapshot(agents, tmp_path, monkeypatch, fa
 
 
 def test_prompt_cleanup_and_replacement(agents, tmp_path):
-    _, agent = activate(agents)
+    _, agent = activate(agents, "analysis")
     prompt = tmp_path / "prompt"
     prompt.write_text("first")
     first = agent.ok("teamreview", "--file", str(prompt))
@@ -577,8 +596,8 @@ def test_prompt_cleanup_and_replacement(agents, tmp_path):
 
 
 def test_skipped_round_keeps_prompt_until_cleanup(agents, tmp_path):
-    card, agent = activate(agents)
-    item = "skip teamreview in implementation"
+    card, agent = activate(agents, "analysis")
+    item = "skip teamreview in analysis"
     checklists.ensure_items(agents.project.board, agents.project.trello.card(card["id"]),
                             checklists.WORKFLOW, [(item, True)])
     prompt = tmp_path / "prompt"
@@ -593,7 +612,7 @@ def test_skipped_round_keeps_prompt_until_cleanup(agents, tmp_path):
 
 @pytest.mark.parametrize("kind", ["file", "symlink"])
 def test_prompt_mode_and_existing_target_refused(agents, tmp_path, monkeypatch, kind):
-    _, agent = activate(agents)
+    _, agent = activate(agents, "analysis")
     prompt = tmp_path / "prompt"
     prompt.write_text("request")
     first = agent.ok("teamreview", "--file", str(prompt))
@@ -629,7 +648,7 @@ def test_devin_needs_prompt(agents, agent_path, tmp_path, monkeypatch):
     devin = parse_type("devin-gpt63astra-medium", adapters)
     codex = parse_type("codex-gpt61sol-high", adapters)
     monkeypatch.setattr(boardsettings, "teammates", lambda project: [devin, codex])
-    _, agent = activate(agents)
+    _, agent = activate(agents, "analysis")
     result = agent.ok("teamreview")
     assert [t["type"] for t in result["teammates"]] == [codex.name]
     assert result["teammates"][0]["argv"][:2] == ["codex", "exec"]
@@ -722,7 +741,7 @@ def test_devin_custom_full_access_override_skips_custom_teamreview_without_promp
 
 @pytest.mark.parametrize("error_type", [RuntimeError, OSError])
 def test_prepare_cleans_snapshot_on_unexpected_exception(agents, tmp_path, monkeypatch, error_type):
-    _, agent = activate(agents)
+    _, agent = activate(agents, "analysis")
     prompt = tmp_path / "prompt"
     prompt.write_text("request")
     error = error_type("injected teammate failure")
@@ -759,3 +778,69 @@ def test_a_paused_harness_is_no_teammate(agents, tmp_path, monkeypatch):
     for agent in callers:
         result = round_of(agent, tmp_path)
         assert result["notes"] == [] and [mate["type"] for mate in result["teammates"]] == [CLAUDE, CODEX]
+
+
+# ---------------------------------------------------------------------- the usage reserve (usage-reserve F§5, T§7)
+
+DEVIN_FREE = "devin-swe21-medium"
+
+
+def reserve_on(project, *harnesses):
+    """The `reserve ...` items of ``harnesses`` ticked, as the dispatcher records it."""
+    atomic_write_json(globalcommands.state_path(project.paths), {"pauses": {}, "reserves": sorted(harnesses)})
+
+
+def reading(project, harness, used, resets_in=7200):
+    """A fresh reading of ``harness``: ``used`` percent of the short window; returns the window's reset."""
+    at = clock.now().timestamp()
+    reset = int(at) + resets_in
+    adapter = boardsettings.adapters_for(project)[harness]
+    usage._store(usage.cache_key(adapter), {"short": {"name": "5h", "used": used, "resets_at": reset},
+                                            "week": {"name": "week", "used": 20, "resets_at": reset + 86400},
+                                            "at": at, "tried_at": at, "error": None})
+    return reset
+
+
+def reserve_setup(agents, tmp_path, monkeypatch, agent_path, *ticked):
+    from tests.helpers import enable_devin
+    fake_harnesses(tmp_path, monkeypatch)
+    enable_devin(agent_path)
+    select(agents.project, *ticked)
+    card = agents.fake.add_card(agents.project.cfg.lists["analysis"], "Team review")
+    return agents.activate(card, "analysis", agent_type=CODEX)
+
+
+def test_a_reserved_harness_is_no_teammate_and_the_note_says_why_but_a_free_type_is_asked(
+        agents, agent_path, tmp_path, monkeypatch):
+    """usage-reserve F§8 test 15: a Codex analyst asks Codex and the free Devin type only."""
+    agent = reserve_setup(agents, tmp_path, monkeypatch, agent_path, CLAUDE_MATE[0], CODEX, DEVIN_FREE)
+    reset = reading(agents.project, "claude", 85)
+    reading(agents.project, "devin", 85)  # a free type does not use the allowance
+    reserve_on(agents.project, "claude", "devin")
+    result = round_of(agent, tmp_path)
+    assert result["skipped"] is None
+    assert sorted(mate["type"] for mate in result["teammates"]) == sorted([CODEX, DEVIN_FREE])
+    assert result["notes"] == [messages.TEAMREVIEW_LIMITED.format(
+        harness="claude", reason=messages.reserved_reason(80, reset - 1800))]
+
+
+@pytest.mark.parametrize("used", [85, 100])
+def test_team_review_is_skipped_when_the_only_teammate_is_reserved_or_used_up(
+        agents, agent_path, tmp_path, monkeypatch, used):
+    """usage-reserve F§8 test 15, also with the harness used up and its item ticked."""
+    agent = reserve_setup(agents, tmp_path, monkeypatch, agent_path, CLAUDE_MATE[0])
+    reset = reading(agents.project, "claude", used)
+    reserve_on(agents.project, "claude")
+    result = round_of(agent, tmp_path)
+    reason = messages.used_up_reason(reset) if used == 100 else messages.reserved_reason(80, reset - 1800)
+    assert result["teammates"] == [] and result["skipped"] == messages.TEAMREVIEW_NO_TEAMMATE
+    assert result["notes"] == [f"claude: {reason}"]
+
+
+@pytest.mark.parametrize("used", [85, 100])
+def test_with_the_reserve_item_unticked_teammates_are_chosen_as_before(agents, agent_path, tmp_path, monkeypatch, used):
+    """usage-reserve F§5: neither a reserve nor a used-up harness leaves a teammate out."""
+    agent = reserve_setup(agents, tmp_path, monkeypatch, agent_path, CLAUDE_MATE[0])
+    reading(agents.project, "claude", used)
+    result = round_of(agent, tmp_path)
+    assert result["notes"] == [] and [mate["type"] for mate in result["teammates"]] == [CLAUDE_MATE[0]]

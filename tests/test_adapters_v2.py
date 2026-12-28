@@ -1373,3 +1373,110 @@ def test_usage_null_deletes_the_key(tmp_path):
     ("resets Jan 2, 2026, 11am", datetime(2026, 12, 24, tzinfo=timezone.utc), 2026)])
 def test_resume_date_without_a_year_at_the_end_of_the_year(text, now, year):
     assert parse_resume(text, now, timezone.utc).year == year
+
+
+# ---------------------------------------------------------------------- continuable team review (teamreview-loop T§2)
+
+TEAMREVIEW_KEYS = ("teamreview", "teamreview_keep", "teamreview_continue")
+TR = ["claude", "-p", "{model}", "{effort}"]
+KEEP = TR + ["--session-id", "{partner_session}"]
+CONTINUE = TR + ["--resume", "{session}"]
+
+
+def templates(adapter):
+    return tuple(getattr(adapter, key) for key in TEAMREVIEW_KEYS)
+
+
+def test_shipped_continuable_teamreview_templates(shipped):
+    claude, codex, devin = (load_adapter(None, name) for name in ("claude", "codex", "devin"))
+    read_only = ["--permission-mode", "plan", "--disallowedTools", "Edit,Write,NotebookEdit"]
+    for argv in (claude.teamreview_keep, claude.teamreview_continue):
+        assert argv[-4:] == read_only and "--no-session-persistence" not in argv  # --disallowedTools stays last
+    assert expand(claude.teamreview_keep, model="m", effort="low", partner_session="p")[2:4] == ["--session-id", "p"]
+    assert expand(claude.teamreview_continue, model="m", effort="low", session="s")[2:4] == ["--resume", "s"]
+    for argv in (codex.teamreview_keep, codex.teamreview_continue):
+        assert argv[:4] == ["codex", "exec", "--sandbox", "read-only"] and "--ephemeral" not in argv
+        assert "--json" in argv and argv[argv.index("--output-last-message") + 1] == "{report}"
+    assert codex.teamreview_continue[4:6] == ["resume", "{session}"]
+    assert (devin.teamreview_keep, devin.teamreview_continue) == (devin.partner, devin.partner_continue)
+    # analysis keeps its templates
+    assert "--no-session-persistence" in claude.teamreview and "--ephemeral" in codex.teamreview
+
+
+@pytest.mark.parametrize("key, argv", [
+    ("teamreview_keep", TR + ["{session}"]),
+    ("teamreview_keep", TR + ["{bogus}"]),
+    ("teamreview_keep", ["claude", "-p", "{effort}"]),
+    ("teamreview_keep", ["claude", "-p", "{model}"]),
+    ("teamreview_keep", TR + ["{model}"]),
+    ("teamreview_keep", TR + ["{report}", "{report}"]),
+    ("teamreview_keep", TR + ["{partner_session}", "{partner_session}"]),
+    ("teamreview_keep", TR + ["{export}", "{export}"]),
+    ("teamreview_keep", "claude"),
+    ("teamreview_continue", TR),  # no {session}
+    ("teamreview_continue", CONTINUE + ["{partner_session}"]),
+    ("teamreview_continue", CONTINUE + ["{session}"]),
+    ("teamreview_continue", CONTINUE + ["{report}", "{report}"]),
+    ("teamreview_continue", CONTINUE + ["{export}", "{export}"]),
+    ("teamreview_continue", ["claude", "{effort}", "{session}"]),
+    ("teamreview_continue", ["claude", "{model}", "{session}"]),
+])
+def test_continuable_teamreview_placeholders_are_validated(tmp_path, shipped, key, argv):
+    assert refused(checkout=project(tmp_path, {"claude": {key: argv}}))
+
+
+def test_continuable_teamreview_templates_need_no_full_access(tmp_path, shipped):
+    layer = {"teamreview": TR, "teamreview_keep": KEEP + ["{report}", "{export}"],
+             "teamreview_continue": CONTINUE + ["{report}", "{export}"]}
+    adapter = load_adapter(project(tmp_path, {"claude": layer}), "claude")
+    assert not adapters.has_full_access(adapter, adapter.teamreview_keep)
+
+
+def test_continuable_teamreview_templates_of_an_effort_in_model_adapter(tmp_path, agent_path):
+    change = {"teamreview_continue": ["devin", "--model", "{model}", "-r", "{session}"]}
+    assert load_adapter(project(tmp_path, {"devin": change}), "devin").teamreview_continue == change["teamreview_continue"]
+
+
+@pytest.mark.parametrize("given", [(), ("teamreview",), ("teamreview_keep",), ("teamreview_continue",),
+                                   ("teamreview", "teamreview_keep"), ("teamreview_keep", "teamreview_continue"),
+                                   TEAMREVIEW_KEYS])
+def test_one_override_layer_clears_the_dependent_teamreview_templates(tmp_path, shipped, given):
+    base = dict(zip(TEAMREVIEW_KEYS, templates(load_adapter(None, "claude"))))
+    mine = dict(zip(TEAMREVIEW_KEYS, (TR, KEEP, CONTINUE)))
+    expected = {key: mine[key] if key in given else base[key] for key in TEAMREVIEW_KEYS}
+    if "teamreview" in given:
+        expected.update({key: [] for key in TEAMREVIEW_KEYS[1:] if key not in given})
+    elif "teamreview_keep" in given and "teamreview_continue" not in given:
+        expected["teamreview_continue"] = []
+    adapter = load_adapter(project(tmp_path, {"claude": {key: mine[key] for key in given}}), "claude")
+    assert templates(adapter) == tuple(expected.values())
+
+
+@pytest.mark.parametrize("layer", [
+    {"teamreview": TR, "teamreview_continue": CONTINUE},  # nothing keeps the conversation to continue
+    {"teamreview_keep": [], "teamreview_continue": CONTINUE},
+    {"teamreview_keep": None, "teamreview_continue": CONTINUE},
+    {"teamreview": [], "teamreview_keep": KEEP},
+])
+def test_teamreview_templates_without_what_they_depend_on_are_refused(tmp_path, shipped, layer):
+    assert refused(checkout=project(tmp_path, {"claude": layer}))
+
+
+@pytest.mark.parametrize("layer", [{"teamreview": []}, {"teamreview": None}])
+def test_removing_the_teamreview_template_removes_the_other_two(tmp_path, shipped, layer):
+    assert templates(load_adapter(project(tmp_path, {"claude": layer}), "claude")) == ([], [], [])
+
+
+def test_removing_the_keeping_template_removes_the_continuation(tmp_path, shipped):
+    adapter = load_adapter(project(tmp_path, {"claude": {"teamreview_keep": []}}), "claude")
+    assert adapter.teamreview and (adapter.teamreview_keep, adapter.teamreview_continue) == ([], [])
+
+
+@pytest.mark.parametrize("change, expected", [
+    ({"teamreview": TR + ["-x"]}, (TR + ["-x"], [], [])),
+    ({"teamreview_keep": KEEP + ["-x"]}, (TR, KEEP + ["-x"], [])),
+    ({"teamreview_continue": CONTINUE + ["-x"]}, (TR, KEEP, CONTINUE + ["-x"])),
+])
+def test_a_later_layer_changes_one_teamreview_template(tmp_path, shipped, isolated_home, change, expected):
+    user_file(isolated_home, {"claude": {"teamreview": TR, "teamreview_keep": KEEP, "teamreview_continue": CONTINUE}})
+    assert templates(load_adapter(project(tmp_path, {"claude": change}), "claude")) == expected

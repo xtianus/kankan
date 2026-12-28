@@ -102,6 +102,8 @@ The label names `question` and `Answer needed` differ because Trello label names
 
 [unavailable-agents F§2](unavailable-agents_spec_functional.md#2-when-a-card-is-stuck) defines when ticked [agent items](excluded-agents_spec_functional.md#3-what-a-tick-means) (`do not use` items, and the `only use` items of earlier versions) leave a card stuck because they rule out every configured agent of the phase, rather than merely waiting for one that is temporarily unavailable.
 
+[force-start F§2](force-start_spec_functional.md#2-when-the-item-appears) adds the item `Force start` to `User Commands`, on a card that waits only for a free agent or because of a usage reserve.
+
 kankan uses three checklists on cards, each with its own purpose:
 
 | Checklist | Holds | Added by |
@@ -135,6 +137,7 @@ Their items:
 | `User Commands` | `Implementation plan accepted` | task cards awaiting approval of the attached plan | the user approves the implementation plan |
 | `User Commands` | `Revised plan accepted` | task cards in `Implementation` awaiting approval of the plan the implementer revised | the user approves the revised plan and the implementer implements it |
 | `User Commands` | `Question done` | question cards, from the moment they enter `Implementation` | the question is answered: the card goes to the top of `Done` ([§7](#7-question-cards)) |
+| `User Commands` | `Force start` | task, question and merge-request cards that wait only for a free agent or because of a usage reserve in `Analysis`, `Implementation` or `Review`, or only because of a reserve in `Integration` | the card is taken without the usage reserve and, outside `Integration`, the two limits on agents, an extra agent starting when needed ([force-start F§3](force-start_spec_functional.md#3-when-the-user-ticks-it)) |
 | `kankan` | `Update from <default integration branch>` | control cards | creates the merge-request card that brings the default integration branch into the control card's branch, then kankan unticks the item ([§9.8.5](#985-the-control-card)) |
 | `kankan` | `Merge into <default integration branch>` | control cards | creates the merge-request card that brings the control card's branch into the default integration branch, then kankan unticks the item |
 
@@ -243,6 +246,8 @@ Moving a card back to `Analysis` from a later list resets its analysis and untic
 
 Once all selected files are attached and all required approvals are given, kankan posts the analysis summary, including the affected files when there is a plan ([§6.4](#64-affected-files)), then moves the card to the bottom of `Implementation` and releases the analyst. A card whose dependencies are unsatisfied stays in `Analysis` until they are satisfied ([§9.3](#93-dependencies)). When all files are skipped, classification and this same routing suffice.
 
+A project's phase check can refuse the hand-over that ends the analysis ([phase check F§2.2](branch-check_spec_functional.md#22-when-it-runs)).
+
 ### 6.3 Specification files
 
 By default, a task card's analysis produces three files, committed on the card branch ([§10](#10-branches-and-worktrees)) and attached to the card:
@@ -277,6 +282,8 @@ kankan reads this list from the plan committed on the card branch whenever it de
 
 ### 6.5 Implementation and the implementer label
 
+The implementer label is also removed while the reserve of its harness holds, when another implementer can take the card and its `Force start` is not ticked ([usage-reserve F§5](usage-reserve_spec_functional.md#5-what-the-reserve-does)).
+
 An implementer takes the card where it is in `Implementation`, on the card branch, and works from the plan committed there when one exists. When the plan was skipped, the implementer works from the available specifications and the card's description or handoff. It creates a missing card branch as an analyst would ([§10](#10-branches-and-worktrees)). Before implementing a card for the first time, it checks any existing plan against the current integration branch (other cards, dependencies included, may have been integrated since the analysis), commits any revision and updates the affected files in an existing plan.
 
 **Approval of the revised plan.** Unless `automatically approve implementation plan in implementation` is ticked (or set in the workflow defaults for a card without that item), the implementer waits for the user after this check, before implementing: kankan replaces the plan's attachment with the checked plan, adds the unticked `Revised plan accepted` item to `User Commands`, posts a comment asking for approval that says whether the implementer changed the plan, and shows the implementer as `waitinguser`. The wait happens even when the plan is unchanged. A board member can request changes through comments: the implementer commits the revision and kankan replaces the attachment again. Ticking `Revised plan accepted` lets the implementer implement. The wait happens once per card: a card coming back to `Implementation` from `Review`, `Integration` or `Blocked` does not wait again, nor does a card without a plan, a question card or a merge-request card. `Implementation plan accepted` ticked in analysis does not count as this approval. A `Revised plan accepted` item added and ticked by hand before the implementer hands over the checked plan counts at once. A card awaiting `Revised plan accepted` that is released (`HOLD` or a forced release) and later becomes unheld again waits with reason `awaiting approval` and starts no agent. Ticking `Revised plan accepted` makes it eligible to implement; a newer comment of a board member requesting changes makes it eligible for an implementer to revise the plan.
@@ -291,6 +298,8 @@ When the card carries a review report ([§6.6](#66-review)) or a test failure ([
 
 While a harness is paused on `Global Commands`, kankan removes its implementer label from any task card in `Implementation` that no instance holds, whether the card was already waiting or came back from another phase. Another implementer allowed by the card can then take it; when only the paused harness is allowed, the card waits for the pause to end ([global-pause F§3](global-pause_spec_functional.md#3-pausing-a-harness)).
 
+A project's phase check can keep a card that the implementer declares done in `Implementation` ([phase check F§2.2](branch-check_spec_functional.md#22-when-it-runs)).
+
 ### 6.6 Review
 
 A reviewer takes a card waiting in `Review`, preferring an agent type of another harness than the implementer's label when the review phase has one available ([agents §6](workflowagents_spec_functional.md#6-capacity-and-dispatch)).
@@ -304,6 +313,8 @@ The reviewer does not use team review. The review counter counts the reports att
 
 **Blocks answered by the user.** A comment by a board member written after kankan's comment announcing a block (`kankan: <instance> blocked this card: …`) answers that block. Every later agent of the card follows it: the issue it settles is never a reason to block, fail or ask again, also when the agent would word the issue differently; an agent that still disagrees says so once in a comment and goes on. When several comments answer a block, or several blocks were answered, the newest answer prevails on the issue it settles. Everything the answer does not settle is reviewed as usual.
 
+A project's phase check can refuse a review that finds no problems ([phase check F§2.2](branch-check_spec_functional.md#22-when-it-runs)).
+
 ### 6.7 Integration
 
 An integrator takes the card in `Integration`. It:
@@ -315,6 +326,8 @@ An integrator takes the card in `Integration`. It:
 The integrator never edits code to make failing tests pass. **A test failure** (the project's test command failing when kankan runs it, or a failure the integrator saw and reports with a summary) sends the card to the top of `Implementation` with the comment `kankan: tests failed (<n>/3)` and the failure summary; the fix then goes again through review (unless `skip review phase` is ticked) and integration. The third failure sends the card to `Blocked` instead, with the same comment. The test counter is separate from the review counter; both are reset only when the user moves the card out of `Blocked`.
 
 A card that reaches `Integration` with no commit beyond the integration branch (for example moved there by the user) is blocked by the integrator with that reason.
+
+A project's phase check runs after the synchronization, which is kept, and again before the merge; a refusal keeps the card from going on ([phase check F§2.2](branch-check_spec_functional.md#22-when-it-runs)).
 
 ## 7. Question cards
 
@@ -370,6 +383,8 @@ With [suite warden F§5](suitewarden_spec_functional.md#5-waiting-for-the-result
 - When verification is required, kankan saw the configured test command pass on that tip. When no test command is configured and the workflow calls for tests, the agent declares it ran them.
 - If the integration branch has advanced, the card is integrated and vice versa: a card is never merged twice.
 - The first-parent line of an integration branch holds one merge per card, so `git revert -m 1 <merge>` undoes exactly one card. The only other first-parent commits are the "Reopen" merges of an `integration:` branch ([§9.8.6](#986-reuse-after-the-merge)), which carry no `Kankan-Card` trailer and change no file of the branch's own work.
+
+A project's phase check, when set, has to pass before the merge ([phase check F§2.2](branch-check_spec_functional.md#22-when-it-runs)).
 
 ### 9.2 Cards without a description
 
@@ -591,6 +606,8 @@ A card that never had card members (the setting is off, adding them failed, or i
 The notifying comments are: questions of agents, errors, blocks, answers to questions, handoff summaries, files waiting for approval, the comment that a card is normalized, invalid setting cards and invalid headings, alerts, every comment with which kankan explains an `Error` it puts on a card, the third test failure (which moves the card to `Blocked`), a push that failed after a local integration, and the `Login` card's comments that a harness is logged out or logged out again right after its login, that its login expires soon, and that a sign-in attempt failed or expired (they mention the board's admins). kankan's routine comments mention nobody; Trello still notifies the card members of them, as of every comment.
 
 ### 14.2 What kankan comments
+
+kankan also comments on a card that waits because part of the usage allowance is reserved ([usage-reserve F§6](usage-reserve_spec_functional.md#6-when-no-agent-can-take-the-card)).
 
 [unavailable-agents F§3](unavailable-agents_spec_functional.md#3-what-the-user-sees) adds the notifying comment for a card stuck because of its agent restrictions, with the reason, the configured agents and the fix.
 

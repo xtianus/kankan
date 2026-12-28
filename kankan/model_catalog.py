@@ -176,6 +176,11 @@ def cost(adapters: Mapping[str, Adapter], agent_type: AgentType) -> str | None:
     return model.get("cost") if model is not None else None
 
 
+def is_free(adapters: Mapping[str, Adapter], agent_type: AgentType) -> bool:
+    """Whether the type's model costs nothing: neither the allowance nor its reserve concerns it (usage-reserve T§7)."""
+    return cost(adapters, agent_type) == "free"
+
+
 def resolve_alias(adapter: Adapter, alias: str) -> str | None:
     """The slug of the model an old board's model name stands for, for `migrate` (operations technical §3): a model the
     adapter lists is kept; an alias without a version (``sonnet``) names the newest version of that family (the first

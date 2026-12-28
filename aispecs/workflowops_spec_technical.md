@@ -59,6 +59,8 @@ The `integration:` branches kankan created are recorded by ownership refs ([work
 
 ### 2.5 Settings
 
+The section `Usage` has the settings `usage_limits`, `usage_reserve_short_minutes` and `usage_reserve_week_minutes` ([usage-reserve T§2](usage-reserve_spec_technical.md#2-the-settings)).
+
 [suite warden T§2](suitewarden_spec_technical.md#2-settings) adds the four `suite_*` settings and `Settings.source`.
 
 **Implements F§2.5.** `tune.py` defines the settings table and reads plain `key=value` text. The Java properties parser in `properties.py` is used for credentials. The tuning syntax preserves literal backslashes and colons in values.
@@ -77,6 +79,7 @@ The `integration:` branches kankan created are recorded by ownership refs ([work
 | Tests | `test_command` | shell command, run by `bash -c` in the worktree; empty: no tests | empty | |
 | Tests | `test_timeout` | seconds, ≥ 1 | `1800` | |
 | Tests | `release_prepare_command` | shell command run by `bash -c` in the release folder; empty: none ([release T§4.2](release_spec_technical.md#42-preparation)) | empty | |
+| Tests | `phase_check_command` | shell command run at the end of every phase of a card; empty: none ([phase check T§2](branch-check_spec_technical.md#2-the-setting)) | empty | |
 | Documents | `doc_globs` | Git pathspec globs | `*.md`, `*.txt`, `*.doc`, `*.docx`, `*.pdf`, `docs/**`, `aispecs/**`, `aiplans/**`, `aiknowledge/**` | |
 | Documents | `spec_dir` | path relative to the repository root, inside it (no absolute path or `..`) | `aispecs` | |
 | Documents | `plan_dir` | path relative to the repository root, inside it (no absolute path or `..`) | `aiplans` | |
@@ -236,13 +239,15 @@ Removed: `kankan agent`, `kankan seat start|stop|remove|recover`, the `qa=` and 
 
 ### 9.1 `kankan status`
 
+`usage_reserve` and the `Usage reserve:` line are described in [usage-reserve T§10](usage-reserve_spec_technical.md#10-kankan-status).
+
 See the [Claude model-check amendment](claude-model-checks_spec_technical.md) and the [Codex model-check amendment](codex-model-checks_spec_technical.md) for how model checks handle usage limits, confirmed logouts and explicit rejections.
 
 Reads `dispatcher.state.json`, the instance states and process records, the records, `board-settings.json`, `agent-login.json`, `global-commands.json` through `globalcommands.paused` and a `max_age(poll_seconds)` snapshot, and prints: the dispatcher (running, cycle age, `gave_up`); per phase its types with their running model display name and maximum, its instances (state, card, cache `warm until hh:mm` or `cold`, last status heard and age or `silent`, `blocked: unrecognized screen since <time>`, `blocked: worktree dirty since <time>`), the waiting cards with their reason (`hold`, `no_description`, `invalid_headings`, `integration_label`, `dependency`, `overlaps <shortLink>`, `awaiting approval`, `merge not completed`, `branches`, `branch_missing`, `branch_elsewhere`, `type <type> busy`, `workflow agent unavailable`, `workflow agents conflict`, `max reached`, `not verified`, `harness logged out`, the `<harness> paused` and `<harness> paused until YYYY-MM-DD hh:mm` reasons from `messages.paused_reason`, `reading harness usage`, the `<harness> allowance used up` reasons; a dependent card whose dependency integrated into another branch says so, detected from the `Done` card's `integration:` label and whether a `Kankan-Card: <dep_short>` merge is present in the dependent card's integration branch, since `Done` cards have no record); the setting cards with effective values and errors; logged-out harnesses and login attempts; the `Paused:` line before `Usage:`, only while a harness is paused, with `paused` in `--json` mapping each harness to an ISO end or null ([global-pause T§7](global-pause_spec_technical.md#7-kankan-status)); the `Usage:` section, from the usage cache only (`usage.json`, also `usage` in `--json`, [harness-usage T§8](harness-usage_spec_technical.md#8-kankan-status)); the owned `integration:` branches with ahead/behind and checked-out warnings; settings problems; the board version and binding. `--verbose` adds the last screen lines of blocked instances; `--json` prints the same as data.
 
 ### 9.2 Version
 
-**Implements F§9.2.** `kankan/VERSION` holds one line; every commit that changes the installed program or its packaging increments it. The board version is independent. The version is also the name of the release, the tag `v<version>` ([release-install T§2](release-install_spec_technical.md#2-releases-and-versions)).
+**Implements F§9.2.** `kankan/VERSION` holds one line; every commit that changes the installed program or its packaging raises it, or has a later commit built on it that does ([branch-check F§3.1](branch-check_spec_functional.md#31-the-rule)). The board version is independent. The version is also the name of the release, the tag `v<version>` ([release-install T§2](release-install_spec_technical.md#2-releases-and-versions)).
 
 ## 10. Test strategy
 

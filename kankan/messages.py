@@ -190,6 +190,8 @@ TUNE_DESCRIPTIONS = {
     "test_command": "Shell command that runs the project's tests, run by `bash -c` in the worktree; empty: no tests.",
     "test_timeout": "Seconds after which a test run is stopped.",
     "release_prepare_command": "Shell command that prepares the folder where `kankan release` runs the tests; empty: none.",
+    "phase_check_command": "Shell command that runs at the end of every phase of a card, in the agent's worktree: the "
+                           "card does not go on while it fails; empty: none.",
     "suite_warden": "Run full test suites one at a time, among all the projects that use the same turn folder.",
     "suite_turn_folder": "Folder through which projects take turns at full test runs: a full path or `~/...`.",
     "suite_longest_turn_minutes": "Minutes after which a participant that keeps its turn is passed over.",
@@ -225,6 +227,15 @@ TUNE_DESCRIPTIONS = {
     "teamreview_timeout_minutes": "Minutes a team review round may take before it is stopped.",
     "partner_timeout_minutes": "Minutes a partner's attempt may take before it is stopped and counts as failed.",
     "partner_max_parallel": "Partner attempts an agent of implementation, review or integration may run at once in one task.",
+    "usage_limits": "Percentage of its usage allowance that kankan may use, for each harness. It applies only while the "
+                    "`reserve <harness> usage` item is ticked on the `Global Commands` card: from this percentage on, the "
+                    "harness takes no new card and is not used for team reviews or partners. A harness not listed has 80. "
+                    "100: no reserve, and no item on the card.",
+    "usage_reserve_short_minutes": "Minutes before the reset of the short usage window (5 hours, a day for Devin) at which "
+                                   "its reserve ends; 0: at the reset. As long as the window or longer: that window never "
+                                   "holds a reserve.",
+    "usage_reserve_week_minutes": "Minutes before the weekly reset of the usage at which its reserve ends; 0: at the reset. "
+                                  "As long as the week or longer: the week never holds a reserve.",
     "login_poll_minutes": "Minutes between the checks of the harnesses' logins.",
     "login_attempt_minutes": "Minutes a sign-in attempt started from the Login card waits for the user.",
     "login_probe_seconds": "Seconds a probe of a harness that was logged out may take to show it works again.",
@@ -557,8 +568,8 @@ SETTINGS_REJECTED_BY_KEY = {
 MODEL_CHECK_LIMIT = "{name} {cause}"
 MODEL_CHECK_LIMIT_RESET = "{name} {cause} until {reset}"
 # harness-usage F§4: why a card waits while its harnesses' allowances are used up
-USAGE_USED_UP = "{harness} allowance used up"
-USAGE_USED_UP_RESET = "{harness} allowance used up, resets {reset}"
+USED_UP = "allowance used up"
+USED_UP_RESET = "allowance used up, resets {reset}"
 # harness-usage F§5: the `Usage:` lines of `kankan status`
 STATUS_USAGE = "Usage:"
 STATUS_USAGE_LINE = "{harness}: {windows} (read {minutes} min ago)"
@@ -656,7 +667,12 @@ GLOBAL_DESC = ("Tick an item of the `Commands` checklist to give a command to ka
                "`pause <harness> until … reset`: the same, but kankan removes the tick at the time shown, when that "
                "usage allowance resets. The time follows what the harness reports. The item is missing while the reset "
                "time is not known.\n\n"
-               "If you tick more than one item of a harness, the longest pause counts.")
+               "If you tick more than one item of a harness, the longest pause counts.\n\n"
+               "`reserve <harness> usage above …%`: keeps part of the harness's usage allowance for you. Once the "
+               "percentage shown is reached, in the short window or in the week, the harness takes no new card and is not "
+               "used for team reviews or partners, except with free models. Work already started goes on to its end. The "
+               "reserve ends shortly before that window resets. The percentages (`usage_limits`) and the times are "
+               "settings of `kankan.tune`; a harness set to 100 has no item.")
 GLOBAL_CARD_CREATED = "Global Commands card created"
 GLOBAL_CARD_UPDATED = "Global Commands card updated"
 GLOBAL_CARD_MISSING = "Global Commands card missing"
@@ -666,13 +682,44 @@ PAUSED_UNTIL = "{harness} paused until {until}"
 STATUS_PAUSED = "Paused: {harnesses}"
 STATUS_PAUSED_UNTIL = "{harness} until {until}"
 PARTNER_PAUSED = "paused"
+# usage-reserve F§7: the line of `kankan status`
+STATUS_RESERVE = "Usage reserve: {harnesses}"
+STATUS_RESERVE_ITEM = "{harness} above {limit}%"
+STATUS_RESERVE_HOLDS = "{harness} above {limit}% (in force)"
+STATUS_RESERVE_UNTIL = "{harness} above {limit}% (in force until {until})"
+
+
+def local_time(when: float) -> str:
+    return datetime.fromtimestamp(when).strftime("%Y-%m-%d %H:%M")
+
+
+def used_up_reason(reset: Optional[float]) -> str:
+    """Why a harness with nothing left is not used, without its name: ``reset`` is when it is back, None if unknown."""
+    return USED_UP if reset is None else USED_UP_RESET.format(reset=local_time(reset))
+
+
+# usage-reserve F§5, F§6
+RESERVED = "usage reserved above {limit}%"
+RESERVED_UNTIL = "usage reserved above {limit}% until {until}"
+RESERVE_COMMENT = ("kankan: no agent can take this card now, because part of the usage allowance is reserved:\n{lines}\n\n"
+                   "To let a harness use its reserve, untick its `reserve …` item on {card}, or change `usage_limits` in "
+                   "`{file}`.")
+RESERVE_COMMENT_FORCE = " To start only this card, tick `Force start` in its `User Commands`."
+RESERVE_COMMENT_LINE = "- `{harness}`: reserved above {limit}%, {windows}"
+RESERVE_COMMENT_UNTIL = "; takes new cards again from {until}"
+RESERVE_COMMENT_WINDOW = "{name} {used}% used"
+
+
+def reserved_reason(limit: int, until: Optional[float]) -> str:
+    """Why a harness whose reserve holds is not used, without its name: ``until`` is when the reserve ends."""
+    return RESERVED.format(limit=limit) if until is None else RESERVED_UNTIL.format(limit=limit, until=local_time(until))
 
 
 def paused_reason(harness: str, end: Optional[float]) -> str:
     """Why a card waits, or no Inspector runs, for a harness paused on the `Global Commands` card (local time)."""
     if end is None:
         return PAUSED.format(harness=harness)
-    return PAUSED_UNTIL.format(harness=harness, until=datetime.fromtimestamp(end).strftime("%Y-%m-%d %H:%M"))
+    return PAUSED_UNTIL.format(harness=harness, until=local_time(end))
 
 
 ALERT_FIRST_LINE = "kankan alert: {title}"
@@ -957,6 +1004,27 @@ AGENT_APPROVAL_FILE_CHANGED = ("`{path}` differs from the file handed over for a
                                "again with `kankan done {option} {path}` instead of `kankan wait`")
 AGENT_HEAD_MOVED = ("the reviewer changes nothing on the branch: HEAD is {head}, the review started at {review_head}; "
                     "reset the worktree to `{review_head}` and report the changes with `kankan changes --file <report>`")
+# the phase check (branch-check T§5): what the agent does after a refusal, by the phase that is ending
+PHASE_CHECK_REFUSED = "the project's phase check refused the end of `{phase}` ({how}):\n{output}\n\n{next}"
+PHASE_CHECK_EXIT = "exit code {code}"
+PHASE_CHECK_TIMED_OUT = "stopped because it ran for more than {seconds} seconds"
+PHASE_CHECK_NO_OUTPUT = "(the command printed nothing)"
+_PHASE_CHECK_CORRECT = ("Correct the branch with a new commit, without rewriting the earlier ones, and run the same "
+                        "command again. ")
+_PHASE_CHECK_BROKEN = "Use `kankan fail` only when the check command itself is broken."
+PHASE_CHECK_NEXT = {
+    "analysis": _PHASE_CHECK_CORRECT + _PHASE_CHECK_BROKEN,
+    "impl": _PHASE_CHECK_CORRECT + _PHASE_CHECK_BROKEN,
+    "review": ("Change nothing on the branch: report this refusal as an objection with `kankan changes --file "
+               "<report>`. " + _PHASE_CHECK_BROKEN),
+    "integration": ("Make a small and safe correction in a new commit and start again from `kankan sync`; when it is "
+                    "implementation work, return the card with `kankan tests-failed --file <summary>`. "
+                    + _PHASE_CHECK_BROKEN),
+}
+PHASE_CHECK_MOVED = ("the project's phase check changed the checkout: go back to the card branch `{branch}` at commit "
+                     "`{head}`. The command must only check: use `kankan fail` when it does this again")
+PHASE_CHECK_NOW_LAST = ("this hand-over became the last one of the analysis while it was under way, and the project's "
+                        "phase check has not run yet: nothing was attached; run the same command again")
 AGENT_REPORT_INSIDE = "the report `{path}` is inside the worktree: write it outside the worktree"
 AGENT_REPORT_UNREADABLE = "the report `{path}` cannot be read: {reason}"
 AGENT_REPORT_EMPTY = "the report `{path}` is empty"
@@ -1239,13 +1307,42 @@ PARTNER_CONTEXT_REVIEWS = "## Review reports"
 PARTNER_CONTEXT_ATTACHMENTS = "## Attachments"
 PARTNER_CONTEXT_COMMENTS = "## Comments, oldest first"
 PARTNER_CONTEXT_NONE = "(none)"
-TEAMREVIEW_PREAMBLE = (
+_TEAMREVIEW_RULES = (
     "You are working in a disposable copy of the repository. Do not change the repository: "
     "no file edits, commits, pushes, branch or configuration changes, and no kankan commands. "
     "You may run the tests the request asks for. Give your findings within {budget} minute(s) of starting, even if the review is incomplete. "
     "You will be stopped at the {minutes}-minute time limit; an answer not given by then is lost. "
     "Read the files the request names rather than exploring the whole repository.\n\n"
 )
+TEAMREVIEW_PREAMBLE = _TEAMREVIEW_RULES
+TEAMREVIEW_CHECK_PREAMBLE = (  # teamreview-loop T§5
+    "This continues your own earlier review in this conversation. The copy of the repository has been replaced by the "
+    "current state of the change: files you read before may differ, so read them again before you judge.\n\n"
+) + _TEAMREVIEW_RULES
+TEAMREVIEW_LIMIT = "team review round {round} refused: this card has at most {rounds} round(s) of team review"
+TEAMREVIEW_LOOP_OPTIONS = "`--round`, `--fixes` and `--check` are for the implementation phase"
+TEAMREVIEW_ROUND_ORDER = "team review round {round} cannot run now: the next one is round {next}"
+TEAMREVIEW_FILE_ROUND = "`--file` is for round 1: the new look of a later round reuses its request"
+TEAMREVIEW_CHECK_ROUND = "`--check` is for rounds 2 and 3"
+TEAMREVIEW_FIXES_USAGE = ("`--fixes` needs `--file` and a card that came back from a review or a test failure")
+TEAMREVIEW_CHECK_USAGE = "`--check` takes <conversation>=<prompt>: {value}"
+TEAMREVIEW_CHECK_UNKNOWN = "conversation {conversation} had no request in round {round}"
+TEAMREVIEW_CHECK_TWICE = "conversation {conversation} is given twice"
+TEAMREVIEW_RECORD_FAILED = "cannot write the team review requests: {error}"
+TEAMREVIEW_STILL_RUNNING = ("teammates of an earlier round cannot be ended (processes {pids}): "
+                            "end them, then run the round again")
+TEAMREVIEW_NOT_SELECTED = "no longer selected with the same model and effort"
+TEAMREVIEW_NOT_CONTINUABLE = "{harness}: configured without continuing"
+TEAMREVIEW_NOT_KEPT = "conversation not kept"
+TEAMREVIEW_NOT_ANSWERED = "it gave no answer"
+TEAMREVIEW_DISCARDED = "it already received a request of the round that is repeated"
+TEAMREVIEW_ROUND_TEXT = "round {round} of at most {rounds}"
+TEAMREVIEW_REQUEST_TEXT = "conversation {conversation} ({role}): {command}"
+TEAMREVIEW_NOT_CONTINUED_TEXT = "conversation {conversation} ({type}) not continued: {reason}"
+TEAMREVIEW_ROUND_HELP = "the round of the team review loop, 1 by default (implementation only)"
+TEAMREVIEW_FILE_HELP = "the request; in the loop, that of every new look"
+TEAMREVIEW_FIXES_HELP = "the request that checks the fixes of a card that came back (implementation only)"
+TEAMREVIEW_CHECK_HELP = "the request that continues a conversation of the previous round; can be repeated"
 TEAMREVIEW_PROMPT_UNREADABLE = "cannot read team review prompt {path}: {error}"
 TEAMREVIEW_NEEDS_PROMPT = "`{type}`: full-access team review command needs `--file`"
 TEAMREVIEW_READY = "team review in {cwd}, with {seconds} seconds per teammate"
@@ -1722,7 +1819,7 @@ DOCTOR_LOCAL_NOT_IGNORED_STEP = "list it in kankan.tune/.gitignore and, if it is
 DOCTOR_LOCAL_IGNORED_FIXED = "config.local.properties added to kankan.tune/.gitignore"
 DOCTOR_TUNE_CREATED = "created {files}"
 DOCTOR_TUNE_MISSING = "missing: {files}"
-DOCTOR_TUNE_UNKNOWN = "unknown folders or files, ignored: {paths}"
+DOCTOR_TUNE_UNKNOWN = "unknown folders, ignored: {paths}"
 DOCTOR_TUNE_UNKNOWN_STEP = "rename them after a kankan skill, or remove them (skills functional §7)"
 DOCTOR_TUNE_EMPTY = "empty or unreadable SKILL.md, ignored: {paths}"
 DOCTOR_TUNE_EMPTY_STEP = "write the skill's text, or delete the file"

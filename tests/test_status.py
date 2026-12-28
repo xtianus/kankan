@@ -6,8 +6,9 @@ from datetime import datetime, timezone
 
 import pytest
 
-from kankan import boardsettings, clock, gitutil, usage
+from kankan import boardsettings, checklists, clock, gitutil, usage
 from kankan import globalcommands
+from kankan.config import atomic_write_json, save_config
 from kankan.refstore import instance_ref
 from kankan import cli as v2_cli
 from kankan import diag, dispatcher, dispatcherstate, ibranches, instances, instancestate, messages, tune, workflow
@@ -856,3 +857,83 @@ def test_status_shows_the_paused_harnesses(project, monkeypatch):
     lines = diag.status_text(data).splitlines()
     line = f"Paused: claude until {local(end)}, codex"
     assert line in lines and lines.index(line) < lines.index(messages.STATUS_USAGE)
+
+
+def test_status_shows_what_keeps_a_ticked_card_waiting(project, fake_trello, monkeypatch):
+    """force-start F§5: not the busy agent, which the tick ignores, but what remains."""
+    project.cfg.agents = {"phases": {"impl": [{"type": OPUS, "max": 1}]}}
+    save_config(project.paths, project.cfg)
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    used_up = usage.UsageView(0.0, {"claude": usage.Allowance(0.0, None, 50.0, None)}, frozenset())
+    monkeypatch.setattr(usage, "view", lambda project: used_up)
+    instances.create(project, "impl-claude-1", OPUS)
+    instancestate.update_state(project.paths, "impl-claude-1", lambda state: setattr(state, "state", "working"))
+    monkeypatch.setattr(dispatcher, "recover", lambda *args: frozenset())
+    cards = [fake_trello.add_card(project.cfg.lists["impl"], name)["id"] for name in ("Unticked", "Ticked")]
+    checklists.ensure_items(project.board, project.trello.card(cards[1]), checklists.USER_COMMANDS,
+                            [(checklists.FORCE_START, True)])
+    dispatcher.cycle(project, start=lambda project, name: True)
+    data = diag.status(project)
+    reasons = {row["card"]: row["reason"] for phase in data["phases"] for row in phase["waiting"]}
+    assert reasons[cards[1]].startswith("claude allowance used up")
+    assert reasons[cards[0]] == dispatcher.BUSY.format(type=OPUS)
+
+
+# ---------------------------------------------------------------------- the usage reserve (usage-reserve F§7, T§10)
+
+def reserve_on(project, *harnesses):
+    """The `reserve ...` items of ``harnesses`` ticked, as the dispatcher records it."""
+    atomic_write_json(globalcommands.state_path(project.paths), {"pauses": {}, "reserves": sorted(harnesses)})
+
+
+def reserve_line(project):
+    lines = diag.status_text(diag.status(project)).splitlines()
+    found = [line for line in lines if line.startswith("Usage reserve:")]
+    return found[0] if found else None
+
+
+def iso(stamp):
+    return clock.iso(datetime.fromtimestamp(stamp, timezone.utc))
+
+
+def test_status_shows_each_reserve_and_whether_it_holds(project, monkeypatch):
+    """usage-reserve F§7: the line comes after `Paused:` and before `Usage:`, with the end while the reserve holds."""
+    serve(monkeypatch, "claude", "codex")
+    reset = int(clock.now().timestamp()) + 7200
+    cache_reading(project, "claude", window("5h", 85, reset), window("week", 20, reset + 86400))
+    cache_reading(project, "codex", window("5h", 10, reset), window("week", 20, reset + 86400))
+    globalcommands.save(project.paths, {"devin": {"always": {"until": None, "name": None}}})
+    pauses = json.loads(globalcommands.state_path(project.paths).read_text())["pauses"]
+    atomic_write_json(globalcommands.state_path(project.paths), {"pauses": pauses, "reserves": ["claude", "codex"]})
+    data = diag.status(project)
+    assert data["usage_reserve"] == [{"harness": "claude", "limit": 80, "holds": True, "until": iso(reset - 1800)},
+                                     {"harness": "codex", "limit": 80, "holds": False, "until": None}]
+    line = f"Usage reserve: claude above 80% (in force until {local(reset - 1800)}), codex above 80%"
+    assert reserve_line(project) == line
+    lines = diag.status_text(data).splitlines()
+    assert lines.index("Paused: devin") < lines.index(line) < lines.index(messages.STATUS_USAGE)
+
+
+def test_status_reserve_with_an_unknown_end(project, monkeypatch):
+    """usage-reserve F§7: a window without a known reset holds the reserve, with no end to show."""
+    serve(monkeypatch, "claude")
+    cache_reading(project, "claude", window("5h", 90))
+    reserve_on(project, "claude")
+    assert diag.status(project)["usage_reserve"] == [{"harness": "claude", "limit": 80, "holds": True, "until": None}]
+    assert reserve_line(project) == "Usage reserve: claude above 80% (in force)"
+
+
+def test_status_reserve_of_a_used_up_harness_does_not_hold(project, monkeypatch):
+    """usage-reserve F§4: a used-up harness is used up, not reserved."""
+    serve(monkeypatch, "claude")
+    cache_reading(project, "claude", window("5h", 100, int(clock.now().timestamp()) + 7200))
+    reserve_on(project, "claude")
+    assert diag.status(project)["usage_reserve"] == [{"harness": "claude", "limit": 80, "holds": False, "until": None}]
+
+
+def test_status_has_no_reserve_line_without_a_reserve_on(project, monkeypatch):
+    """usage-reserve T§10: the list is empty and the line is not printed."""
+    serve(monkeypatch, "claude")
+    cache_reading(project, "claude", window("5h", 90))
+    assert diag.status(project)["usage_reserve"] == []
+    assert reserve_line(project) is None

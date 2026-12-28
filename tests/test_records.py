@@ -21,13 +21,13 @@ def test_the_fields_are_those_of_the_specification():
         "card", "short", "stage", "kind", "holder", "assignment", "held", "session", "holder_type", "branch",
         "integration_branch", "label_snapshot", "implementer_type", "claim_order", "claim_assignment", "review_cycle",
         "review_seq",
-        "test_failures", "analysis", "plan", "conversation", "handoff", "merge_request", "target_list", "from_list",
+        "test_failures", "test_failure_seq", "analysis", "plan", "conversation", "handoff", "merge_request", "target_list", "from_list",
         "pending_comment", "merge", "tested", "cause", "block", "pos", "limit_reassign",
         "qa_reassigned", "created", "updated",
         "schema", "nonce"]
     record = make()
     assert (record.schema, record.kind) == (2, "task")
-    assert (record.review_cycle, record.review_seq, record.test_failures) == (0, 0, 0)
+    assert (record.review_cycle, record.review_seq, record.test_failures, record.test_failure_seq) == (0, 0, 0, 0)
     assert record.label_snapshot is None  # no card branch yet: nothing recorded
 
 

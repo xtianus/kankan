@@ -16,7 +16,7 @@ Run `kankan task --json` and act only on what it says. Run it again when a comma
 | `task_id`, `phase` | the task and its phase: `analysis`, `impl`, `review` or `integration` |
 | `kind` | `task`, `question`, `merge_request` or `hold_wip` (a suspension: commit the work in progress and run `kankan yield --json`) |
 | `step` | analysis: `classify`, `functional`, `approve_functional`, `technical`, `approve_technical`, `plan`, `approve_plan` or `complete`; implementation of a card with a plan: `check_plan`, `approve_revised_plan` or `implement` |
-| `workflow` | `tests` (`full`, `focused` or `none`), `verify`, `teamreview`; for analysis `analysis` (`selected` artifacts and `approval_needed`); for implementation `revised_plan_approval` and `skip_objections` (the rules for skipping review objections); `suite_warden` (when `workflow.suite_warden` is true, full test runs take a ticket, see Full test runs with the suite warden) |
+| `workflow` | `tests` (`full`, `focused` or `none`), `verify`, `teamreview`, `teamreview_rounds` (in implementation, `3` for the team review loop, `1` for the single round of a card that came back, `null` without team review); for analysis `analysis` (`selected` artifacts and `approval_needed`); for implementation `revised_plan_approval` and `skip_objections` (the rules for skipping review objections); `suite_warden` (when `workflow.suite_warden` is true, full test runs take a ticket, see Full test runs with the suite warden) |
 | `card_id`, `short`, `title`, `url` | the Trello card |
 | `desc` | the card's description: the specification |
 | `card_instructions`, `card_instructions_error` | instructions on how to work, see Card instructions; the error is set when the description's agent headings are invalid: go on with `desc` and `kankan note` the problem |
@@ -87,6 +87,10 @@ To protect Markdown from the shell, write the new text to a file outside the wor
 - On `needs_action` or `usage_error`, fix the argument, or tell the requester why the card cannot be edited. Never change the card in another way. When the message asks for a reconciliation, leave it to the user: tell the requester.
 - When the message says that repeating the edit is safe, repeat it once, then report the reason. Any other `trello_error` is a refusal of the board: report it without repeating.
 - A failed read or edit is never a reason to `fail` or `block` your own task. This takes the place of the action for `trello_error` in the status table. `config_error` and `internal_error` keep the general rule: stop and report.
+
+## Phase check
+
+A project can give kankan a check of its own that runs at the end of a phase. `done`, `sync` and `integrate` run it, for up to 2 minutes, so give these commands a time limit of at least 3 minutes. A refusal is a `needs_action` whose message gives the reason and says what to do: do it. `kankan fail` is for a check that is itself broken (for example a missing program), in integration too.
 
 ## Tests
 
