@@ -779,3 +779,59 @@ def test_a_card_given_back_for_an_exclusion_goes_to_the_other_type(project, fake
     dispatcher.cycle(project, start=lambda *args: True)
     record = record_of(project, raw["id"])
     assert (record.holder_type, record.held) == (CLAUDE, "assigned")
+
+
+# ---------------------------------------------------------------------- force start (force-start T§5)
+
+def force_items(fake, card_id):
+    return [item["state"] for c in fake.state["checklists"].values()
+            if c["idCard"] == card_id and c["name"] == checklists.USER_COMMANDS for item in c["checkItems"]
+            if item["name"] == checklists.FORCE_START]
+
+
+def forced_card(project, fake, ticked):
+    card = fake.add_card(project.cfg.lists["impl"], "Forced")
+    checklists.ensure_items(project.board, project.trello.card(card["id"]), checklists.USER_COMMANDS,
+                            [(checklists.FORCE_START, ticked)])
+    return card
+
+
+@pytest.mark.parametrize("ticked", [False, True])
+def test_the_activation_deletes_force_start(project, fake, leases, ticked):
+    lease = leases("impl-claude-1")
+    card = forced_card(project, fake, ticked)
+    reserve(project, card, "impl", lease.instance, "a" * 16)
+    done = activation.activate(project, lease, card["id"], "a" * 16)
+    assert done is not None and done.pending == []
+    assert force_items(fake, card["id"]) == []
+
+
+def test_a_failed_force_start_deletion_is_completed_by_finish(project, fake, leases):
+    lease = leases("impl-claude-1")
+    card = forced_card(project, fake, True)
+    reserve(project, card, "impl", lease.instance, "a" * 16)
+    fake.inject("DELETE", r"/checkItems/", "403")
+    done = activation.activate(project, lease, card["id"], "a" * 16)
+    assert done is not None and done.pending == ["force_start"]
+    assert force_items(fake, card["id"]) == ["complete"]
+    task = instancestate.load_state(project.paths, lease.instance).task
+    assert activation.finish(project, lease, record_of(project, card["id"]), task) == []
+    assert force_items(fake, card["id"]) == []
+
+
+def test_a_card_without_the_item_has_the_same_steps(project, fake, leases):
+    lease = leases("impl-claude-1")
+    card = fake.add_card(project.cfg.lists["impl"], "Plain")
+    reserve(project, card, "impl", lease.instance, "a" * 16)
+    fake.inject("POST", r"/actions/comments", "403")
+    done = activation.activate(project, lease, card["id"], "a" * 16)
+    assert done is not None and "force_start" not in done.task["after_lock"]
+
+
+def test_a_refused_activation_keeps_the_tick(project, fake, leases):
+    lease = leases("impl-claude-1")
+    card = forced_card(project, fake, True)
+    reserve(project, card, "impl", lease.instance, "a" * 16)
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    assert activation.activate(project, lease, card["id"], "a" * 16) is None
+    assert force_items(fake, card["id"]) == ["complete"]

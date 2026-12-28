@@ -79,6 +79,7 @@ The section `Usage` has the settings `usage_limits`, `usage_reserve_short_minute
 | Tests | `test_command` | shell command, run by `bash -c` in the worktree; empty: no tests | empty | |
 | Tests | `test_timeout` | seconds, ≥ 1 | `1800` | |
 | Tests | `release_prepare_command` | shell command run by `bash -c` in the release folder; empty: none ([release T§4.2](release_spec_technical.md#42-preparation)) | empty | |
+| Tests | `phase_check_command` | shell command run at the end of every phase of a card; empty: none ([phase check T§2](branch-check_spec_technical.md#2-the-setting)) | empty | |
 | Documents | `doc_globs` | Git pathspec globs | `*.md`, `*.txt`, `*.doc`, `*.docx`, `*.pdf`, `docs/**`, `aispecs/**`, `aiplans/**`, `aiknowledge/**` | |
 | Documents | `spec_dir` | path relative to the repository root, inside it (no absolute path or `..`) | `aispecs` | |
 | Documents | `plan_dir` | path relative to the repository root, inside it (no absolute path or `..`) | `aiplans` | |
@@ -246,7 +247,7 @@ Reads `dispatcher.state.json`, the instance states and process records, the reco
 
 ### 9.2 Version
 
-**Implements F§9.2.** `kankan/VERSION` holds one line; every commit that changes the installed program or its packaging increments it. The board version is independent. The version is also the name of the release, the tag `v<version>` ([release-install T§2](release-install_spec_technical.md#2-releases-and-versions)).
+**Implements F§9.2.** `kankan/VERSION` holds one line; every commit that changes the installed program or its packaging raises it, or has a later commit built on it that does ([branch-check F§3.1](branch-check_spec_functional.md#31-the-rule)). The board version is independent. The version is also the name of the release, the tag `v<version>` ([release-install T§2](release-install_spec_technical.md#2-releases-and-versions)).
 
 ## 10. Test strategy
 

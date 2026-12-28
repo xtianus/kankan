@@ -1,6 +1,7 @@
 """The integration phase (workflow technical §10): ``kankan sync``, ``verify``, ``integrate``, ``tests-failed`` and
 ``done`` in integration, through the version 0.2 command line as an integrator runs them."""
 import json
+import os
 import signal
 import subprocess
 import time
@@ -41,6 +42,15 @@ def test_phase_tests(policy, expected):
 def test_run_command_tail_length(tmp_path):
     ok, timed_out, code, tail = integrate.run_command("printf abcdefgh", tmp_path, 30, tail=3)
     assert (ok, timed_out, code, tail) == (True, False, 0, "fgh")
+
+
+def test_run_command_inherits_the_environment_or_replaces_it(tmp_path, monkeypatch):
+    """Branch-check T§3: without ``env`` the environment is inherited; with it, it is the whole environment."""
+    monkeypatch.setenv("KANKAN_TEST_INHERITED", "yes")
+    command = 'echo "${KANKAN_TEST_INHERITED-unset} ${KANKAN_PHASE-unset}"'
+    assert integrate.run_command(command, tmp_path, 30)[3] == "yes unset\n"
+    env = {"PATH": os.environ["PATH"], "KANKAN_PHASE": "impl"}
+    assert integrate.run_command(command, tmp_path, 30, env=env)[3] == "unset impl\n"
 
 
 def test_run_command_interrupted_leaves_no_process(tmp_path):
@@ -264,6 +274,7 @@ def test_integration_journey_and_failed_verify_returns_card(project, fake, agent
     assert second.signal() == "done"
     record = record_of(project, other["id"])
     assert record.stage == "impl" and record.test_failures == 1 and record.holder is None
+    assert record.test_failure_seq == 1
     assert fake.card_list(other["id"]) == project.cfg.lists["impl"]
     assert top_of(fake, project.cfg.lists["impl"])[0] == other["id"]
     failed = comments_with(fake, other["id"], "kankan: tests failed (1/3)")
@@ -398,6 +409,7 @@ def test_third_test_failure_blocks(project, fake, agents, tmp_path):
     assert data == {"card": card["id"], "stage": "blocked", "test_failures": 3}
     record = record_of(project, card["id"])
     assert record.stage == "blocked" and record.claim_order is None and record.holder is None
+    assert record.test_failure_seq == 3  # teamreview-loop T§3: counts from the older `test_failures`
     assert fake.card_list(card["id"]) == project.cfg.lists["blocked"]
     assert top_of(fake, project.cfg.lists["blocked"])[1] == card["id"]
     found = comments_with(fake, card["id"], "kankan: tests failed (3/3)")

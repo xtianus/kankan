@@ -61,6 +61,7 @@ class Record:
     review_cycle: int = 0
     review_seq: int = 0
     test_failures: int = 0
+    test_failure_seq: int = 0  # teamreview-loop T§3: raised with ``test_failures`` and never reset, like ``review_seq``
     analysis: dict[str, Any] | None = None
     plan: dict[str, Any] | None = None
     conversation: str | None = None

@@ -31,7 +31,8 @@ def test_wheel_installs_and_runs_outside_source_tree(tmp_path, isolated_home, mo
                   "kankan-integration", "kankan-teamreview", "kankan-partners")
         for skill in skills:
             assert f"kankan/skills/{skill}/SKILL.md" in names and f"kankan/skills/{skill}/LOADER.md" in names
-        for resource in ("adapters_default.json", "hooks/pre-push", "scripts/teamreview-run.sh", "systemd/kankan-up@.service"):
+        for resource in ("adapters_default.json", "hooks/pre-push", "scripts/teamreview-run.sh",
+                         "scripts/teamreview-keep.sh", "systemd/kankan-up@.service"):
             assert f"kankan/{resource}" in names
         assert not any(name.startswith("kankan/v2/") for name in names)
         # release-install F§7 test 17: releasing stays in the repository
@@ -65,6 +66,10 @@ def test_wheel_installs_and_runs_outside_source_tree(tmp_path, isolated_home, mo
     output = subprocess.check_output(["bash", str(package / "scripts/teamreview-run.sh"), str(prompt), "--", "cat"],
                                      text=True, cwd=tmp_path)
     assert output == prompt.read_text()
+    (tmp_path / "prompt.md").write_text("review it again")
+    output = subprocess.check_output(["bash", str(package / "scripts/teamreview-keep.sh"), str(tmp_path),
+                                      "output.log", "--", "cat"], text=True, cwd=tmp_path)
+    assert output == "review it again"
     install = subprocess.run([str(kankan), "skill", "install", "--json"], capture_output=True, text=True, cwd=tmp_path)
     assert install.returncode == 0, install.stderr
     for harness in ("claude", "codex"):

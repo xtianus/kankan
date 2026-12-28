@@ -121,6 +121,25 @@ def test_snapshot_has_uncommitted_work_and_author_untouched(agents, tmp_path):
     assert not (snapshot / "extra-review-file").exists()
 
 
+def test_snapshot_diff_shows_the_untracked_files_and_the_author_keeps_its_index(agents):
+    _, agent = activate(agents)
+    author = agent.worktree
+    head = gitutil.out(author, ["rev-parse", "HEAD"])
+    (author / "new file").write_text("new content\n")
+    (author / "sub/dir").mkdir(parents=True)
+    (author / "sub/dir/other").write_text("other content\n")
+    index = Path(gitutil.out(author, ["rev-parse", "--path-format=absolute", "--git-path", "index"]))
+    before = index.read_bytes()
+
+    snapshot = Path(agent.ok("teamreview")["cwd"])
+
+    diff = gitutil.out(snapshot, ["diff", head])
+    assert "+new content" in diff and "+other content" in diff
+    assert gitutil.out(snapshot, ["diff", "--name-only", head]).splitlines() == ["new file", "sub/dir/other"]
+    assert index.read_bytes() == before
+    assert gitutil.out(author, ["diff", "--name-only", "--cached"]) == ""
+
+
 CLAUDE_MATE = ("claude-opus55-high", "claude", "claude-opus-5-5", "high")
 CODEX_MATE = (CODEX, "codex", "gpt-6.1-sol", "high")
 
@@ -136,7 +155,7 @@ def test_every_ticked_harness_is_asked_whoever_asks(agents, tmp_path, monkeypatc
     assert result["skipped"] is None and result["notes"] == []
     assert mates(result) == [CLAUDE_MATE, CODEX_MATE]
     codex = result["teammates"][1]
-    assert codex["argv"][4:6] == ["codex", "exec"]
+    assert codex["argv"][codex["argv"].index("codex"):][:2] == ["codex", "exec"]
     assert codex["argv"][codex["argv"].index("--color") + 1] == "never"
     assert shlex.split(codex["display"]) == codex["argv"]
 
@@ -307,7 +326,7 @@ def test_skip_option_per_phase(agents, skipped_phase, use_default, tmp_path, mon
 
 def test_teamreview_wrapper_redirects_prompt_to_stdin_and_preserves_exit_code(agents, tmp_path, monkeypatch):
     fake_harnesses(tmp_path, monkeypatch)
-    _, agent = activate(agents, kind="merge_request")
+    _, agent = activate(agents, "analysis", kind="merge_request")
     prompt = tmp_path / "a prompt with 'single' and \"double\" quotes.md"
     data = "Review café.\r\nSecond line".encode()
     prompt.write_bytes(data)
@@ -444,7 +463,7 @@ def test_prompt_budget(agents, tmp_path):
     assert [teamreview.budget_minutes(n) for n in (15, 30, 1)] == [10, 20, 1]
     tune.write_value(agents.project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE,
                      "teamreview_timeout_minutes", "30")
-    _, agent = activate(agents)
+    _, agent = activate(agents, "analysis")
     prompt = tmp_path / "prompt"
     prompt.write_bytes(b"request")
     result = agent.ok("teamreview", "--file", str(prompt))
@@ -458,7 +477,7 @@ def test_prompt_budget(agents, tmp_path):
 def test_prompt_and_result_share_one_timeout_read(agents, tmp_path, monkeypatch):
     setting = agents.project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE
     tune.write_value(setting, "teamreview_timeout_minutes", "30")
-    _, agent = activate(agents)
+    _, agent = activate(agents, "analysis")
     prompt = tmp_path / "prompt"
     prompt.write_bytes(b"request")
     original = teamreview._write_prompt
@@ -515,7 +534,7 @@ def test_unreadable_prompt_preserves_snapshot(agents, tmp_path, monkeypatch, kin
 
 @pytest.mark.parametrize("failure", ["open", "write"])
 def test_prompt_write_failure_removes_snapshot(agents, tmp_path, monkeypatch, failure):
-    _, agent = activate(agents)
+    _, agent = activate(agents, "analysis")
     prompt = tmp_path / "prompt"
     prompt.write_text("request")
     original_open = os.open
@@ -560,7 +579,7 @@ def test_prompt_write_failure_removes_snapshot(agents, tmp_path, monkeypatch, fa
 
 
 def test_prompt_cleanup_and_replacement(agents, tmp_path):
-    _, agent = activate(agents)
+    _, agent = activate(agents, "analysis")
     prompt = tmp_path / "prompt"
     prompt.write_text("first")
     first = agent.ok("teamreview", "--file", str(prompt))
@@ -577,8 +596,8 @@ def test_prompt_cleanup_and_replacement(agents, tmp_path):
 
 
 def test_skipped_round_keeps_prompt_until_cleanup(agents, tmp_path):
-    card, agent = activate(agents)
-    item = "skip teamreview in implementation"
+    card, agent = activate(agents, "analysis")
+    item = "skip teamreview in analysis"
     checklists.ensure_items(agents.project.board, agents.project.trello.card(card["id"]),
                             checklists.WORKFLOW, [(item, True)])
     prompt = tmp_path / "prompt"
@@ -593,7 +612,7 @@ def test_skipped_round_keeps_prompt_until_cleanup(agents, tmp_path):
 
 @pytest.mark.parametrize("kind", ["file", "symlink"])
 def test_prompt_mode_and_existing_target_refused(agents, tmp_path, monkeypatch, kind):
-    _, agent = activate(agents)
+    _, agent = activate(agents, "analysis")
     prompt = tmp_path / "prompt"
     prompt.write_text("request")
     first = agent.ok("teamreview", "--file", str(prompt))
@@ -629,7 +648,7 @@ def test_devin_needs_prompt(agents, agent_path, tmp_path, monkeypatch):
     devin = parse_type("devin-gpt63astra-medium", adapters)
     codex = parse_type("codex-gpt61sol-high", adapters)
     monkeypatch.setattr(boardsettings, "teammates", lambda project: [devin, codex])
-    _, agent = activate(agents)
+    _, agent = activate(agents, "analysis")
     result = agent.ok("teamreview")
     assert [t["type"] for t in result["teammates"]] == [codex.name]
     assert result["teammates"][0]["argv"][:2] == ["codex", "exec"]
@@ -722,7 +741,7 @@ def test_devin_custom_full_access_override_skips_custom_teamreview_without_promp
 
 @pytest.mark.parametrize("error_type", [RuntimeError, OSError])
 def test_prepare_cleans_snapshot_on_unexpected_exception(agents, tmp_path, monkeypatch, error_type):
-    _, agent = activate(agents)
+    _, agent = activate(agents, "analysis")
     prompt = tmp_path / "prompt"
     prompt.write_text("request")
     error = error_type("injected teammate failure")

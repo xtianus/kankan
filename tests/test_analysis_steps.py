@@ -1,13 +1,14 @@
 """The analysis step machine (workflow technical §7.3, functional §6.2-§6.3): every form of ``kankan done`` at every
 step, approval ticks, resets and file names. The expected values are written by hand from the step table of §7.3; item
 names are literals, so a misspelt name in the module cannot pass silently."""
+import itertools
 import json
 
 import pytest
 
 from kankan import analysis, checklists
 from kankan.analysis import (Advance, Complete, HandOver, Progress, Refuse, RequestApproval, Upload, bare_done,
-                                hand_over, on_tick)
+                                ends_analysis, hand_over, on_tick)
 from kankan.cards import Record
 
 F, T, P = "functional", "technical", "plan"
@@ -430,3 +431,60 @@ def test_file_name_ok_rejects_empty_topic_and_dotdot():
     assert analysis.file_name_ok(F, "aispecs/_spec_functional.md", "aispecs", "aiplans") is False
     assert analysis.file_name_ok(F, "aispecs/../aispecs/a_spec_functional.md", "aispecs", "aiplans") is False
     assert analysis.file_name_ok(F, "aispecs/a_spec_functional.md", "aispecs", "aiplans") is True
+
+
+# ---------------------------------------------------------------- which hand-over ends the analysis (branch-check T§4)
+
+_SKIP = {F: SKIP_F, T: SKIP_T, P: SKIP_P}
+_AUTO = {F: AUTO_F, T: AUTO_T, P: AUTO_P}
+
+
+def _subsets():
+    return [subset for n in range(4) for subset in itertools.combinations((F, T, P), n)]
+
+
+@pytest.mark.parametrize("selected,automatic", [(selected, automatic) for selected in _subsets()
+                                                for automatic in _subsets() if set(automatic) <= set(selected)])
+def test_only_the_last_hand_over_ends_the_analysis_for_every_selection_and_approval(selected, automatic):
+    """The last selected file ends it, with or without an approval of its own; the earlier ones, a revision of them and
+    an approval's tick do not; the last file handed over again does; a bare ``done`` ends it only when every file is
+    skipped."""
+    options = opts(*[_SKIP[a] for a in (F, T, P) if a not in selected], *[_AUTO[a] for a in automatic])
+    progress = Progress()
+    if not selected:
+        result = bare_done(progress, options)
+        assert isinstance(result, Complete) and ends_analysis("classify", result, options)
+        return
+    for artifact in selected:
+        last = artifact == selected[-1]
+        before = progress.step
+        result = hand_over(progress, [artifact], options)
+        assert isinstance(result, HandOver)
+        assert ends_analysis(before, result, options) is last
+        progress = result.progress
+        if artifact not in automatic:
+            again = hand_over(progress, [artifact], options)
+            assert ends_analysis(progress.step, again, options) is last
+            tick = on_tick(again.progress, artifact, options)
+            progress = tick.progress
+    done = bare_done(progress, options)
+    assert isinstance(done, Complete) and not ends_analysis(progress.step, done, options)
+
+
+@pytest.mark.parametrize("skip_functional", [True, False], ids=["from-classify", "after-functional"])
+@pytest.mark.parametrize("plan_auto", [True, False], ids=["plan-automatic", "plan-approval"])
+def test_the_technical_file_and_the_plan_handed_over_together_end_the_analysis(skip_functional, plan_auto):
+    options = opts(AUTO_T, *([AUTO_P] if plan_auto else []), *([SKIP_F] if skip_functional else [AUTO_F]))
+    progress = Progress()
+    if not skip_functional:
+        first = hand_over(progress, [F], options)
+        assert not ends_analysis(progress.step, first, options)
+        progress = first.progress
+    result = hand_over(progress, [T, P], options)
+    assert isinstance(result, HandOver) and ends_analysis(progress.step, result, options)
+
+
+def test_a_skip_item_ticked_later_makes_the_waiting_hand_over_the_last():
+    result = hand_over(Progress(), [F], {})
+    assert not ends_analysis("classify", result, {})
+    assert ends_analysis("classify", result, opts(SKIP_T, SKIP_P))

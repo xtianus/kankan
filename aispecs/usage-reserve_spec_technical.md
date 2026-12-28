@@ -2,7 +2,7 @@
 
 Implements [usage-reserve F](usage-reserve_spec_functional.md). It builds on [global-pause T](global-pause_spec_technical.md) (the card, its items and its state) and [harness-usage T](harness-usage_spec_technical.md) (the allowances), and changes [agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle), [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type), [workflow T§8.1](workflow_spec_technical.md#81-the-implementer-label), [operations T§2.5](workflowops_spec_technical.md#25-settings) (the settings) and [operations T§9.1](workflowops_spec_technical.md#91-kankan-status).
 
-`Force start` is card [`mEX9ezvX`](https://trello.com/c/mEX9ezvX). "force-start T" is its technical specification, `force-start_spec_technical.md`, which arrives with that card. It is not integrated here, so that card adds the connection with the reserve ([§8](#8-force-start)); that part is not implemented yet.
+`Force start` has its own [functional](force-start_spec_functional.md) and [technical](force-start_spec_technical.md) specifications; "force-start T" is the latter. [§8](#8-force-start) connects it with the reserve.
 
 ## 1. Overview
 
@@ -81,9 +81,9 @@ In `_takers`, the test for held types comes after the obstacles of a type (login
 
 The obstacles of one type move from the loop of `_takers` to a helper that returns the first one: its kind, its text and, for a model check, the status of the check. `_takers` and [§9](#9-the-comment) then judge a type in the same way. The order of the existing reasons does not change.
 
-Held types are never takers. Therefore `roomy_types`, `stale_for`, the free-type shortcut, the review independence and `prefer` see the other types only, as if the held ones did not serve the phase.
+In the regular pass, held types are never takers. Therefore `roomy_types`, `stale_for`, the free-type shortcut, the review independence and `prefer` see the other types only, as if the held ones did not serve the phase. In the second pass of `Force start` ([§8](#8-force-start)), all of them consider the held types like any other.
 
-**The reason.** When there is no taker with room, or every taker is used up, and at least one type is held, the reason is that of the reserve. It comes before every other reason of rules 2 to 4, `harness logged out` and `max reached` included. `READING_USAGE` still wins, because a type with room may yet take the card. The harness named is the held one whose reserve ends first, one with an unknown end last, then the order of the types. `messages.py` builds the text `usage reserved above N%[ until <local time>]` in one function. The waiting reason puts `<harness> ` before it.
+**The reason.** In the regular pass, when there is no taker with room, or every taker is used up, and at least one type is held, the reason is that of the reserve. It comes before every other reason of rules 2 to 4, `harness logged out` and `max reached` included. `READING_USAGE` still wins, because a type with room may yet take the card. The harness named is the held one whose reserve ends first, one with an unknown end last, then the order of the types. `messages.py` builds the text `usage reserved above N%[ until <local time>]` in one function. The waiting reason puts `<harness> ` before it.
 
 `assign` rechecks the choice through `decide`, as today. `activation`, `fall_back`, `limit_reassign` and `agentreports` do not look at reserves: an assignment already made counts as started, and a card they release goes through `choose_type`.
 
@@ -98,7 +98,7 @@ Held types are never takers. Therefore `roomy_types`, `stale_for`, the free-type
 
 F§5 speaks of the harness of the other implementer. A free type of a harness that is reserved or used up counts as able to take over, because it takes cards anyway.
 
-The test runs once on the snapshot and again on the card read live under the project lock. With card `mEX9ezvX`, not implemented yet, a label of a held type also stays when the card's `Force start` is ticked. The rest of the procedure is that of a paused harness.
+The test runs once on the snapshot and again on the card read live under the project lock. A label of a held type also stays when the card's `Force start` is ticked. The rest of the procedure is that of a paused harness.
 
 ## 7. Teammates and partners
 
@@ -116,12 +116,11 @@ Whether a type is free is decided by one function on the adapters, extracted fro
 
 ## 8. `Force start`
 
-This section arrives with card [`mEX9ezvX`](https://trello.com/c/mEX9ezvX) and is not implemented yet. It **implements F§5 "`Force start`"**, and force-start T§6 with the functional tests 21 to 27 of that card.
+**Implements F§5 "`Force start`"**, and [force-start T§6](force-start_spec_technical.md#6-the-usage-reserve) with the functional tests 21 to 27 of `Force start`.
 
 - `forcestart` gets the limit `RESERVE`. `IGNORED` becomes `{SLOTS, RESERVE}` in `analysis`, `impl` and `review`, and `{RESERVE}` in `integration`.
 - With `RESERVE` in `ignored`, `_takers` skips the test for held types and goes on with the tests about room. In `integration` a reserved and busy harness therefore has no room: the card is not offered the item, and a tick does not start a second integrator.
 - `offered`, `stale_for` and the second pass of `decide` need no other change. The regular pass comes first, so a free harness that is not reserved takes the card (F§5). The second pass can meet an old reading of the reserved harness, and then the card waits for one reading before it starts.
-- `forcestart.run` records in its `Watch` the cards that have the item when it ends (`shown`): those that had it in the snapshot and still belong to `offers`, and those for which its creation succeeded. The comment uses this set.
 - A ticked card never gets the reason of the reserve, because the second pass gives its reason. So it gets no comment either.
 
 ## 9. The comment
@@ -134,7 +133,7 @@ This section arrives with card [`mEX9ezvX`](https://trello.com/c/mEX9ezvX) and i
 
 **The journal.** `DispatcherState.reserve_reported`: card → `{"phase", "op", "named", "posted"}`. `named` has the harnesses of the comments of this wait.
 
-**The step `reserve_reports`** runs after `dependency_reports` and before `idle`; with `Force start` (card `mEX9ezvX`, not implemented yet) it runs after `force_start`. Like `_dependency_reports`, it does nothing when `dispatch` is in the cycle's errors or when the dispatcher's lease is no longer its own:
+**The step `reserve_reports`** runs after `force_start`, itself after `dependency_reports`, and before `idle`. Like `_dependency_reports`, it does nothing when `dispatch` is in the cycle's errors or when the dispatcher's lease is no longer its own:
 
 1. An entry is dropped when its card was assigned in this cycle, is held by an instance, is closed or gone, or is not in the list of the entry's phase. This ends the wait.
 2. For each card of `reserve_waits` without an entry, or whose entry, posted or not, lacks one of the held harnesses in `named`, the step writes an entry with a new operation ID, the held harnesses added to `named` and `posted` false.
@@ -147,7 +146,7 @@ An entry stays when the card waits for another reason in between, such as a harn
 **The text.** One line for each held harness, from its `Reserve`: the limit, the windows that hold with the percentage used, rounded down, and the end when it is known. Then:
 - the link of the open `Global Commands` card of the snapshot; the name without a link when there is none, or two;
 - the file of `settings.source("usage_limits")`, or `kankan.tune/config.local.properties`;
-- once card `mEX9ezvX` is in, the sentence about `Force start` when the card is in `CycleReport.force_watch.shown` ([§8](#8-force-start)). The snapshot was read before the item was added, so it cannot tell, and `offers` would name an item whose creation failed.
+- the sentence about `Force start` when the card, read live just before the comment is posted, has the item. The snapshot was read before the step `force_start` added it, and the user may have deleted it since.
 
 ## 10. `kankan status`
 
@@ -180,5 +179,5 @@ All offline, with the fake board, the virtual clock and the fixtures already in 
 - `tests/test_dispatcher_cycle.py`: the order of the steps; the implementer label removed, kept without another type, kept with a used-up or paused other type, kept with a ticked `Force start`; the comment, its text with one and two windows, without a known end, with each properties file, with and without the `Force start` sentence; one comment over many cycles and a restart; a second one for a new harness only; a new wait; a failed post followed by a retry, by `HOLD`, by a harness that becomes only busy and by one more reserved harness; a stop between the post and its record; the item `Force start` that could not be created; a dispatcher without its lease; no comment with a busy, unchecked or unread other harness, and a comment with a logged-out harness whose check is `needed`; a Claude agent at work when the reserve begins, which goes on after the user's answer and takes no other card (F§8 test 12).
 - `tests/test_teamreview.py`, `tests/test_partners.py`, `tests/test_release_find.py`, `tests/test_inspector_dispatch.py`: [§7](#7-teammates-and-partners), with a free type, a used-up harness and the item unticked; a partner already running goes on.
 - `tests/test_status.py`: [§10](#10-kankan-status). `tests/test_init.py`, `tests/test_doctor.py`: the description and the properties files.
-- `tests/test_force_start.py` (with card `mEX9ezvX`): tests 21 to 27 of that card.
-- `tests/test_acceptance_index.py`: the tests of F§8, with 18 to 20 in `LATER` until card `mEX9ezvX` brings them.
+- `tests/test_force_start.py`: tests 21 to 27 of `Force start` and 18 to 20 of F§8.
+- `tests/test_acceptance_index.py`: the tests of F§8.

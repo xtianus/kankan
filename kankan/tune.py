@@ -83,6 +83,7 @@ SETTINGS: list[Setting] = [
     _setting("Tests", "test_command", "shell command; empty: no tests", ""),
     _setting("Tests", "test_timeout", "seconds, >= 1", "1800", kind="int", minimum=1),
     _setting("Tests", "release_prepare_command", "shell command; empty: none", ""),
+    _setting("Tests", "phase_check_command", "shell command; empty: none", ""),
     _setting("Tests", "suite_warden", "yes, no", "yes", kind="bool"),
     _setting("Tests", "suite_turn_folder", "path starting with `/` or `~/`, without `..`", "~/.config/kankan/suitewarden",
              True, kind="user_path"),
