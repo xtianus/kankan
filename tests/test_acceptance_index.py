@@ -12,6 +12,21 @@ from kankan import tune
 ROOT = Path(__file__).resolve().parents[1]
 # Targets are module stems and test names without the test_ prefix.
 ACCEPTANCE = {
+    "question-slots": {
+        1: ("choose_type:a_question_takes_a_free_slot_beside_a_working_instance",
+            "dispatcher_cycle:a_question_starts_a_third_instance_beside_a_waiting_and_a_working_one"),
+        2: ("choose_type:a_question_waits_with_max_reached_when_no_slot_is_free",
+            "dispatcher_cycle:a_question_takes_the_slot_of_a_released_instance"),
+        3: ("choose_type:a_question_takes_a_free_slot_beside_a_working_instance",
+            "dispatcher_cycle:a_question_takes_the_slot_of_a_released_instance"),
+        4: ("dispatcher_cycle:waiting_questions_take_one_free_slot_each",),
+        5: ("dispatcher_cycle:a_question_goes_to_the_idle_instance_before_a_new_one",),
+        6: ("dispatcher_cycle:a_task_card_waits_only_until_the_question_is_answered",),
+        7: ("dispatcher_cycle:the_order_of_the_list_decides_between_a_task_card_and_a_question",),
+        8: ("choose_type:a_question_waits_for_the_same_obstacles_beside_a_working_instance",),
+        9: ("choose_type:a_question_goes_to_the_preferred_of_two_working_types",),
+        10: ("choose_type:a_question_goes_to_a_working_free_type",),
+    },
     "force-start": {
         1: ("force_start:a_busy_agent_offers_the_item_and_the_tick_starts_a_second",),
         2: ("force_start:beyond_the_maximum_the_next_card_waits_for_both_agents",),
@@ -1560,7 +1575,8 @@ SECTIONS = {'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills'
             'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11,
             'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4,
             'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'release-install': 7, 'renormalize': 6, 'usage-reserve': 8,
-            'branch-check': 5, 'teamreview-loop': 9, 'force-start': 7, 'card-cost': 8}
+            'branch-check': 5, 'teamreview-loop': 9, 'force-start': 7, 'card-cost': 8,
+            'question-slots': 4}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
