@@ -1,4 +1,4 @@
-# Faster slow tests: technical specification (not implemented)
+# Faster slow tests: technical specification
 
 Companion of [slow-tests functional](slow-tests_spec_functional.md) (F§). Only files under `tests/` and documentation change: no kankan module, no `kankan/VERSION`, no [board requirement](kanban_requirements.md). It extends [workflow T§21](workflow_spec_technical.md#21-test-strategy) and replaces the last sentence on `tests/test_install_script.py` in [release-install T§10](release-install_spec_technical.md#10-tests).
 

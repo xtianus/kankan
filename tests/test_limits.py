@@ -74,7 +74,8 @@ def label_names(fake, card_id):
 def test_limit_sets_resume_label_and_stale_limit_ignored(project, fake, launchers):
     """A limit screen: ``limited`` (stalled) and `Resume <time>`; a prompt line then the ready screen below the
     message end the limit, remove the label and restore the state; kankan writes nothing because a limit ended. No
-    new instance of the harness starts while one is limited. A stop pending 30 minutes posts `stoplimit-<task>`."""
+    new instance of the harness starts while one is limited. A stop pending 30 minutes posts one
+    `stoplimit-<task>` comment, nothing before 30 minutes and no second one."""
     launcher = launchers()
     card = working(project, fake, launcher)
     pastes = len(launcher.tmux.pastes)
@@ -97,9 +98,18 @@ def test_limit_sets_resume_label_and_stale_limit_ignored(project, fake, launcher
     # a stop pending 30 minutes while limited: one comment with the command that stops it now
     launcher.tmux.show("limit")
     instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "stop_requested", True))
-    assert run_steps(launcher, 1805, seconds=1.0) is False
-    stops = [c for c in fake.card_comments(card["id"]) if "kankan instance recover impl-claude-1 --kill" in c]
-    assert len(stops) == 1 and "stop request pending for 30 minutes" in stops[0]
+
+    def stops():
+        return [c for c in fake.card_comments(card["id"]) if "kankan instance recover impl-claude-1 --kill" in c]
+
+    assert run_steps(launcher, 6, seconds=290) is False
+    # the 7th step runs at 1,740 s, so the sleep after it is the first 5-second one
+    assert run_steps(launcher, 1, seconds=5) is False
+    assert stops() == []
+    assert run_steps(launcher, 13, seconds=5) is False
+    assert len(stops()) == 1 and "stop request pending for 30 minutes" in stops()[0]
+    assert run_steps(launcher, 3, seconds=290) is False
+    assert len(stops()) == 1 and "stop request pending for 30 minutes" in stops()[0]
 
 
 def test_hold_during_a_limit_is_queued_and_sent_on_resumption(project, fake, launchers):

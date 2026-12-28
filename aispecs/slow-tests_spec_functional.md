@@ -1,4 +1,4 @@
-# Faster slow tests (not implemented)
+# Faster slow tests
 
 ## 1. Scope
 

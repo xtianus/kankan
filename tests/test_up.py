@@ -536,7 +536,10 @@ def test_ten_parallel_up_one_dispatcher_no_duplicate_instance(git_repo, fake_tre
     """Agents T§7.1: ten `kankan up` at once start one dispatcher (one session, one holder of ``dispatcher.lock``),
     which starts the one instance the board needs; every `up` waits for its cycle and none fails."""
     project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False, ready_settle_seconds=1,
-                              wait_poll_seconds=2, poll_seconds=2)
+                              wait_poll_seconds=5, poll_seconds=5)
+    # a value below the minimum is replaced by the default (20) without an error
+    settings = Project.open(git_repo).settings
+    assert settings.get("wait_poll_seconds") == 5 and settings.get("poll_seconds") == 5
     monkeypatch.setenv("KANKAN_SCREEN_POLL", "0.2")
     monkeypatch.setenv("KANKAN_TMUX_SOCKET", tmux_server.socket)
     scenarios = tmp_path / "scenarios"
