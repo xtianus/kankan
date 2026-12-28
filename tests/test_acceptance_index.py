@@ -43,7 +43,8 @@ ACCEPTANCE = {
     },
     "release-install": {  # tests 1, 14 and 16 are also checked by hand on GitHub (developer manual §9.1)
         1: ("install_script:a_first_installation_installs_the_wheel_the_skills_and_says_what_next",
-            "install_script:the_real_pipx_installs_and_replaces_the_wheel_of_a_release"),
+            "install_script:the_real_pipx_installs_the_wheel_of_a_release",
+            "install_script:the_real_pipx_replaces_an_installed_version"),
         2: ("install_script:the_script_of_an_older_release_installs_that_release",),
         3: ("install_script:a_missing_tmux_and_an_old_git_are_named_together_with_the_apt_command_for_tmux",
             "install_script:run_through_sudo_the_script_refuses"),
