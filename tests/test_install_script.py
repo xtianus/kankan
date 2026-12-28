@@ -766,7 +766,7 @@ def real_pipx():
 
 def console_script(python, module, function):
     """The command pip writes when the interpreter's path is too long for a first line: a shell wrapper, here with the
-    path quoted for the shell, whatever it holds."""
+    path quoted for the shell. As in pip's, Python reads the path too: one with a backslash may not work."""
     return f"""#!/bin/sh
 '''exec' {shlex.quote(str(python))} "$0" "$@"
 ' '''
