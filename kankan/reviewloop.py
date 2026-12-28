@@ -371,9 +371,8 @@ def delete_sessions(task_folder: Path) -> bool:
     requests = _numbered(folder)
     for directory in requests:  # before looking for the teammates: one that starts later is refused by the wrapper
         _claim(directory)
-    # a live teammate could write its conversation again after the deletion
-    survivors = [pid for directory in requests if not (directory / "exit").exists()
-                 for pid in _end_teammate(directory)]
+    # a live process, also one left by a finished teammate, could write a conversation again after the deletion
+    survivors = [pid for directory in requests for pid in _end_teammate(directory)]
     if survivors:
         return False
     data = _load(folder)

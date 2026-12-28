@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from kankan import (agentcmds, boardconfig, boardsettings, checklists, globalcommands, messages, partners, reviewloop,
-                    stopall, teamreview)
+from kankan import (agentcmds, boardconfig, boardsettings, checklists, globalcommands, messages, partners, procutil,
+                    reviewloop, stopall, teamreview)
 from kankan.config import save_config
 from tests.agent_helpers import CODEX, Agents, configure
 from tests.helpers import bind_project, enable_devin
@@ -830,9 +830,20 @@ def test_the_deletion_withdraws_a_request_never_started(loop):
     assert not list(loop.folder().glob("*/output.log"))
 
 
+def test_a_process_left_by_a_finished_teammate_is_ended(loop):
+    loop.start()
+    argv = loop.first()["teammates"][0]["argv"]
+    folder = argv[2]
+    done = subprocess.run([*argv[:5], "bash", "-c", "setsid sleep 60 & echo answer"], capture_output=True, timeout=20)
+    assert done.returncode == 0
+    marker = f"{reviewloop.DIR_VAR}={folder}"
+    assert procutil.pids_with_env(marker)
+    assert reviewloop.delete_sessions(loop.task_folder()) is True
+    assert procutil.pids_with_env(marker) == []
+
+
 def test_a_survivor_keeps_the_conversations_for_a_retry(loop, monkeypatch):
     answered(loop)
-    (loop.folder() / "1" / "exit").unlink()
     monkeypatch.setattr(reviewloop, "_end_teammate", lambda directory: [1])
     assert reviewloop.delete_sessions(loop.task_folder()) is False
     assert not any(c["session_deleted"] for c in loop.data()["conversations"])
