@@ -607,12 +607,17 @@ def test_nothing_is_touched_once_the_lease_is_lost(project, fake, monkeypatch):
 
 @pytest.mark.parametrize("change", ["done", "archived", "review", "hold"])
 def test_a_card_that_left_the_queue_is_not_offered(project, fake, leases, monkeypatch, change):
-    """The offer reads the card live before it writes (force-start T§4)."""
+    """The offer judges the live read it writes from, the only one it makes (force-start T§4)."""
     busy_card(project, fake, leases)
     card_id = add(project, fake, title="Second")
-    real = forcestart.run
+    real, read, reads = forcestart.run, project.board.card, []
+
+    def counted(asked, fresh):
+        reads.append(asked)
+        return read(asked, fresh)
 
     def changed_meanwhile(*args):
+        monkeypatch.setattr(project.board, "card", counted)
         if change == "hold":
             fake.user_label(card_id, project.cfg.labels["hold"])
         elif change == "archived":
@@ -620,8 +625,10 @@ def test_a_card_that_left_the_queue_is_not_offered(project, fake, leases, monkey
         else:
             fake.user_move(card_id, project.cfg.lists[change])
         real(*args)
+        monkeypatch.setattr(project.board, "card", read)
     monkeypatch.setattr(forcestart, "run", changed_meanwhile)
     assert run(project).errors == {}
+    assert reads == [card_id]
     assert not [c for c in fake.state["checklists"].values()
                 if c["idCard"] == card_id and c["name"] == checklists.USER_COMMANDS]
     assert not events(project, "force_start_offered")
@@ -693,6 +700,23 @@ def test_the_comment_mentions_an_item_of_an_earlier_cycle(project, fake, leases)
     reserve_claude(project, fake)
     run(project)
     assert items(fake, card_id) == [False] and mentions_force_start(fake, card_id)
+
+
+def test_the_comment_does_not_mention_an_item_just_deleted(project, fake, leases, monkeypatch):
+    """usage-reserve T§9: the user deletes the item after the snapshot of the poll that posts the comment."""
+    busy_card(project, fake, leases)
+    card_id = add(project, fake, title="Second")
+    run(project)
+    assert items(fake, card_id) == [False]
+    reserve_claude(project, fake)
+    real = forcestart.run
+
+    def deleted_meanwhile(*args):
+        forcestart.clear(project, card_id)
+        real(*args)
+    monkeypatch.setattr(forcestart, "run", deleted_meanwhile)
+    run(project)
+    assert items(fake, card_id) == [] and not mentions_force_start(fake, card_id)
 
 
 def test_a_free_harness_takes_the_card_of_a_reserved_one(project, fake):

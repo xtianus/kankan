@@ -3,7 +3,7 @@ adding the checklists and items kankan owns."""
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Callable
 
 from kankan.trello import Card, CheckItem, Checklist
 
@@ -98,20 +98,22 @@ def do_not_use_items(phase_harnesses: dict[str, list[str]]) -> list[str]:
             for phase in _PHASES for harness in phase_harnesses.get(phase, [])]
 
 
-def ensure_items(board: BoardReader, card: Card, checklist: str, wanted: list[tuple[str, bool]]) -> None:
+def ensure_items(board: BoardReader, card: Card, checklist: str, wanted: list[tuple[str, bool]],
+                 accept: Callable[[Card], bool] | None = None) -> bool:
     """Add to the card's checklist ``checklist`` the ``wanted`` items (name, ticked) it lacks, creating the checklist
     when no checklist of that name exists. The tick of an item already present is never changed (workflow functional
     §4.3), and a missing item is added unticked or ticked as asked. ``card`` says what to look for; before each write
     the card is read again, so an item or a checklist added meanwhile (by the user, or by an interrupted earlier call)
-    is not added twice. A card that is gone needs nothing."""
+    is not added twice. A card that is gone needs nothing, and neither does one that ``accept``, asked about each of
+    those reads, refuses: the answer is then False, otherwise True."""
     from kankan.boardreader import LIVE
     client = board.client
     for name, ticked in wanted:
         if find(card, checklist, name) is not None:
             continue
         current = board.card(card.id, LIVE)
-        if current is None:
-            return
+        if current is None or (accept is not None and not accept(current)):
+            return False
         card = current
         if find(card, checklist, name) is not None:
             continue
@@ -122,3 +124,4 @@ def ensure_items(board: BoardReader, card: Card, checklist: str, wanted: list[tu
             pos = position_above(card, WORKFLOW) if checklist == USER_COMMANDS else None
             target = client.create_checklist(card.id, checklist, pos=pos)
         client.create_check_item(target.id, name, ticked, card_id=card.id)
+    return True

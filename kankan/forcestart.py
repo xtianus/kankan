@@ -26,11 +26,9 @@ IGNORED: dict[str, frozenset[str]] = {"analysis": frozenset({SLOTS, RESERVE}), "
 @dataclass
 class Watch:
     """What one dispatch walk observed about the offer (force-start T§3): the unheld cards to offer the item to, and
-    those that wait for something a tick does not ignore. ``run`` adds in ``shown`` the cards of ``offers`` that have the
-    item when it ends."""
+    those that wait for something a tick does not ignore."""
     offers: set[str] = field(default_factory=set)
     others: set[str] = field(default_factory=set)
-    shown: set[str] = field(default_factory=set)
 
 
 def present(card: Card) -> bool:
@@ -70,23 +68,21 @@ def run(project: Project, snapshot: Snapshot, records: Mapping[str, Record], con
     ``watch`` and is not held in ``records``, so its item stays for the launcher. An error of one card is logged and
     the next cycle compares again."""
     phase_lists = {project.cfg.lists[phase] for phase in IGNORED}
+    hold = project.cfg.labels["hold"]
     for card_id in sorted(watch.offers):
         card = snapshot.cards.get(card_id)
-        if card is None:
+        if card is None or present(card):
             continue
-        if present(card):
-            watch.shown.add(card_id)
-            continue
+
+        def queued(live: Card, list_id: str = card.list_id) -> bool:
+            return not live.closed and live.list_id == list_id and hold not in live.label_ids
         try:
-            live = project.board.card(card_id, LIVE)
-            if live is None or live.closed or live.list_id != card.list_id \
-                    or project.cfg.labels["hold"] in live.label_ids:
+            if not checklists.ensure_items(project.board, card, checklists.USER_COMMANDS,
+                                           [(checklists.FORCE_START, False)], queued):
                 continue  # it left the queue since the snapshot: the next cycle decides
-            checklists.ensure_items(project.board, live, checklists.USER_COMMANDS, [(checklists.FORCE_START, False)])
         except KankanError as err:
             project.log("force_start_failed", card=card_id, error=err.message)
             continue
-        watch.shown.add(card_id)
         project.log("force_start_offered", card=card_id)
     for card in list(snapshot.cards.values()):
         if card.closed or card.id in control_cards or not present(card):

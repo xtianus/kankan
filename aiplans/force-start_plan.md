@@ -52,6 +52,7 @@ Steps 1 to 4 each start with their tests, seen failing before the code is writte
 - `kankan/forcestart.py`
 - `kankan/messages.py`
 - `tests/test_acceptance_index.py`
+- `tests/test_checklists.py`
 - `tests/test_choose_type.py`
 - `tests/test_dispatcher_cycle.py`
 - `tests/test_eligibility.py`

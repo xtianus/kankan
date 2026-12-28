@@ -81,9 +81,9 @@ In `_takers`, the test for held types comes after the obstacles of a type (login
 
 The obstacles of one type move from the loop of `_takers` to a helper that returns the first one: its kind, its text and, for a model check, the status of the check. `_takers` and [§9](#9-the-comment) then judge a type in the same way. The order of the existing reasons does not change.
 
-Held types are never takers, except in the second pass of `Force start` ([§8](#8-force-start)). Therefore `roomy_types`, `stale_for`, the free-type shortcut, the review independence and `prefer` see the other types only, as if the held ones did not serve the phase.
+In the regular pass, held types are never takers. Therefore `roomy_types`, `stale_for`, the free-type shortcut, the review independence and `prefer` see the other types only, as if the held ones did not serve the phase. In the second pass of `Force start` ([§8](#8-force-start)), all of them consider the held types like any other.
 
-**The reason.** When there is no taker with room, or every taker is used up, and at least one type is held, the reason is that of the reserve. It comes before every other reason of rules 2 to 4, `harness logged out` and `max reached` included. `READING_USAGE` still wins, because a type with room may yet take the card. The harness named is the held one whose reserve ends first, one with an unknown end last, then the order of the types. `messages.py` builds the text `usage reserved above N%[ until <local time>]` in one function. The waiting reason puts `<harness> ` before it.
+**The reason.** In the regular pass, when there is no taker with room, or every taker is used up, and at least one type is held, the reason is that of the reserve. It comes before every other reason of rules 2 to 4, `harness logged out` and `max reached` included. `READING_USAGE` still wins, because a type with room may yet take the card. The harness named is the held one whose reserve ends first, one with an unknown end last, then the order of the types. `messages.py` builds the text `usage reserved above N%[ until <local time>]` in one function. The waiting reason puts `<harness> ` before it.
 
 `assign` rechecks the choice through `decide`, as today. `activation`, `fall_back`, `limit_reassign` and `agentreports` do not look at reserves: an assignment already made counts as started, and a card they release goes through `choose_type`.
 
@@ -121,7 +121,6 @@ Whether a type is free is decided by one function on the adapters, extracted fro
 - `forcestart` gets the limit `RESERVE`. `IGNORED` becomes `{SLOTS, RESERVE}` in `analysis`, `impl` and `review`, and `{RESERVE}` in `integration`.
 - With `RESERVE` in `ignored`, `_takers` skips the test for held types and goes on with the tests about room. In `integration` a reserved and busy harness therefore has no room: the card is not offered the item, and a tick does not start a second integrator.
 - `offered`, `stale_for` and the second pass of `decide` need no other change. The regular pass comes first, so a free harness that is not reserved takes the card (F§5). The second pass can meet an old reading of the reserved harness, and then the card waits for one reading before it starts.
-- `forcestart.run` records in its `Watch` the cards that have the item when it ends (`shown`): those that had it in the snapshot and still belong to `offers`, and those for which its creation succeeded. The comment uses this set.
 - A ticked card never gets the reason of the reserve, because the second pass gives its reason. So it gets no comment either.
 
 ## 9. The comment
@@ -147,7 +146,7 @@ An entry stays when the card waits for another reason in between, such as a harn
 **The text.** One line for each held harness, from its `Reserve`: the limit, the windows that hold with the percentage used, rounded down, and the end when it is known. Then:
 - the link of the open `Global Commands` card of the snapshot; the name without a link when there is none, or two;
 - the file of `settings.source("usage_limits")`, or `kankan.tune/config.local.properties`;
-- the sentence about `Force start` when the card is in `CycleReport.force_watch.shown` ([§8](#8-force-start)). The snapshot was read before the item was added, so it cannot tell, and `offers` would name an item whose creation failed.
+- the sentence about `Force start` when the card, read live just before the comment is posted, has the item. The snapshot was read before the step `force_start` added it, and the user may have deleted it since.
 
 ## 10. `kankan status`
 

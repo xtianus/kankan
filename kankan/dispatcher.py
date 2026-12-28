@@ -2010,8 +2010,9 @@ def _reserve_reports(cycle: Cycle) -> None:
         return
     for card_id, entry in dispatcherstate.update(project.paths, advance).items():
         try:
-            project.trello.comment_once(card_id, reserve_text(project, cycle.snapshot, waits[card_id],
-                                                               card_id in cycle.report.force_watch.shown),
+            live = project.board.card(card_id, LIVE)  # the snapshot predates the step `force_start`
+            force = live is not None and forcestart.present(live)
+            project.trello.comment_once(card_id, reserve_text(project, cycle.snapshot, waits[card_id], force),
                                         f"reserve-{entry['op']}")
         except KankanError as err:
             project.log("reserve_comment_failed", card=card_id, error=err.message)

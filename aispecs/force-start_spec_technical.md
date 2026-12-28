@@ -72,13 +72,11 @@ The waiting reason cannot be the test. `_takers` answers `harness logged out` wh
 | any other reason except `READING_USAGE` | `others` |
 | `READING_USAGE`, or a type, whether or not the assignment then succeeded | nothing: the item is left as it is in this cycle |
 
-`Watch.shown` is filled by the step of [§4](#4-the-step-force_start): the cards of `offers` that have the item when it ends.
-
 ## 4. The step `force_start`
 
 **Implements F§2 and F§4.** It runs after `dependency_reports` and before `reserve_reports` and `idle`. Like `_dependency_reports`, it does nothing when `dispatch` is in the cycle's errors or when the dispatcher's lease is no longer its own. It works on the snapshot and the records the `dispatch` step read, and does two things.
 
-**Adding.** For each card of `offers` without the item, the card is first read live and skipped when it is gone, closed, in another list or on `HOLD`: the next cycle decides. Otherwise `checklists.ensure_items(board, card, USER_COMMANDS, [(FORCE_START, False)])` creates the checklist above `Workflow` when it is missing, reads the card live before writing, and never changes a tick. A card that has the item already, or whose item is created, is added to `Watch.shown`; one whose creation failed is not.
+**Adding.** For each card of `offers` without the item, `checklists.ensure_items(board, card, USER_COMMANDS, [(FORCE_START, False)], accept)` reads the card live, creates the checklist above `Workflow` when it is missing, and never changes a tick. `accept` judges that same live read, the one the writes start from: nothing is written when the card is gone, closed, in another list or on `HOLD`, and the next cycle decides.
 
 **Deleting.** For each open card of the snapshot that has the item and is no control card, the first row that applies:
 
@@ -113,7 +111,7 @@ An assignment that ends before the activation (`release_unsent`: the card is no 
 - **`Integration`:** when a slot and a reserve are both missing, `roomy_types` with `{RESERVE}` is empty, so the card is not offered the item (F§7 test 26).
 - The rule that removes the implementer label of a reserved harness (`_replaceable`) skips a card whose item is ticked (F§3).
 - Teammates and partners never read `IGNORED`, so the reserve stays in force for them.
-- **The reserve's comment** mentions `Force start` only on a card that has the item. `reserve_reports` runs after `force_start` and adds the sentence for the cards in `CycleReport.force_watch.shown`. A look at the snapshot alone would leave the sentence out of every first comment.
+- **The reserve's comment** mentions `Force start` only on a card that has the item. `reserve_reports` runs after `force_start` and reads the card live just before it posts. A look at the snapshot would leave the sentence out of every first comment, and would name an item the user has just deleted.
 
 ## 7. Known limits
 
@@ -125,7 +123,7 @@ An assignment that ends before the activation (`release_unsent`: the card is no 
 
 All offline, with the fake board and the fixtures already in these files.
 
-- `tests/test_choose_type.py`: the second pass for a busy harness, for a reached maximum and for both; every rule that must still hold in it (agent items, implementer label, pause, login, model check, cost, not starting, `limited`, used up), with its reason; the regular pass first, in review also against a more independent busy type; `READING_USAGE` of either pass and `stale_for` after each; `Integration` unchanged by a tick. For `offered`: one row for each case of F§2, including the two in which the waiting reason hides a busy type, and an unknown and a used-up allowance.
+- `tests/test_choose_type.py`: the second pass for a busy harness, for a reached maximum and for both; every rule that must still hold in it (agent items, implementer label, pause, login, model check, cost, not starting, `limited`, used up), with its reason; the regular pass first, in review also against a more independent busy type; `READING_USAGE` of either pass and `stale_for` after each; in `Integration`, a tick that gets past a reserve but never past a working integrator or the maximum. For `offered`: one row for each case of F§2, including the two in which the waiting reason hides a busy type, and an unknown and a used-up allowance.
 - `tests/test_force_start.py` (new), full cycles: the item appears in the cycle in which the card waits, with and without the checklist, for the three kinds of card; the tick starts a second instance beyond the maximum; two ticked cards of one walk, without and with common files; a tick removed between the snapshot and the assignment; each row of the table of [§4](#4-the-step-force_start); a tick made between the snapshot and the live read is kept; a card moved, archived or put on `HOLD` between the snapshot and the offer gets nothing; a Trello error on one card does not stop the next, and the next cycle completes the work; nothing is touched when `dispatch` failed or while usage is being read; the extra instance is stopped once idle.
 - `tests/test_launcher_activation.py`: the item, ticked or not, goes at the activation; a failed deletion stays in `after_lock` and `finish` completes it; a card without the item has the same steps as before; a refused activation keeps the tick.
 - `tests/test_dispatcher_cycle.py`: the order of the steps. There and in `tests/test_eligibility.py`, the callers of `decide` read `.result`.
