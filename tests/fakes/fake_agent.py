@@ -13,7 +13,8 @@ is not a new-conversation command) consumes the next step:
    "sleep": seconds, "limit_text": "...", "spawn": "plain|setsid", "exit": true, "text": "...",
    "final_screen": "logged_out|blocked|..." (instead of ready after the step),
    "drop_prompt": true (consumes the step but ignores the input), "silent_work": true (omits OSC working)}
-Top-level options include "start_screen" (instead of ready at startup), "status": true (Codex OSC),
+Top-level options include "start_screen" (instead of ready at startup), "status_line": false
+(the status line command does not run; default true), "status": true (Codex OSC),
 "splash": seconds (discard input while loading), "startup_blip": true or seconds (a startup busy period),
 "status_values": {"idle": "..."} (overrides OSC values), "drop_new_conversation": true (ignore /new), and
 "retirement": seconds (Codex's model retirement notice, shown that long after the agent first looks ready; a step's
@@ -551,7 +552,7 @@ def status_line(scenario, log, step=None):
     """With ``--settings`` naming a status line command (kankan's cache reporter), run it as Claude Code does, with
     ``prompt_cache.expires_at`` = now + the step's or else the scenario's ``cache_seconds`` (default 3600; ``null``
     reports no cache)."""
-    if "--settings" not in sys.argv:
+    if not scenario.get("status_line", True) or "--settings" not in sys.argv:
         return
     try:
         settings = json.loads(sys.argv[sys.argv.index("--settings") + 1])
