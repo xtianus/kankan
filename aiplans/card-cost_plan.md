@@ -8,7 +8,13 @@ F§ and T§ below refer to these two files.
 
 ## Integration branch check
 
-Checked against `kankan-agents` at `fdc737d` (version 0.3.32). The files most likely to change meanwhile are `kankan/launcher.py`, `kankan/partners.py`, `kankan/dispatcher.py` and `kankan/messages.py`. Before starting, check that the call points of T§3.3 and the single deletion of finished records in `cards._complete` (T§7.1) are still as described.
+Checked against `kankan-agents` at `943b0a8` (version 0.3.44), which is merged into the card branch. The call points of T§3.3 and the single deletion of finished records in `cards._complete` (T§7.1) are as described. What changed since the first check:
+
+- **Team review loop.** Implementation rounds keep their conversations under known sessions, in `loop.json`, and `partners.delete_task_sessions` deletes them. They are counted there (T§5.1). The recording of rounds by folder and time (T§5.2) remains for analysis.
+- **Renamed helpers.** `resolve_store`, `owned_session`, `has_placeholder` and `extract_codex_thread_id` are public in `partners`, and `reviewloop` uses them.
+- **Dispatcher.** `force_start` and `reserve_reports` follow `dependency_reports`. The step `costs` comes after them, before `idle`.
+- **Found while checking.** The snapshot folder is the same for the next card of an instance, so the readers leave out sessions started after the window (T§2.1).
+- **Version check.** `kankan done` runs `kankan.tune/check-version.py`, which requires a version above that of the integration branch.
 
 ## Order
 
@@ -30,7 +36,7 @@ Steps 1 to 3 do not depend on each other. Step 4 needs 1 and 2, step 5 needs 3 a
 
 ### 3. Teammates keep their conversation until it is counted
 
-- Add `teamreview_unsaved` to `Adapter`, its validation and the shipped values. `teammates` can leave these arguments out, `releasefind` keeps them (T§5). They are left out only from step 4 on, when the round is recorded.
+- Add `teamreview_unsaved` to `Adapter`, its validation and the shipped values, and the function that removes these arguments from a command. `releasefind` keeps them, and so do the commands of the team review until step 4, which removes them when the round is recorded (T§5.2).
 - Before relying on it, run one minimal read-only teammate of Claude Code and one of Codex without the arguments, check that the records appear for the working folder, and delete these two sessions.
 - **Files:** `kankan/adapters.py`, `kankan/adapters_default.json`, `kankan/teamreview.py`, `tests/test_adapters_v2.py`, `tests/test_teamreview.py`, `tests/test_release_find.py`.
 
@@ -39,11 +45,12 @@ Steps 1 to 3 do not depend on each other. Step 4 needs 1 and 2, step 5 needs 3 a
 - Launcher: the calls of the table in T§3.3. `give_back` passes `worked=False` through `end_task`.
 - `qa_answer.make_task`: the change of row after the transaction.
 - Partners: `row` in the attempt, its entry at the start, the count at the end of the runner and before deletion (T§4).
-- `teamreview.prepare`: the round, then the commands without the unsaved arguments (T§5). The deletion of the sessions belongs in the same commit: without it, conversations would be left behind.
+- `reviewloop`: the new fields of `loop.json`, the entries at the start of a round and the count before the deletion (T§5.1).
+- `teamreview.prepare`: the round outside the loop, then the commands without the unsaved arguments (T§5.2). The deletion of the sessions belongs in the same commit: without it, conversations would be left behind.
 - `cards._complete` and `unheld._question_impl`: the finish (T§7.1).
 - Dispatcher: the step `costs`, with settling and deletion (T§6).
-- `kankan destroy`: the pending rounds (T§5).
-- **Files:** `kankan/launcher.py`, `kankan/qa_answer.py`, `kankan/partners.py`, `kankan/teamreview.py`, `kankan/cards.py`, `kankan/unheld.py`, `kankan/dispatcher.py`, `kankan/destroy.py`, `kankan/costs.py`, `tests/fakes/fake_partner.py`, `tests/partner_helpers.py`, `tests/test_costs.py`, `tests/test_launcher_activation.py`, `tests/test_launcher_resume.py`, `tests/test_launcher_stop.py`, `tests/test_limit_reassign.py`, `tests/test_partner_runner.py`, `tests/test_partner_ending.py`, `tests/test_teamreview.py`, `tests/test_qa_answer.py`, `tests/test_question_cards.py`, `tests/test_dispatcher_cycle.py`, `tests/test_destroy_final.py`.
+- `kankan destroy`: the pending rounds (T§5.2).
+- **Files:** `kankan/launcher.py`, `kankan/qa_answer.py`, `kankan/partners.py`, `kankan/reviewloop.py`, `kankan/teamreview.py`, `kankan/cards.py`, `kankan/unheld.py`, `kankan/dispatcher.py`, `kankan/destroy.py`, `kankan/costs.py`, `tests/fakes/fake_partner.py`, `tests/partner_helpers.py`, `tests/test_costs.py`, `tests/test_launcher_activation.py`, `tests/test_launcher_resume.py`, `tests/test_launcher_stop.py`, `tests/test_limit_reassign.py`, `tests/test_partner_runner.py`, `tests/test_partner_ending.py`, `tests/test_teamreview.py`, `tests/test_teamreview_loop.py`, `tests/test_qa_answer.py`, `tests/test_question_cards.py`, `tests/test_dispatcher_cycle.py`, `tests/test_destroy_final.py`.
 
 ### 5. File and comment on the finished card
 
@@ -69,7 +76,7 @@ Steps 1 to 3 do not depend on each other. Step 4 needs 1 and 2, step 5 needs 3 a
 ### 8. Verification
 
 - Create the worktree's own `.venv` when it is missing, then run `.venv/bin/mypy`.
-- Run the tests that the card's workflow allows. For `full`, the whole suite in parallel, as in `AGENTS.md`.
+- Run the tests that the card's workflow allows. For `full`, the whole suite through the suite warden (`kankan suite submit`).
 - With a copy of a real ledger folder, or one card on the test board, compare `kankan cost` with the attached file.
 
 ## Risks
@@ -102,6 +109,7 @@ Steps 1 to 3 do not depend on each other. Step 4 needs 1 and 2, step 5 needs 3 a
 - `kankan/messages.py`
 - `kankan/partners.py`
 - `kankan/qa_answer.py`
+- `kankan/reviewloop.py`
 - `kankan/teamreview.py`
 - `kankan/tokenusage.py`
 - `kankan/unheld.py`
@@ -127,4 +135,5 @@ Steps 1 to 3 do not depend on each other. Step 4 needs 1 and 2, step 5 needs 3 a
 - `tests/test_question_cards.py`
 - `tests/test_release_find.py`
 - `tests/test_teamreview.py`
+- `tests/test_teamreview_loop.py`
 - `tests/test_tokenusage.py`
