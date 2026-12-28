@@ -787,6 +787,43 @@ def test_an_old_command_is_refused_while_the_snapshot_is_replaced(loop, monkeypa
     assert ran
 
 
+def test_a_teammate_still_running_is_ended_before_the_snapshot_is_replaced(loop, monkeypatch):
+    answered(loop)
+    second = loop.further(2, 1)
+    loop.behaviour({"claude": {"sleep": 60}})
+    argv, original, seen = second["teammates"][0]["argv"], teamreview._snapshot, []
+    marker = f"{reviewloop.DIR_VAR}={argv[2]}"
+    process = subprocess.Popen(argv, cwd=second["cwd"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               start_new_session=True)
+
+    def look(*args, **kwargs):
+        seen.append(procutil.pids_with_env(marker))
+        return original(*args, **kwargs)
+
+    try:
+        output = Path(argv[2]) / "output.log"
+        end = time.monotonic() + 10
+        while not (output.exists() and output.stat().st_size) and time.monotonic() < end:
+            time.sleep(0.02)
+        assert procutil.pids_with_env(marker)
+        monkeypatch.setattr(teamreview, "_snapshot", look)
+        assert loop.further(2, 1)["not_continued"][0]["reason"] == messages.TEAMREVIEW_DISCARDED
+        assert seen == [[]]
+    finally:
+        process.kill()
+        process.wait()
+
+
+def test_a_teammate_that_survives_keeps_the_snapshot(loop, monkeypatch):
+    answered(loop)
+    second = loop.further(2, 1)
+    kept = Path(second["cwd"], "kept")
+    kept.touch()
+    monkeypatch.setattr(reviewloop, "_end_teammate", lambda directory: [7] if directory.name == "1" else [])
+    assert status_of(loop.run("--round", "2")) == ("needs_action", messages.TEAMREVIEW_STILL_RUNNING.format(pids="7"))
+    assert kept.exists()
+
+
 def test_a_skipped_repeat_withdraws_the_old_commands(loop):
     answered(loop)
     second = loop.further(2, 1)

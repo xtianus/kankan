@@ -130,13 +130,23 @@ def _claim(directory: Path) -> bool:
 
 
 def withdraw(paths: Paths, instance: str, task_folder: Path) -> None:
-    """Withdraw every request of the loop, before the snapshot they were issued for is replaced."""
+    """Withdraw every request of the loop and end the teammates still running, before the snapshot they were issued for
+    is replaced."""
     with partners.partner_lock(paths, instance):
         try:
-            for directory in _numbered(task_folder / FOLDER):
-                _claim(directory)
+            survivors = _withdraw_all(_numbered(task_folder / FOLDER))
         except OSError as err:
             raise KankanError(Status.INTERNAL_ERROR, messages.TEAMREVIEW_RECORD_FAILED.format(error=err)) from err
+    if survivors:
+        raise KankanError(Status.NEEDS_ACTION, messages.TEAMREVIEW_STILL_RUNNING.format(
+            pids=", ".join(map(str, survivors))))
+
+
+def _withdraw_all(requests: Sequence[Path]) -> list[int]:
+    """Returns the teammates' processes that survive."""
+    for directory in requests:  # before looking for the teammates: one that starts later is refused by the wrapper
+        _claim(directory)
+    return [pid for directory in requests for pid in _end_teammate(directory)]
 
 
 def _find_session(folder: Path, conversation: dict[str, Any]) -> Optional[str]:
@@ -375,12 +385,8 @@ def delete_sessions(task_folder: Path) -> bool:
     """End the teammates still running and delete the kept conversations; False when something is left for a retry. The
     caller holds the partner lock."""
     folder = task_folder / FOLDER
-    requests = _numbered(folder)
-    for directory in requests:  # before looking for the teammates: one that starts later is refused by the wrapper
-        _claim(directory)
     # a live process, also one left by a finished teammate, could write a conversation again after the deletion
-    survivors = [pid for directory in requests for pid in _end_teammate(directory)]
-    if survivors:
+    if _withdraw_all(_numbered(folder)):
         return False
     data = _load(folder)
     left = [conversation for conversation in data["conversations"] if not conversation["session_deleted"]]

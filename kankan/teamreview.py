@@ -334,7 +334,7 @@ def prepare(ctx: AgentContext, prompt_file: Path | None = None, *, round_number:
         prompt_data = _read_prompt(prompt_file) if prompt_file is not None else None
         fixes_data = _read_prompt(fixes_file) if fixes_file is not None else None
         check_data = {number: _read_prompt(path) for number, path in options.checks.items()} if options else {}
-        if ctx.phase == "impl":  # old requests must not run against the new snapshot
+        if ctx.phase == "impl":  # no old request may run against the new snapshot
             reviewloop.withdraw(project.paths, ctx.instance,
                                 partners.task_dir(project.paths, ctx.instance, str(ctx.task["id"])))
         path = _snapshot(project, ctx.instance, _path(project, ctx.instance))

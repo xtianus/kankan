@@ -1328,6 +1328,8 @@ TEAMREVIEW_CHECK_USAGE = "`--check` takes <conversation>=<prompt>: {value}"
 TEAMREVIEW_CHECK_UNKNOWN = "conversation {conversation} had no request in round {round}"
 TEAMREVIEW_CHECK_TWICE = "conversation {conversation} is given twice"
 TEAMREVIEW_RECORD_FAILED = "cannot write the team review requests: {error}"
+TEAMREVIEW_STILL_RUNNING = ("teammates of an earlier round cannot be ended (processes {pids}): "
+                            "end them, then run the round again")
 TEAMREVIEW_NOT_SELECTED = "no longer selected with the same model and effort"
 TEAMREVIEW_NOT_CONTINUABLE = "{harness}: configured without continuing"
 TEAMREVIEW_NOT_KEPT = "conversation not kept"
