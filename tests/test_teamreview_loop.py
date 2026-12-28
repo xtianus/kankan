@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from kankan import (agentcmds, boardconfig, boardsettings, checklists, globalcommands, messages, partners, procutil,
-                    reviewloop, stopall, teamreview)
+from kankan import (agentcmds, auditlog, boardconfig, boardsettings, checklists, globalcommands, launcher, messages,
+                    partners, procutil, reviewloop, stopall, teamreview)
 from kankan.config import save_config
 from tests.agent_helpers import CODEX, Agents, configure
 from tests.helpers import bind_project, enable_devin
@@ -1020,3 +1020,111 @@ def test_analysis_task_data_has_no_rounds(loop):
     card = loop.agents.fake.add_card(loop.project.cfg.lists["analysis"], "Analyse")
     agent = loop.agents.activate(card, "analysis")
     assert "teamreview_rounds" not in agent.ok("task")["workflow"]
+
+
+def end_task(loop):
+    ended = launcher.Launcher(loop.project, None, loop.agent.instance)
+    ended.lease = loop.agent.lease
+    ended.task = dict(loop.agent.state().task)
+    ended.end_task(clear_prefix=False)
+    return ended
+
+
+def test_the_end_of_a_task_ends_the_teammates_before_removing_the_snapshot(loop, monkeypatch):
+    loop.select(CLAUDE_MATE)
+    loop.behaviour({"claude": {"sleep": 60}})
+    loop.start()
+    result = loop.first()
+    [mate] = result["teammates"]
+    marker = f"{reviewloop.DIR_VAR}={mate['argv'][2]}"
+    process = subprocess.Popen(mate["argv"], cwd=result["cwd"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                               start_new_session=True)
+    original, seen = teamreview.remove_snapshot, []
+
+    def look(*args):
+        seen.append((procutil.pids_with_env(marker), (Path(mate["argv"][2]) / "started").is_dir()))
+        return original(*args)
+
+    try:
+        output = Path(mate["argv"][2]) / "output.log"
+        end = time.monotonic() + 10
+        while not (output.exists() and output.stat().st_size) and time.monotonic() < end:
+            time.sleep(0.02)
+        assert procutil.pids_with_env(marker)
+        monkeypatch.setattr(teamreview, "remove_snapshot", look)
+        end_task(loop)
+        assert seen == [([], True)]
+        assert not Path(result["cwd"]).exists()
+    finally:
+        process.kill()
+        process.wait()
+
+
+def test_a_teammate_that_survives_the_end_of_its_task_keeps_the_snapshot(loop, monkeypatch):
+    loop.start()
+    result = loop.first()
+    monkeypatch.setattr(reviewloop, "_end_teammate", lambda directory: [7])
+    ended = end_task(loop)
+    assert Path(result["cwd"]).exists()
+    assert ended.task is None and loop.agent.state().task is None
+    assert [r for r in auditlog.read(loop.project.paths) if r["event"] == "teamreview_removal_deferred"]
+
+
+def test_a_session_that_cannot_be_read_is_retried(loop, monkeypatch):
+    loop.select(CODEX)
+    loop.start()
+    loop.answer(loop.first())
+    log = loop.folder() / "1" / "output.log"
+    session = partners.extract_codex_thread_id(log)
+    transcript = loop.transcript({**loop.data()["conversations"][0], "session": session})
+    original = Path.open
+
+    def unreadable(path, *args, **kwargs):
+        if path == log:
+            raise PermissionError("no")
+        return original(path, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "open", unreadable)
+        assert reviewloop.delete_sessions(loop.task_folder()) is False
+        assert not loop.data()["conversations"][0]["session_deleted"] and transcript.exists()
+        [refused] = loop.further(2, 1)["not_continued"]
+        assert refused["reason"] == messages.TEAMREVIEW_NOT_KEPT
+    assert reviewloop.delete_sessions(loop.task_folder()) is True
+    assert not transcript.exists()
+
+
+def test_a_failed_audit_entry_leaves_the_round_usable(loop, monkeypatch):
+    loop.start()
+    original = agentcmds.AgentContext.log
+
+    def log(self, event, **fields):
+        if event == "teamreview_round":
+            raise OSError("audit")
+        original(self, event, **fields)
+
+    monkeypatch.setattr(agentcmds.AgentContext, "log", log)
+    first = loop.first()
+    assert Path(first["cwd"]).exists() and len(loop.data()["rounds"]) == 1
+    loop.answer(first)
+    assert loop.further(2, 1)["round"] == 2
+
+
+@pytest.mark.parametrize("command", [["claude-{model}"], ["x{{claude}}", "--model", "{model}"]])
+def test_an_executable_found_only_after_expansion_is_available(loop, command):
+    loop.select(CLAUDE_MATE)
+    model = boardsettings.teammates(loop.project)[0].model
+    found = command[0].format(model=model)
+    (loop.bin / found).write_text((loop.bin / "claude").read_text())
+    (loop.bin / found).chmod(0o755)
+    common = [*command, "--effort", "{effort}"]
+    override(loop, {"claude": {"teamreview": common, "teamreview_keep": [*common, "--session-id", "{partner_session}"],
+                               "teamreview_continue": [*common, "--resume", "{session}"]}})
+    card = loop.agents.fake.add_card(loop.project.cfg.lists["analysis"], "Analyse")
+    loop.agent = loop.agents.activate(card, "analysis")
+    assert [mate["type"] for mate in loop.first()["teammates"]] == [CLAUDE_MATE]
+    loop.agents.release_all()
+    loop.start()
+    loop.answer(loop.first())
+    again = loop.further(2, 1)
+    assert again["not_continued"] == [] and shape(again)[0] == (CLAUDE_MATE, "check", 1)

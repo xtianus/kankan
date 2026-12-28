@@ -17,7 +17,7 @@ from kankan.errors import KankanError, Status
 from kankan.model_catalog import AgentType, is_free
 from kankan.trello import Card
 from kankan import boardsettings, checklists, globalcommands, instances, login, messages, partners, reserve as reserves, reviewloop, worktrees
-from kankan.adapters import expand, has_full_access, has_shipped_full_access, load_adapter
+from kankan.adapters import expand, has_full_access, has_shipped_full_access, load_adapter, template_program
 
 if TYPE_CHECKING:
     from kankan.agentcmds import AgentContext
@@ -222,7 +222,7 @@ def unavailable(project: Project, agent_type: AgentType, facts: Facts, *, loop: 
     template = (loop and adapter.teamreview_keep) or adapter.teamreview
     if not template:
         return messages.TEAMREVIEW_NO_COMMAND.format(harness=harness)
-    if shutil.which(template[0]) is None:
+    if template_program(template, model=agent_type.model, effort=agent_type.effort) is None:
         return messages.TEAMREVIEW_NOT_INSTALLED.format(harness=harness)
     # claude-model-checks T§2: a logout, a usage limit and a rejection skip the teammate with their reason
     status = boardsettings.check_status(project, agent_type)
@@ -373,8 +373,11 @@ def _loop_round(ctx: AgentContext, options: reviewloop.Options, path: Path, skip
                                     ("check", messages.TEAMREVIEW_CHECK_PREAMBLE))}
     chosen = reviewloop.record_round(ctx, options, candidates, path, preambles, prompt, fixes, checks)
     if chosen.requests:
-        ctx.log("teamreview_round", round=options.round,
-                teammates=[{"type": r.agent_type.name, "role": r.role} for r in chosen.requests])
+        try:
+            ctx.log("teamreview_round", round=options.round,
+                    teammates=[{"type": r.agent_type.name, "role": r.role} for r in chosen.requests])
+        except OSError:  # the round is published: failing now would remove the snapshot it needs
+            pass
     return result(None if chosen.requests else messages.TEAMREVIEW_NO_TEAMMATE, chosen, candidates.notes)
 
 

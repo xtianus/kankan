@@ -35,8 +35,9 @@ if ! cat -- "$shown"; then
     undelivered=1
     (( code == 0 )) && code=1
 fi
-# Written last: 0 here means that the implementer got the answer. A directory in the way of ``exit.tmp`` fails too.
-if ! { printf '%s\n' "$code" > "$folder/exit.tmp" && mv -f -- "$folder/exit.tmp" "$folder/exit"; }; then
+# Written last: 0 here means that the implementer got the answer. A directory in the way of ``exit.tmp`` or ``exit``
+# fails too: ``-T`` keeps ``mv`` from moving the file into it.
+if ! { printf '%s\n' "$code" > "$folder/exit.tmp" && mv -fT -- "$folder/exit.tmp" "$folder/exit"; }; then
     undelivered=1
     (( code == 0 )) && code=1
 fi

@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
 from kankan import messages, partners, procutil
-from kankan.adapters import Adapter, expand
+from kankan.adapters import Adapter, expand, template_program
 from kankan.config_io import atomic_write_json, read_json
 from kankan.errors import KankanError, Status
 
@@ -151,18 +151,18 @@ def _withdraw_all(requests: Sequence[Path]) -> list[int]:
 
 def _find_session(folder: Path, conversation: dict[str, Any]) -> Optional[str]:
     """The conversation's session: the one kankan generated, or the one its first request reported, which is then
-    recorded in ``conversation``. Never the caller's own."""
+    recorded in ``conversation``. Never the caller's own. An ``OSError`` means that it could not be read."""
     session = conversation["session"]
     if session is None and conversation["kept"]:
         directory = folder / str(conversation["folder"])
         try:
             export = read_json(directory / "export.json", None)
-        except (OSError, ValueError):
+        except (FileNotFoundError, NotADirectoryError, IsADirectoryError, ValueError):
             export = None
         if isinstance(export, dict):
             session = export.get("session_id")
         elif conversation["harness"] == "codex":
-            session = partners.extract_codex_thread_id(directory / "output.log")
+            session = partners.extract_codex_thread_id(directory / "output.log", strict=True)
     if not partners.owned_session(conversation, session):
         return None
     conversation["session"] = session
@@ -211,11 +211,15 @@ def _why_not_continued(folder: Path, conversation: dict[str, Any], last: Mapping
     template = candidates.adapters[harness].teamreview_continue
     if not template:
         return messages.TEAMREVIEW_NOT_CONTINUABLE.format(harness=harness)
-    if shutil.which(template[0]) is None:
+    if template_program(template, model=agent_type.model, effort=agent_type.effort) is None:
         return messages.TEAMREVIEW_NOT_INSTALLED.format(harness=harness)
     if not _answered(folder, last):
         return messages.TEAMREVIEW_NOT_ANSWERED
-    if conversation["session_deleted"] or _find_session(folder, conversation) is None:
+    try:
+        lost = conversation["session_deleted"] or _find_session(folder, conversation) is None
+    except OSError:
+        lost = True
+    if lost:
         return messages.TEAMREVIEW_NOT_KEPT
     if conversation["discarded"]:
         return messages.TEAMREVIEW_DISCARDED
@@ -392,7 +396,11 @@ def delete_sessions(task_folder: Path) -> bool:
     left = [conversation for conversation in data["conversations"] if not conversation["session_deleted"]]
     clean = True
     for conversation in left:
-        session = _find_session(folder, conversation)
+        try:
+            session = _find_session(folder, conversation)
+        except OSError:  # the only way to the session may be in the unread file: retry later
+            clean = False
+            continue
         if session is None or partners.delete_session(
                 conversation["harness"], session, conversation["worktree"], lead_session=conversation["lead_session"],
                 session_store=conversation["session_store"]):

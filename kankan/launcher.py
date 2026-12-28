@@ -33,8 +33,8 @@ from kankan.refstore import card_ref
 from kankan.tmux import Tmux
 from kankan.trello import Card
 from kankan import (activation, alerts, approvalwait, boardsettings, cards, dirtyworktree, dispatcher, instances, labels,
-                    limit_reassign, login, messages, modelcheck, prefix, promptcache, screenwatch, suitewait, suitewarden, teamreview,
-                    tmux_names)
+                    limit_reassign, login, messages, modelcheck, prefix, promptcache, reviewloop, screenwatch,
+                    suitewait, suitewarden, teamreview, tmux_names)
 from kankan.adapters import DEVIN_QUOTA_BANNER, Adapter, Classification, classify, clean, expiring, harness_excerpt, \
     load_adapter, parse_resume, start_command, tail
 from kankan.instancestate import (DeliveryState, InstanceState, StatusLast, Store, count_start_failure, load_state,
@@ -2378,7 +2378,7 @@ class Launcher:
         if clear_prefix:
             self.clear_prefix(task["card"])
         self.forget_turn()
-        self.remove_teamreview()
+        self.remove_teamreview(str(task["id"]))
         self.writes.clear()
         self.reset_delivery()
         self.harness_episode = None
@@ -2451,7 +2451,8 @@ class Launcher:
         self.set_state("starting")
         self.spawn_agent()
 
-    def remove_teamreview(self) -> None:
+    def remove_teamreview(self, task_id: Optional[str] = None) -> None:
+        """``task_id``: the ended task, whose teammates are withdrawn and ended before the snapshot goes."""
         path = self.project.paths.worktree_root / (teamreview.PREFIX + self.instance)
         lease = self.lease
         if lease is None or not path.exists():
@@ -2464,6 +2465,13 @@ class Launcher:
                     if err.status is Status.NOT_OWNER:
                         return
                     raise
+            if task_id is not None:
+                paths = self.project.paths
+                try:
+                    reviewloop.withdraw(paths, self.instance, partners.task_dir(paths, self.instance, task_id))
+                except KankanError as err:  # the next replacement, task end or repair removes it
+                    self.log("teamreview_removal_deferred", path=str(path), error=err.message)
+                    return
             if teamreview.remove_snapshot(self.project, self.instance):
                 self.log("teamreview_removed", path=str(path))
 

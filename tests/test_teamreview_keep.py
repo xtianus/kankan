@@ -118,13 +118,15 @@ def test_the_wrapper_carries_the_marker_when_it_claims_the_request(folder, tmp_p
     assert f"KANKAN_TEAMREVIEW_DIR={folder}".encode() in seen.read_bytes().split(b"\0")
 
 
+@pytest.mark.parametrize("blocked", ["exit.tmp", "exit"])
 @pytest.mark.parametrize("script, status", [("echo answer", 1), ("echo answer; exit 7", 7)])
-def test_a_marker_that_cannot_be_written(folder, script, status):
-    (folder / "exit.tmp").mkdir()
+def test_a_marker_that_cannot_be_written(folder, script, status, blocked):
+    (folder / blocked).mkdir()
     result = run(folder, script)
     assert (result.returncode, result.stdout) == (status, b"answer\n")
     assert b"delivered or recorded" in result.stderr
-    assert not (folder / "exit").exists()
+    assert not (folder / "exit").is_file()
+    assert blocked != "exit" or list((folder / "exit").iterdir()) == []
 
 
 def test_an_answer_that_cannot_be_printed_is_no_answer(folder):

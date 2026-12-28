@@ -1092,7 +1092,7 @@ def has_placeholder(template: Sequence[str], field: str) -> bool:
     return any("{" + field + "}" in arg for arg in template)
 
 
-def _output_events(output: Path) -> Iterator[tuple[str, Optional[dict[str, Any]]]]:
+def _output_events(output: Path, *, strict: bool = False) -> Iterator[tuple[str, Optional[dict[str, Any]]]]:
     try:
         with output.open(encoding="utf-8", errors="replace") as stream:
             for line in stream:
@@ -1101,12 +1101,16 @@ def _output_events(output: Path) -> Iterator[tuple[str, Optional[dict[str, Any]]
                 except ValueError:
                     event = None
                 yield line, event if isinstance(event, dict) else None
-    except OSError:
+    except (FileNotFoundError, NotADirectoryError, IsADirectoryError):
         return
+    except OSError:
+        if strict:
+            raise
 
 
-def extract_codex_thread_id(output: Path) -> Optional[str]:
-    for _, event in _output_events(output):
+def extract_codex_thread_id(output: Path, *, strict: bool = False) -> Optional[str]:
+    """``strict`` raises the ``OSError`` of a file that exists and cannot be read."""
+    for _, event in _output_events(output, strict=strict):
         if event is None:
             continue
         if event.get("type") == "thread.started":

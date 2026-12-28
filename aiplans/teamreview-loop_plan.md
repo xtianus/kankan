@@ -71,6 +71,7 @@ The steps are in order; only steps 1 and 2 are independent of each other. They f
 - `kankan/cards.py`
 - `kankan/cli.py`
 - `kankan/integrate.py`
+- `kankan/launcher.py`
 - `kankan/messages.py`
 - `kankan/partners.py`
 - `kankan/reviewloop.py`

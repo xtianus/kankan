@@ -10,7 +10,7 @@ import re
 import math
 import shutil
 import string
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 from importlib import resources
@@ -350,6 +350,12 @@ def absent_harness(main_checkout: Path | None, harness: str) -> bool:
 
 def expand(template: list[str], **values: str) -> list[str]:
     return [arg.format_map(values) for arg in template]
+
+
+def template_program(template: list[str], **values: str) -> Optional[str]:
+    """Where the program of ``template`` is found, or None. Only its first argument is expanded; a placeholder that
+    ``values`` does not give counts as empty."""
+    return shutil.which(template[0].format_map(defaultdict(str, values)))
 
 
 def start_command(adapter: Adapter, model: str, effort: str) -> list[str]:
