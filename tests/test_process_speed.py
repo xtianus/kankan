@@ -54,5 +54,8 @@ def test_other_processes_keep_the_real_values(tmp_path):
     real = run_python(["-c", PRINT_VALUES], [ROOT], tmp_path)  # no hook folder: the values every process starts with
     assert real != FAST
     for argv in (["python", "script.py", "kankan"], ["python", "-c", "print(1)", "from kankan.cli import main"],
-                 ["python", "-c", "print('kankan.cli')"], ["python"]):
+                 ["python", "-c", "print('kankan.cli')"],
+                 ["python", "-c", "print('from kankan.cli import main')"],
+                 ["python", "-c", "print(1)  # from kankan.cli import main"],
+                 ["python", "-c", f"print({build.BOOTSTRAP!r})"], ["python"]):
         assert run_python(["-c", HARNESS, json.dumps(argv)], [ROOT], tmp_path) == real, argv

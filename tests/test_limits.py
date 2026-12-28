@@ -2,6 +2,7 @@
 (agents T§5.10) and Codex's prompts (AF§12 tests 15, 21, 22), in-process with a fake tmux and virtual time."""
 import dataclasses
 import json
+import math
 
 import pytest
 
@@ -71,7 +72,7 @@ def label_names(fake, card_id):
 
 
 @pytest.mark.slow
-def test_limit_sets_resume_label_and_stale_limit_ignored(project, fake, launchers):
+def test_limit_sets_resume_label_and_stale_limit_ignored(project, fake, launchers, virtual_time, monkeypatch):
     """A limit screen: ``limited`` (stalled) and `Resume <time>`; a prompt line then the ready screen below the
     message end the limit, remove the label and restore the state; kankan writes nothing because a limit ended. No
     new instance of the harness starts while one is limited. A stop pending 30 minutes posts one
@@ -96,17 +97,25 @@ def test_limit_sets_resume_label_and_stale_limit_ignored(project, fake, launcher
     assert not [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
     assert len(launcher.tmux.pastes) == pastes
     # a stop pending 30 minutes while limited: one comment with the command that stops it now
+    # the real clock is frozen, in whole seconds, so that only the sleeps pass time and 1,800 s is exact
+    start = math.ceil(clock.monotonic())
+    virtual_time[0] = math.ceil(virtual_time[0])
+    base = start - virtual_time[0]
+    monkeypatch.setattr(clock, "monotonic", lambda: base + virtual_time[0])
     launcher.tmux.show("limit")
     instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "stop_requested", True))
 
     def stops():
         return [c for c in fake.card_comments(card["id"]) if "kankan instance recover impl-claude-1 --kill" in c]
 
-    assert run_steps(launcher, 6, seconds=290) is False
-    # the 7th step runs at 1,740 s, so the sleep after it is the first 5-second one
-    assert run_steps(launcher, 1, seconds=5) is False
+    assert run_steps(launcher, 6, seconds=290) is False  # steps at 0 to 1,450 s
+    assert launcher.limit_stop_since == start
+    assert run_steps(launcher, 1, seconds=59) is False  # the step at 1,740 s
     assert stops() == []
-    assert run_steps(launcher, 13, seconds=5) is False
+    assert run_steps(launcher, 1, seconds=1) is False  # the step at 1,799 s
+    assert stops() == []
+    assert clock.monotonic() - start == 1800
+    assert run_steps(launcher, 1, seconds=290) is False  # the step at 1,800 s
     assert len(stops()) == 1 and "stop request pending for 30 minutes" in stops()[0]
     assert run_steps(launcher, 3, seconds=290) is False
     assert len(stops()) == 1 and "stop request pending for 30 minutes" in stops()[0]

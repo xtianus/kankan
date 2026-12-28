@@ -765,15 +765,28 @@ def real_pipx():
 
 
 def console_script(python, module, function):
-    """The command pip writes when the interpreter's path is too long for a first line: a shell wrapper."""
+    """The command pip writes when the interpreter's path is too long for a first line: a shell wrapper, here with the
+    path quoted for the shell, whatever it holds."""
     return f"""#!/bin/sh
-'''exec' "{python}" "$0" "$@"
+'''exec' {shlex.quote(str(python))} "$0" "$@"
 ' '''
 import sys
 from {module} import {function}
 if __name__ == "__main__":
     sys.exit({function}())
 """
+
+
+@pytest.mark.parametrize("folder", ["a$HOME", 'a"b', "a b"])
+def test_the_shell_wrapper_runs_an_interpreter_in_any_folder(tmp_path, folder):
+    (tmp_path / folder).mkdir()
+    python = tmp_path / folder / "python"
+    python.symlink_to(sys.executable)
+    command = tmp_path / "command"
+    command.write_text(console_script(python, "gc", "disable"))
+    command.chmod(0o755)
+    done = subprocess.run([str(command)], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
 
 
 def venv_site_packages(venv):
