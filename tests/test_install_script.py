@@ -1,6 +1,7 @@
 """``deploy/bin/install.sh`` (release-install functional §3, technical §3), run for real with stand-ins for pipx, tmux,
 git, python3 and apt-get first on ``PATH``. Every run goes through the isolation helpers of ``release_helpers``."""
 
+import importlib.machinery
 import importlib.metadata
 import json
 import os
@@ -811,7 +812,8 @@ def test_only_a_plain_pip_release_is_copied_for_pipx(version, usable):
 
 
 def prepare_shared_pip(pipx_home):
-    """The shared pip pipx would create with ensurepip, copied from the test environment when its version is usable."""
+    """The shared pip pipx would create with ensurepip, copied from the test environment when its version is usable
+    and the copy runs. Otherwise nothing is left behind and pipx creates the libraries itself."""
     try:
         distribution = importlib.metadata.distribution("pip")
     except importlib.metadata.PackageNotFoundError:
@@ -819,14 +821,42 @@ def prepare_shared_pip(pipx_home):
     if not usable_pip(distribution.version):
         return
     shared = pipx_home / "shared"
-    subprocess.run(["python3", "-m", "venv", "--without-pip", str(shared)], check=True)
-    site = venv_site_packages(shared)
-    shutil.copytree(Path(distribution.locate_file("pip")), site / "pip")
-    dist_info = Path(str(distribution._path))  # importlib.metadata has no public way to name the dist-info folder
-    shutil.copytree(dist_info, site / dist_info.name)
-    pip = shared / "bin" / "pip"
-    pip.write_text(console_script(shared / "bin" / "python", "pip._internal.cli.main", "main"))
-    pip.chmod(0o755)
+    try:
+        subprocess.run(["python3", "-m", "venv", "--without-pip", str(shared)], check=True)
+        site = venv_site_packages(shared)
+        shutil.copytree(Path(distribution.locate_file("pip")), site / "pip")
+        dist_info = Path(str(distribution._path))  # importlib.metadata has no public way to name the dist-info folder
+        shutil.copytree(dist_info, site / dist_info.name)
+        pip = shared / "bin" / "pip"
+        pip.write_text(console_script(shared / "bin" / "python", "pip._internal.cli.main", "main"))
+        pip.chmod(0o755)
+        # pipx only looks for the package, it never runs it; `install` also loads pip's lazily imported command
+        subprocess.run([str(shared / "bin" / "python"), "-I", "-m", "pip", "install", "--help"],
+                       capture_output=True, check=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        shutil.rmtree(shared, ignore_errors=True)
+
+
+@pytest.mark.parametrize("main, kept", [
+    ("raise SystemExit(0)", True), ("import a_module_that_is_missing", False), (None, False)],
+    ids=["runs", "does-not-run", "no-package"])
+def test_a_copied_pip_that_does_not_run_is_left_to_pipx(tmp_path, monkeypatch, main, kept):
+    source = tmp_path / "source"
+    dist_info = source / "pip-24.0.dist-info"
+    dist_info.mkdir(parents=True)
+    (dist_info / "METADATA").write_text("Metadata-Version: 2.1\nName: pip\nVersion: 24.0\n")
+    if main is not None:
+        (source / "pip").mkdir()
+        (source / "pip" / "__init__.py").write_text("")
+        (source / "pip" / "__main__.py").write_text(f"{main}\n")
+        assert importlib.machinery.PathFinder.find_spec("pip", [str(source)])  # pipx would accept it
+    distribution = importlib.metadata.PathDistribution(dist_info)
+    monkeypatch.setattr(importlib.metadata, "distribution", lambda name: distribution)
+    prepare_shared_pip(tmp_path / "pipx")
+    shared = tmp_path / "pipx" / "shared"
+    assert shared.exists() is kept
+    if kept:
+        assert (shared / "bin" / "pip").is_file() and (venv_site_packages(shared) / "pip" / "__main__.py").is_file()
 
 
 @pytest.fixture
@@ -924,9 +954,9 @@ def test_an_installed_kankan_updates_itself_to_the_latest_release(tmp_path, real
     done = run_isolated([kankan, "update"], env, cwd=tmp_path, timeout=300)
     assert done.returncode == 0, done.stdout + done.stderr
     assert "98.0.1 is installed" in done.stdout
+    assert_the_release_answers(env, "98.0.1")
     again = run_isolated([kankan, "update"], env, cwd=tmp_path, timeout=300)
     assert again.returncode == 0 and "already installed" in again.stdout
-    assert_the_release_answers(env, "98.0.1")
 
 
 @pytest.mark.slow
