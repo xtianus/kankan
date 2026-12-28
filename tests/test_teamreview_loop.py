@@ -815,7 +815,10 @@ def test_a_teammate_still_running_is_ended_before_the_deletion(loop):
             time.sleep(0.02)
         transcript = loop.transcript(loop.data()["conversations"][0])
         partners.end_attempts(loop.project.paths, loop.agent.instance, delete_sessions=True)
-        assert process.wait(timeout=10) != 0
+        process.wait(timeout=10)  # its status is unknown here: the deletion can reap it, being also its parent
+        done = output.parent / "exit"
+        assert not done.exists() or done.read_text() != "0\n"
+        assert procutil.pids_with_env(f"{reviewloop.DIR_VAR}={output.parent}") == []
         assert not transcript.exists() and loop.data()["conversations"][0]["session_deleted"]
     finally:
         process.kill()

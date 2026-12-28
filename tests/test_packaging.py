@@ -67,8 +67,8 @@ def test_wheel_installs_and_runs_outside_source_tree(tmp_path, isolated_home, mo
                                      text=True, cwd=tmp_path)
     assert output == prompt.read_text()
     (tmp_path / "prompt.md").write_text("review it again")
-    output = subprocess.check_output(["bash", str(package / "scripts/teamreview-keep.sh"), str(tmp_path), "--", "cat"],
-                                     text=True, cwd=tmp_path)
+    output = subprocess.check_output(["bash", str(package / "scripts/teamreview-keep.sh"), str(tmp_path),
+                                      "output.log", "--", "cat"], text=True, cwd=tmp_path)
     assert output == "review it again"
     install = subprocess.run([str(kankan), "skill", "install", "--json"], capture_output=True, text=True, cwd=tmp_path)
     assert install.returncode == 0, install.stderr
