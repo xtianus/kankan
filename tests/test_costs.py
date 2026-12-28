@@ -1039,6 +1039,8 @@ BAD_SHAPES += [
     shaped({"holdings": [valid_holding(missing="bored")]}),
     shaped({"holdings": [valid_holding()], "rounds": [valid_round(holding=2)]}),
     shaped({"holdings": [valid_holding(until=None)]}),
+    shaped({"holdings": [valid_holding(usage={"m": {"input": 1, "cache_write": None, "cache_read": 1,
+                                                    "output": "100"}})]}),
     shaped({"conversations": {"nonsense": valid_conversation()}}),
     shaped({"finishes": [valid_finish(comment=None)]}),
 ]
@@ -1111,8 +1113,9 @@ def test_a_failed_lookup_of_a_partner_session_retries_the_holding(kproject, worl
     assert (holding["state"], holding["requests"], holding["missing"]) == ("settled", 1, None)
 
 
+@pytest.mark.parametrize("error", [OSError("cannot be read"), KeyError("conversations")])  # the latter: damaged
 def test_an_unreadable_teammate_record_holds_back_neither_the_others_nor_the_report(kproject, world, now, cwd,
-                                                                                  monkeypatch):
+                                                                                  monkeypatch, error):
     paths = kproject.paths
     open_and_end(paths, world)
     mates = [{"number": n, "type": "t", "harness": "claude"} for n in (1, 2)]
@@ -1122,7 +1125,7 @@ def test_an_unreadable_teammate_record_holds_back_neither_the_others_nor_the_rep
 
     def find(folder, number):
         if number == 1:
-            raise OSError("cannot be read")
+            raise error
         return ({"harness": "claude", "worktree": cwd, "session_store": str(world.claude), "created_at": T0},
                 "mate", False)
     monkeypatch.setattr(reviewloop, "find_conversation", find)

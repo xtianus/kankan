@@ -129,7 +129,7 @@ def _shaped(data: Mapping[str, Any]) -> bool:
                 return False
             found = list(found.values())
         if not isinstance(found, list) or not all(
-                _typed(entry, keys) and all(isinstance(counts, dict) for counts in entry.get("usage", {}).values())
+                _typed(entry, keys) and all(_usable_counts(counts) for counts in entry.get("usage", {}).values())
                 for entry in found):
             return False
     return all(_usable_holding(h, number) for number, h in enumerate(data["holdings"], 1)) \
@@ -140,6 +140,11 @@ def _shaped(data: Mapping[str, Any]) -> bool:
 
 
 # the values inside the entries of a ledger, once the types of ``_ENTRY_KEYS`` hold
+
+def _usable_counts(counts: Any) -> bool:
+    return isinstance(counts, dict) and all(kind in counts and (
+        counts[kind] is None or tokenusage.is_count(counts[kind])) for kind in tokenusage.KINDS)
+
 
 def _known_reason(reason: Optional[str]) -> bool:
     return reason is None or reason in messages.COST_REASONS
@@ -806,7 +811,7 @@ def _read_entry(paths: Paths, key: str) -> tuple[_Count, Optional[str]]:
     cannot be read, which leaves the other entries to be read."""
     try:
         return _read_recorded(paths, key)
-    except (OSError, KankanError):
+    except Exception:  # noqa: BLE001 - also a damaged record, whatever is wrong with its content
         return _Count(), "unreadable"
 
 

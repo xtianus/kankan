@@ -87,7 +87,7 @@ The ledger lock is always the last lock taken: no other lock, board call or harn
 
 `usage` is a map from model to the four counts. `row` is `question` when the task's `kind` is `question`, else the task's phase (`analysis`, `impl`, `review`, `integration`). `missing` holds a reason code: `unreadable`, `not_found` or `not_run`.
 
-A ledger that cannot be parsed, of a higher `version`, or whose keys above are missing or have values of another type, or that is JSON `null`, is left untouched. The same holds for the values inside the lists: states, workers and reason codes that are not those above, keys of `conversations` of another form, a round without its holding. The file is kept as it is: writers fail through `guard`, and `kankan cost` refuses with `needs_reconciliation`, naming the file.
+A ledger that cannot be parsed, of a higher `version`, or whose keys above are missing or have values of another type, or that is JSON `null`, is left untouched. The same holds for the values inside the lists: counts, states, workers and reason codes that are not those above, keys of `conversations` of another form, a round without its holding. The file is kept as it is: writers fail through `guard`, and `kankan cost` refuses with `needs_reconciliation`, naming the file.
 
 ### 3.3 Holdings
 
@@ -162,7 +162,7 @@ The dispatcher step `costs`, after `reserve_reports` and before `idle`, first ad
 
 The records are read before the ledger is locked. The result is written only when the holding is still `ended` with the same `until`.
 
-An `unreadable` reading leaves the holding `ended` and sets `first_error_at`. After 10 minutes the holding is settled with what could be read and `missing: unreadable`. Entries of `conversations` still `started` 10 minutes after the holding's `until`, or without a holding in the ledger and with no folder of their task left, are read once more, when no process of theirs is left: they get what their records still say, or `unreadable`, also when kankan's own record of one of them cannot be read: the others and the report do not wait for it. This covers the teammates of a stalled agent, whose conversations are counted and deleted only when it resumes. When everything was readable and there is no session, `missing` is `not_found` if `worked`, else empty.
+An `unreadable` reading leaves the holding `ended` and sets `first_error_at`. After 10 minutes the holding is settled with what could be read and `missing: unreadable`. Entries of `conversations` still `started` 10 minutes after the holding's `until`, or without a holding in the ledger and with no folder of their task left, are read once more, when no process of theirs is left: they get what their records still say, or `unreadable`, also when kankan's own record of a teammate cannot be read or is damaged: the others and the report do not wait for it. An attempt of a partner whose `attempt.json` cannot be read because of an input/output error may still be running: everything waits until it can be read. This covers the teammates of a stalled agent, whose conversations are counted and deleted only when it resumes. When everything was readable and there is no session, `missing` is `not_found` if `worked`, else empty.
 
 An error in one ledger is logged as `cost_failed` and does not stop the others.
 

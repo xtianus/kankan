@@ -48,7 +48,7 @@ class Counts:
 
     @classmethod
     def from_dict(cls, data: Mapping[str, Any]) -> Counts:
-        return cls(**{kind: data.get(kind) if _is_count(data.get(kind)) else None for kind in KINDS})
+        return cls(**{kind: data.get(kind) if is_count(data.get(kind)) else None for kind in KINDS})
 
 
 @dataclass
@@ -126,14 +126,14 @@ def _read(harness: str, folder: Path, cwd: str, ids: Optional[frozenset[str]], s
 
 # ---------------------------------------------------------------------- shared checks
 
-def _is_count(value: Any) -> bool:
+def is_count(value: Any) -> bool:
     return isinstance(value, int) and not isinstance(value, bool) and value >= 0
 
 
 def _numbers(data: Mapping[str, Any], keys: tuple[str, ...]) -> Optional[list[Optional[int]]]:
     """The values of ``keys``, None for a missing or null one; None as a whole when one is not a count."""
     values = [data.get(key) for key in keys]
-    return values if all(value is None or _is_count(value) for value in values) else None
+    return values if all(value is None or is_count(value) for value in values) else None
 
 
 def _time(value: Any) -> Optional[float]:
@@ -439,7 +439,7 @@ def _devin(reading: Reading, folder: Path, cwd: str, ids: Optional[frozenset[str
             for sid, model, created, active in _devin_sessions(database, cwd):
                 if ids is not None and sid not in ids:
                     continue
-                if not isinstance(sid, str) or not _is_count(active) or not _is_count(created):
+                if not isinstance(sid, str) or not is_count(active) or not is_count(created):
                     reading.unreadable = True
                     continue
                 if ids is None and active < int(since):  # the column holds whole seconds
@@ -497,7 +497,7 @@ def prompted(store: Path, cwd: str, text: str, since: float) -> tuple[set[str], 
             if database is None:
                 return found, reading
             for sid, _, _, active in _devin_sessions(database, cwd):
-                if not isinstance(sid, str) or not _is_count(active):
+                if not isinstance(sid, str) or not is_count(active):
                     reading.unreadable = True
                     continue
                 if active < int(since):
