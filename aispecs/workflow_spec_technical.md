@@ -471,7 +471,7 @@ An integration task on a card whose branch has no commit beyond its integration 
 
 ### 11.1 Assignment
 
-A question card in `Implementation` is assigned like any card ([agents T§6](workflowagents_spec_technical.md#6-the-dispatcher)); the implementer label rule does not apply to it, and neither does the one-working condition ([question-slots T§1](question-slots_spec_technical.md#1-the-type-rules)). The other type rules (agent items, global pause, login, model check, usage limit, usage reserve) still come before the room, which the maximum limits. At activation the launcher creates the conversation (`qa.new_conversation`, 16 hex characters), records it in the card record (`conversation`) and prepares the checkout.
+A question card in `Implementation` is assigned like any card ([agents T§6](workflowagents_spec_technical.md#6-the-dispatcher)); the implementer label rule does not apply to it, and neither does the one-working condition ([question-slots T§1](question-slots_spec_technical.md#1-the-type-rules)). Every other type rule, such as the agent items, the login or the usage reserve, still comes before the room, which the maximum limits. At activation the launcher creates the conversation (`qa.new_conversation`, 16 hex characters), records it in the card record (`conversation`) and prepares the checkout.
 
 ### 11.2 Checkout
 

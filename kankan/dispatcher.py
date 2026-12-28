@@ -79,7 +79,7 @@ def label_types(card: Card, ctx: Context) -> list[AgentType]:
 
 def _question(card: Card, phase: str, ctx: Context) -> bool:
     """Whether the type rules treat ``card`` as a question (question-slots T§1): its implementer label does not bind
-    it, and it does not wait for a type without a `working` instance."""
+    it, and a `working` instance does not keep a type from taking it."""
     return phase == "impl" and ctx.kind(card, ctx.records.get(card.id)) == "question"
 
 

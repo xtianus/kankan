@@ -6,9 +6,9 @@ Changes [agents F§5.2](workflowagents_spec_functional.md#52-states), [agents F�
 
 ## 1. Problem
 
-An agent type takes a new card only when none of its instances is working in that phase ([agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch)). The rule also applies to question cards, although a question usually needs a short answer and changes no code. A question can therefore wait for hours behind a long implementation.
+An agent type takes a new card only when none of its instances is working in that phase ([agents F§6](workflowagents_spec_functional.md#6-capacity-and-dispatch)). Before this feature the rule also applied to question cards, although a question usually needs a short answer and changes no code. A question could therefore wait for hours behind a long implementation.
 
-Example: `claude-opus56-low` is the only implementer type, with a maximum of 5. One instance waits for the user and one works on a task card. A question card waits with reason `type claude-opus56-low busy`, although three more instances are allowed.
+Example: `claude-opus56-low` was the only implementer type, with a maximum of 5. One instance waited for the user and one worked on a task card. A question card waited with reason `type claude-opus56-low busy`, although three more instances were allowed.
 
 ## 2. When a question card is taken
 
