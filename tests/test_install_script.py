@@ -838,7 +838,8 @@ def prepare_shared_pip(pipx_home):
 
 
 @pytest.mark.parametrize("main, kept", [
-    ("raise SystemExit(0)", True), ("import a_module_that_is_missing", False), (None, False)],
+    ("import sys; sys.exit(sys.argv[1:] != ['install', '--help'])", True),
+    ("import a_module_that_is_missing", False), (None, False)],
     ids=["runs", "does-not-run", "no-package"])
 def test_a_copied_pip_that_does_not_run_is_left_to_pipx(tmp_path, monkeypatch, main, kept):
     source = tmp_path / "source"
