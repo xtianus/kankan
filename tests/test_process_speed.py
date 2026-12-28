@@ -16,8 +16,9 @@ HOOK = HOOKS / "sitecustomize.py"
 
 PRINT_VALUES = ("import json; from kankan import init, trello, tune; "
                 "print(json.dumps({'settle': init.SETTLE_SECONDS, 'limit': trello._BUCKET.limit, "
-                "'minimum': tune.BY_KEY['wait_poll_seconds'].minimum}))")
-FAST = {"settle": 0.0, "limit": 10 ** 9, "minimum": 1}
+                "'minimum': tune.BY_KEY['wait_poll_seconds'].minimum, "
+                "'parsed': [s.minimum for s in tune.SETTINGS if s.key == 'wait_poll_seconds']}))")
+FAST = {"settle": 0.0, "limit": 10 ** 9, "minimum": 1, "parsed": [1]}
 
 # Sets sys.orig_argv to the simulated invocation (a JSON array in argv[1]) and runs the hook file by hand, so one
 # harness process checks the rule for every way to start the interpreter. The child runs without the hook folder on
@@ -52,5 +53,6 @@ def test_kankan_processes_get_the_fast_values(tmp_path):
 def test_other_processes_keep_the_real_values(tmp_path):
     real = run_python(["-c", PRINT_VALUES], [ROOT], tmp_path)  # no hook folder: the values every process starts with
     assert real != FAST
-    for argv in (["python", "script.py", "kankan"], ["python", "-c", "print(1)", "kankan.cli"], ["python"]):
+    for argv in (["python", "script.py", "kankan"], ["python", "-c", "print(1)", "from kankan.cli import main"],
+                 ["python", "-c", "print('kankan.cli')"], ["python"]):
         assert run_python(["-c", HARNESS, json.dumps(argv)], [ROOT], tmp_path) == real, argv

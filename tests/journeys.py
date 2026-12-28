@@ -34,6 +34,7 @@ def initialize(repo, fake, monkeypatch, tmux, scenarios, scripts):
     for name, value in {"KANKAN_TRELLO_URL": fake.url, "KANKAN_TRELLO_KEY": KEY, "KANKAN_TRELLO_TOKEN": TOKEN,
                         "KANKAN_TMUX_SOCKET": tmux.socket, "FAKE_AGENT_SCENARIO_DIR": str(scenarios),
                         "KANKAN_SCREEN_POLL": "0.2",
+                        "KANKAN_TEST_HOOK_LOG": str(scenarios / "hook.log"),
                         "PYTHONPATH": os.pathsep.join([str(HOOKS), str(ROOT), *rest])}.items():
         monkeypatch.setenv(name, value)
     scenarios.mkdir()

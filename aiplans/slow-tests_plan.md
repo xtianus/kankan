@@ -53,11 +53,13 @@ Only tests and documentation change: nothing under `kankan/`, and `kankan/VERSIO
 - `aispecs/release-install_spec_technical.md`
 - `aispecs/slow-tests_spec_functional.md`
 - `aispecs/slow-tests_spec_technical.md`
+- `tests/conftest.py`
 - `tests/fakes/fake_agent.py`
 - `tests/journeys.py`
 - `tests/process_hooks/sitecustomize.py`
 - `tests/process_speed.py`
 - `tests/test_acceptance_index.py`
+- `tests/test_e2e.py`
 - `tests/test_install_script.py`
 - `tests/test_limits.py`
 - `tests/test_process_speed.py`

@@ -842,9 +842,9 @@ def assert_laid_out_as_pipx_does(env):
     assert link.is_symlink() and os.readlink(link) == str(command)
     assert (venv / "pipx_metadata.json").is_file()
     assert str(venv / "bin" / "python") in command.read_text()
-    packages = [path for path in venv_site_packages(venv).iterdir() if path.name == "kankan"]
-    assert len(packages) == 1 and packages[0].is_dir()
-    assert not (packages[0] / PREVIOUS_MARKER).exists()
+    site = venv_site_packages(venv)
+    assert (site / "kankan" / "VERSION").is_file() and len(list(site.glob("kankan-*.dist-info"))) == 1
+    assert not (site / "kankan" / PREVIOUS_MARKER).exists()
 
 
 def assert_the_release_answers(env, version):
