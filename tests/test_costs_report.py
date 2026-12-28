@@ -190,7 +190,7 @@ def test_a_card_deleted_between_the_read_and_the_write_is_dropped_in_the_next_cy
     fake.inject("POST", r"/attachments$", "404")
     settle(work)
     assert work.states() == ["due"]
-    del fake.cards[work.id]
+    fake.user_delete(work.id)
     settle(work)
     assert work.states() == ["dropped"]
 
