@@ -529,6 +529,17 @@ def test_login_restart_in_a_task_leaves_the_conversations_not_kept(loop):
     check_refused(loop, messages.TEAMREVIEW_NOT_KEPT)
 
 
+def test_a_failed_deletion_at_a_login_restart_does_not_stop_team_review(loop, monkeypatch):
+    """T§6: the deletion is retried at the end of the task, without keeping the fence."""
+    answered(loop)
+    paths, instance = loop.project.paths, loop.agent.instance
+    monkeypatch.setattr(partners, "delete_session", lambda *args, **kwargs: False)
+    partners.end_attempts(paths, instance, delete_sessions=True)
+    partners.reopen_task(paths, instance, loop.agent.state().task["id"])
+    assert not all(c["session_deleted"] for c in loop.data()["conversations"])
+    assert loop.first()["round"] == 1
+
+
 def test_nobody_available_in_a_further_round(loop):
     """F§5: the loop ends there; the result says why and nothing is recorded."""
     answered(loop)
@@ -605,6 +616,20 @@ def test_an_oserror_leaves_the_record_as_it_was(loop, monkeypatch):
     assert (loop.folder() / "loop.json").read_bytes() == before
     assert sorted(p.name for p in loop.folder().iterdir()) == folders
     assert not (loop.agent.worktree.parent / f"teamreview-{loop.agent.instance}").exists()
+
+
+def test_an_oserror_while_repeating_round_one_keeps_its_request(loop, monkeypatch):
+    loop.start()
+    loop.answer(loop.first())
+    before = (loop.folder() / "prompt.md").read_bytes()
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(reviewloop, "atomic_write_json", fail)
+    assert loop.run("--file", loop.file("another", "another request"))["status"] == "internal_error"
+    assert (loop.folder() / "prompt.md").read_bytes() == before
+    assert not (loop.folder() / ".prompt.new").exists()
 
 
 def test_an_oserror_in_round_one_writes_no_request(loop, monkeypatch):

@@ -41,6 +41,15 @@ def test_files_are_private(folder):
     assert not (folder / "exit.tmp").exists()
 
 
+def test_nothing_starts_once_the_task_has_ended(tmp_path):
+    folder = tmp_path / "task" / "teamreview" / "1"
+    folder.mkdir(parents=True)
+    (folder / "prompt.md").touch()
+    (tmp_path / "task" / ".ended").touch()
+    assert run(folder, "echo started").returncode == 1
+    assert [entry.name for entry in folder.iterdir()] == ["prompt.md"]
+
+
 def test_the_command_keeps_the_callers_umask(folder):
     expected = subprocess.run(["bash", "-c", "umask"], capture_output=True).stdout
     assert run(folder, "umask").stdout == expected

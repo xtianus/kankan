@@ -846,13 +846,16 @@ def _end_task_attempts(paths: Paths, instance: str, task_id: str, ids: Optional[
 
 def reopen_task(paths: Paths, instance: str, task_id: str) -> None:
     """Re-enable new starts after a lead process is replaced within the same task."""
-    from kankan import instancestate
+    from kankan import instancestate, reviewloop
     with partner_lock(paths, instance):
         state = instancestate.load_state(paths, instance)
         if not state.stop_requested and (state.task or {}).get("id") == task_id:
             fence = task_dir(paths, instance, task_id) / ".ended"
-            if fence.is_file() and delete_task_sessions(paths, instance, task_id):
-                fence.unlink()
+            if fence.is_file():
+                # a conversation of the team review loop that stays is retried at the task's end (teamreview-loop T§6)
+                reviewloop.delete_sessions(task_dir(paths, instance, task_id))
+                if _delete_attempt_sessions(paths, instance, task_id):
+                    fence.unlink()
 
 
 def _end_one(paths: Paths, instance: str, directory: Path, record: dict[str, Any]) -> str:

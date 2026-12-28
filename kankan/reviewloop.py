@@ -8,6 +8,7 @@ under the instance's partner lock."""
 
 from __future__ import annotations
 
+import contextlib
 import os
 import shutil
 import uuid
@@ -288,6 +289,7 @@ def record_round(ctx: AgentContext, options: Options, candidates: Candidates, sn
         if not available:
             return writer.round  # a conversation is continued only with an available teammate: nobody can be asked
         pending = folder / ".prompt.new"
+        previous: Optional[bytes] = None  # the replaced request of a repeated round 1
         try:
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
             if prompt is not None:
@@ -308,10 +310,16 @@ def record_round(ctx: AgentContext, options: Options, candidates: Candidates, sn
             data["rounds"] = [*earlier, {"requests": writer.entries}]
             if prompt is not None:
                 # before ``loop.json``, whose write publishes the round: a later round never misses its request
-                os.replace(pending, folder / "prompt.md")
+                saved = folder / "prompt.md"
+                previous = saved.read_bytes() if saved.exists() else None
+                os.replace(pending, saved)
             atomic_write_json(folder / "loop.json", data)
         except BaseException as err:
-            pending.unlink(missing_ok=True)
+            with contextlib.suppress(OSError):
+                pending.unlink(missing_ok=True)
+                if previous is not None:
+                    _write_private(pending, previous)
+                    os.replace(pending, folder / "prompt.md")
             for directory in writer.created:
                 shutil.rmtree(directory, ignore_errors=True)
             if isinstance(err, OSError):

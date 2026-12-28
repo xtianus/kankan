@@ -6,6 +6,10 @@ if (( $# < 3 )) || [[ $2 != -- ]]; then
 fi
 folder=$1
 shift 2
+if [[ -e $folder/../../.ended ]]; then  # the task's conversations were deleted: start no new one
+    printf 'The task has ended: %s\n' "$folder" >&2
+    exit 1
+fi
 mask=$(umask)
 umask 077
 export KANKAN_TEAMREVIEW_DIR="$folder"  # marks the teammate's processes
