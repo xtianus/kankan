@@ -312,6 +312,8 @@ def test_teamreview_skill_describes_the_implementation_loop():
                   "(check): 1 objections, 1 not valid, 0 above minor", "(new look): 2 objections",
                   "`3 rounds, limit reached`", "`1 round, card back from review`",
                   "`1 round, card back from a test failure`", "`<n> rounds, stopped: <reason>`",
+                  "`Team review outcome: 0 rounds, stopped: <reason>`", "ended with an error",
+                  "the commands of earlier calls no longer run",
                   "`stopped: the new look gave no answer`", "`not continued`", "no teammate checked them",
                   "`Team review outcome: no round, nothing changed on the branch`"):
         assert words in loop, words

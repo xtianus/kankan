@@ -25,13 +25,24 @@ if (( code == 0 )) && ! LC_ALL=C grep -qs '[^[:space:]]' -- "$answer"; then
     missing=1
     code=1
 fi
-printf '%s\n' "$code" > "$folder/exit.tmp" && mv -f -- "$folder/exit.tmp" "$folder/exit"
 if [[ -s $answer ]]; then
-    cat -- "$answer"
+    shown=$answer
 else
-    cat -- "$folder/output.log"
+    shown=$folder/output.log
+fi
+undelivered=
+if ! cat -- "$shown"; then
+    undelivered=1
+    (( code == 0 )) && code=1
+fi
+# Written last: 0 here means that the implementer got the answer. A directory in the way of ``exit.tmp`` fails too.
+if ! { printf '%s\n' "$code" > "$folder/exit.tmp" && mv -f -- "$folder/exit.tmp" "$folder/exit"; }; then
+    undelivered=1
+    (( code == 0 )) && code=1
 fi
 if [[ $missing ]]; then
     printf 'No answer: the command ended without one\n' >&2
+elif [[ $undelivered ]]; then
+    printf 'No answer: it could not be delivered or recorded\n' >&2
 fi
 exit "$code"

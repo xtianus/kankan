@@ -743,7 +743,15 @@ def test_an_oserror_in_round_one_writes_no_request(loop, monkeypatch):
     assert not [p for p in loop.folder().glob("*") if p.is_dir()]
 
 
-def test_an_oserror_while_repeating_a_round_gives_its_commands_back(loop, monkeypatch):
+def assert_refused(loop, result):
+    """The commands of a withdrawn round, run where the agent would be: their snapshot may be gone."""
+    runs = [subprocess.run(mate["argv"], cwd=loop.tmp, capture_output=True, timeout=30)
+            for mate in result["teammates"]]
+    assert [run.returncode for run in runs] == [1] * len(runs)
+    assert not any(Path(mate["argv"][2], "output.log").exists() for mate in result["teammates"])
+
+
+def test_an_oserror_while_repeating_a_round_leaves_it_repeatable(loop, monkeypatch):
     answered(loop)
     second = loop.further(2, 1)
     record = (loop.folder() / "loop.json").read_bytes()
@@ -753,11 +761,59 @@ def test_an_oserror_while_repeating_a_round_gives_its_commands_back(loop, monkey
         raise OSError("disk full")
 
     monkeypatch.setattr(reviewloop, "atomic_write_json", fail)
-    assert loop.run("--round", "2")["status"] == "internal_error"
+    assert loop.run("--round", "2", "--check", f"1={loop.file('c', 'again')}")["status"] == "internal_error"
     monkeypatch.setattr(reviewloop, "atomic_write_json", original)
     assert (loop.folder() / "loop.json").read_bytes() == record
-    # the failed call removed the snapshot, so the commands run elsewhere
-    assert [run.returncode for run in loop.answer({**second, "cwd": str(loop.agent.worktree)})] == [0, 0]
+    assert_refused(loop, second)
+    again = loop.further(2, 1)
+    assert again["not_continued"] == []
+    assert shape(again)[0] == (CLAUDE_MATE, "check", 1)
+    assert [run.returncode for run in loop.answer(again)] == [0, 0]
+
+
+def test_an_old_command_is_refused_while_the_snapshot_is_replaced(loop, monkeypatch):
+    answered(loop)
+    second = loop.further(2, 1)
+    original = teamreview._snapshot
+    ran = []
+
+    def run_first(*args, **kwargs):
+        assert_refused(loop, second)
+        ran.append(True)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(teamreview, "_snapshot", run_first)
+    loop.further(3)
+    assert ran
+
+
+def test_a_skipped_repeat_withdraws_the_old_commands(loop):
+    answered(loop)
+    second = loop.further(2, 1)
+    record = (loop.folder() / "loop.json").read_bytes()
+    loop.select()
+    assert loop.ok("--round", "2")["skipped"]
+    assert (loop.folder() / "loop.json").read_bytes() == record
+    assert_refused(loop, second)
+
+
+def test_a_repeat_killed_after_the_withdrawal_keeps_the_conversation(loop, monkeypatch):
+    answered(loop)
+    second = loop.further(2, 1)
+    original = teamreview._snapshot
+
+    class Killed(BaseException):
+        pass
+
+    def kill(*args, **kwargs):
+        raise Killed
+
+    monkeypatch.setattr(teamreview, "_snapshot", kill)
+    with pytest.raises(Killed):
+        loop.run("--round", "2", "--check", f"1={loop.file('c', 'again')}")
+    monkeypatch.setattr(teamreview, "_snapshot", original)
+    assert_refused(loop, second)
+    assert loop.further(2, 1)["not_continued"] == []
 
 
 def test_a_task_ended_meanwhile_is_refused(loop):

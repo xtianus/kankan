@@ -118,6 +118,24 @@ def test_the_wrapper_carries_the_marker_when_it_claims_the_request(folder, tmp_p
     assert f"KANKAN_TEAMREVIEW_DIR={folder}".encode() in seen.read_bytes().split(b"\0")
 
 
+@pytest.mark.parametrize("script, status", [("echo answer", 1), ("echo answer; exit 7", 7)])
+def test_a_marker_that_cannot_be_written(folder, script, status):
+    (folder / "exit.tmp").mkdir()
+    result = run(folder, script)
+    assert (result.returncode, result.stdout) == (status, b"answer\n")
+    assert b"delivered or recorded" in result.stderr
+    assert not (folder / "exit").exists()
+
+
+def test_an_answer_that_cannot_be_printed_is_no_answer(folder):
+    with open("/dev/full", "wb") as full:
+        result = subprocess.run(["bash", str(KEEP), str(folder), "output.log", "--", "echo", "answer"],
+                                stdout=full, stderr=subprocess.PIPE, timeout=30)
+    assert result.returncode == 1
+    assert b"delivered or recorded" in result.stderr
+    assert (folder / "exit").read_text() == "1\n"
+
+
 @pytest.mark.parametrize("script", ["sleep 30", "trap 'exit 0' TERM; sleep 30 & wait"])
 def test_a_stopped_request_records_no_exit_and_leaves_no_process(folder, script):
     result = run(folder, script, prefix=("timeout", "1"))

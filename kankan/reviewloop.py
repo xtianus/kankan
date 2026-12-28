@@ -3,12 +3,12 @@ the record of the requests, and the deletion of the teammates' conversations.
 
 A loop belongs to one task and lives in ``<gcd>/kankan/partners/<instance>/<task_id>/teamreview/``: ``loop.json`` (the
 rounds and the conversations) and one numbered folder per request (``prompt.md``; ``started`` once it ran or was
-withdrawn; ``output.log``, ``report.md``, ``export.json`` and ``exit`` once it ran; ``request.md``, the request of every
-new look, in one folder of round 1). ``loop.json`` is written under the instance's partner lock."""
+withdrawn, with ``withdrawn`` inside it when kankan withdrew it; ``output.log``, ``report.md``, ``export.json`` and
+``exit`` once it ran; ``request.md``, the request of every new look, in one folder of round 1). ``loop.json`` is written
+under the instance's partner lock."""
 
 from __future__ import annotations
 
-import contextlib
 import os
 import re
 import shutil
@@ -25,6 +25,7 @@ from kankan.errors import KankanError, Status
 if TYPE_CHECKING:
     from kankan.agentcmds import AgentContext
     from kankan.cards import Record
+    from kankan.config import Paths
     from kankan.model_catalog import AgentType
 
 MAX_ROUNDS = 3
@@ -124,7 +125,18 @@ def _claim(directory: Path) -> bool:
         (directory / "started").mkdir(mode=0o700)
     except FileExistsError:
         return False
+    (directory / "started" / "withdrawn").mkdir(mode=0o700)  # the wrapper creates only ``started``
     return True
+
+
+def withdraw(paths: Paths, instance: str, task_folder: Path) -> None:
+    """Withdraw every request of the loop, before the snapshot they were issued for is replaced."""
+    with partners.partner_lock(paths, instance):
+        try:
+            for directory in _numbered(task_folder / FOLDER):
+                _claim(directory)
+        except OSError as err:
+            raise KankanError(Status.INTERNAL_ERROR, messages.TEAMREVIEW_RECORD_FAILED.format(error=err)) from err
 
 
 def _find_session(folder: Path, conversation: dict[str, Any]) -> Optional[str]:
@@ -303,14 +315,12 @@ def record_round(ctx: AgentContext, options: Options, candidates: Candidates, sn
         conversations = {c["number"]: c for c in data["conversations"]}
         writer = _Writer(folder, data, candidates, snapshot, preambles)
         available = candidates.available
-        withdrawn: list[Path] = []
         try:
             if available:
                 for request in (request for entry in dropped for request in entry["requests"]):
-                    directory = folder / str(request["folder"])
-                    if _claim(directory):
-                        withdrawn.append(directory)
-                    else:  # its harness conversation may hold an exchange that is no longer part of the loop
+                    # not withdrawn by kankan, so it ran: its harness conversation may hold an exchange that is no
+                    # longer part of the loop
+                    if not (folder / str(request["folder"]) / "started" / "withdrawn").is_dir():
                         conversations[request["conversation"]]["discarded"] = True
             continued = []
             for number in checks:
@@ -346,9 +356,6 @@ def record_round(ctx: AgentContext, options: Options, candidates: Candidates, sn
             data["rounds"] = [*earlier, entry]
             atomic_write_json(folder / "loop.json", data)
         except BaseException as err:
-            for directory in withdrawn:
-                with contextlib.suppress(OSError):
-                    (directory / "started").rmdir()
             for directory in writer.created:
                 shutil.rmtree(directory, ignore_errors=True)
             if isinstance(err, OSError):

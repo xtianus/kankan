@@ -76,7 +76,7 @@ The implementer posts one team review comment for the whole loop, after the last
     claude-opus55-high (new look): 2 objections, 0 not valid, 0 above minor
 
 - `objections` counts the findings of that answer, and `not valid` those judged wrong or unsound, a contested refusal that did not convince the implementer included. `above minor` counts the new valid ones above minor. The same problem raised in two conversations counts in both lines.
-- The other ends are `3 rounds, limit reached` (round 3 still brought a new valid finding above minor), `1 round, card back from review`, `1 round, card back from a test failure` and `<n> rounds, stopped: <reason>`, for example `2 rounds, stopped: the new look gave no answer`.
+- The other ends are `3 rounds, limit reached` (round 3 still brought a new valid finding above minor), `1 round, card back from review`, `1 round, card back from a test failure`, `0 rounds, stopped: <reason>` (no teammate could be asked in the first round) and `<n> rounds, stopped: <reason>`, for example `2 rounds, stopped: the new look gave no answer`.
 - When the last round led to fixes, the comment says that no teammate checked them.
 - Then come, for the whole loop and with the round of each, the findings applied, rejected with the reason, and logged without a fix, and the notes about teammates that could not be asked, as today.
 
