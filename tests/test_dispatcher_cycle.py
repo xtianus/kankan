@@ -88,7 +88,11 @@ def test_question_label_routed_to_impl_with_question_done(project, fake):
             (direct["id"], "question_done_added")} <= set(report.unheld)
     for raw in (asked, yielded, direct):
         assert list_of(fake, raw["id"]) == cfg.lists["impl"]
-        assert items(fake, raw["id"], checklists.USER_COMMANDS) == {checklists.QUESTION_DONE: False}
+        expected = {checklists.QUESTION_DONE: False}
+        if raw["id"] not in {assignment.card for assignment in report.assignments}:  # the implementer is taken
+            expected[checklists.FORCE_START] = False
+        assert items(fake, raw["id"], checklists.USER_COMMANDS) == expected
+    assert len(report.assignments) == 1
     assert record_of(project, asked["id"]) is None
     record = record_of(project, yielded["id"])
     assert (record.kind, record.stage, record.analysis, record.branch) == ("question", "impl", None, None)
@@ -346,7 +350,7 @@ def test_cycle_runs_the_steps_in_order(project):
     assert report.steps == ["read", "recovery", "limit_reassign", "convergence", "stale_prefixes", "suite_tickets",
                             "normalization", "unheld", "control_cards", "global_commands", "label_reports", "branch_reports", "heading_reports",
                             "repairs", "resume_gc", "settings", "implementer_labels", "agent_reports", "inspector", "obsolete_instances", "dispatch",
-                            "overlap_reports", "dependency_reports", "reserve_reports", "idle"]
+                            "overlap_reports", "dependency_reports", "force_start", "reserve_reports", "idle"]
     assert report.errors == {}
     assert dispatcherstate.load(project.paths).cycle == 1
 
@@ -834,7 +838,7 @@ def test_the_recheck_keeps_the_usage_of_the_walk(project, fake, readings, monkey
     ctx = replace(ctx, usage=usage.UsageView(ctx.usage.now))
     monkeypatch.setattr(usage, "view",
                         lambda project: usage.UsageView(ctx.usage.now, {}, frozenset(["claude"])))
-    chosen = dispatcher.decide(snapshot.cards[raw["id"]], "impl", ctx)
+    chosen = dispatcher.decide(snapshot.cards[raw["id"]], "impl", ctx).result
     assert dispatcher.assign(project, snapshot.cards[raw["id"]], "impl", chosen, actor, ctx) is not None
 
 
@@ -1029,7 +1033,8 @@ def test_one_comment_for_a_reserved_wait_over_cycles_and_a_restart_until_the_ite
     assert f"- `claude`: reserved above 80%, 5h 85% used; takes new cards again from " \
         f"{messages.local_time(reset - 1800)}" in comment
     assert f"[Global Commands](https://trello.com/c/{commands['shortLink']})" in comment
-    assert "`usage_limits` in `kankan.tune/config.local.properties`" in comment and "Force start" not in comment
+    assert "`usage_limits` in `kankan.tune/config.local.properties`" in comment
+    assert comment.split("\n\n`kankan:")[0].endswith(messages.RESERVE_COMMENT_FORCE)
     tick_command(fake, project, reserve_item("claude"), False)
     assert assigned_cards(run(project)) == [raw["id"]]
     assert len(reserve_comments(fake, raw)) == 1
@@ -1156,6 +1161,32 @@ def test_the_label_stays_while_no_other_harness_can_take_over(project, fake, oth
     assert (raw["id"], "implementer_label_removed") not in report.unheld and not report.assignments
     assert label in fake.state["cards"][raw["id"]]["idLabels"]
     assert record_of(project, raw["id"]).implementer_type == CLAUDE
+
+
+@pytest.mark.parametrize("late", [False, True], ids=["ticked", "ticked before the live read"])
+def test_a_ticked_card_keeps_the_label_of_a_reserved_harness(project, fake, monkeypatch, late):
+    """force-start T§6: another harness could take over, but the tick starts the labelled type."""
+    both_types(project)
+    reading(project, "claude")
+    reading(project, "codex", short=10)
+    tick_reserve(project, fake, "claude")
+    raw, label = sent_back(project, fake, "Back")
+    add_item(project, raw["id"], checklists.USER_COMMANDS, checklists.FORCE_START, not late)
+    if late:
+        real = dispatcher._replaceable
+
+        def tick_after_the_snapshot(card, labelled, ctx):
+            found = real(card, labelled, ctx)
+            if card.id == raw["id"] and found:
+                [item] = [item for c in fake.state["checklists"].values() if c["idCard"] == card.id
+                          for item in c["checkItems"] if item["name"] == checklists.FORCE_START]
+                fake.user_tick_check_item(card.id, item["id"], True)
+            return found
+        monkeypatch.setattr(dispatcher, "_replaceable", tick_after_the_snapshot)
+    report = run(project)
+    assert (raw["id"], "implementer_label_removed") not in report.unheld
+    assert label in fake.state["cards"][raw["id"]]["idLabels"]
+    assert [(a.card, a.type.name) for a in report.assignments] == [(raw["id"], CLAUDE)]
 
 
 def test_a_held_card_keeps_its_label_and_agent_when_the_reserve_begins_and_no_other_is_taken(project, fake):

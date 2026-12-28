@@ -704,6 +704,7 @@ RESERVED_UNTIL = "usage reserved above {limit}% until {until}"
 RESERVE_COMMENT = ("kankan: no agent can take this card now, because part of the usage allowance is reserved:\n{lines}\n\n"
                    "To let a harness use its reserve, untick its `reserve …` item on {card}, or change `usage_limits` in "
                    "`{file}`.")
+RESERVE_COMMENT_FORCE = " To start only this card, tick `Force start` in its `User Commands`."
 RESERVE_COMMENT_LINE = "- `{harness}`: reserved above {limit}%, {windows}"
 RESERVE_COMMENT_UNTIL = "; takes new cards again from {until}"
 RESERVE_COMMENT_WINDOW = "{name} {used}% used"
