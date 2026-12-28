@@ -48,7 +48,7 @@ def decide(project, card_id, phase="impl"):
     snap = project.board.snapshot(LIVE)
     ctx = dispatcher.context(project, snap)
     card = snap.cards.get(card_id) or project.board.card(card_id, LIVE)
-    result = dispatcher.decide(card, phase, ctx)
+    result = dispatcher.decide(card, phase, ctx).result
     return result if isinstance(result, str) else result.name
 
 

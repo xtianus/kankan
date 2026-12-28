@@ -102,6 +102,8 @@ The label names `question` and `Answer needed` differ because Trello label names
 
 [unavailable-agents F§2](unavailable-agents_spec_functional.md#2-when-a-card-is-stuck) defines when ticked [agent items](excluded-agents_spec_functional.md#3-what-a-tick-means) (`do not use` items, and the `only use` items of earlier versions) leave a card stuck because they rule out every configured agent of the phase, rather than merely waiting for one that is temporarily unavailable.
 
+[force-start F§2](force-start_spec_functional.md#2-when-the-item-appears) adds the item `Force start` to `User Commands`, on a card that waits only for a free agent or because of a usage reserve.
+
 kankan uses three checklists on cards, each with its own purpose:
 
 | Checklist | Holds | Added by |
@@ -135,6 +137,7 @@ Their items:
 | `User Commands` | `Implementation plan accepted` | task cards awaiting approval of the attached plan | the user approves the implementation plan |
 | `User Commands` | `Revised plan accepted` | task cards in `Implementation` awaiting approval of the plan the implementer revised | the user approves the revised plan and the implementer implements it |
 | `User Commands` | `Question done` | question cards, from the moment they enter `Implementation` | the question is answered: the card goes to the top of `Done` ([§7](#7-question-cards)) |
+| `User Commands` | `Force start` | task, question and merge-request cards that wait only for a free agent or because of a usage reserve in `Analysis`, `Implementation` or `Review`, or only because of a reserve in `Integration` | the card is taken without the usage reserve and, outside `Integration`, the two limits on agents, an extra agent starting when needed ([force-start F§3](force-start_spec_functional.md#3-when-the-user-ticks-it)) |
 | `kankan` | `Update from <default integration branch>` | control cards | creates the merge-request card that brings the default integration branch into the control card's branch, then kankan unticks the item ([§9.8.5](#985-the-control-card)) |
 | `kankan` | `Merge into <default integration branch>` | control cards | creates the merge-request card that brings the control card's branch into the default integration branch, then kankan unticks the item |
 
@@ -279,7 +282,7 @@ kankan reads this list from the plan committed on the card branch whenever it de
 
 ### 6.5 Implementation and the implementer label
 
-The implementer label is also removed while the reserve of its harness holds, when another implementer can take the card ([usage-reserve F§5](usage-reserve_spec_functional.md#5-what-the-reserve-does)).
+The implementer label is also removed while the reserve of its harness holds, when another implementer can take the card and its `Force start` is not ticked ([usage-reserve F§5](usage-reserve_spec_functional.md#5-what-the-reserve-does)).
 
 An implementer takes the card where it is in `Implementation`, on the card branch, and works from the plan committed there when one exists. When the plan was skipped, the implementer works from the available specifications and the card's description or handoff. It creates a missing card branch as an analyst would ([§10](#10-branches-and-worktrees)). Before implementing a card for the first time, it checks any existing plan against the current integration branch (other cards, dependencies included, may have been integrated since the analysis), commits any revision and updates the affected files in an existing plan.
 
@@ -330,7 +333,7 @@ A project's phase check runs after the synchronization, which is kept, and again
 
 A question card is a card labelled `question`. The user creates it in `Normalization` or `Analysis`, labelled or not. When it gets to `Analysis`, an unlabelled one is classified by an analyst ([§6.1](#61-classification)); a labelled one goes to `Implementation` at once. Before kankan routes either kind to `Implementation`, it adds the unticked `Question done` item in the `User Commands` checklist. A card labelled `question` that the user creates in `Implementation` or moves there is a question card too: kankan adds the missing `Question done` item before an implementer takes it.
 
-**Conversation.** An implementer takes the question card where it is and answers through comments: kankan posts its answer ([skills §5](workflowskills_spec_functional.md#5-what-agents-do)) and the instance becomes `waitinguser`, keeping the card. The user continues the dialogue with comments and attachments; each is delivered to the same instance as the next turn ([§14.3](#143-answers-through-comments)). The card stays in `Implementation` until the user ticks `Question done` (kankan moves it to the top of `Done` and releases the instance, also when it is queued and nobody holds it), moves it away, archives it or deletes it. A question never produces a commit unless it becomes a task.
+**Conversation.** An implementer takes the question card where it is, as soon as a type that may take it has a free slot, also while another of its instances is working ([question-slots F§2](question-slots_spec_functional.md#2-when-a-question-card-is-taken)), and answers through comments: kankan posts its answer ([skills §5](workflowskills_spec_functional.md#5-what-agents-do)) and the instance becomes `waitinguser`, keeping the card. The user continues the dialogue with comments and attachments; each is delivered to the same instance as the next turn ([§14.3](#143-answers-through-comments)). The card stays in `Implementation` until the user ticks `Question done` (kankan moves it to the top of `Done` and releases the instance, also when it is queued and nobody holds it), moves it away, archives it or deletes it. A question never produces a commit unless it becomes a task.
 
 The question agent works on a checkout of the tip of the card's integration branch (for a card labelled `integration:<branch>`, of `<branch>`, created if needed as in [§9.8.2](#982-creation-and-ownership)), reset for every new card: it may read code, run read-only commands and tests, look at attachments and fetch links. **Not committing is a rule for the agent**: kankan checks it after every turn and sets `Error` when it is broken; whatever the agent left in the checkout is discarded when its next card starts.
 

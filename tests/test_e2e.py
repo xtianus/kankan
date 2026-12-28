@@ -26,6 +26,9 @@ def test_analysis_through_done(git_repo, fake_trello, monkeypatch, agent_path, t
     start(git_repo)
     assert wait_for(lambda: fake_trello.card_list(card["id"]) == lists["done"] and
                     project.refs.read(card_ref(card["id"])) is None, 150), diagnostics(project, scenarios)
+    # the hook of the faster pace reached the processes started through tmux: without it they are only slow
+    hooked = (scenarios / "hook.log").read_text().splitlines()
+    assert "dispatcher" in hooked and "launcher --instance=impl-claude-1" in hooked, hooked
     moves = kankan_moves(fake_trello, card["id"])
     history = sorted(moves, key=lambda move: move["date"])
     assert [m["data"]["listAfter"]["id"] for m in history] == [lists[key] for key in ("impl", "review", "integration", "done")]

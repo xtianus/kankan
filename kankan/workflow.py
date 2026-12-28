@@ -180,7 +180,8 @@ class InstanceView:
     short_test_wait: bool = False
 
     def working(self) -> bool:
-        """Counts as `working` for `one-working` (agents T§6.3 rule 2): its state says so, or it holds an `assigned`
+        """Counts as `working` for `one-working` (agents T§6.3 rule 2), which question cards do not wait for
+        (question-slots T§1): its state says so, or it holds an `assigned`
         record or was just restarted, unless its saved state was `waitinguser` or `stalled`. A `gave_up` dead instance
         never does."""
         if self.gave_up and self.liveness != "alive":

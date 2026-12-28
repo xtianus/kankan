@@ -221,6 +221,17 @@ def test_ensure_items_adds_to_the_first_of_same_name_checklists_and_matches_trim
     assert names(second) == ["skip all tests"]
 
 
+def test_ensure_items_asks_accept_about_the_read_it_writes_from(fake, trello, reader, card_id):
+    stale = trello.card(card_id)
+    fake.state["cards"][card_id]["closed"] = True
+    wanted = [("Force start", False)]
+    assert not checklists.ensure_items(reader, stale, "User Commands", wanted, lambda card: not card.closed)
+    assert trello.card(card_id).checklists == stale.checklists
+    fake.state["cards"][card_id]["closed"] = False
+    assert checklists.ensure_items(reader, stale, "User Commands", wanted, lambda card: not card.closed)
+    assert checklists.find(trello.card(card_id), "User Commands", "Force start") is not None
+
+
 def test_ensure_items_does_nothing_for_a_deleted_card(fake, trello, reader, card_id):
     snapshot = trello.card(card_id)
     fake.user_delete(card_id)

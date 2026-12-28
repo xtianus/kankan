@@ -61,6 +61,7 @@ class Record:
     review_cycle: int = 0
     review_seq: int = 0
     test_failures: int = 0
+    test_failure_seq: int = 0  # teamreview-loop T§3: raised with ``test_failures`` and never reset, like ``review_seq``
     analysis: dict[str, Any] | None = None
     plan: dict[str, Any] | None = None
     conversation: str | None = None
@@ -447,6 +448,8 @@ def _complete(project: Project, actor: Actor, ref: str, value: RefValue, card: C
         return value, moved, None
     faults.point("v2_transition_after_comment")
     if closing:
+        from kankan import costs  # card-cost T§7.1: the card is in `Done`, moved there by kankan
+        costs.guard(project.paths, "finish", card.id, costs.finish, project.paths, card.id, record.short, value.oid)
         return (None if _delete(project, actor, ref, value) else value), moved, None
     settled = record.evolve(pos=card.pos, **_SETTLED)
     if posted is not None and isinstance(record.block, dict) and record.block.get("comment") is None \

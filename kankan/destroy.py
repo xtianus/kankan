@@ -29,7 +29,7 @@ from kankan.refstore import (CARD_PREFIX, DISPATCHER_REF, INSTANCE_PREFIX, INTEG
                              validate_seat)
 from kankan.tmux import Tmux
 from kankan.trello import TrelloClient
-from kankan import (adapters, agents_up, config, init, instances, listnames, messages, partners, suitewarden, teamreview, tmux_names,
+from kankan import (adapters, agents_up, config, costs, init, instances, listnames, messages, partners, suitewarden, teamreview, tmux_names,
                     tune)
 from kankan.instancestate import INSTANCES_DIR
 from kankan.labels import is_agent_label, resume_time
@@ -2292,6 +2292,7 @@ def _execute(ctx: Ctx, tmux: Tmux, say: Callable[[str], None], local: LocalPlan,
                             if report["board"] else 0, worktrees=len(report["worktrees_removed"]),
                             refs=report["refs_deleted"], state=len(local.state), follow=False)
             suitewarden.end_tickets(ctx.paths, None, messages.SUITE_INSTANCE_ENDED, releases=True)
+            costs.delete_rounds(ctx.paths)  # card-cost T§5.2: the conversations saved to be counted
             partners.remove_orphans(ctx.paths, [], strict=True)  # strong-weak T§6.4: keep records for a cleanup retry
             _remove_state(ctx.paths.kankan_dir)
         except OSError as err:

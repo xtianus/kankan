@@ -7,17 +7,17 @@ import shlex
 import shutil
 import stat
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, ContextManager, Iterator, Optional
+from typing import TYPE_CHECKING, Any, ContextManager, Iterator, Optional, Sequence
 
 from kankan import gitutil
 from kankan.config import FileLockTimeout, Paths, file_lock, project_lock
 from kankan.errors import KankanError, Status
 from kankan.model_catalog import AgentType, is_free
 from kankan.trello import Card
-from kankan import boardsettings, checklists, globalcommands, instances, login, messages, reserve as reserves, worktrees
-from kankan.adapters import expand, has_full_access, has_shipped_full_access, load_adapter
+from kankan import boardsettings, checklists, costs, globalcommands, instances, login, messages, partners, reserve as reserves, reviewloop, worktrees
+from kankan.adapters import expand, has_full_access, has_shipped_full_access, load_adapter, saved_teamreview, template_program
 
 if TYPE_CHECKING:
     from kankan.agentcmds import AgentContext
@@ -37,6 +37,8 @@ class Teammate:
     effort: str
     argv: list[str]
     display: str
+    role: str | None = None  # teamreview-loop T§3: ``new``, ``check`` or ``fixes``
+    conversation: int | None = None
 
 
 @dataclass(frozen=True)
@@ -46,10 +48,18 @@ class TeamReview:
     timeout_seconds: int
     teammates: list[Teammate]
     notes: list[str]
+    round: int | None = None
+    max_rounds: int | None = None
+    not_continued: list[dict[str, Any]] = field(default_factory=list)
 
     def text(self) -> str:
-        summary = self.skipped or messages.TEAMREVIEW_READY.format(cwd=self.cwd, seconds=self.timeout_seconds)
-        return "\n".join([summary, *(t.display for t in self.teammates), *self.notes])
+        lines = [self.skipped or messages.TEAMREVIEW_READY.format(cwd=self.cwd, seconds=self.timeout_seconds)]
+        if self.round is not None:
+            lines.append(messages.TEAMREVIEW_ROUND_TEXT.format(round=self.round, rounds=self.max_rounds))
+        lines += [t.display if t.conversation is None else messages.TEAMREVIEW_REQUEST_TEXT.format(
+            conversation=t.conversation, role=t.role, command=t.display) for t in self.teammates]
+        lines += [messages.TEAMREVIEW_NOT_CONTINUED_TEXT.format(**entry) for entry in self.not_continued]
+        return "\n".join([*lines, *self.notes])
 
 
 def _path(project: Project, instance: str) -> Path:
@@ -157,13 +167,15 @@ def _snapshot(project: Project, instance: str, path: Path) -> Path:
         (admin / MARKER).write_text(path.name + "\n", encoding="utf-8")
         if diff:
             gitutil.run_bytes(path, ["apply", "--index", "--whitespace=nowarn"], input=diff)
-        for name in untracked.split(b"\0"):
-            if not name or name.endswith(b"/"):  # ls-files reports nested repositories as directory entries
-                continue
+        # ls-files reports nested repositories as directory entries
+        names = [name for name in untracked.split(b"\0") if name and not name.endswith(b"/")]
+        for name in names:
             relative = os.fsdecode(name)
             target = path / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(author / relative, target, follow_symlinks=False)
+        if names:  # so that `git diff <branch>`, the request's view of the change, shows them
+            gitutil.run_bytes(path, ["update-index", "--add", "-z", "--stdin"], input=b"\0".join(names) + b"\0")
     except OSError as err:
         _remove_snapshot(project, path)
         raise KankanError(Status.INTERNAL_ERROR, messages.TEAMREVIEW_COPY_FAILED.format(error=err)) from err
@@ -195,8 +207,9 @@ def with_prompt(argv: list[str], prompt_file: Path) -> list[str]:
     return ["bash", str(WRAPPER), str(prompt_file.expanduser().resolve()), "--", *argv]
 
 
-def unavailable(project: Project, agent_type: AgentType, facts: Facts) -> Optional[str]:
-    """Why ``agent_type`` cannot be asked, or None, without starting a harness or running a model check."""
+def unavailable(project: Project, agent_type: AgentType, facts: Facts, *, loop: bool = False) -> Optional[str]:
+    """Why ``agent_type`` cannot be asked, or None, without starting a harness or running a model check. ``loop`` judges
+    the command of a new conversation of the team review loop."""
     harness = agent_type.harness
     if harness in facts.paused:
         return messages.TEAMREVIEW_PAUSED.format(harness=harness)
@@ -206,10 +219,10 @@ def unavailable(project: Project, agent_type: AgentType, facts: Facts) -> Option
     if not facts.prompt and (has_full_access(adapter, adapter.teamreview)
                              or has_shipped_full_access(harness, adapter.teamreview)):
         return messages.TEAMREVIEW_NEEDS_PROMPT.format(type=agent_type.name)
-    argv = expand(adapter.teamreview, model=agent_type.model, effort=agent_type.effort)
-    if not argv:
+    template = (loop and adapter.teamreview_keep) or adapter.teamreview
+    if not template:
         return messages.TEAMREVIEW_NO_COMMAND.format(harness=harness)
-    if shutil.which(argv[0]) is None:
+    if template_program(template, model=agent_type.model, effort=agent_type.effort) is None:
         return messages.TEAMREVIEW_NOT_INSTALLED.format(harness=harness)
     # claude-model-checks T§2: a logout, a usage limit and a rejection skip the teammate with their reason
     status = boardsettings.check_status(project, agent_type)
@@ -226,19 +239,31 @@ def unavailable(project: Project, agent_type: AgentType, facts: Facts) -> Option
     return None
 
 
+def _candidates(project: Project, prompt: bool, *, loop: bool = False) -> reviewloop.Candidates:
+    """The selected teammates that can be asked, in the order of the selection, and why the others cannot."""
+    found = reviewloop.Candidates()
+    read = facts(project, boardsettings.TEAMREVIEW, prompt, reserve=True)
+    for agent_type in boardsettings.teammates(project):
+        found.selected[agent_type.name] = agent_type
+        reason = unavailable(project, agent_type, read, loop=loop)
+        if reason is not None:
+            found.reasons[agent_type.name] = reason
+            continue
+        found.available.append(agent_type)
+        found.adapters[agent_type.harness] = load_adapter(project.main_checkout, agent_type.harness)
+    return found
+
+
 def teammates(project: Project, prompt_file: Path | None = None, *, cwd: Path | None = None,
               skip_reason: str | None = None, timeout_minutes: int | None = None) -> TeamReview:
     """Resolve effective settings and local commands, without starting a harness or running a model check."""
     notes: list[str] = []
     available: list[Teammate] = []
     if skip_reason is None:
-        read = facts(project, boardsettings.TEAMREVIEW, prompt_file is not None, reserve=True)
-        for agent_type in boardsettings.teammates(project):
-            reason = unavailable(project, agent_type, read)
-            if reason is not None:
-                notes.append(reason)
-                continue
-            adapter = load_adapter(project.main_checkout, agent_type.harness)
+        candidates = _candidates(project, prompt_file is not None)
+        notes = candidates.notes
+        for agent_type in candidates.available:
+            adapter = candidates.adapters[agent_type.harness]
             argv = expand(adapter.teamreview, model=agent_type.model, effort=agent_type.effort)
             if prompt_file is not None:
                 argv = with_prompt(argv, prompt_file)
@@ -293,27 +318,86 @@ def _write_prompt(project: Project, path: Path, data: bytes, minutes: int) -> Pa
     return target
 
 
-def prepare(ctx: AgentContext, prompt_file: Path | None = None) -> TeamReview:
-    """Prepare the round outside the project lock and recheck the card before publishing it."""
+def prepare(ctx: AgentContext, prompt_file: Path | None = None, *, round_number: int | None = None,
+            fixes_file: Path | None = None, checks: Sequence[str] = ()) -> TeamReview:
+    """Prepare the round outside the project lock and recheck the card before publishing it. In implementation, a round
+    with a request is one of the team review loop (teamreview-loop T§3)."""
     project = ctx.project
+    if ctx.phase != "impl" and (round_number is not None or fixes_file is not None or checks):
+        raise KankanError(Status.USAGE_ERROR, messages.TEAMREVIEW_LOOP_OPTIONS)
     with snapshot_lock(project.paths, ctx.instance):
         _bound_card(ctx)
+        options = None
+        if ctx.phase == "impl":
+            options = reviewloop.options(ctx.record, partners.task_dir(project.paths, ctx.instance, str(ctx.task["id"])),
+                                         round_number, prompt_file, fixes_file, checks)
         prompt_data = _read_prompt(prompt_file) if prompt_file is not None else None
+        fixes_data = _read_prompt(fixes_file) if fixes_file is not None else None
+        check_data = {number: _read_prompt(path) for number, path in options.checks.items()} if options else {}
+        if ctx.phase == "impl":  # no old request may run against the new snapshot
+            reviewloop.withdraw(project.paths, ctx.instance,
+                                partners.task_dir(project.paths, ctx.instance, str(ctx.task["id"])))
         path = _snapshot(project, ctx.instance, _path(project, ctx.instance))
         try:
             timeout_minutes = project.settings.get("teamreview_timeout_minutes")
             combined = (_write_prompt(project, path, prompt_data, timeout_minutes)
-                        if prompt_data is not None else None)
+                        if prompt_data is not None and options is None else None)
             card = _bound_card(ctx)
             item = messages.TEAMREVIEW_SKIP_OPTION.format(phase=messages.PHASE_NAMES[ctx.phase])
             skip_reason = item if checklists.option(card, item, project.settings) else None
-            return teammates(project, combined, cwd=path, skip_reason=skip_reason, timeout_minutes=timeout_minutes)
+            if options is None:
+                return _recorded(ctx, path, combined, teammates(project, combined, cwd=path, skip_reason=skip_reason,
+                                                                timeout_minutes=timeout_minutes))
+            return _loop_round(ctx, options, path, skip_reason, timeout_minutes, prompt_data, fixes_data, check_data)
         except BaseException:
             try:
                 _remove_snapshot(project, path)
             except Exception:
                 pass
             raise
+
+
+def _recorded(ctx: AgentContext, path: Path, prompt_file: Path | None, review: TeamReview) -> TeamReview:
+    """The round noted for the card's token counts, its teammates then saving their conversations until they are
+    counted and deleted; unchanged when it cannot be noted (card-cost T§5.2)."""
+    paths = ctx.project.paths
+    mates = [{"type": mate.type, "harness": mate.harness, "model": mate.model} for mate in review.teammates]
+    if not mates or not costs.guard(paths, "record_round", ctx.card_id, costs.record_round, paths, ctx.task,
+                                    ctx.instance, mates, str(path), os.environ):
+        return review
+    saved = []
+    for mate in review.teammates:
+        argv = expand(saved_teamreview(load_adapter(ctx.project.main_checkout, mate.harness)), model=mate.model,
+                      effort=mate.effort)
+        if prompt_file is not None:
+            argv = with_prompt(argv, prompt_file)
+        saved.append(replace(mate, argv=argv, display=shlex.join(argv)))
+    return replace(review, teammates=saved)
+
+
+def _loop_round(ctx: AgentContext, options: reviewloop.Options, path: Path, skip_reason: str | None, minutes: int,
+                prompt: bytes | None, fixes: bytes | None, checks: dict[int, bytes]) -> TeamReview:
+    """Choose who is asked in a round of the loop and record the requests."""
+    def result(skipped: str | None, chosen: reviewloop.Round, notes: list[str]) -> TeamReview:
+        return TeamReview(str(path), skipped, minutes * 60, [
+            Teammate(r.agent_type.name, r.agent_type.harness, r.agent_type.model, r.agent_type.effort, r.argv,
+                     shlex.join(r.argv), r.role, r.conversation) for r in chosen.requests],
+            notes, options.round, options.max_rounds, chosen.not_continued)
+
+    if skip_reason is not None:
+        return result(skip_reason, reviewloop.Round(), [])
+    candidates = _candidates(ctx.project, True, loop=True)
+    preambles = {role: text.format(budget=budget_minutes(minutes), minutes=minutes).encode("utf-8")
+                 for role, text in (("new", messages.TEAMREVIEW_PREAMBLE), ("fixes", messages.TEAMREVIEW_PREAMBLE),
+                                    ("check", messages.TEAMREVIEW_CHECK_PREAMBLE))}
+    chosen = reviewloop.record_round(ctx, options, candidates, path, preambles, prompt, fixes, checks)
+    if chosen.requests:
+        try:
+            ctx.log("teamreview_round", round=options.round,
+                    teammates=[{"type": r.agent_type.name, "role": r.role} for r in chosen.requests])
+        except OSError:  # the round is published: failing now would remove the snapshot it needs
+            pass
+    return result(None if chosen.requests else messages.TEAMREVIEW_NO_TEAMMATE, chosen, candidates.notes)
 
 
 def _bound_card(ctx: AgentContext) -> Card:

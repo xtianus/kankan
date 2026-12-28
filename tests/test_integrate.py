@@ -274,6 +274,7 @@ def test_integration_journey_and_failed_verify_returns_card(project, fake, agent
     assert second.signal() == "done"
     record = record_of(project, other["id"])
     assert record.stage == "impl" and record.test_failures == 1 and record.holder is None
+    assert record.test_failure_seq == 1
     assert fake.card_list(other["id"]) == project.cfg.lists["impl"]
     assert top_of(fake, project.cfg.lists["impl"])[0] == other["id"]
     failed = comments_with(fake, other["id"], "kankan: tests failed (1/3)")
@@ -408,6 +409,7 @@ def test_third_test_failure_blocks(project, fake, agents, tmp_path):
     assert data == {"card": card["id"], "stage": "blocked", "test_failures": 3}
     record = record_of(project, card["id"])
     assert record.stage == "blocked" and record.claim_order is None and record.holder is None
+    assert record.test_failure_seq == 3  # teamreview-loop T§3: counts from the older `test_failures`
     assert fake.card_list(card["id"]) == project.cfg.lists["blocked"]
     assert top_of(fake, project.cfg.lists["blocked"])[1] == card["id"]
     found = comments_with(fake, card["id"], "kankan: tests failed (3/3)")

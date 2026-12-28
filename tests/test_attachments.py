@@ -185,3 +185,14 @@ def test_waiting_instance_gets_new_member_attachments(project, fake, agents):
     forward.poll(launcher)
     pending = agent.state().pending_forward
     assert pending is not None and "second.log: " in pending["text"] and "app.log" not in pending["text"]
+
+
+def test_the_usage_file_of_kankan_is_not_given_to_agents(project, fake, agents):
+    """card-cost T§7.4: kankan's `card-cost.md` is neither listed nor downloaded; a person's is."""
+    card = fake.add_card(project.cfg.lists["impl"], "Counted before")
+    fake.upload(card["id"], "card-cost.md", b"# Tokens\n", member_id=fake.me["id"])
+    mine = fake.upload(card["id"], "card-cost.md", b"mine\n")
+    found = agents.activate(card, "impl").ok("task")["attachments"]
+    assert [entry["id"] for entry in found] == [mine["id"]]
+    assert Path(found[0]["path"]).read_bytes() == b"mine\n"
+    assert len(download_requests(fake)) == 1

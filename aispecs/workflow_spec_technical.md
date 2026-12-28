@@ -54,7 +54,7 @@ Git refs hold everything that must change atomically with a branch (a merge, a b
 | `launcher.py`, `supervisor.py` (also supervises `--dispatcher`), `seatstate.py` → `instancestate.py`, `seats.py` → `instances.py`, `forward.py`, `labels.py`, `login.py`, `boardsettings.py`, `boardconfig.py`, `settings_setup.py`, `adapters.py` | changed | [agents T](workflowagents_spec_technical.md) |
 | `agents_cmd.py` → `agents_up.py`, `stopall.py` | changed | `up`, autostart and stop; the seat commands removed |
 | `init.py`, `doctor.py`, `diag.py`, `destroy.py`, `skill_install.py` | changed | setup, checks, reconcile and administration, destruction, skill installation |
-| `dispatcher.py`, `normalize.py`, `analysis.py`, `overlap.py`, `ibranches.py`, `controlcards.py`, `checklists.py`, `prefix.py`, `tune.py`, `migrate.py`, `teamreview.py` | new | the dispatcher, normalization, analysis steps, overlap, integration branches, control cards, checklist access, title prefixes, `kankan.tune`, migration, team review command lines |
+| `dispatcher.py`, `normalize.py`, `analysis.py`, `overlap.py`, `ibranches.py`, `controlcards.py`, `checklists.py`, `prefix.py`, `tune.py`, `migrate.py`, `teamreview.py`, `forcestart.py` ([force-start T§1](force-start_spec_technical.md#1-overview)) | new | the dispatcher, normalization, analysis steps, overlap, integration branches, control cards, checklist access, title prefixes, `kankan.tune`, migration, team review command lines |
 | `qapool.py`, `qa_launcher.py`, `seatremove.py`, `listnames.py`, `seeds.py` | removed | replaced by phases, instances, the dispatcher and `up` seeds in `config.json`; `qapool.plain_title` moves to `prefix.py` |
 
 ## 2. Trello access
@@ -185,6 +185,8 @@ kankan recognizes lists by ID only (`config.json` `lists`: `normalization` when 
 ### 4.3 Checklists
 
 [suite warden T§8](suitewarden_spec_technical.md#8-the-comment-and-the-item) adds the item `Stop test suite` of `User Commands`.
+
+[force-start T§3](force-start_spec_technical.md#3-when-the-item-is-offered) and [T§4](force-start_spec_technical.md#4-the-step-force_start) add and delete the item `Force start` of `User Commands`.
 
 **Implements F§4.3.** New: `checklists.py`.
 
@@ -378,7 +380,7 @@ When the step reaches `complete` (or bare `done`), under the project lock: kanka
 
 ### 8.1 The implementer label
 
-The label is also removed when its type is held by a usage reserve and another type can take over ([usage-reserve T§6](usage-reserve_spec_technical.md#6-the-implementer-label)).
+The label is also removed when its type is held by a usage reserve, the card's `Force start` is not ticked and another type can take over ([usage-reserve T§6](usage-reserve_spec_technical.md#6-the-implementer-label)).
 
 **Implements F§6.5 (the implementer label).** At the activation of an implementation task on a task card without `implementer_type`, kankan adds the instance's label `impl: <type>` (`labels.implementer_label_name`, created on demand, [§4.2](#42-labels)) and records `implementer_type`, which is always the bare type. When an unheld card comes back to `Implementation` and the dispatcher finds that the label's type no longer serves the phase (not the effective type of its harness in `impl`, [agents T§3.5](workflowagents_spec_technical.md#35-effective-values)), it removes the labels bound to that type, in both forms (`impl: <type>` and the bare name), and clears `implementer_type` before considering the card, never while an instance on the old type still holds the card (under the project lock, live read). The label on the board is authoritative: a label removed by the user frees the card; the dispatcher reads the implementer labels present on the card (any label whose name, through `labels.implementer_label_type`, parses as an agent type of a known harness: `impl: <type>` or the bare type of a card labelled by an earlier version) and requires that type when exactly one type is present, so a card carrying both forms of one type has one implementer type; two different types on a card make it wait with `workflow agents conflict`. Existing bare labels are not renamed, and are deleted only as any agent type label is ([§4.2](#42-labels)). The labels of the other phases are added by the same after-lock step ([phase labels T§2](phase-labels_spec_technical.md#2-adding-and-replacing-a-label)). `dispatcher._implementer_labels` applies the same removal when the labelled type's harness is in `Context.paused`, for every unheld task card in `Implementation`, without restoring the label when the pause ends ([global-pause T§5](global-pause_spec_technical.md#5-the-consumers)).
 
@@ -469,7 +471,7 @@ An integration task on a card whose branch has no commit beyond its integration 
 
 ### 11.1 Assignment
 
-A question card in `Implementation` is assigned like any card ([agents T§6](workflowagents_spec_technical.md#6-the-dispatcher)); the implementer label rule does not apply to it. At activation the launcher creates the conversation (`qa.new_conversation`, 16 hex characters), records it in the card record (`conversation`) and prepares the checkout.
+A question card in `Implementation` is assigned like any card ([agents T§6](workflowagents_spec_technical.md#6-the-dispatcher)); the implementer label rule does not apply to it, and neither does the one-working condition ([question-slots T§1](question-slots_spec_technical.md#1-the-type-rules)). Every other type rule still applies, in the usual order: first the types the card allows (its agent items), then what stops a type (such as the login or the usage reserve), then the room, which the maximum limits. Last, among the types with room (`choose_type`), a free type takes the question at once; without one, the usage allowance of the paid types is checked. At activation the launcher creates the conversation (`qa.new_conversation`, 16 hex characters), records it in the card record (`conversation`) and prepares the checkout.
 
 ### 11.2 Checkout
 

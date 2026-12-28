@@ -12,9 +12,54 @@ from kankan import tune
 ROOT = Path(__file__).resolve().parents[1]
 # Targets are module stems and test names without the test_ prefix.
 ACCEPTANCE = {
+    "question-slots": {
+        1: ("choose_type:a_question_takes_a_free_slot_beside_a_working_instance",
+            "dispatcher_cycle:a_question_starts_a_third_instance_beside_a_waiting_and_a_working_one"),
+        2: ("choose_type:a_question_waits_with_max_reached_when_no_slot_is_free",
+            "dispatcher_cycle:a_question_takes_the_slot_of_a_released_instance"),
+        3: ("choose_type:a_question_takes_a_free_slot_beside_a_working_instance",
+            "dispatcher_cycle:a_question_takes_the_slot_of_a_released_instance"),
+        4: ("dispatcher_cycle:waiting_questions_take_one_free_slot_each",),
+        5: ("dispatcher_cycle:a_question_goes_to_the_idle_instance_before_a_new_one",),
+        6: ("dispatcher_cycle:a_task_card_waits_only_until_the_question_is_answered",),
+        7: ("dispatcher_cycle:the_order_of_the_list_decides_between_a_task_card_and_a_question",),
+        8: ("choose_type:a_question_waits_for_the_same_obstacles_beside_a_working_instance",),
+        9: ("choose_type:a_question_goes_to_the_preferred_of_two_working_types",),
+        10: ("choose_type:a_question_goes_to_a_working_free_type",),
+    },
+    "force-start": {
+        1: ("force_start:a_busy_agent_offers_the_item_and_the_tick_starts_a_second",),
+        2: ("force_start:beyond_the_maximum_the_next_card_waits_for_both_agents",),
+        3: ("force_start:a_reached_maximum_of_waiting_agents",),
+        4: ("force_start:a_card_a_free_agent_takes_never_has_the_item",),
+        5: ("force_start:other_reasons_are_not_offered_until_removed",),
+        6: ("force_start:the_only_harness_cannot_work",),
+        7: ("force_start:busy_claude_and_logged_out_codex",),
+        8: ("force_start:review_excluding_codex_starts_a_second_claude_reviewer",),
+        9: ("force_start:the_implementer_label_keeps_its_type",),
+        10: ("force_start:hold_removes_an_unticked_item_and_keeps_a_ticked_one",),
+        11: ("force_start:a_tick_taken_back_before_the_poll_starts_nothing",),
+        12: ("force_start:a_forced_card_is_offered_afresh_in_the_next_phase",),
+        13: ("force_start:integration_never_offers_for_a_slot",),
+        14: ("force_start:question_and_merge_request_cards",),
+        15: ("force_start:the_extra_instance_is_stopped_once_idle",),
+        16: ("force_start:two_ticked_cards_of_one_walk",),
+        17: ("force_start:review_takes_a_free_codex_at_once",),
+        18: ("force_start:a_ticked_card_moved_from_analysis_to_implementation",),
+        19: ("force_start:a_deleted_item_comes_back_unticked",),
+        20: ("force_start:a_card_without_any_checklist",),
+        21: ("force_start:a_tick_starts_an_idle_reserved_harness_once",),
+        22: ("force_start:a_tick_starts_a_second_reserved_agent",),
+        23: ("force_start:a_free_harness_takes_the_card_of_a_reserved_one",),
+        24: ("force_start:a_tick_starts_no_paused_or_used_up_harness",),
+        25: ("force_start:integration_offers_an_idle_reserved_integrator",),
+        26: ("force_start:integration_offers_nothing_while_the_reserved_integrator_works",),
+        27: ("force_start:two_ticked_cards_are_integrated_one_after_the_other",),
+    },
     "release-install": {  # tests 1, 14 and 16 are also checked by hand on GitHub (developer manual §9.1)
         1: ("install_script:a_first_installation_installs_the_wheel_the_skills_and_says_what_next",
-            "install_script:the_real_pipx_installs_and_replaces_the_wheel_of_a_release"),
+            "install_script:the_real_pipx_installs_the_wheel_of_a_release",
+            "install_script:the_real_pipx_replaces_an_installed_version"),
         2: ("install_script:the_script_of_an_older_release_installs_that_release",),
         3: ("install_script:a_missing_tmux_and_an_old_git_are_named_together_with_the_apt_command_for_tmux",
             "install_script:run_through_sudo_the_script_refuses"),
@@ -685,6 +730,65 @@ ACCEPTANCE = {
             "partners_e2e:parallel_delegation_with_a_timeout_a_retry_a_takeover_and_the_outcome_note_before_done",
             "partners_e2e:question_cards_delegate_nothing_and_plain_merge_can_delegate_tests",
         ),
+    },
+    "card-cost": {
+        1: ("costs_report:a_finished_card_gets_the_file_then_the_comment", "costs:the_tables_of_the_example",
+            "costs:the_comment_and_file_of_the_example", "cost_command:the_text_form_shows_the_two_tables"),
+        2: ("costs_report:a_second_finish_gives_a_second_comment_and_one_newer_file",
+            "launcher_activation:beginning_a_task_opens_a_holding_of_its_card"),
+        3: ("partner_runner:a_continued_attempt_counts_only_its_own_requests",
+            "costs:a_forked_partner_counts_only_its_own_requests",
+            "costs:a_continued_session_is_split_between_its_attempts"),
+        4: ("costs:teammates_are_matched_by_model_then_by_order_and_the_rest_not_run",
+            "teamreview:a_recorded_round_lets_the_teammates_save_their_conversations",
+            "costs:devin_sessions_are_counted_and_kept",
+            "teamreview_loop:a_conversation_of_two_rounds_is_counted_once_before_its_deletion"),
+        5: ("costs:teammates_are_matched_by_model_then_by_order_and_the_rest_not_run",
+            "costs:a_stopped_devin_teammate_is_found_by_its_request_folder"),
+        6: ("question_cards:question_done_is_a_finish",
+            "qa_answer:make_task_goes_on_in_a_new_row_of_the_same_assignment"),
+        7: ("cost_command:work_in_progress_grows_between_two_runs",),
+        8: ("costs:what_could_not_be_counted_is_listed_in_the_words_of_the_specification",
+            "costs_report:only_missing_entries_are_listed_without_tables"),
+        9: ("costs_report:a_card_the_user_moves_to_done_has_no_finish",),
+        10: ("costs_report:a_crash_after_each_step_gives_one_file_and_one_comment",
+             "costs_report:the_dispatch_cycle_runs_the_step"),
+        11: ("cost_command:a_card_without_counts_answers_that_none_is_recorded",),
+        12: ("costs:kinds_nothing_reported_show_a_dash_and_partial_ones_the_sum",),
+        13: ("limit_reassign:releasing_a_stalled_agent_ends_its_holding_without_a_tail",),
+        14: ("costs_report:a_second_finish_gives_a_second_comment_and_one_newer_file",
+             "attachments:the_usage_file_of_kankan_is_not_given_to_agents"),
+    },
+    "teamreview-loop": {
+        1: ("teamreview_loop:one_teammate_checks_and_looks_in_separate_conversations",
+            "teamreview_loop:round_three_checks_the_conversations_of_round_two",
+            "teamreview_loop:the_check_continues_the_session",
+            "teamreview_loop:the_new_look_goes_round_two_teammates",
+            "skill_texts:teamreview_skill_describes_the_implementation_loop"),
+        2: ("skill_texts:teamreview_skill_describes_the_implementation_loop",),
+        3: ("teamreview_loop:round_limit_and_order_of_rounds",
+            "skill_texts:teamreview_skill_describes_the_implementation_loop"),
+        4: ("teamreview_loop:a_check_gets_its_instruction_and_its_own_request",
+            "teamreview_loop:the_check_continues_the_session",
+            "skill_texts:teamreview_skill_describes_the_implementation_loop"),
+        5: ("teamreview_loop:one_teammate_checks_and_looks_in_separate_conversations",),
+        6: ("teamreview_loop:a_new_look_gets_the_bytes_of_round_one",
+            "skill_texts:teamreview_skill_describes_the_implementation_loop"),
+        7: ("teamreview_loop:a_teammate_that_did_not_answer_comes_last",
+            "teamreview_loop:not_continued_when_the_harness_is_unavailable",
+            "skill_texts:teamreview_skill_describes_the_implementation_loop"),
+        8: ("teamreview_loop:a_returned_card_has_one_check_and_one_new_look",
+            "teamreview_loop:a_single_teammate_does_both_in_two_conversations",
+            "teamreview_loop:round_limit_and_order_of_rounds",
+            "teamreview_loop:a_card_that_left_blocked_keeps_its_single_round",
+            "skill_texts:teamreview_skill_describes_the_implementation_loop"),
+        9: ("teamreview_loop:analysis_is_unchanged_and_keeps_nothing",
+            "skill_texts:teamreview_outcome_format"),
+        10: ("teamreview:skip_option_per_phase",
+             "teamreview_loop:skip_item_ticked_between_rounds"),
+        11: ("teamreview_loop:deletion_after_a_loop_of_one_round",
+             "teamreview_loop:a_teammate_still_running_is_ended_before_the_deletion"),
+        12: ("adapters_v2:shipped_continuable_teamreview_templates",),
     },
     "partner-continue": {
         1: (
@@ -1455,6 +1559,11 @@ ACCEPTANCE = {
         16: ("partners:a_reserve_that_begins_lets_a_running_partner_finish_and_starts_no_other",),
         17: ("inspector_dispatch:the_inspector_ignores_the_reserve_of_its_harness",
              "release_find:the_reserve_does_not_keep_the_release_from_asking_a_claude_type"),
+        18: ("force_start:a_tick_starts_an_idle_reserved_harness_once",),
+        19: ("force_start:a_tick_starts_a_second_reserved_agent",
+             "force_start:a_tick_starts_no_paused_or_used_up_harness"),
+        20: ("force_start:integration_offers_an_idle_reserved_integrator",
+             "force_start:integration_offers_nothing_while_the_reserved_integrator_works"),
     },
 }
 
@@ -1466,9 +1575,8 @@ SECTIONS = {'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills'
             'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11,
             'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4,
             'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'release-install': 7, 'renormalize': 6, 'usage-reserve': 8,
-            'branch-check': 5}
-# Numbers whose feature is not implemented yet: usage-reserve 18 to 20 need `Force start`.
-LATER = {"usage-reserve": {18, 19, 20}}
+            'branch-check': 5, 'teamreview-loop': 9, 'force-start': 7, 'card-cost': 8,
+            'question-slots': 4}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
@@ -1496,9 +1604,7 @@ def test_acceptance_index_has_every_number() -> None:
         scenarios = rest.split("\n## ", 1)[0]
         numbers = {int(number) for number in re.findall(r"^(\d+)\.", scenarios, re.MULTILINE)}
         assert numbers, path
-        later = LATER.get(spec, set())
-        assert later <= numbers and not later & set(ACCEPTANCE[spec]), spec
-        assert set(ACCEPTANCE[spec]) == numbers - later, spec
+        assert set(ACCEPTANCE[spec]) == numbers, spec
 
 
 def test_acceptance_index_names_test_functions_or_a_live_check() -> None:

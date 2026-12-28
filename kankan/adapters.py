@@ -10,7 +10,7 @@ import re
 import math
 import shutil
 import string
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
 from importlib import resources
@@ -156,6 +156,13 @@ class Adapter:
     label_color: str = ""
     skills_dir: str = ""
     teamreview: List[str] = field(default_factory=list)
+    # card-cost T§5.2: the arguments of ``teamreview`` that keep the harness from saving the conversation, which a
+    # counted round leaves out
+    teamreview_unsaved: List[str] = field(default_factory=list)
+    # teamreview-loop T§2: the first and a further request of a team review conversation that can be continued
+    # (``{model}``, ``{effort}``, and ``{session}`` in the further one; empty: the conversation is not kept)
+    teamreview_keep: List[str] = field(default_factory=list)
+    teamreview_continue: List[str] = field(default_factory=list)
     inspector: List[str] = field(default_factory=list)
     # strong-weak T§10: the partner commands, brief mode (``{model}``, ``{effort}``, optional ``{report}``) and fork
     # mode (also ``{session}``; empty: no fork), both with the full-access arguments, and the variable that holds the
@@ -260,6 +267,15 @@ def _merged(overrides: list[dict[str, Any]]) -> dict[str, Any]:
                 entry.setdefault("partner_fork", [])
                 entry.setdefault("partner_continue", [])
                 override = {**override, harness: entry}
+        for harness, entry in override.items():
+            # teamreview-loop T§2: a layer's own command is the one of every round, so the commands that depend on it
+            # are cleared unless the layer gives them; a ``null`` counts as given
+            if isinstance(entry, dict) and ("teamreview" in entry or "teamreview_keep" in entry):
+                entry = dict(entry)
+                if "teamreview" in entry:
+                    entry.setdefault("teamreview_keep", [])
+                entry.setdefault("teamreview_continue", [])
+                override = {**override, harness: entry}
         data = _deep_merge(data, override)
     return data
 
@@ -337,6 +353,12 @@ def absent_harness(main_checkout: Path | None, harness: str) -> bool:
 
 def expand(template: list[str], **values: str) -> list[str]:
     return [arg.format_map(values) for arg in template]
+
+
+def template_program(template: list[str], **values: str) -> Optional[str]:
+    """Where the program of ``template`` is found, or None. Only its first argument is expanded; a placeholder that
+    ``values`` does not give counts as empty."""
+    return shutil.which(template[0].format_map(defaultdict(str, values)))
 
 
 def start_command(adapter: Adapter, model: str, effort: str) -> list[str]:
@@ -474,6 +496,35 @@ def has_shipped_full_access(harness: str, argv: list[str]) -> bool:
     return isinstance(access, list) and _contains_args(argv, access)
 
 
+def _check_placeholders(adapter: Adapter, key: str, allowed: Collection[str], required: Iterable[str]) -> None:
+    """The template ``key``, when set, holds only ``allowed`` placeholders, each of ``required`` once, and each of the
+    optional ones at most once."""
+    argv = getattr(adapter, key)
+    _template(argv, allowed, required if argv else [])
+    placeholders = _placeholders(argv)
+    for name in ("report", "partner_session", "export"):
+        if placeholders.count(name) > 1:
+            raise ValueError(f"{key} must contain {{{name}}} at most once")
+
+
+def saved_teamreview(adapter: Adapter) -> list[str]:
+    """The ``teamreview`` template that saves the conversation (card-cost T§5.2)."""
+    return [arg for arg in adapter.teamreview if arg not in adapter.teamreview_unsaved]
+
+
+def _check_teamreview_loop(adapter: Adapter) -> None:
+    """teamreview-loop T§2: the placeholders and dependencies of the continuable team review templates; unlike a
+    partner's, they need no full access."""
+    _check_placeholders(adapter, "teamreview_keep", {"model", "effort", "report", "partner_session", "export"},
+                        _required(adapter, "model", "effort"))
+    _check_placeholders(adapter, "teamreview_continue", {"model", "effort", "session", "report", "export"},
+                        _required(adapter, "model", "effort", "session"))
+    if adapter.teamreview_keep and not adapter.teamreview:
+        raise ValueError("teamreview_keep needs a teamreview template")
+    if adapter.teamreview_continue and not adapter.teamreview_keep:
+        raise ValueError("teamreview_continue needs a teamreview_keep template")
+
+
 def _check_partner(adapter: Adapter) -> None:
     """Validate placeholders, the full-access argument sequence and template dependencies (partner-continue T§2)."""
     for key, allowed, required in (
@@ -483,12 +534,8 @@ def _check_partner(adapter: Adapter) -> None:
              _required(adapter, "model", "effort", "session")),
             ("partner_continue", {"model", "effort", "session", "report", "export"},
              _required(adapter, "model", "effort", "session"))):
+        _check_placeholders(adapter, key, allowed, required)
         argv = getattr(adapter, key)
-        _template(argv, allowed, required if argv else [])
-        placeholders = _placeholders(argv)
-        for name in ("report", "partner_session", "export"):
-            if placeholders.count(name) > 1:
-                raise ValueError(f"{key} must contain {{{name}}} at most once")
         access = adapter.full_access
         if argv and access and not has_full_access(adapter, argv):
             raise ValueError(f"{key} must contain the full-access arguments {' '.join(access)}")
@@ -583,6 +630,11 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         _template(adapter.model_check, {"model", "effort"}, _required(adapter, "model", "effort"))
         _template(adapter.teamreview, {"model", "effort"}, _required(adapter, "model", "effort") if adapter.teamreview else [])
         _template(adapter.inspector, {"model", "effort"}, _required(adapter, "model", "effort") if adapter.inspector else [])
+        unsaved = adapter.teamreview_unsaved
+        if not isinstance(unsaved, list) or not all(isinstance(arg, str) and arg and "\x00" not in arg
+                                                    for arg in unsaved):
+            raise ValueError("teamreview_unsaved must be a list of non-empty strings")
+        _check_teamreview_loop(adapter)
         _check_partner(adapter)
         _template(adapter.version_command, set())
         _template(adapter.models_from.get("command", []), set())

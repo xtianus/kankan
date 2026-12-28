@@ -19,7 +19,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence, Union
+from typing import TYPE_CHECKING, Any, Callable, Mapping, NamedTuple, Optional, Sequence, Union
 
 from kankan import agentreports, attachments, build, clock, faults, gitutil, inspector_dispatch, inspector_publish, procutil
 from kankan.boardreader import LIVE, max_age
@@ -29,8 +29,8 @@ from kankan.refstore import (INSTANCE_PREFIX, Create, Delete, Op, RefValue, Upda
                              instance_ref)
 from kankan.tmux import Tmux
 from kankan.trello import Card, Snapshot
-from kankan import (alerts, boardconfig, boardsettings, cards, fastpoll, fastpoll_titles, cardsections, cardsections_feedback,
-                       config, controlcards, deps, dirtyworktree, dispatcherstate, globalcommands, ibranches, inspector, instances, instancestate, labels,
+from kankan import (alerts, boardconfig, boardsettings, cards, costs, fastpoll, fastpoll_titles, cardsections, cardsections_feedback,
+                       config, controlcards, deps, dirtyworktree, dispatcherstate, forcestart, globalcommands, ibranches, inspector, instances, instancestate, labels,
                        limit_reassign, login, messages, model_catalog, normalize, notify, overlap, prefix, reserve, teamreview,
                        tmux_names, trello, tune, unheld, usage, workflow, worktrees)
 from kankan.adapters import Adapter, adapter_types, load_adapter, maker, named_catalog
@@ -77,13 +77,19 @@ def label_types(card: Card, ctx: Context) -> list[AgentType]:
     return list(found.values())
 
 
+def _question(card: Card, phase: str, ctx: Context) -> bool:
+    """Whether the type rules treat ``card`` as a question (question-slots T§1): its implementer label does not bind
+    it, and a `working` instance does not keep a type from taking it."""
+    return phase == "impl" and ctx.kind(card, ctx.records.get(card.id)) == "question"
+
+
 def _allowed(card: Card, phase: str, ctx: Context) -> Union[list[AgentType], str]:
     """Rule 1 of agents T§6.3: the types of the phase the card's agent items and implementer label allow, or
     `workflow agents conflict` / `workflow agent unavailable`; `no agent type enabled` when no harness serves it."""
     if phase in ctx.unserved:
         return NO_TYPE
     labelled: Optional[list[AgentType]] = None
-    if phase == "impl" and ctx.kind(card, ctx.records.get(card.id)) != "question":
+    if phase == "impl" and not _question(card, phase, ctx):
         labelled = label_types(card, ctx)
     return static_types(card, phase, ctx.phase_types.get(phase, []), labelled)
 
@@ -237,10 +243,15 @@ def _known_used_up(agent_type: AgentType, ctx: Context) -> bool:
     return not ctx.free(agent_type.name) and known is not None and known.used_up()
 
 
-def _takers(card: Card, phase: str, ctx: Context) -> Union[list[AgentType], str]:
+def _takers(card: Card, phase: str, ctx: Context,
+            ignored: frozenset[str] = frozenset()) -> Union[list[AgentType], str]:
     """Rules 1 to 3 of agents T§6.3: the types that can take ``card`` and have room for it, or the reason none does.
     The types of a harness paused on the `Global Commands` card are left out right after rule 1 (global-pause T§5),
-    those held by a usage reserve after the obstacles and before the room (usage-reserve T§5)."""
+    those held by a usage reserve after the obstacles and before the room (usage-reserve T§5). A question card skips
+    only the `one-working` condition: the other checks made here still come before the room, and ``choose_type`` checks
+    the usage allowances after it (question-slots T§1). With
+    ``forcestart.SLOTS`` in ``ignored`` (force-start T§2) neither a `working` instance nor the maximum counts, with
+    ``forcestart.RESERVE`` no reserve holds a type."""
     allowed = _allowed(card, phase, ctx)
     if isinstance(allowed, str):
         return allowed
@@ -248,6 +259,7 @@ def _takers(card: Card, phase: str, ctx: Context) -> Union[list[AgentType], str]
     if not working:
         return _paused(allowed, ctx)
     allowed = working  # global-pause T§5: as if a paused harness did not serve the phase
+    beside_working = forcestart.SLOTS in ignored or _question(card, phase, ctx)
     takers: list[AgentType] = []
     held: list[AgentType] = []
     obstacles: list[Obstacle] = []
@@ -255,12 +267,14 @@ def _takers(card: Card, phase: str, ctx: Context) -> Union[list[AgentType], str]
         obstacle = _obstacle(phase, agent_type, ctx)
         if obstacle is not None:
             obstacles.append(obstacle)
-        elif _held(agent_type, ctx):
+        elif forcestart.RESERVE not in ignored and _held(agent_type, ctx):
             held.append(agent_type)
-        elif not any(view.working() for view in _in_phase(ctx, phase, agent_type.harness)):
+        elif beside_working or not any(
+                view.working() for view in _in_phase(ctx, phase, agent_type.harness)):
             takers.append(agent_type)
-    roomy = [agent_type for agent_type in takers if idle_instance(ctx, phase, agent_type) is not None
-             or len(_counted(ctx, phase, agent_type.harness)) < ctx.maxima.get((phase, agent_type.harness), 1)]
+    roomy = takers if forcestart.SLOTS in ignored else [
+        agent_type for agent_type in takers if idle_instance(ctx, phase, agent_type) is not None
+        or len(_counted(ctx, phase, agent_type.harness)) < ctx.maxima.get((phase, agent_type.harness), 1)]
     if roomy:
         return roomy
     if held:
@@ -273,15 +287,16 @@ def _takers(card: Card, phase: str, ctx: Context) -> Union[list[AgentType], str]
     return UNAVAILABLE if workflow.agent_items(card, phase) else BUSY.format(type=allowed[0].name)
 
 
-def roomy_types(card: Card, phase: str, ctx: Context) -> list[AgentType]:
-    """The types that can take ``card`` in ``phase`` and have room for it, before the usage allowances."""
-    found = _takers(card, phase, ctx)
+def roomy_types(card: Card, phase: str, ctx: Context, ignored: frozenset[str] = frozenset()) -> list[AgentType]:
+    """The types that can take ``card`` in ``phase`` and have room for it, before the usage allowances; ``ignored``
+    are the limits of force-start T§2."""
+    found = _takers(card, phase, ctx, ignored)
     return [] if isinstance(found, str) else found
 
 
-def stale_for(card: Card, phase: str, ctx: Context) -> set[str]:
+def stale_for(card: Card, phase: str, ctx: Context, ignored: frozenset[str] = frozenset()) -> set[str]:
     """The harnesses to read before ``card`` is given to a paid type (harness-usage T§6)."""
-    return {agent_type.harness for agent_type in roomy_types(card, phase, ctx)
+    return {agent_type.harness for agent_type in roomy_types(card, phase, ctx, ignored)
             if not ctx.free(agent_type.name)} & ctx.usage.stale
 
 
@@ -343,15 +358,17 @@ def _used_up(types: Sequence[AgentType], ctx: Context) -> str:
     return f"{first.harness} {messages.used_up_reason(None if unknown else reset)}"
 
 
-def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
+def choose_type(card: Card, phase: str, ctx: Context,
+                ignored: frozenset[str] = frozenset()) -> Union[AgentType, str]:
     """The type that takes ``card`` in ``phase`` (agents T§6.3, harness-usage T§6), or the reason none does: rule 1
-    (allowed, without the paused harnesses), rule 2 (can take: no `working` instance of its harness in the phase, none `limited`, none of the type not
+    (allowed, without the paused harnesses), rule 2 (can take: no `working` instance of its harness in the phase unless the card is a question, none `limited`, none of the type not
     starting, harness logged in and not paused by a model check's usage limit, check `ok`; a free type is stopped only
     by a usage limit of a free type; a type held by a usage reserve cannot take), rule 3 (room: an idle unblocked instance of the type, or fewer instances of its
     harness in the phase than its maximum). Then a free type that no paid one beats as a reviewer takes the card at
     once; else the card waits while a paid type's harness is stale, used-up harnesses are left out and ``prefer``
-    decides, with the fewest instances in the phase and then the order of `up` last."""
-    roomy = _takers(card, phase, ctx)
+    decides, with the fewest instances in the phase and then the order of `up` last. ``ignored`` leaves out the limits
+    a `Force start` tick ignores (force-start T§2)."""
+    roomy = _takers(card, phase, ctx, ignored)
     if isinstance(roomy, str):
         return roomy
     independence = _independence(card, phase, ctx)
@@ -370,7 +387,7 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
     exhausted = [agent_type for agent_type in paid if _known_used_up(agent_type, ctx)]
     left = [agent_type for agent_type in roomy if agent_type not in exhausted]
     if not left:
-        held = _held_types(card, phase, ctx)
+        held = [] if forcestart.RESERVE in ignored else _held_types(card, phase, ctx)
         return _reserved(held, ctx) if held else _used_up(exhausted, ctx)
     return prefer(left, ctx, independence, balance)
 
@@ -378,15 +395,41 @@ def choose_type(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
 INSPECTOR_GATED = "Inspector fix card not complete yet"
 
 
-def decide(card: Card, phase: str, ctx: Context) -> Union[AgentType, str]:
+class Decision(NamedTuple):
+    """What ``decide`` found (force-start T§2)."""
+    result: Union[AgentType, str]  # the type that takes the card, or the reason it waits
+    eligible: bool  # false when the reason comes from before the types are looked at
+    ignored: frozenset[str]  # the limits ignored by the pass that gave ``result``; empty for the regular pass
+
+
+def decide(card: Card, phase: str, ctx: Context) -> Decision:
     """Eligibility (workflow T§5.4 rules 1–10), then the type rules (rule 11): the type that takes the card, or the
-    first reason it waits."""
+    reason it waits. A card with a ticked `Force start` that the regular pass gives to nobody is chosen for again
+    without the limits the phase's tick ignores (force-start T§2)."""
     if inspector_publish.gated(ctx.project, card):  # a fix card whose publication is not complete (inspector T§3)
-        return INSPECTOR_GATED
+        return Decision(INSPECTOR_GATED, False, frozenset())
     reason = workflow.eligibility(card, ctx.records.get(card.id), phase, ctx.snapshot, ctx)
     if reason != workflow.ELIGIBLE:
-        return reason
-    return choose_type(card, phase, ctx)
+        return Decision(reason, False, frozenset())
+    chosen = choose_type(card, phase, ctx)
+    ignored = forcestart.IGNORED.get(phase, frozenset())
+    if not isinstance(chosen, str) or chosen == READING_USAGE or not ignored or not forcestart.ticked(card):
+        return Decision(chosen, True, frozenset())
+    return Decision(choose_type(card, phase, ctx, ignored), True, ignored)
+
+
+def offered(card: Card, phase: str, ctx: Context, decision: Decision) -> bool:
+    """Whether only a limit a tick ignores keeps the card waiting, so that it is offered `Force start` (force-start
+    T§3): some type could take it without those limits and is free or not used up (an unknown allowance counts as
+    available)."""
+    ignored = forcestart.IGNORED.get(phase, frozenset())
+    if not (decision.eligible and isinstance(decision.result, str) and decision.result != READING_USAGE and ignored):
+        return False
+    for agent_type in roomy_types(card, phase, ctx, ignored):
+        allowance = ctx.usage.allowances.get(agent_type.harness)
+        if ctx.free(agent_type.name) or allowance is None or not allowance.used_up():
+            return True
+    return False
 
 
 # ---------------------------------------------------------------------- the facts of a cycle
@@ -605,11 +648,12 @@ def _fresh_context(project: Project, ctx: Context, fresh: Card,
     return fresh_ctx
 
 
-def _usage_entries(card: Card, phase: str, ctx: Context) -> dict[str, dict[str, Any]]:
+def _usage_entries(card: Card, phase: str, ctx: Context,
+                   ignored: frozenset[str] = frozenset()) -> dict[str, dict[str, Any]]:
     """The ``usage`` of the ``assigned`` event (harness-usage T§6): per type with room, whether it is free and what
     its harness has left, null when unknown."""
     entries: dict[str, dict[str, Any]] = {}
-    for agent_type in roomy_types(card, phase, ctx):
+    for agent_type in roomy_types(card, phase, ctx, ignored):
         known = ctx.usage.allowances.get(agent_type.harness)
         entries[agent_type.name] = {"free": ctx.free(agent_type.name), **{
             name: getattr(known, name) if known is not None else None
@@ -645,7 +689,8 @@ def assign(project: Project, card: Card, phase: str, agent_type: AgentType, acto
             return None  # its links, phase, HOLD or state changed since the dependencies were read (T§2)
         if record is not None and (record.stage != phase or record.target_list is not None):
             return None
-        chosen = decide(fresh, phase, fresh_ctx)
+        decision = decide(fresh, phase, fresh_ctx)
+        chosen = decision.result
         if isinstance(chosen, str) or chosen.name != agent_type.name:
             project.log("assignment_skipped", card=card.id, phase=phase, reason=chosen if isinstance(chosen, str)
                         else chosen.name)
@@ -661,7 +706,7 @@ def assign(project: Project, card: Card, phase: str, agent_type: AgentType, acto
             changes.update(claim_order=next_claim(project, fresh_ctx.records), claim_assignment=assignment)
         new = base.evolve(**changes)
         oid = project.refs.write_blob(new.to_dict())
-        allowances = _usage_entries(fresh, phase, fresh_ctx)  # before the record makes the instance busy
+        allowances = _usage_entries(fresh, phase, fresh_ctx, decision.ignored)  # before the record makes the instance busy
         ops: list[Op] = [Verify(dispatcher_ref(), actor.ref_oid)]
         if view is not None:
             ops.append(Verify(instance_ref(name), view.ref_oid))
@@ -674,7 +719,7 @@ def assign(project: Project, card: Card, phase: str, agent_type: AgentType, acto
             project.log("assignment_failed", card=card.id, instance=name, status="already_claimed")
             return None
         project.log("assigned", card=card.id, instance=name, type=agent_type.name, assignment=assignment,
-                    new=view is None, claim_order=new.claim_order, usage=allowances)
+                    new=view is None, claim_order=new.claim_order, usage=allowances, forced=bool(decision.ignored))
         faults.point("v2_dispatch_after_assign_tx")
         return Assignment(card.id, name, agent_type, assignment, view is None, oid)
 
@@ -820,15 +865,16 @@ class ReserveWait:
 
 
 def dispatch(project: Project, actor: cards.DispatcherActor, ctx: Context, start: Starter,
-             watch: Optional[DependencyWatch] = None, reserve_waits: Optional[dict[str, ReserveWait]] = None
+             watch: Optional[DependencyWatch] = None, force: Optional[forcestart.Watch] = None,
+             reserve_waits: Optional[dict[str, ReserveWait]] = None
              ) -> tuple[list[Assignment], dict[str, str], dict[str, overlap.Wait]]:
     """Per phase, independently, in the order analysis, impl, review, integration: walk the phase list from the top
     (Trello ``pos``); an eligible card gets a type and an assignment, a card that cannot be taken records its reason
     and the walk goes on. The records and instances are read again after each assignment, so the next card sees the
     capacity and the claim order it took. A card that waits for the usage of a harness has its reading started at once
     (harness-usage T§6). Returns the assignments, reasons and reported overlap waits; ``watch``
-    collects the dependency observations of the walk and ``reserve_waits`` the cards to comment because of a usage
-    reserve."""
+    collects the dependency observations of the walk, ``force`` those of the `Force start` offer (force-start T§3) and
+    ``reserve_waits`` the cards to comment because of a usage reserve."""
     done: list[Assignment] = []
     reasons: dict[str, str] = {}
     waits: dict[str, overlap.Wait] = {}
@@ -837,16 +883,23 @@ def dispatch(project: Project, actor: cards.DispatcherActor, ctx: Context, start
         queue = sorted((card for card in ctx.snapshot.cards.values() if card.list_id == list_id and not card.closed),
                        key=lambda card: card.pos)
         for card in queue:
-            chosen = decide(card, phase, ctx)
+            decision = decide(card, phase, ctx)
+            chosen = decision.result
             if watch is not None:
                 watch.observe(ctx, card, phase, chosen)
+            record = ctx.records.get(card.id)
+            if force is not None and not (record is not None and record.held):
+                if offered(card, phase, ctx, decision):
+                    force.offers.add(card.id)
+                elif isinstance(chosen, str) and chosen != READING_USAGE:
+                    force.others.add(card.id)
             if isinstance(chosen, str):
                 if chosen not in (workflow.HELD, workflow.NOT_QUEUED, workflow.CONTROL_CARD):
                     reasons[card.id] = chosen
                 if reserve_waits is not None and (held := reserve_wait(card, phase, ctx, chosen)):
                     reserve_waits[card.id] = ReserveWait(phase, held)
                 if chosen == READING_USAGE:
-                    usage.refresh(project, stale_for(card, phase, ctx))
+                    usage.refresh(project, stale_for(card, phase, ctx, decision.ignored))
                 wait = ctx.overlaps.get(card.id)
                 if phase == "impl" and wait is not None and chosen == workflow.OVERLAPS.format(short=wait.short_link):
                     waits[card.id] = wait
@@ -953,6 +1006,7 @@ class CycleReport:
     reasons: dict[str, str] = field(default_factory=dict)
     waits: dict[str, overlap.Wait] = field(default_factory=dict)
     dependency_watch: DependencyWatch = field(default_factory=DependencyWatch)
+    force_watch: forcestart.Watch = field(default_factory=forcestart.Watch)
     reserve_waits: dict[str, ReserveWait] = field(default_factory=dict)
     started: list[str] = field(default_factory=list)
     normalized: list[tuple[str, str]] = field(default_factory=list)
@@ -1369,8 +1423,9 @@ def _global_commands(cycle: Cycle) -> None:
 
 def _replaceable(card: Card, labelled: AgentType, ctx: Context) -> bool:
     """Whether the reserve holds ``labelled``, the type of the card's implementer label, and a type of another harness
-    can take over: one that the card allows, not paused, not held and not known to be used up (usage-reserve T§6)."""
-    if not _held(labelled, ctx) or "impl" in ctx.unserved:
+    can take over: one that the card allows, not paused, not held and not known to be used up (usage-reserve T§6). A card
+    with a ticked `Force start` keeps its label."""
+    if not _held(labelled, ctx) or "impl" in ctx.unserved or forcestart.ticked(card):
         return False
     allowed = static_types(card, "impl", ctx.phase_types.get("impl", []))
     return not isinstance(allowed, str) and any(
@@ -1703,6 +1758,7 @@ def _dispatch(cycle: Cycle) -> None:
     cycle.dispatch_ctx = ctx
     cycle.report.assignments, cycle.report.reasons, cycle.report.waits = dispatch(project, cycle.actor, ctx, cycle.start,
                                                                                     cycle.report.dependency_watch,
+                                                                                    cycle.report.force_watch,
                                                                                     cycle.report.reserve_waits)
 
 
@@ -1897,8 +1953,20 @@ def _dependency_reports(cycle: Cycle) -> None:
                 project.log("dependency_comment_deferred", card=card_id, error=err.message)
 
 
-def reserve_text(project: Project, snapshot: Snapshot, wait: ReserveWait) -> str:
-    """The comment on a card that waits because of usage reserves (usage-reserve F§6)."""
+def _force_start(cycle: Cycle) -> None:
+    """The `Force start` items (force-start T§4)."""
+    ctx = cycle.dispatch_ctx
+    if "dispatch" in cycle.report.errors or ctx is None:
+        return
+    lease = cycle.project.refs.read(dispatcher_ref())
+    if lease is None or lease.oid != cycle.actor.ref_oid:
+        return
+    forcestart.run(cycle.project, cycle.snapshot, cycle.records, ctx.control_cards, cycle.report.force_watch)
+
+
+def reserve_text(project: Project, snapshot: Snapshot, wait: ReserveWait, force: bool = False) -> str:
+    """The comment on a card that waits because of usage reserves (usage-reserve F§6); ``force``: the card has the item
+    `Force start`."""
     lines = []
     for harness, found in wait.held.items():
         windows = ", ".join(messages.RESERVE_COMMENT_WINDOW.format(name=name, used=int(used))
@@ -1910,9 +1978,10 @@ def reserve_text(project: Project, snapshot: Snapshot, wait: ReserveWait) -> str
     commands = globalcommands.open_cards(project, snapshot)
     title = boardconfig.GLOBAL_TITLE
     link = f"[{title}](https://trello.com/c/{commands[0].short})" if len(commands) == 1 else title
-    return messages.RESERVE_COMMENT.format(
+    text = messages.RESERVE_COMMENT.format(
         lines="\n".join(lines), card=link,
         file=project.settings.source("usage_limits") or f"{tune.TUNE_DIR}/{tune.LOCAL_FILE}")
+    return text + messages.RESERVE_COMMENT_FORCE if force else text
 
 
 def _reserve_reports(cycle: Cycle) -> None:
@@ -1950,7 +2019,9 @@ def _reserve_reports(cycle: Cycle) -> None:
         return
     for card_id, entry in dispatcherstate.update(project.paths, advance).items():
         try:
-            project.trello.comment_once(card_id, reserve_text(project, cycle.snapshot, waits[card_id]),
+            live = project.board.card(card_id, LIVE)  # the snapshot predates the step `force_start`
+            force = live is not None and forcestart.present(live)
+            project.trello.comment_once(card_id, reserve_text(project, cycle.snapshot, waits[card_id], force),
                                         f"reserve-{entry['op']}")
         except KankanError as err:
             project.log("reserve_comment_failed", card=card_id, error=err.message)
@@ -1959,9 +2030,15 @@ def _reserve_reports(cycle: Cycle) -> None:
         dispatcherstate.update(project.paths, lambda state: state.reserve_reported[card_id].update(posted=True))
 
 
+def _costs(cycle: Cycle) -> None:
+    """The token counts of cards settled, and the reports of finished cards posted (card-cost T§6, T§7)."""
+    costs.settle(cycle.project)
+
+
 Step = Callable[[Cycle], None]
 # Agents T§6.2, in this exact order: step 1 (read), step 2 (recovery), step 3 (the upkeep, ending with the stop of
-# obsolete idle instances so that their room is free for step 4), step 4 (dispatch), step 5 (idle management).
+# obsolete idle instances so that their room is free for step 4), step 4 (dispatch, with the reports and the
+# `Force start` items that follow it), step 5 (idle management).
 STEPS: list[tuple[str, Step]] = [
     ("read", _read),
     ("recovery", _recovery),
@@ -1986,7 +2063,9 @@ STEPS: list[tuple[str, Step]] = [
     ("dispatch", _dispatch),
     ("overlap_reports", _overlap_reports),
     ("dependency_reports", _dependency_reports),
+    ("force_start", _force_start),
     ("reserve_reports", _reserve_reports),
+    ("costs", _costs),
     ("idle", _idle),
 ]
 FATAL_STEPS = frozenset({"read"})  # an error there ends the cycle (and, for a configuration error, the dispatcher)

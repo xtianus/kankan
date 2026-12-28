@@ -234,13 +234,15 @@ The instance state is derived: `working` for `starting` with a task, `working`, 
 
 ### 6.2 The dispatch cycle
 
-The step `reserve_reports` comments on the cards that wait because of a usage reserve ([usage-reserve T§9](usage-reserve_spec_technical.md#9-the-comment)); it runs after `dependency_reports` and before `idle`.
+The step `reserve_reports` comments on the cards that wait because of a usage reserve ([usage-reserve T§9](usage-reserve_spec_technical.md#9-the-comment)); it runs after `force_start` and before `idle`.
 
 [suite warden T§8](suitewarden_spec_technical.md#8-the-comment-and-the-item) adds the step `suite_tickets` after `stale_prefixes`.
 
 [unavailable-agents T§2](unavailable-agents_spec_technical.md#2-the-step) adds the step `agent_reports`; the step order is `settings`, `implementer_labels`, `agent_reports`, `inspector`.
 
 [global-pause T§3](global-pause_spec_technical.md#3-the-dispatcher-step) adds the step `global_commands` after `control_cards`, before implementer-label handling, inspections and dispatch.
+
+[force-start T§4](force-start_spec_technical.md#4-the-step-force_start) adds the step `force_start` after `dependency_reports` and before `reserve_reports` and `idle`.
 
 Every `wait_poll_seconds` (new cards are seen with `poll_seconds` freshness; held cards with `wait_poll_seconds`), one cycle:
 1. read the configuration, settings, live board snapshot, card records, instance refs and instance liveness. Check the registry, board version and workflow lists before recovery or assignment;
@@ -251,7 +253,7 @@ Every `wait_poll_seconds` (new cards are seen with `poll_seconds` freshness; hel
 
 ### 6.3 Choosing a type
 
-The types of a harness whose reserve holds are not takers, and are tested before room ([usage-reserve T§5](usage-reserve_spec_technical.md#5-choosing-a-type)).
+The types of a harness whose reserve holds are not takers (except in the second pass of `Force start`, below), and are tested before room ([usage-reserve T§5](usage-reserve_spec_technical.md#5-choosing-a-type)).
 
 [suite warden T§7](suitewarden_spec_technical.md#7-the-launcher) adds `InstanceView.short_test_wait` to rule 2.
 
@@ -259,10 +261,12 @@ The types of a harness whose reserve holds are not takers, and are tested before
 
 [unavailable-agents T§1](unavailable-agents_spec_technical.md#1-deciding-that-a-card-is-stuck) decides that a card is stuck from rule 1 alone, before availability is considered, because `workflow agent unavailable` also covers matching types that are merely busy or not starting.
 
+[force-start T§2](force-start_spec_technical.md#2-choosing-the-type-of-a-forced-card) adds a second pass for a card whose `Force start` item is ticked. It does not leave out the types whose harness holds a reserve and, outside `Integration`, leaves out two checks: that no instance of the harness is `working` in *P* (part of rule 2) and the room (rule 3). The rest of rule 2 stays in force: usage limits, login, model check, cost and instances that are not starting.
+
 For a card in phase *P* that is not waiting with `awaiting approval`, a phase that no harness serves answers `no agent type enabled` first ([harness-enable T§5](harness-enable_spec_technical.md#5-values-in-force)); otherwise the type rules are, from the types of *P* ([§3.5](#35-effective-values)). Immediately after rule 1, `_takers` removes the types whose harness is in `Context.paused`; when none remains, it returns the pause reason of the harness whose pause ends first, with a pause without an end last ([global-pause T§5](global-pause_spec_technical.md#5-the-consumers)):
 1. **allowed:** the card's [agent items](excluded-agents_spec_technical.md#2-reading-the-items) for *P* (read live in the assignment) restrict the set: no ticked `do not use <type or harness> for <p>` may name the type or its harness, every ticked `only use <type> for <p>` must equal the type, every ticked `only use <harness> for <p>` must name its harness; `only use` ticks that no single type satisfies → `workflow agents conflict` (exclusions never conflict); no type left → `workflow agent unavailable`; integration has no items; an implementer label (implementation, task cards) restricts to that type; a conflict between the label and the items is `workflow agents conflict`;
-2. **can take:** no instance of the type's harness in *P* is in `working` state, whatever type it runs (so the rule holds across a type change; an instance holding an `assigned` record or just restarted in step 2 counts as working unless its saved state was `waitinguser` or `stalled`; a `gave_up` dead instance does not block `one-working`, though it still counts toward `max`; a `waitinguser` instance resuming after an answer is not a new assignment and is not limited by this rule); no instance of its harness is `limited` (a free type is stopped only by a `limited` instance, or a model-check usage-limit episode, of a free type, [harness-usage T§6](harness-usage_spec_technical.md#6-choosing-a-type)); its harness is not logged out ([§8](#8-logged-out-harnesses)); its combination check is `ok`. Of the allowed types, when none can take the card the reason is, in order, `harness logged out`, `not verified`, `type <type> busy` (or `workflow agent unavailable` when the items restrict to busy or unavailable types);
-3. **room:** an idle, unblocked instance of the type in *P* exists, or the number of its instances in *P* (all states, holders on an older model of the same harness included) is below its maximum; otherwise `max reached`;
+2. **can take:** no instance of the type's harness in *P* is in `working` state, whatever type it runs (so the rule holds across a type change; an instance holding an `assigned` record or just restarted in step 2 counts as working unless its saved state was `waitinguser` or `stalled`; a `gave_up` dead instance does not block `one-working`, though it still counts toward `max`; a `waitinguser` instance resuming after an answer is not a new assignment and is not limited by this rule; a question card in `Implementation` skips this check, [question-slots T§1](question-slots_spec_technical.md#1-the-type-rules)); no instance of its harness is `limited` (a free type is stopped only by a `limited` instance, or a model-check usage-limit episode, of a free type, [harness-usage T§6](harness-usage_spec_technical.md#6-choosing-a-type)); its harness is not logged out ([§8](#8-logged-out-harnesses)); its combination check is `ok`. Of the allowed types, when none can take the card the reason is, in order, `harness logged out`, `not verified`, `type <type> busy` (or `workflow agent unavailable` when the items restrict to busy or unavailable types);
+3. **room:** an idle, unblocked instance of the type in *P* exists, or the number of its instances in *P* (all states, holders on an older model of the same harness included, but not an instance asked to exit that holds no card) is below its maximum; otherwise `max reached`;
 4. **preference** among the remaining: a free type that no paid one beats as a reviewer takes the card at once; otherwise the card waits with `reading harness usage` while a paid type's harness is stale, paid types whose allowance is used up are left out, and the seven steps of [harness-usage F§4](harness-usage_spec_functional.md#4-which-type-takes-a-card) apply ([harness-usage T§6](harness-usage_spec_technical.md#6-choosing-a-type)): nearly finished week; in review, another maker than the implementer label's, then another harness; free; known allowance; most left; first to reset; then fewest instances in *P* and the order of the types of *P* ([§3.5](#35-effective-values)).
 Filtering by room before preferring keeps a capped preferred type from leaving the card waiting while another type could take it.
 
@@ -280,6 +284,8 @@ The assignment counts against capacity from step 3. **Activation** is the launch
 4. the card's preparation ([workflow T](workflow_spec_technical.md)): for a card other than a question card, the leftovers of a question checkout discarded; the card branch created or checked out, the integration branch, the review head; for a question card, its checkout ([workflow T§11.2](workflow_spec_technical.md#112-checkout)) and its conversation. A preparation that cannot be done also releases the assignment with `release_unsent`, with nothing on the card;
 5. the instance state naming the task, then the transaction `Verify` own instance ref + `Update` record `held=active`, `session`;
 6. after the lock, the after-lock steps (the card's card members, none with `add_card_members` off, then the agent type label: the implementer label only when this activation set `implementer_type`, the phase's label for every other activation of a card that is not a question card ([phase labels T§2](phase-labels_spec_technical.md#2-adding-and-replacing-a-label)), then the claim comment, op-id `claim-<assignment>`), and the task start. A Trello failure in an after-lock step never undoes the activation: the task starts, the step stays in the task's `after_lock` list, and the launcher retries it at its card checks and after a restart (a restart with no such list repeats the idempotent members and claim comment, never a label).
+
+[force-start T§5](force-start_spec_technical.md#5-when-an-agent-starts-the-card) adds the after-lock step `force_start`, which deletes the card's `Force start` item.
 
 A record `assigned` to an instance that is not alive is recovered at the next cycle ([§6.2](#62-the-dispatch-cycle)).
 

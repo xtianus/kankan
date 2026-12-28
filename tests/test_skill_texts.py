@@ -294,6 +294,35 @@ def test_teamreview_outcome_format():
     assert "If `skipped` contains a reason, post it and any `notes` with `kankan note --json`" in team
 
 
+def test_teamreview_skill_describes_the_implementation_loop():
+    """Teamreview-loop F§3–§6: the commands, the comment formats, the ends and what counts as new and valid."""
+    team = skill_text("kankan-teamreview")
+    analysis, loop = team.split("## Team review in implementation", 1)
+    assert "In analysis there is one round per document" in analysis
+    assert "`<type>: <total> objections, <invalid> not valid`" in analysis and "--round" not in analysis
+    for words in ("`kankan teamreview --file <prompt> --json`",
+                  "`kankan teamreview --round <n> --check <conversation>=<file> … --json`",
+                  "`kankan teamreview --round <n> --json`",
+                  "`kankan teamreview --file <prompt> --fixes <fixes prompt> --json`",
+                  "`workflow.teamreview_rounds`", "`not_continued`", "never mentions earlier reviews",
+                  "A finding is **new and valid** when you judge it right for the first time in that round",
+                  "a refusal that the teammate contests successfully", "Your rating of the effects decides",
+                  "brings no new valid finding above minor", "in any case after round 3",
+                  "Team review outcome: 2 rounds, no new valid objection above minor in round 2",
+                  "(check): 1 objections, 1 not valid, 0 above minor", "(new look): 2 objections",
+                  "`3 rounds, limit reached`", "`1 round, card back from review`",
+                  "`1 round, card back from a test failure`", "`<n> rounds, stopped: <reason>`",
+                  "`Team review outcome: 0 rounds, stopped: <reason>`", "ended with an error",
+                  "the commands of earlier calls no longer run",
+                  "`stopped: the new look gave no answer`", "`not continued`", "no teammate checked them",
+                  "`Team review outcome: no round, nothing changed on the branch`"):
+        assert words in loop, words
+    implementation = skill_text("kankan-implementation")
+    assert "`workflow.teamreview_rounds`" in implementation
+    assert "No partner attempt is active when a round starts" in implementation
+    assert "`teamreview_rounds`" in skill_text("kankan-workflow")
+
+
 def test_teamreview_skill_asks_the_teammates_selected_on_the_board():
     """own-harness T§3: every selected teammate, the caller's own harness included."""
     team = skill_text("kankan-teamreview")

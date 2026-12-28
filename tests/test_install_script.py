@@ -1,6 +1,8 @@
 """``deploy/bin/install.sh`` (release-install functional §3, technical §3), run for real with stand-ins for pipx, tmux,
 git, python3 and apt-get first on ``PATH``. Every run goes through the isolation helpers of ``release_helpers``."""
 
+import importlib.machinery
+import importlib.metadata
 import json
 import os
 import re
@@ -10,6 +12,7 @@ import signal
 import subprocess
 import sys
 import time
+import zipfile
 from pathlib import Path
 
 import pytest
@@ -731,8 +734,11 @@ def test_an_unknown_option_is_refused(machine):
 
 # ---------------------------------------------------------------------- with the real pipx
 
+PREVIOUS_MARKER = "previous-version.marker"
+
+
 def build_wheel(tmp_path, version=None):
-    """The wheel of this checkout, also under another version."""
+    """The wheel of this checkout, also under another version, built by setuptools itself: pip would only call it."""
     source = tmp_path / f"source-{version}"
     shutil.copytree(ROOT / "kankan", source / "kankan", ignore=shutil.ignore_patterns("__pycache__"))
     if version is not None:
@@ -740,8 +746,9 @@ def build_wheel(tmp_path, version=None):
     for name in ("pyproject.toml", "README.md", "LICENSE", "NOTICE"):
         shutil.copyfile(ROOT / name, source / name)
     dist = tmp_path / f"dist-{version}"
-    build = subprocess.run([sys.executable, "-m", "pip", "wheel", str(source), "-w", str(dist), "--no-deps",
-                            "--no-build-isolation", "-q"], capture_output=True, text=True, cwd=tmp_path)
+    dist.mkdir()
+    build = subprocess.run([sys.executable, "-c", "import sys; from setuptools.build_meta import build_wheel; "
+                            "build_wheel(sys.argv[1])", str(dist)], capture_output=True, text=True, cwd=source)
     assert build.returncode == 0, build.stderr
     return next(dist.glob("kankan-*.whl"))
 
@@ -759,47 +766,210 @@ def real_pipx():
         pytest.skip("pipx cannot work offline with this python3")
 
 
+def console_script(python, module, function):
+    """The command pip writes when the interpreter's path is too long for a first line: a shell wrapper, here with the
+    path quoted for the shell. As in pip's, Python reads the path too: one with a backslash may not work."""
+    return f"""#!/bin/sh
+'''exec' {shlex.quote(str(python))} "$0" "$@"
+' '''
+import sys
+from {module} import {function}
+if __name__ == "__main__":
+    sys.exit({function}())
+"""
+
+
+@pytest.mark.parametrize("folder", ["a$HOME", 'a"b', "a b"])
+def test_the_shell_wrapper_runs_an_interpreter_in_any_folder(tmp_path, folder):
+    (tmp_path / folder).mkdir()
+    python = tmp_path / folder / "python"
+    python.symlink_to(sys.executable)
+    command = tmp_path / "command"
+    command.write_text(console_script(python, "gc", "disable"))
+    command.chmod(0o755)
+    done = subprocess.run([str(command)], capture_output=True, text=True, timeout=30)
+    assert done.returncode == 0, done.stderr
+
+
+def venv_site_packages(venv):
+    answer = subprocess.run([str(venv / "bin" / "python"), "-I", "-c",
+                             "import sysconfig; print(sysconfig.get_path('purelib'))"],
+                            capture_output=True, text=True, check=True)
+    return Path(answer.stdout.strip())
+
+
+def usable_pip(version: str) -> bool:
+    """Only a plain release number of 23.1 or later is used; a suffix (rc, local, dev) leaves it to pipx."""
+    if not re.fullmatch(r"[0-9]+(\.[0-9]+)*", version):
+        return False
+    return tuple(map(int, version.split(".")[:2])) >= (23, 1)
+
+
+@pytest.mark.parametrize("version, usable", [
+    ("23.1", True), ("24.0", True), ("23.3.2", True), ("24", True), ("23.0.1", False), ("22.3", False),
+    ("24.0rc1", False), ("25.2+local", False), ("23.1.dev0", False)])
+def test_only_a_plain_pip_release_is_copied_for_pipx(version, usable):
+    assert usable_pip(version) is usable
+
+
+def prepare_shared_pip(pipx_home):
+    """The shared pip pipx would create with ensurepip, copied from the test environment when its version is usable
+    and the copy runs. Otherwise nothing is left behind and pipx creates the libraries itself."""
+    try:
+        distribution = importlib.metadata.distribution("pip")
+    except importlib.metadata.PackageNotFoundError:
+        return
+    if not usable_pip(distribution.version):
+        return
+    shared = pipx_home / "shared"
+    try:
+        subprocess.run(["python3", "-m", "venv", "--without-pip", str(shared)], check=True)
+        site = venv_site_packages(shared)
+        shutil.copytree(Path(distribution.locate_file("pip")), site / "pip")
+        dist_info = Path(str(distribution._path))  # importlib.metadata has no public way to name the dist-info folder
+        shutil.copytree(dist_info, site / dist_info.name)
+        pip = shared / "bin" / "pip"
+        pip.write_text(console_script(shared / "bin" / "python", "pip._internal.cli.main", "main"))
+        pip.chmod(0o755)
+        # pipx only looks for the package, it never runs it; `install` also loads pip's lazily imported command
+        subprocess.run([str(shared / "bin" / "python"), "-I", "-m", "pip", "install", "--help"],
+                       capture_output=True, check=True, timeout=30)
+    except (OSError, subprocess.SubprocessError):
+        shutil.rmtree(shared, ignore_errors=True)
+
+
+@pytest.mark.parametrize("main, kept", [
+    ("import sys; sys.exit(sys.argv[1:] != ['install', '--help'])", True),
+    ("import a_module_that_is_missing", False), (None, False)],
+    ids=["runs", "does-not-run", "no-package"])
+def test_a_copied_pip_that_does_not_run_is_left_to_pipx(tmp_path, monkeypatch, main, kept):
+    source = tmp_path / "source"
+    dist_info = source / "pip-24.0.dist-info"
+    dist_info.mkdir(parents=True)
+    (dist_info / "METADATA").write_text("Metadata-Version: 2.1\nName: pip\nVersion: 24.0\n")
+    if main is not None:
+        (source / "pip").mkdir()
+        (source / "pip" / "__init__.py").write_text("")
+        (source / "pip" / "__main__.py").write_text(f"{main}\n")
+        assert importlib.machinery.PathFinder.find_spec("pip", [str(source)])  # pipx would accept it
+    distribution = importlib.metadata.PathDistribution(dist_info)
+    monkeypatch.setattr(importlib.metadata, "distribution", lambda name: distribution)
+    prepare_shared_pip(tmp_path / "pipx")
+    shared = tmp_path / "pipx" / "shared"
+    assert shared.exists() is kept
+    if kept:
+        assert (shared / "bin" / "pip").is_file() and (venv_site_packages(shared) / "pip" / "__main__.py").is_file()
+
+
+@pytest.fixture
+def real_release(tmp_path, real_pipx):
+    """A releases server and an isolated machine ready for one real pipx installation."""
+    server = Releases()
+    try:
+        env = isolated_env(tmp_path, KANKAN_RELEASES=server.base, PIP_COMPILE="0", PIP_NO_INDEX="1",
+                           PIP_DISABLE_PIP_VERSION_CHECK="1")
+        prepare_shared_pip(Path(env["PIPX_HOME"]))
+        yield server, env
+    finally:
+        server.close()
+
+
+def installed_before(env, wheel, version):
+    """A previous version laid out as pipx lays it out, with a marker that a correct replacement removes."""
+    venv = Path(env["PIPX_HOME"]) / "venvs" / "kankan"
+    subprocess.run(["python3", "-m", "venv", "--without-pip", str(venv)], check=True)
+    site = venv_site_packages(venv)
+    with zipfile.ZipFile(wheel) as archive:
+        archive.extractall(site)
+    package = site / "kankan"
+    (package / "VERSION").write_text(f"{version}\n")
+    (package / PREVIOUS_MARKER).write_text("previous\n")
+    command = venv / "bin" / "kankan"
+    command.write_text(console_script(venv / "bin" / "python", "kankan.cli", "main"))
+    command.chmod(0o755)
+    (venv / "pipx_metadata.json").write_text("{}\n")  # releases.updatable reads only its presence
+    link = Path(env["PIPX_BIN_DIR"]) / "kankan"
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.symlink_to(command)
+
+
+def assert_laid_out_as_pipx_does(env):
+    """The parts of pipx's layout that the tests imitate for the previous version."""
+    venv = Path(env["PIPX_HOME"]) / "venvs" / "kankan"
+    command = venv / "bin" / "kankan"
+    link = Path(env["PIPX_BIN_DIR"]) / "kankan"
+    assert link.is_symlink() and os.readlink(link) == str(command)
+    assert (venv / "pipx_metadata.json").is_file()
+    assert str(venv / "bin" / "python") in command.read_text()
+    site = venv_site_packages(venv)
+    assert (site / "kankan" / "VERSION").is_file() and len(list(site.glob("kankan-*.dist-info"))) == 1
+    assert not (site / "kankan" / PREVIOUS_MARKER).exists()
+
+
+def assert_the_release_answers(env, version):
+    kankan = Path(env["PIPX_BIN_DIR"]) / "kankan"
+    answer = run_isolated([kankan, "--version"], env, cwd=Path(env["HOME"]))
+    assert answer.returncode == 0 and answer.stdout == f"kankan {version}\n"
+    assert sorted(path.name for path in Path(env["PIPX_HOME"]).glob("kankan-previous*")) == []
+    assert_laid_out_as_pipx_does(env)
+
+
+def published_release(tmp_path, wheel, version):
+    return {wheel.name: wheel.read_bytes(), "install.sh": filled(tmp_path, version).read_bytes()}
+
+
 @pytest.mark.slow
-def test_the_real_pipx_installs_and_replaces_the_wheel_of_a_release(tmp_path, real_pipx):
+def test_the_real_pipx_installs_the_wheel_of_a_release(tmp_path, real_release):
+    server, env = real_release
     version = (ROOT / "kankan" / "VERSION").read_text().strip()
     wheel = build_wheel(tmp_path)
-    server = Releases()
-    try:
-        server.add(version, {wheel.name: wheel.read_bytes()})
-        env = isolated_env(tmp_path, KANKAN_RELEASES=server.base, PIP_NO_INDEX="1", PIP_DISABLE_PIP_VERSION_CHECK="1")
-        script = filled(tmp_path, version)
-        for attempt in (1, 2):
-            done = run_isolated(["bash", script], env, cwd=tmp_path, timeout=300)
-            assert done.returncode == 0, done.stdout + done.stderr
-        kankan = Path(env["PIPX_BIN_DIR"]) / "kankan"
-        out = run_isolated([kankan, "--version"], env, cwd=tmp_path)
-        assert out.stdout == f"kankan {version}\n"
-        assert sorted(p.name for p in Path(env["PIPX_HOME"]).glob("kankan-previous*")) == []
-    finally:
-        server.close()
+    server.add(version, published_release(tmp_path, wheel, version))
+    done = run_isolated(["bash", filled(tmp_path, version)], env, cwd=tmp_path, timeout=300)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert_the_release_answers(env, version)
 
 
 @pytest.mark.slow
-def test_an_installed_kankan_updates_itself_with_the_real_script(tmp_path, real_pipx):
+def test_the_real_pipx_replaces_an_installed_version(tmp_path, real_release):
+    server, env = real_release
+    version = (ROOT / "kankan" / "VERSION").read_text().strip()
+    wheel = build_wheel(tmp_path)
+    server.add(version, published_release(tmp_path, wheel, version))
+    installed_before(env, wheel, version)
+    kankan = Path(env["PIPX_BIN_DIR"]) / "kankan"
+    before = run_isolated([kankan, "--version"], env, cwd=tmp_path)
+    assert before.returncode == 0 and before.stdout == f"kankan {version}\n"
+    done = run_isolated(["bash", filled(tmp_path, version)], env, cwd=tmp_path, timeout=300)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert_the_release_answers(env, version)
+
+
+@pytest.mark.slow
+def test_an_installed_kankan_updates_itself_to_the_latest_release(tmp_path, real_release):
     """The whole of `kankan update` with nothing running: the installed command, the release's script and pipx."""
-    server = Releases()
-    try:
-        for version in ("98.0.0", "98.0.1"):
-            wheel = build_wheel(tmp_path, version)
-            server.add(version, {wheel.name: wheel.read_bytes(), "install.sh": filled(tmp_path, version).read_bytes()})
-        env = isolated_env(tmp_path, KANKAN_RELEASES=server.base, PIP_NO_INDEX="1", PIP_DISABLE_PIP_VERSION_CHECK="1")
-        done = run_isolated(["bash", filled(tmp_path, "98.0.0")], env, cwd=tmp_path, timeout=300)
-        assert done.returncode == 0, done.stdout + done.stderr
-        kankan = Path(env["PIPX_BIN_DIR"]) / "kankan"
-        done = run_isolated([kankan, "update"], env, cwd=tmp_path, timeout=300)
-        assert done.returncode == 0, done.stdout + done.stderr
-        assert "98.0.1 is installed" in done.stdout
-        assert run_isolated([kankan, "--version"], env, cwd=tmp_path).stdout == "kankan 98.0.1\n"
-        again = run_isolated([kankan, "update"], env, cwd=tmp_path)
-        assert again.returncode == 0 and "already installed" in again.stdout
-        back = run_isolated([kankan, "update", "98.0.0", "--json"], env, cwd=tmp_path, timeout=300)
-        assert back.returncode == 0, back.stdout + back.stderr
-        assert json.loads(back.stdout)["data"] == {"from": "98.0.1", "to": "98.0.0", "installed": True, "projects": []}
-        assert run_isolated([kankan, "--version"], env, cwd=tmp_path).stdout == "kankan 98.0.0\n"
-    finally:
-        server.close()
+    server, env = real_release
+    wheel = build_wheel(tmp_path, "98.0.1")
+    server.add("98.0.1", published_release(tmp_path, wheel, "98.0.1"))
+    server.add("98.0.0", {"install.sh": filled(tmp_path, "98.0.0").read_bytes()})
+    installed_before(env, wheel, "98.0.0")
+    kankan = Path(env["PIPX_BIN_DIR"]) / "kankan"
+    done = run_isolated([kankan, "update"], env, cwd=tmp_path, timeout=300)
+    assert done.returncode == 0, done.stdout + done.stderr
+    assert "98.0.1 is installed" in done.stdout
+    assert_the_release_answers(env, "98.0.1")
+    again = run_isolated([kankan, "update"], env, cwd=tmp_path, timeout=300)
+    assert again.returncode == 0 and "already installed" in again.stdout
+
+
+@pytest.mark.slow
+def test_an_installed_kankan_updates_itself_to_an_older_release(tmp_path, real_release):
+    server, env = real_release
+    wheel = build_wheel(tmp_path, "98.0.0")
+    server.add("98.0.0", published_release(tmp_path, wheel, "98.0.0"))
+    server.add("98.0.1", {"install.sh": filled(tmp_path, "98.0.1").read_bytes()})
+    installed_before(env, wheel, "98.0.1")
+    kankan = Path(env["PIPX_BIN_DIR"]) / "kankan"
+    back = run_isolated([kankan, "update", "98.0.0", "--json"], env, cwd=tmp_path, timeout=300)
+    assert back.returncode == 0, back.stdout + back.stderr
+    assert json.loads(back.stdout)["data"] == {"from": "98.0.1", "to": "98.0.0", "installed": True, "projects": []}
+    assert_the_release_answers(env, "98.0.0")
