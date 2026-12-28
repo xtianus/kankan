@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from kankan import partners, tokenusage
-from kankan.tokenusage import Counts
+from kankan.tokenusage import Counts, Reading
 
 CWD = "/work/tree.one/impl-claude-1"
 SLUG = "-work-tree-one-impl-claude-1"
@@ -63,7 +63,7 @@ def test_missing_stores_are_empty_not_unreadable(tmp_path):
     for harness in ("claude", "codex", "devin", "other"):
         reading = tokenusage.sessions(harness, tmp_path / "none", CWD, SINCE, UNTIL)
         assert (reading.sessions, reading.unreadable) == ([], False)
-    assert tokenusage.prompted(tmp_path / "none", CWD, "x", SINCE) == (set(), False)
+    assert tokenusage.prompted(tmp_path / "none", CWD, "x", SINCE) == (set(), Reading())
 
 
 # ---------------------------------------------------------------------- Claude Code
@@ -358,7 +358,7 @@ def test_devin_bad_rows_and_database(tmp_path):
     (tmp_path / "bad" / "sessions.db").write_text("not a database" * 100)
     broken = tokenusage.sessions("devin", tmp_path / "bad", CWD, SINCE, UNTIL)
     assert broken.unreadable and not broken.failed and broken.sessions == []
-    assert tokenusage.prompted(tmp_path / "bad", CWD, "x", SINCE) == (set(), True)
+    assert tokenusage.prompted(tmp_path / "bad", CWD, "x", SINCE) == (set(), Reading(unreadable=True))
 
 
 def test_devin_usage_on_another_row_satisfies_the_request(tmp_path):
@@ -404,7 +404,7 @@ def test_devin_wal_database_without_shm_is_read_and_left_alone(tmp_path, retaine
     assert set(before) == ({"sessions.db", "sessions.db-wal"} if retained else {"sessions.db"})
     reading = tokenusage.sessions("devin", store, CWD, SINCE, UNTIL)
     assert not reading.unreadable and [s.requests for s in reading.sessions] == [2]
-    assert tokenusage.prompted(store, CWD, "x", SINCE) == (set(), False)
+    assert tokenusage.prompted(store, CWD, "x", SINCE) == (set(), Reading())
     assert snapshot(store) == before
 
 
@@ -416,4 +416,4 @@ def test_devin_prompted_looks_at_the_first_user_messages_only(tmp_path):
     devin(tmp_path, "mentions", user("hello"), reply("b"), user("/t/context.md"))
     devin(tmp_path, "stale", user("/t/context.md"), active=BASE - 10)
     devin(tmp_path, "elsewhere", user("/t/context.md"), cwd="/elsewhere")
-    assert tokenusage.prompted(tmp_path, CWD, "/t/context.md", SINCE) == ({"briefed"}, False)
+    assert tokenusage.prompted(tmp_path, CWD, "/t/context.md", SINCE) == ({"briefed"}, Reading())

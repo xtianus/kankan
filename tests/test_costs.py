@@ -3,6 +3,7 @@ settling and the report, over invented harness records (``tests/cost_helpers.py`
 import fcntl
 import json
 import os
+import sqlite3
 import threading
 from datetime import datetime, timezone
 
@@ -917,6 +918,45 @@ def test_a_stopped_devin_teammate_is_found_by_its_request_folder(paths, world, n
     assert (entry["sessions"], entry["requests"], entry["missing"]) == (["d1"], 1, None)
 
 
+def test_a_stopped_devin_teammate_waits_for_a_busy_database(paths, world, now, cwd, monkeypatch):
+    begin(paths, world)
+    now[0] = T0 + 100
+    one = stopped_devin(paths, world, cwd, 1, (T0 + 2, 1, 2, 3))
+    costs.start_conversations(paths, CARD, "short", INSTANCE, f"{ASSIGN}-0", [one])
+    real, message = sqlite3.connect, ["database is locked"]
+
+    def busy(*args, **kwargs):
+        raise sqlite3.OperationalError(message[0])
+    monkeypatch.setattr(sqlite3, "connect", busy)
+    costs.count_conversation(paths, INSTANCE, f"{ASSIGN}-0", one, None, dropped=False)
+    assert costs.unread(one) and [e["state"] for e in conversations(paths).values()] == ["started"]
+    monkeypatch.setattr(sqlite3, "connect", real)
+    costs.count_conversation(paths, INSTANCE, f"{ASSIGN}-0", one, None, dropped=False)
+    entry, = conversations(paths).values()
+    assert not costs.unread(one) and (entry["requests"], entry["missing"]) == (1, None)
+
+
+def test_a_changed_devin_schema_is_not_tried_again(paths, world, now, cwd):
+    begin(paths, world)
+    one = stopped_devin(paths, world, cwd, 1, (T0 + 2, 1, 2, 3))
+    with sqlite3.connect(world.devin / "sessions.db") as database:
+        database.execute("alter table sessions rename to chats")
+    costs.count_conversation(paths, INSTANCE, f"{ASSIGN}-0", one, None, dropped=False)
+    entry, = conversations(paths).values()
+    assert not costs.unread(one) and entry["missing"] == "unreadable"
+
+
+def test_two_question_finishes_that_could_not_be_written_are_both_kept(paths, world, now, monkeypatch):
+    begin(paths, world, kind="question")
+    with monkeypatch.context() as patch:
+        patch.setattr(costs, "_add_finish", lambda *args: (_ for _ in ()).throw(OSError("disk full")))
+        for at in (T0 + 1, T0 + 2):
+            now[0] = at
+            with pytest.raises(OSError):
+                costs.finish(paths, CARD, "short")
+    assert len(list((costs.folder(paths) / "finishes").iterdir())) == 2
+
+
 def test_a_mixed_session_is_incomplete_but_keeps_its_counts(kproject, world, now):
     paths = kproject.paths
     bare = claude_answer("m2", T0 + 2)
@@ -957,7 +997,11 @@ def shaped(data):
 
 
 BAD_SHAPES = [{"version": 1}, shaped({"holdings": {}}), shaped({"conversations": []}),
-              shaped({"rounds": [1]}), shaped({"finishes": [{"key": "k"}]})]
+              shaped({"rounds": [1]}), shaped({"finishes": [{"key": "k"}]}),
+              shaped({"finishes": [{"key": "k", "at": "soon", "state": "due", "comment": None}]}),
+              shaped({"conversations": {"i/t/1": {
+                  "worker": "partners", "row": "impl", "type": "p", "harness": "claude", "state": "counted", "at": 1.0,
+                  "sessions": [], "usage": {"m": 3}, "requests": 1, "missing": None}}})]
 
 
 @pytest.mark.parametrize("data", BAD_SHAPES)

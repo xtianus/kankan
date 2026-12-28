@@ -73,6 +73,12 @@ class Reading:
     def fail(self) -> None:
         self.unreadable = self.failed = True
 
+    def fail_database(self, err: Exception) -> None:
+        """A busy or unreadable database may pass; a damaged one or a changed schema does not."""
+        self.unreadable = True
+        self.failed = self.failed or isinstance(err, OSError) \
+            or (isinstance(err, sqlite3.OperationalError) and not str(err).startswith("no such "))
+
 
 def sessions(harness: str, store: Path, cwd: str, since: float, until: float,
              leave_out: Collection[str] = ()) -> Reading:
@@ -441,10 +447,8 @@ def _devin(reading: Reading, folder: Path, cwd: str, ids: Optional[frozenset[str
                     _devin_answer(reading, session, _decode(text), model, since, until, seen)
                 session.uncounted = len({key for _, key in seen}) - sum(counted for counted, _ in seen)
                 reading.sessions.append(session)
-    except (sqlite3.OperationalError, OSError):
-        reading.fail()
-    except (sqlite3.Error, ValueError):
-        reading.unreadable = True
+    except (sqlite3.Error, OSError, ValueError) as err:
+        reading.fail_database(err)
 
 
 def _devin_answer(reading: Reading, session: Session, message: Optional[dict[str, Any]], default: Any, since: float,
@@ -480,25 +484,25 @@ def _devin_answer(reading: Reading, session: Session, message: Optional[dict[str
     session.count(name if isinstance(name, str) else None, Counts(*values))
 
 
-def prompted(store: Path, cwd: str, text: str, since: float) -> tuple[set[str], bool]:
+def prompted(store: Path, cwd: str, text: str, since: float) -> tuple[set[str], Reading]:
     """The Devin sessions of ``cwd`` active since ``since`` whose first user messages (those before the model's first
-    answer) hold ``text``, and whether something was unreadable (T§4)."""
+    answer) hold ``text``, and a reading without sessions that says what was unreadable (T§4)."""
     found: set[str] = set()
-    unreadable = False
+    reading = Reading()
     try:
         with _devin_open(store) as database:
             if database is None:
-                return found, False
+                return found, reading
             for sid, _, _, active in _devin_sessions(database, cwd):
                 if not isinstance(sid, str) or not _is_count(active):
-                    unreadable = True
+                    reading.unreadable = True
                     continue
                 if active < int(since):
                     continue
                 for raw in _devin_messages(database, sid):
                     message = _decode(raw)
                     if message is None:
-                        unreadable = True
+                        reading.unreadable = True
                         continue
                     if message.get("role") == "assistant":
                         break
@@ -506,6 +510,6 @@ def prompted(store: Path, cwd: str, text: str, since: float) -> tuple[set[str], 
                     if message.get("role") == "user" and isinstance(content, str) and text in content:
                         found.add(sid)
                         break
-    except (sqlite3.Error, OSError, ValueError):
-        unreadable = True
-    return found, unreadable
+    except (sqlite3.Error, OSError, ValueError) as err:
+        reading.fail_database(err)
+    return found, reading

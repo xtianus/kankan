@@ -40,15 +40,20 @@ NEVER_ASKED = ("launch_failed", "logged_out", "usage_limit", "resume_refused")
 
 _damaged: set[str] = set()  # the ledgers this process could not read
 
-# card-cost T§3.2: the keys every ledger this module writes has; a file without them is not used
-_LEDGER_KEYS = ("card", "short", "earlier_work")
-_ENTRY_KEYS = {
-    "holdings": ("id", "assignment", "instance", "harness", "type", "row", "worktree", "stores", "started_at",
-                 "ended_at", "until", "worked", "state", "usage", "requests", "missing", "first_error_at"),
-    "conversations": ("worker", "row", "type", "harness", "state", "at", "sessions", "usage", "requests", "missing"),
-    "rounds": ("holding", "row", "at", "cwd", "stores", "teammates", "state", "usage", "requests", "missing",
-               "delete", "settled_at"),
-    "finishes": ("key", "at", "state", "comment"),
+# card-cost T§3.2: what every ledger this module writes has, by type; a file without it is not used
+_TIME, _TEXT = (int, float), (str, type(None))
+_MAYBE_TIME = (*_TIME, type(None))
+_LEDGER_KEYS = {"card": str, "short": _TEXT, "earlier_work": _MAYBE_TIME}
+_ENTRY_KEYS: dict[str, dict[str, Any]] = {
+    "holdings": {"id": int, "assignment": str, "instance": str, "harness": str, "type": _TEXT, "row": str,
+                 "worktree": str, "stores": list, "started_at": _TIME, "ended_at": _MAYBE_TIME, "until": _MAYBE_TIME,
+                 "worked": bool, "state": str, "usage": dict, "requests": int, "missing": _TEXT,
+                 "first_error_at": _MAYBE_TIME},
+    "conversations": {"worker": str, "row": str, "type": _TEXT, "harness": str, "state": str, "at": _TIME,
+                      "sessions": list, "usage": dict, "requests": int, "missing": _TEXT},
+    "rounds": {"holding": int, "row": str, "at": _TIME, "cwd": str, "stores": dict, "teammates": list, "state": str,
+               "usage": dict, "requests": int, "missing": list, "delete": list, "settled_at": _MAYBE_TIME},
+    "finishes": {"key": str, "at": _TIME, "state": str, "comment": _TEXT},
 }
 
 Ledger = dict[str, Any]
@@ -106,7 +111,11 @@ def load(paths: Paths, card: str) -> Optional[Ledger]:
 
 def _shaped(data: Mapping[str, Any]) -> bool:
     """Whether the ledger holds what this module reads of it."""
-    if any(key not in data for key in _LEDGER_KEYS):
+    def typed(entry: Any, keys: Mapping[str, Any]) -> bool:
+        return isinstance(entry, dict) and all(key in entry and isinstance(entry[key], kind)
+                                               for key, kind in keys.items()) \
+            and all(isinstance(counts, dict) for counts in entry.get("usage", {}).values())
+    if not typed(data, _LEDGER_KEYS):
         return False
     for name, keys in _ENTRY_KEYS.items():
         found = data.get(name)
@@ -114,8 +123,7 @@ def _shaped(data: Mapping[str, Any]) -> bool:
             if not isinstance(found, dict):
                 return False
             found = list(found.values())
-        if not isinstance(found, list) \
-                or not all(isinstance(entry, dict) and all(key in entry for key in keys) for entry in found):
+        if not isinstance(found, list) or not all(typed(entry, keys) for entry in found):
             return False
     return True
 
@@ -268,7 +276,7 @@ def finish(paths: Paths, card: str, short: Optional[str], key: Optional[str] = N
         _add_finish(paths, card, short, key, at)
     except Exception:
         try:
-            atomic_write_json(_intent_path(paths, card, key), {"card": card, "short": short, "key": key, "at": at})
+            atomic_write_json(_intent_path(paths, card, key, at), {"card": card, "short": short, "key": key, "at": at})
         except OSError:
             pass  # the first error is the one to report
         raise
@@ -285,8 +293,8 @@ def _add_finish(paths: Paths, card: str, short: Optional[str], key: Optional[str
     _change(paths, card, change, short=short)
 
 
-def _intent_path(paths: Paths, card: str, key: Optional[str]) -> Path:
-    path = folder(paths) / "finishes" / f"{card}-{key or 'question'}.json"
+def _intent_path(paths: Paths, card: str, key: Optional[str], at: float) -> Path:
+    path = folder(paths) / "finishes" / f"{card}-{key or f'question-{at}'}.json"
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     return path
 
@@ -407,13 +415,16 @@ def _read_attempt(directory: Path, record: Mapping[str, Any]) -> tuple[_Count, O
     recorded = record.get("session_store")
     store = Path(recorded) if recorded else tokenusage.store(harness, os.environ, worktree)
     since, until = float(record["started_at"]), float(record.get("ended_at") or _now())
-    ids, unreadable = partners.session_ids(directory, record), False
+    ids, readings = partners.session_ids(directory, record), list[Reading]()
     if not ids and record.get("mode") == "continue" and record.get("session"):
         ids = {str(record["session"])}
     if not ids and harness == "devin" and store is not None:  # T§4: a stopped run leaves no export with its session
-        ids, unreadable = tokenusage.prompted(store, worktree, str(directory / "context.md"), since)
-    count = _count([tokenusage.by_id(harness, store, worktree, ids, since, until)] if ids and store is not None else [])
-    if unreadable or count.unreadable:
+        ids, found = tokenusage.prompted(store, worktree, str(directory / "context.md"), since)
+        readings.append(found)
+    if ids and store is not None:
+        readings.append(tokenusage.by_id(harness, store, worktree, ids, since, until))
+    count = _count(readings)
+    if count.unreadable:
         return count, "unreadable"
     if count.sessions or record.get("failure") in NEVER_ASKED:
         return count, None
@@ -442,13 +453,15 @@ def _read_conversation(conversation: Mapping[str, Any], session: Optional[str], 
     harness, cwd = str(conversation["harness"]), str(conversation["worktree"])
     recorded = conversation.get("session_store")
     store = Path(recorded) if recorded else tokenusage.store(harness, os.environ, cwd)
-    since, unreadable = float(conversation["created_at"]), False
+    since, readings = float(conversation["created_at"]), list[Reading]()
     ids = {session} if session is not None else set()
     prompt_id = conversation.get("prompt_id")
     if not ids and prompt_id and store is not None:  # a Devin run that was stopped left no export
-        ids, unreadable = tokenusage.prompted(store, cwd, messages.TEAMREVIEW_PROMPT_ID.format(folder=prompt_id), since)
-    count = _count([tokenusage.by_id(harness, store, cwd, ids, since, _now())] if ids and store is not None else [])
-    count.unreadable = count.unreadable or unreadable
+        ids, found = tokenusage.prompted(store, cwd, messages.TEAMREVIEW_PROMPT_ID.format(folder=prompt_id), since)
+        readings.append(found)
+    if ids and store is not None:
+        readings.append(tokenusage.by_id(harness, store, cwd, ids, since, _now()))
+    count = _count(readings)
     if count.unreadable:
         return count, "unreadable"
     return count, None if count.sessions or dropped else "not_run"

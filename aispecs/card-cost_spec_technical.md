@@ -70,7 +70,7 @@ The facts of the following three sections were checked on this project's own rec
 
 - `<gcd>/kankan/costs/<card id>.json`, mode 0600, written with `atomic_write_json` under `file_lock(<card id>.lock, timeout=2)` in the same folder. The ledger is never deleted, except by `kankan destroy` with the rest of the state (F§2.2, last paragraph).
 - `<gcd>/kankan/costs/pending/<card id>`: an empty file, present while the ledger has something to settle, delete or post. It is created before the ledger is written, and removed under the ledger's lock. The dispatcher and `begin` read only these ledgers. The dispatcher removes the file of a card without a ledger under the lock too, after looking for the ledger again: a writer may be about to publish it.
-- `<gcd>/kankan/costs/finishes/<card id>-<key>.json`: a finish that could not be written to the ledger (§7.1).
+- `<gcd>/kankan/costs/finishes/<card id>-<key>.json` (`question-<time>` for a finish without a key): a finish that could not be written to the ledger (§7.1).
 
 The ledger lock is always the last lock taken: no other lock, board call or harness record read happens under it. Only one ledger is locked at a time, for the time of one small write. Readers take no lock.
 
@@ -87,7 +87,7 @@ The ledger lock is always the last lock taken: no other lock, board call or harn
 
 `usage` is a map from model to the four counts. `row` is `question` when the task's `kind` is `question`, else the task's phase (`analysis`, `impl`, `review`, `integration`). `missing` holds a reason code: `unreadable`, `not_found` or `not_run`.
 
-A ledger that cannot be parsed, of a higher `version`, or without the keys and collections above is left untouched: writers fail through `guard`, and `kankan cost` refuses with `needs_reconciliation`, naming the file.
+A ledger that cannot be parsed, of a higher `version`, or whose keys above are missing or have values of another type is left untouched: writers fail through `guard`, and `kankan cost` refuses with `needs_reconciliation`, naming the file.
 
 ### 3.3 Holdings
 
@@ -136,7 +136,7 @@ A round of the [team review loop](teamreview-loop_spec_technical.md#4-the-record
 - `reviewloop.delete_sessions` takes `paths`. For each conversation not yet deleted, once its session is known and its teammates have ended, it calls `costs.count_conversation` before `partners.delete_session`. The count reads `by_id` with the recorded store and the snapshot's path, from `created_at` until now, so all the rounds of a continued conversation are in one entry. A repeated count replaces the earlier one only when it is not lower: a deletion that failed half way must not empty the entry.
 - The threads that a Codex teammate started are deleted with its own, each before the one that started it, so that a retry finds the rest again.
 - **Devin** gives the session ID only in the export of a completed run. The first prompt of a Devin conversation therefore ends with a line that names the request's folder, kept as `prompt_id` in `loop.json`. Without an export, the count uses the session whose first user messages contain it, as for partners (§4).
-- A conversation whose session cannot be read yet keeps its state `started`, as it keeps its session, and is counted at the retry. The same holds when its records cannot be read because of an input/output error (`failed`, §2.1): `unread_since` in `loop.json` is the time of the first failure. From 10 minutes after it, a cleanup that still cannot read them records `unreadable` and deletes the conversation. Records of an unexpected shape are not tried again.
+- A conversation whose session cannot be read yet keeps its state `started`, as it keeps its session, and is counted at the retry. The same holds when its records cannot be read because of an input/output error (`failed`, §2.1): `unread_since` in `loop.json` is the time of the first failure. From 10 minutes after it, a cleanup that still cannot read them records `unreadable` and deletes the conversation. Records of an unexpected shape, a changed Devin schema included, are not tried again. No timer repeats a cleanup: the conversation stays until the next one of the instance ([teamreview-loop T§6](teamreview-loop_spec_technical.md#6-deleting-the-conversations)). Its count does not wait for that (§6).
 - `missing` is `unreadable` when the reading is, and `not_run` when there is no session or it has no record. It stays empty for a conversation of a round that was dropped (it is in no round of `loop.json`) and left no record: kankan withdrew the request and asked it again.
 - A teammate whose harness has no `teamreview_keep` (a team review command of the user's own) has no known session: its entry is `not_run`, whose text is `not run, or no usage found`.
 
