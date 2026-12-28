@@ -334,7 +334,9 @@ def _codex_ancestors(reading: Reading, found: Mapping[str, Session], older: Sequ
             except OSError:
                 reading.fail()
                 continue
-            if meta is not None and meta.get("cwd") == cwd and meta.get("id") == sid:
+            if meta is None:  # whose the threads below it are is not known
+                reading.unreadable = True
+            elif meta.get("cwd") == cwd and meta.get("id") == sid:
                 ancestors[sid] = Session(sid, _codex_parent(meta), _time(meta.get("timestamp")))
                 waiting.append(ancestors[sid].parent)
                 break
@@ -429,8 +431,8 @@ def _devin_open(folder: Path) -> Iterator[Optional[sqlite3.Connection]]:
     """The database, or None when there is none, without creating or changing a file next to it. ``mode=ro`` alone does
     not ensure that for a WAL database: it creates a missing ``-shm`` or ``-wal`` and rebuilds a stale ``-shm``.
     ``readonly_shm`` avoids it but needs the ``-shm``. ``immutable`` avoids it but ignores the ``-wal``, so it serves
-    only when there is no log content. Else a copy of both is read. Another program may remove the ``-shm`` before SQLite
-    opens it: the way is then chosen again."""
+    only when there is no log content. Else a copy of both is read. Another program may remove the ``-shm`` before
+    SQLite opens it: the way is then chosen again. When it removes the ``-wal`` too, an empty one can be left."""
     path = (folder / "sessions.db").resolve()
     if not path.is_file():
         yield None

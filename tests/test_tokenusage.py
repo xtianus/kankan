@@ -289,6 +289,14 @@ def test_codex_an_ancestor_not_written_since_is_told_apart_from_the_sessions(tmp
     assert [(s.id, s.parent, s.requests) for s in reading.ancestors] == [("root", None, 0)]
 
 
+def test_codex_an_old_ancestor_with_a_damaged_first_line_is_unreadable(tmp_path):
+    codex(tmp_path, "root", tail="{broken\n", mtime=BASE - 1)
+    codex(tmp_path, "child", meta("child", parent="root"), tokens(1))
+    reading = read_codex(tmp_path)
+    assert ids(reading) == ["child"] and (reading.unreadable, reading.failed) == (True, False)
+    assert reading.ancestors == []
+
+
 def test_codex_by_id_finds_a_descendant_through_an_old_thread(tmp_path):
     codex(tmp_path, "root", meta("root"), tokens(1))
     codex(tmp_path, "child", meta("child", parent="root"), tokens(1), mtime=BASE - 1)
