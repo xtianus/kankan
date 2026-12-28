@@ -1,8 +1,8 @@
 # Faster slow tests: implementation plan
 
-**Specification:** [functional](../aispecs/slow-tests_spec_functional.md) (approved, with one installation per pipx test) and [technical](../aispecs/slow-tests_spec_technical.md). References `F§n` and `T§n` point to them. Checked against `kankan-agents` 45d2019.
+**Specification:** [functional](../aispecs/slow-tests_spec_functional.md) (approved, with one installation per pipx test) and [technical](../aispecs/slow-tests_spec_technical.md). References `F§n` and `T§n` point to them. Checked against `kankan-agents` e5da979: of the files below, the commits since 45d2019 change only `tests/test_acceptance_index.py`, outside case 1 of `release-install`, and what the hook replaces (`init.SETTLE_SECONDS`, `trello._BUCKET`, `tune.SETTINGS` and `tune.BY_KEY`) is unchanged but for one new setting.
 
-Only tests and documentation change: nothing under `kankan/`, and `kankan/VERSION` stays as it is. Create the worktree's own `.venv` first ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). Steps 1 to 4 are independent of each other. Keep every file unchanged while a test run is in progress, because launchers compare the code's hash.
+Only tests and documentation change: nothing under `kankan/`, and `kankan/VERSION` stays as it is, which the automatic version check (`phase_check_command`) accepts. Create the worktree's own `.venv` first ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). Steps 1 to 4 are independent of each other. Keep every file unchanged while a test run is in progress, because launchers compare the code's hash.
 
 ## 1. The ten `kankan up` (T§5)
 
