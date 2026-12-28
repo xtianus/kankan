@@ -4,7 +4,7 @@ Implements [question-slots F](../aispecs/question-slots_spec_functional.md) and 
 
 During the analysis, at `45d2019`, a throwaway prototype of step 2 passed mypy and the existing tests of `test_choose_type.py`, `test_dispatcher_crash.py`, `test_dispatcher_cycle.py`, `test_question_cards.py`, `test_limit_reassign.py`, `test_qa_e2e.py`, `test_eligibility.py` and `test_dirty_worktree.py`, together with drafts of the tests of step 1. Without the prototype the drafts on a question beside a working instance failed. Not tried: some parameters (a paused harness, a limited instance, a type not starting, an unfinished model check, a stale reading).
 
-The plan was checked against `kankan-agents` at `575ed4a` (0.3.52), merged into the card branch. The rule is still tested in one place, `_takers`. [Force start](../aispecs/force-start_spec_technical.md#2-choosing-the-type-of-a-forced-card) is new there: its second pass already skips the one-working condition and the room, and stays as it is. A question with a free slot is taken by the regular pass, so it is never offered the item; one that waits with `max reached` still is.
+The plan was checked against `kankan-agents` at `575ed4a` (0.3.52), merged into the card branch. The rule is still tested in one place, `_takers`. [Force start](../aispecs/force-start_spec_technical.md#2-choosing-the-type-of-a-forced-card) is new there: its second pass already skips the one-working condition and the room, and stays as it is. Where only the slots decide, a question with a free slot is taken by the regular pass without the item, and one that waits with `max reached` still gets it.
 
 ## 1. Tests first
 
@@ -25,7 +25,7 @@ In `tests/test_dispatcher_cycle.py`, with full cycles and a small helper that ad
 - `test_a_task_card_waits_only_until_the_question_is_answered` (test 6): maximum 2, one instance `working` on a question: the task card has `type <type> busy`. With that instance `waitinguser` the next cycle gives the task card to a second instance.
 - `test_a_question_given_back_takes_a_free_slot` (F§2), parametrized: an unheld record of kind `question` beside a working instance, maximum 2. Without `qa_reassigned` it is assigned to a second instance at once. With an answered `qa_reassigned` marker (its `at` in the past) it has `awaiting question input`, and is assigned in the cycle after a new comment of a board member.
 
-In `tests/test_force_start.py`: `test_a_question_with_a_free_slot_is_never_offered_the_item`: a busy implementer and a maximum of 2. The question is assigned without the item, and a second question, which waits with `max reached`, gets it. The existing test of question cards has a maximum of 1 and does not change.
+In `tests/test_force_start.py`: `test_only_a_question_without_a_free_slot_is_offered_the_item_when_slots_decide`: a busy implementer and a maximum of 2. The question is assigned without the item, and a second question, which waits with `max reached`, gets it. The existing test of question cards has a maximum of 1 and does not change.
 
 Run them and see that the tests on a question beside a working instance fail with `type <type> busy`, `workflow agent unavailable` or another type. The tests of the obstacles, of the task card after an answer and the cases of the list order with nothing working and the task card waiting describe behaviour that must not change, and pass already.
 
@@ -38,7 +38,7 @@ Run them and see that the tests on a question beside a working instance fail wit
 ## 3. Specifications and documents
 
 - The updates listed in [T§3](../aispecs/question-slots_spec_technical.md#3-specification-and-documentation-updates-on-implementation).
-- `docs/user-manual.md`: in the paragraph that begins "Use combinations offered by your installed harness adapters", that question cards do not wait for a working instance and use any free slot within the maximum; in "Questions and replies", the same in one sentence, with the fact that an open question keeps its slot until `Question done` is ticked.
+- `docs/user-manual.md`: in the paragraph that begins "Use combinations offered by your installed harness adapters", that question cards do not wait for a working instance and use any free slot within the maximum; in "Questions and replies", the same in one sentence, with the fact that an answered question keeps its slot while its agent still holds the card.
 - `docs/user-manual.md`, on `Force start`: a working harness keeps a question card waiting only when it has reached its maximum. [Force-start F§7](../aispecs/force-start_spec_functional.md#7-acceptance-tests) test 14: the question waits for an implementer at its maximum.
 - Drop "(not implemented)" from the titles of the `question-slots` pair.
 - `tests/test_acceptance_index.py`: the entry `question-slots` in `ACCEPTANCE` (tests 1 to 10) and in `SECTIONS` (section 4).

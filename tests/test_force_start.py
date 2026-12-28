@@ -402,8 +402,8 @@ def test_question_and_merge_request_cards(project, fake, leases):
     assert {a.card for a in run(project).assignments} == {question, merge}
 
 
-def test_a_question_with_a_free_slot_is_never_offered_the_item(project, fake, leases):
-    """question-slots T§1: only a question that waits for a slot gets the item."""
+def test_only_a_question_without_a_free_slot_is_offered_the_item_when_slots_decide(project, fake, leases):
+    """question-slots T§1: where only the slots decide, only a question that waits for one gets the item."""
     configure(project, [CLAUDE], 2)
     busy_card(project, fake, leases)
     first, second = add(project, fake, title="Why?"), add(project, fake, title="How?")
