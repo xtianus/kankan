@@ -59,7 +59,7 @@ The facts of the following three sections were checked on this project's own rec
 
 ### 2.4 Devin
 
-- Database `<store>/sessions.db`, opened with the URI `mode=ro` and a busy timeout of 5 seconds. For a database with a write-ahead log and no `sessions.db-shm`, SQLite would create that file also with `mode=ro`. kankan then opens the database with `immutable=1` when there is no log content, and otherwise a temporary copy of the database and its log, because `immutable` ignores the log. Sessions are those whose `working_directory` equals the folder and whose `last_activity_at` is not before `since`. The requests of a session's subagents are rows of the same session.
+- Database `<store>/sessions.db`, opened with the URI `mode=ro` and a busy timeout of 5 seconds. For a database with a write-ahead log, SQLite also with `mode=ro` creates a missing `sessions.db-shm` or `sessions.db-wal` and rebuilds a stale `sessions.db-shm`. When both files exist, kankan therefore adds `readonly_shm=1`, with which SQLite rebuilds a stale index in memory only. Otherwise it adds `immutable=1` when there is no log content, and reads a temporary copy of the database and its log when there is, because `immutable` ignores the log and `readonly_shm` needs `sessions.db-shm`. Sessions are those whose `working_directory` equals the folder and whose `last_activity_at` is not before `since`. The requests of a session's subagents are rows of the same session.
 - A request is a `message_nodes` row whose `chat_message` has `role` `assistant` and `metadata.metrics`. **The same `metadata.request_id` is stored in two to six rows** of a session: each counts once. The time is `metadata.created_at`, not the row's.
 - Mapping: `input_tokens`, `cache_creation_tokens` (always null so far, hence `None`), `cache_read_tokens`, `output_tokens`. `input_tokens` already excludes the cache reads.
 - The model is `metadata.generation_model`, else `sessions.model`.
@@ -70,7 +70,7 @@ The facts of the following three sections were checked on this project's own rec
 
 - `<gcd>/kankan/costs/<card id>.json`, mode 0600, written with `atomic_write_json` under `file_lock(<card id>.lock, timeout=2)` in the same folder. The ledger is never deleted, except by `kankan destroy` with the rest of the state (F§2.2, last paragraph).
 - `<gcd>/kankan/costs/pending/<card id>`: an empty file, present while the ledger has something to settle, delete or post. It is created before the ledger is written, and removed under the ledger's lock. The dispatcher and `begin` read only these ledgers. The dispatcher removes the file of a card without a ledger under the lock too, after looking for the ledger again: a writer may be about to publish it.
-- `<gcd>/kankan/costs/finishes/<card id>-<key>.json` (`question-<time>` for a finish without a key): a finish that could not be written to the ledger (§7.1).
+- `<gcd>/kankan/costs/finishes/<card id>-<key>.json` (the keys are those of §7.1): a finish that could not be written to the ledger (§7.1).
 
 The ledger lock is always the last lock taken: no other lock, board call or harness record read happens under it. Only one ledger is locked at a time, for the time of one small write. Readers take no lock.
 
@@ -87,7 +87,7 @@ The ledger lock is always the last lock taken: no other lock, board call or harn
 
 `usage` is a map from model to the four counts. `row` is `question` when the task's `kind` is `question`, else the task's phase (`analysis`, `impl`, `review`, `integration`). `missing` holds a reason code: `unreadable`, `not_found` or `not_run`.
 
-A ledger that cannot be parsed, of a higher `version`, or whose keys above are missing or have values of another type is left untouched: writers fail through `guard`, and `kankan cost` refuses with `needs_reconciliation`, naming the file.
+A ledger that cannot be parsed, of a higher `version`, or whose keys above are missing or have values of another type, or that is JSON `null`, is left untouched. The same holds for the values inside the lists: states, workers and reason codes that are not those above, keys of `conversations` of another form, a round without its holding. The file is kept as it is: writers fail through `guard`, and `kankan cost` refuses with `needs_reconciliation`, naming the file.
 
 ### 3.3 Holdings
 
@@ -119,7 +119,7 @@ The one function that creates a ledger sets `earlier_work`, whoever calls it: at
 - `partners._new_record` adds `row` to `attempt.json`, computed as in §3.2. An attempt recorded by an earlier version has none: its row is the phase in the name of its instance.
 - **At the start.** After writing `attempt.json`, `start` and `continue_attempt` add the attempt to the ledger as `started`. A count that is lost later, for whatever reason, is then still known to be missing.
 - **The count.** `costs.count_attempt(paths, directory, record)` reads `by_id` for `partners._session_ids(directory, record)`, with `session_store`, from `started_at` until `ended_at`, or now when the attempt has not ended. It writes the attempt's entry as `counted`, replacing the earlier one.
-- **When.** `partners.run` calls it after `_run_partner` and before it records the final status, with `attempt.json` read again (the export of Devin is written only there) and merged with the outcome, which has the `failure`. `delete_task_sessions` calls it for each attempt that is not `counted`, before it deletes any session. This covers a runner that was killed and, through `_remove_task`, every harness.
+- **When.** `partners.run` calls it after `_run_partner` and before it records the final status, with `attempt.json` read again inside the guarded call (the export of Devin is written only there) and merged with the outcome, which has the `failure`. `delete_task_sessions` calls it for each attempt that is not `counted`, before it deletes any session. This covers a runner that was killed and, through `_remove_task`, every harness.
 - A session is deleted also when its count failed: the attempt is then `unreadable`, or stays `started`, which settling turns into `unreadable`.
 - A continued attempt shares its session with its parent: the windows of the two do not overlap, since a session has one active attempt at a time. A fork is counted by the rules of §2, without the requests it received.
 - **Devin** gives the session ID only in the export of a completed run. For an attempt without one, the session is that of the worktree whose first user messages contain the path of the attempt's `context.md`, which the prompt of a brief names (`PARTNER_CONTEXT_POINTER`). A continued attempt starts from a known ID.
@@ -156,13 +156,13 @@ These are the rounds of analysis, and an implementation round 1 without `--file`
 The dispatcher step `costs`, after `reserve_reports` and before `idle`, first adds the finishes that could not be written before (§7.1), then does this for each pending ledger:
 
 1. End the holdings that nobody ended (§3.3).
-2. Settle each `ended` holding whose `until` has passed, with its rounds. The lead's sessions are `sessions(harness, store, worktree, started_at, until)` for each store, without the sessions of the attempts and their descendants. The attempts are those of the ledger and those still in the instance's partner folder. If an attempt of the holding is still active, the holding waits for the next cycle. An entry of `conversations` belongs to the holding whose instance and assignment are in its key.
+2. Settle each `ended` holding whose `until` has passed, with its rounds. The lead's sessions are `sessions(harness, store, worktree, started_at, until)` for each store, without the sessions of the attempts and their descendants. The attempts are those of the ledger and those still in the instance's partner folder. A stopped Devin attempt that nobody counted yet has no known session: it is looked for here too, by its prompt as in §4, in the stores of the holding, or the agent would be given its requests as well. When that search cannot read the records, the reading of the holding is `unreadable`. If an attempt of the holding is still active, the holding waits for the next cycle. An entry of `conversations` belongs to the holding whose instance and assignment are in its key.
 3. Delete sessions (§5) and post reports (§7).
 4. Remove the pending file when nothing is left to do.
 
 The records are read before the ledger is locked. The result is written only when the holding is still `ended` with the same `until`.
 
-An `unreadable` reading leaves the holding `ended` and sets `first_error_at`. After 10 minutes the holding is settled with what could be read and `missing: unreadable`. Entries of `conversations` still `started` 10 minutes after the holding's `until`, or without a holding in the ledger and with no folder of their task left, are read once more, when no process of theirs is left: they get what their records still say, or `unreadable`. This covers the teammates of a stalled agent, whose conversations are counted and deleted only when it resumes. When everything was readable and there is no session, `missing` is `not_found` if `worked`, else empty.
+An `unreadable` reading leaves the holding `ended` and sets `first_error_at`. After 10 minutes the holding is settled with what could be read and `missing: unreadable`. Entries of `conversations` still `started` 10 minutes after the holding's `until`, or without a holding in the ledger and with no folder of their task left, are read once more, when no process of theirs is left: they get what their records still say, or `unreadable`, also when kankan's own record of one of them cannot be read: the others and the report do not wait for it. This covers the teammates of a stalled agent, whose conversations are counted and deleted only when it resumes. When everything was readable and there is no session, `missing` is `not_found` if `worked`, else empty.
 
 An error in one ledger is logged as `cost_failed` and does not stop the others.
 
@@ -172,7 +172,7 @@ An error in one ledger is logged as `cost_failed` and does not stop the others.
 
 `costs.finish(paths, card_id, short, key)` adds a `due` finish, unless the ledger has one with the same key or the card has no ledger. It is called in two places:
 - `cards._complete`, for a record in stage `done`, just before `_delete`. At this point the card is already in `Done`, moved there by kankan, so what the user does next does not matter. The key is the object ID of the record, which a rerun after a crash finds again. This is the only way in which kankan finishes a card that has a record: integration, merge requests, `Question done` and their crash repairs.
-- `unheld._question_impl`, after it moved a question card without a record. The key is `question-<id of the last holding>`. A crash between the move and this call loses the comment of this rare case; the command still has the counts.
+- `unheld._question_impl`, after it moved a question card without a record. The key is `question-<time of the finish>`, set before the first attempt to write it, so that a finish added later keeps it and two finishes stay two. A crash between the move and this call loses the comment of this rare case; the command still has the counts.
 
 The card goes on when the ledger cannot be written. `finish` then leaves the finish, with its time, in `costs/finishes/`, and the step `costs` adds it to the ledger in a later cycle, also when the card was archived in the meantime.
 

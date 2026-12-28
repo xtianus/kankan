@@ -4,6 +4,7 @@ and ``end_attempts`` after its runner died."""
 import json
 import os
 import re
+import signal
 import subprocess
 import sys
 import time
@@ -341,6 +342,36 @@ def test_the_runner_counts_the_partner_before_its_final_status(project, fake_tre
     assert (entry["state"], entry["worker"], entry["row"], entry["type"]) == ("counted", "partners", "impl", partner)
     assert entry["usage"] == {**usage("model-a", 11, 22, 33, 44), **usage("model-b", 5, 0, 0, 7)}
     assert (entry["requests"], entry["missing"], len(entry["sessions"])) == (3, None, 1)
+
+
+def test_a_failed_read_for_the_count_leaves_the_final_status_and_the_report(project, monkeypatch):
+    """The runner runs here, its partner faked: the read made only for the count fails once."""
+    folder = partners.task_dir(project.paths, "impl-claude-1", "t-0") / "1"
+    folder.mkdir(parents=True)
+    (folder / "attempt.json").write_text(json.dumps({"id": 1, "status": "starting", "runner": None, "card": "a" * 24,
+                                                     "started_at": time.time()}))
+    real, broken = partners.read_attempt, []
+
+    def read(directory):
+        if broken:
+            broken.pop()
+            raise OSError("cannot be read")
+        return real(directory)
+
+    def run_partner(paths, directory, record, stop):
+        (directory / "report.md").write_text("all done")
+        broken.append(True)
+        return {"status": "done", "exit_code": 0, "report": str(directory / "report.md")}
+    monkeypatch.setattr(partners, "read_attempt", read)
+    monkeypatch.setattr(partners, "_run_partner", run_partner)
+    handler = signal.getsignal(signal.SIGTERM)
+    try:
+        assert partners.run(str(folder), cwd=str(project.paths.repo)) == 0
+    finally:
+        signal.signal(signal.SIGTERM, handler)
+    final = real(folder)
+    assert not broken and (final["status"], Path(final["report"]).read_text()) == ("done", "all done")
+    assert [e["operation"] for e in cost_events(project)] == ["count_attempt"]
 
 
 @pytest.mark.parametrize("partner", [CLAUDE_PARTNER, CODEX_PARTNER])

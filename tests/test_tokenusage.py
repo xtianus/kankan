@@ -408,6 +408,31 @@ def test_devin_wal_database_without_shm_is_read_and_left_alone(tmp_path, retaine
     assert snapshot(store) == before
 
 
+@pytest.mark.parametrize("shm,logged", [(b"", True), (b"x" * 32768, True), (b"", False)])
+def test_devin_wal_database_with_a_stale_shm_is_read_and_left_alone(tmp_path, shm, logged):
+    live, store = tmp_path / "live", tmp_path / "store"
+    live.mkdir()
+    store.mkdir()
+    devin(live, "d1", reply("a"))
+    holder = sqlite3.connect(live / "sessions.db")
+    holder.execute("pragma journal_mode=wal")
+    holder.execute("insert into message_nodes (session_id, chat_message) values (?, ?)",
+                   ("d1", json.dumps(reply("b"))))
+    holder.commit()
+    if logged:  # the second request is only in the -wal
+        for name in ("sessions.db", "sessions.db-wal"):
+            shutil.copyfile(live / name, store / name)
+        holder.close()
+    else:
+        holder.close()
+        shutil.copyfile(live / "sessions.db", store / "sessions.db")
+    (store / "sessions.db-shm").write_bytes(shm)
+    before = snapshot(store)
+    reading = tokenusage.sessions("devin", store, CWD, SINCE, UNTIL)
+    assert not reading.unreadable and [s.requests for s in reading.sessions] == [2]
+    assert snapshot(store) == before
+
+
 def test_devin_prompted_looks_at_the_first_user_messages_only(tmp_path):
     def user(text):
         return {"role": "user", "content": text}

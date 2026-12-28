@@ -9,7 +9,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from kankan import auditlog, clock, costs, instancestate, messages, partners
+from kankan import auditlog, clock, costs, instancestate, messages, partners, reviewloop
 from kankan.config import Paths
 from kankan.errors import KankanError, Status
 from tests.agent_helpers import CLAUDE, Agents, configure
@@ -869,7 +869,7 @@ def test_finish_is_recorded_once_per_key_and_needs_a_ledger(paths, world, now):
     costs.finish(paths, CARD, "short", "k1")
     costs.finish(paths, CARD, "short")
     assert [(f["key"], f["state"]) for f in costs.load(paths, CARD)["finishes"]] == [("k1", "due"),
-                                                                                     ("question-1", "due")]
+                                                                                     (f"question-{T0}", "due")]
 
 
 # ---------------------------------------------------------------------- review 1
@@ -954,7 +954,16 @@ def test_two_question_finishes_that_could_not_be_written_are_both_kept(paths, wo
             now[0] = at
             with pytest.raises(OSError):
                 costs.finish(paths, CARD, "short")
-    assert len(list((costs.folder(paths) / "finishes").iterdir())) == 2
+    intents = {path: path.read_text() for path in (costs.folder(paths) / "finishes").iterdir()}
+    assert len(intents) == 2
+    for _ in range(2):  # the same intents applied again add nothing
+        costs._apply_finishes(paths)
+        found = costs.load(paths, CARD)["finishes"]
+        assert [(f["key"], f["at"], f["state"]) for f in found] == [(f"question-{at}", at, "due")
+                                                                    for at in (T0 + 1, T0 + 2)]
+        assert list((costs.folder(paths) / "finishes").iterdir()) == []
+        for path, text in intents.items():
+            path.write_text(text)
 
 
 def test_a_mixed_session_is_incomplete_but_keeps_its_counts(kproject, world, now):
@@ -1004,6 +1013,46 @@ BAD_SHAPES = [{"version": 1}, shaped({"holdings": {}}), shaped({"conversations":
                   "sessions": [], "usage": {"m": 3}, "requests": 1, "missing": None}}})]
 
 
+def valid_holding(**fields):
+    return {"id": 1, "assignment": ASSIGN, "instance": INSTANCE, "harness": "claude", "type": CLAUDE, "row": "impl",
+            "worktree": "/w", "stores": [], "started_at": 1.0, "ended_at": 2.0, "until": 3.0, "worked": True,
+            "state": "ended", "usage": {}, "requests": 0, "missing": None, "first_error_at": None, **fields}
+
+
+def valid_round(**fields):
+    return {"holding": 1, "row": "impl", "at": 1.0, "cwd": "/c", "stores": {}, "teammates": [], "state": "settled",
+            "usage": {}, "requests": 0, "missing": [], "delete": [], "settled_at": 2.0, **fields}
+
+
+def valid_conversation(**fields):
+    return {"worker": "partners", "row": "impl", "type": "p", "harness": "claude", "state": "counted", "at": 1.0,
+            "sessions": [], "usage": {}, "requests": 0, "missing": None, **fields}
+
+
+def valid_finish(**fields):
+    return {"key": "k", "at": 1.0, "state": "attached", "comment": "c", **fields}
+
+
+BAD_SHAPES += [
+    None,
+    shaped({"holdings": [valid_holding()], "rounds": [valid_round(missing=[1])]}),
+    shaped({"holdings": [valid_holding(missing="bored")]}),
+    shaped({"holdings": [valid_holding()], "rounds": [valid_round(holding=2)]}),
+    shaped({"holdings": [valid_holding(until=None)]}),
+    shaped({"conversations": {"nonsense": valid_conversation()}}),
+    shaped({"finishes": [valid_finish(comment=None)]}),
+]
+
+
+def test_the_valid_entries_the_bad_shapes_start_from_load(paths):
+    data = shaped({"holdings": [valid_holding()], "rounds": [valid_round()],
+                   "conversations": {"i/t/1": valid_conversation()}, "finishes": [valid_finish()]})
+    path = costs.folder(paths) / f"{CARD}.json"
+    path.parent.mkdir(parents=True)
+    path.write_text(json.dumps(data))
+    assert costs.load(paths, CARD) == data
+
+
 @pytest.mark.parametrize("data", BAD_SHAPES)
 def test_a_ledger_of_the_wrong_shape_is_left_alone(kproject, world, now, data):
     paths = kproject.paths
@@ -1018,3 +1067,69 @@ def test_a_ledger_of_the_wrong_shape_is_left_alone(kproject, world, now, data):
     costs.settle(kproject)
     costs.settle(kproject)
     assert path.read_text() == json.dumps(data) and len(events(paths, "cost_failed")) == 1
+
+
+# ---------------------------------------------------------------------- review 2
+
+def stopped_devin_partner(paths, world):
+    """A Devin lead and a stopped Devin partner of it without an export, in one database and worktree."""
+    begin(paths, world, harness="devin")
+    directory, record = attempt(paths, world, harness="devin", session_store=str(world.devin), status="stopped")
+    costs.start_attempt(paths, record, "short")
+    devin_session(world.devin, world.worktree, "lead", T0 + 1, (T0 + 2, 1, 1, 1))
+    devin_session(world.devin, world.worktree, "mine", T0 + 1, (T0 + 2, 10, 20, 30),
+                  prompt=f"Read {directory / 'context.md'} first")
+    end(paths, world)
+
+
+def test_the_lead_leaves_out_a_stopped_devin_partner_not_counted_yet(kproject, world, now):
+    paths = kproject.paths
+    stopped_devin_partner(paths, world)
+    now[0] = T0 + 120
+    costs.settle(kproject)
+    holding, = holdings(paths)
+    assert (holding["requests"], holding["usage"]["devin-a"]["output"], state(paths)[0]) == (1, 1, "started")
+    now[0] += 600
+    costs.settle(kproject)
+    found = costs.report(costs.load(paths, CARD))
+    assert state(paths) == ("counted", None) and found.missing == []
+    total = found.total()
+    assert (total.input, total.cache_read, total.output) == (11, 21, 31)
+
+
+def test_a_failed_lookup_of_a_partner_session_retries_the_holding(kproject, world, now, monkeypatch):
+    paths = kproject.paths
+    stopped_devin_partner(paths, world)
+    now[0] = T0 + 120
+    with monkeypatch.context() as patch:
+        patch.setattr(costs.tokenusage, "prompted",
+                      lambda *args: (set(), costs.Reading(unreadable=True, failed=True)))
+        costs.settle(kproject)
+    assert holdings(paths)[0]["state"] == "ended" and holdings(paths)[0]["first_error_at"] == T0 + 120
+    costs.settle(kproject)
+    holding, = holdings(paths)
+    assert (holding["state"], holding["requests"], holding["missing"]) == ("settled", 1, None)
+
+
+def test_an_unreadable_teammate_record_holds_back_neither_the_others_nor_the_report(kproject, world, now, cwd,
+                                                                                  monkeypatch):
+    paths = kproject.paths
+    open_and_end(paths, world)
+    mates = [{"number": n, "type": "t", "harness": "claude"} for n in (1, 2)]
+    costs.start_conversations(paths, CARD, "short", INSTANCE, f"{ASSIGN}-0", mates)
+    costs.finish(paths, CARD, "short", "k1")
+    claude_session(world.claude, cwd, "mate", claude_answer("m1", T0 + 1, o=9))
+
+    def find(folder, number):
+        if number == 1:
+            raise OSError("cannot be read")
+        return ({"harness": "claude", "worktree": cwd, "session_store": str(world.claude), "created_at": T0},
+                "mate", False)
+    monkeypatch.setattr(reviewloop, "find_conversation", find)
+    now[0] = T0 + 120 + 600
+    costs.settle(kproject)
+    one, two = (conversations(paths)[costs.loop_key(INSTANCE, f"{ASSIGN}-0", n)] for n in (1, 2))
+    assert (one["state"], one["missing"]) == ("counted", "unreadable")
+    assert (two["state"], two["missing"], two["usage"]["claude-a"]["output"]) == ("counted", None, 9)
+    ledger = costs.load(paths, CARD)
+    assert costs._settled_for(ledger, ledger["finishes"][0]["at"])

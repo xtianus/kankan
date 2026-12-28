@@ -15,7 +15,7 @@ kankan counts the tokens agents, partners and team review teammates use on each 
 - The advisor model is only in `usage.iterations`; `cost-state` is not used.
 - Codex `total_token_usage` is cumulative and includes the parent's requests in a fork: sum `last_token_usage` and skip events whose total did not change. `input_tokens` includes the cached tokens, and the written ones are subtracted from it too.
 - Devin stores one `request_id` in several rows, and its sessions of subagents are rows of the same session.
-- The lead's sessions exclude those of its partners and loop conversations, with their Codex descendants, or a partner is counted twice.
+- The lead's sessions exclude those of its partners and loop conversations, with their Codex descendants, or a partner is counted twice. A stopped Devin partner has no recorded session and may still be uncounted when the lead is settled, so the lead's reading looks for it by its prompt too.
 - A team review snapshot folder is reused by the instance's next card: sessions started after the window are left out.
 - A team review round owns the sessions by their start, not by their file time: a transcript of an earlier round can be written during the next.
 - A record that cannot be read, or an answer without usage in any copy, gives `unreadable`, never a silent zero.
@@ -23,6 +23,6 @@ kankan counts the tokens agents, partners and team review teammates use on each 
 ## Rules of the program
 
 - Counting never stops work: callers go through `costs.guard`, which logs `cost_failed`. A finish that cannot be written goes to `costs/finishes/` and the dispatcher adds it later.
-- Reading leaves the harness stores unchanged. SQLite creates `-shm` next to a WAL database also with `mode=ro`, and `immutable=1` ignores the log, so `tokenusage` picks the way to open Devin's database from the files present.
+- Reading leaves the harness stores unchanged. With `mode=ro` SQLite still creates a missing `-shm` or `-wal` of a WAL database and rewrites a stale `-shm`. `readonly_shm=1` prevents it but fails without a `-shm`, and `immutable=1` ignores the log, so `tokenusage` picks the way to open Devin's database from the files present.
 - `Reading.failed` marks an input/output error, which is worth a retry; `unreadable` alone means unexpected content, which is not.
 - The ledger lock is the last lock taken and held for one small write; records, board and log are read before it.

@@ -717,7 +717,7 @@ def test_question_done_is_a_finish(lproject, fake, launcher, monkeypatch):
 
 
 def test_question_done_without_a_record_is_a_finish(project, fake):
-    """A question card nobody holds has no record: its last holding identifies the finish, reported once."""
+    """A question card nobody holds has no record: the time of its finish identifies it, reported once."""
     from kankan import checklists, dispatcher
     card = question_card(project, fake)
     with_question_done(project, card)
@@ -730,4 +730,4 @@ def test_question_done_without_a_record_is_a_finish(project, fake):
     assert (card["id"], "question_done") in report.unheld
     assert record_of(project, card["id"]) is None
     [finish] = costs.load(project.paths, card["id"])["finishes"]
-    assert finish["key"] == "question-1"
+    assert finish["key"] == f"question-{finish['at']}"

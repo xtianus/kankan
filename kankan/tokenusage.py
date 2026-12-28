@@ -393,9 +393,10 @@ def _codex_request(reading: Reading, session: Session, data: Mapping[str, Any], 
 
 @contextmanager
 def _devin_open(folder: Path) -> Iterator[Optional[sqlite3.Connection]]:
-    """The database, or None when there is none, without creating or changing a file next to it: a WAL database
-    without ``-shm`` would get one even with ``mode=ro``. ``immutable`` avoids that but ignores the ``-wal``, so it
-    serves only when that is empty; else a copy of both is read."""
+    """The database, or None when there is none, without creating or changing a file next to it. ``mode=ro`` alone does
+    not ensure that for a WAL database: it creates a missing ``-shm`` or ``-wal`` and rebuilds a stale ``-shm``.
+    ``readonly_shm`` avoids it but needs the ``-shm``. ``immutable`` avoids it but ignores the ``-wal``, so it serves
+    only when there is no log content. Else a copy of both is read."""
     path = (folder / "sessions.db").resolve()
     if not path.is_file():
         yield None
@@ -404,9 +405,11 @@ def _devin_open(folder: Path) -> Iterator[Optional[sqlite3.Connection]]:
         wal_mode = stream.read(20)[18:20] == b"\x02\x02"
     query = "?mode=ro"
     with tempfile.TemporaryDirectory() as scratch:
-        if wal_mode and not path.with_name(path.name + "-shm").exists():
+        if wal_mode:
             wal = path.with_name(path.name + "-wal")
-            if wal.is_file() and wal.stat().st_size:
+            if wal.is_file() and path.with_name(path.name + "-shm").exists():
+                query += "&readonly_shm=1"
+            elif wal.is_file() and wal.stat().st_size:
                 for source in (path, wal):
                     shutil.copyfile(source, Path(scratch) / source.name)
                 path = Path(scratch).resolve() / path.name

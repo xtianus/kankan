@@ -16,7 +16,7 @@ import re
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Callable, Iterator, Mapping, MutableMapping, Optional, Sequence
+from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, MutableMapping, Optional, Sequence
 
 from kankan import auditlog, clock, faults, messages, tokenusage
 from kankan.config_io import atomic_write_json, file_lock, read_json
@@ -35,6 +35,7 @@ LOCK_SECONDS = 2.0
 ROWS = ("question", "analysis", "impl", "review", "integration")
 WORKERS = ("agent", "partners", "teamreview")
 _CARD = re.compile(r"[A-Za-z0-9_-]+")
+_CONVERSATION = re.compile(r"[^/]+/[^/]+/(teamreview/)?[0-9]+")  # ``attempt_key``, ``loop_key``
 # T§4: an attempt that ended this way before it could ask anything has no usage to miss
 NEVER_ASKED = ("launch_failed", "logged_out", "usage_limit", "resume_refused")
 
@@ -97,25 +98,29 @@ def _pending_path(paths: Paths, card: str) -> Path:
 
 def load(paths: Paths, card: str) -> Optional[Ledger]:
     """The card's ledger, None when it has none; ``needs_reconciliation`` for a file that cannot be used."""
-    path = _path(paths, card)
+    path, absent = _path(paths, card), object()
     try:
-        data = read_json(path, None)
+        data = read_json(path, absent)
     except ValueError:
-        data = ()
-    if data is None:
+        data = None
+    if data is absent:
         return None
     if not isinstance(data, dict) or data.get("version") != VERSION or not _shaped(data):
         raise KankanError(Status.NEEDS_RECONCILIATION, messages.COST_LEDGER_INVALID.format(path=path))
     return data
 
 
+def _typed(entry: Any, keys: Mapping[str, Any]) -> bool:
+    return isinstance(entry, dict) and all(key in entry and isinstance(entry[key], kind) for key, kind in keys.items())
+
+
+def _all_text(values: Iterable[Any]) -> bool:
+    return all(isinstance(value, str) for value in values)
+
+
 def _shaped(data: Mapping[str, Any]) -> bool:
     """Whether the ledger holds what this module reads of it."""
-    def typed(entry: Any, keys: Mapping[str, Any]) -> bool:
-        return isinstance(entry, dict) and all(key in entry and isinstance(entry[key], kind)
-                                               for key, kind in keys.items()) \
-            and all(isinstance(counts, dict) for counts in entry.get("usage", {}).values())
-    if not typed(data, _LEDGER_KEYS):
+    if not _typed(data, _LEDGER_KEYS):
         return False
     for name, keys in _ENTRY_KEYS.items():
         found = data.get(name)
@@ -123,9 +128,40 @@ def _shaped(data: Mapping[str, Any]) -> bool:
             if not isinstance(found, dict):
                 return False
             found = list(found.values())
-        if not isinstance(found, list) or not all(typed(entry, keys) for entry in found):
+        if not isinstance(found, list) or not all(
+                _typed(entry, keys) and all(isinstance(counts, dict) for counts in entry.get("usage", {}).values())
+                for entry in found):
             return False
-    return True
+    return all(_usable_holding(h, number) for number, h in enumerate(data["holdings"], 1)) \
+        and all(_usable_conversation(key, c) for key, c in data["conversations"].items()) \
+        and all(_usable_round(r, len(data["holdings"])) for r in data["rounds"]) \
+        and all(f["state"] in ("due", "attached", "posted", "skipped", "dropped")
+                and (f["state"] != "attached" or f["comment"] is not None) for f in data["finishes"])
+
+
+# the values inside the entries of a ledger, once the types of ``_ENTRY_KEYS`` hold
+
+def _known_reason(reason: Optional[str]) -> bool:
+    return reason is None or reason in messages.COST_REASONS
+
+
+def _usable_holding(entry: Mapping[str, Any], number: int) -> bool:
+    return entry["id"] == number and _all_text(entry["stores"]) and _known_reason(entry["missing"]) \
+        and entry["state"] in ("open", "ended", "settled") and (entry["state"] == "open" or entry["until"] is not None)
+
+
+def _usable_conversation(key: str, entry: Mapping[str, Any]) -> bool:
+    return _CONVERSATION.fullmatch(key) is not None and entry["state"] in ("started", "counted") \
+        and entry["worker"] in WORKERS and _all_text(entry["sessions"]) and _known_reason(entry["missing"])
+
+
+def _usable_round(entry: Mapping[str, Any], holdings: int) -> bool:
+    return 1 <= entry["holding"] <= holdings and _all_text(entry["stores"].values()) \
+        and all(_typed(mate, {"type": str, "harness": str, "model": str}) for mate in entry["teammates"]) \
+        and all(_typed(lost, {"type": str, "reason": str}) and _known_reason(lost["reason"])
+                for lost in entry["missing"]) \
+        and all(_typed(s, {"harness": str, "store": str, "session": str}) for s in entry["delete"]) \
+        and (entry["state"] == "open" or (entry["state"] == "settled" and entry["settled_at"] is not None))
 
 
 def pending(paths: Paths) -> list[str]:
@@ -269,39 +305,38 @@ def end(paths: Paths, task: Mapping[str, Any], instance: str, harness: str, *, t
 
 
 def finish(paths: Paths, card: str, short: Optional[str], key: Optional[str] = None) -> None:
-    """kankan finished the card: a report is due (T§7.1). Without ``key`` (a question card without a record) the last
-    holding identifies the finish. A finish that cannot be written is kept as an intent, which ``settle`` applies."""
+    """kankan finished the card: a report is due (T§7.1). Without ``key`` (a question card without a record) its
+    time identifies the finish. A finish that cannot be written is kept as an intent, which ``settle`` applies."""
     at = _now()
+    key = key or f"question-{at}"
     try:
         _add_finish(paths, card, short, key, at)
     except Exception:
         try:
-            atomic_write_json(_intent_path(paths, card, key, at), {"card": card, "short": short, "key": key, "at": at})
+            atomic_write_json(_intent_path(paths, card, key), {"card": card, "short": short, "key": key, "at": at})
         except OSError:
             pass  # the first error is the one to report
         raise
 
 
-def _add_finish(paths: Paths, card: str, short: Optional[str], key: Optional[str], at: float) -> None:
+def _add_finish(paths: Paths, card: str, short: Optional[str], key: str, at: float) -> None:
     def change(ledger: Ledger) -> bool:
-        name = key or f"question-{len(ledger['holdings'])}"
-        if any(entry["key"] == name or (key is None and entry["at"] == at and entry["key"].startswith("question-"))
-               for entry in ledger["finishes"]):
+        if any(entry["key"] == key for entry in ledger["finishes"]):
             return False
-        ledger["finishes"].append({"key": name, "at": at, "state": "due", "comment": None})
+        ledger["finishes"].append({"key": key, "at": at, "state": "due", "comment": None})
         return True
     _change(paths, card, change, short=short)
 
 
-def _intent_path(paths: Paths, card: str, key: Optional[str], at: float) -> Path:
-    path = folder(paths) / "finishes" / f"{card}-{key or f'question-{at}'}.json"
+def _intent_path(paths: Paths, card: str, key: str) -> Path:
+    path = folder(paths) / "finishes" / f"{card}-{key}.json"
     path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     return path
 
 
 def _usable_intent(data: Any) -> bool:
     return isinstance(data, dict) and isinstance(data.get("card"), str) and _CARD.fullmatch(data["card"]) is not None \
-        and isinstance(data.get("short"), (str, type(None))) and isinstance(data.get("key"), (str, type(None))) \
+        and isinstance(data.get("short"), (str, type(None))) and isinstance(data.get("key"), str) \
         and isinstance(data.get("at"), (int, float))
 
 
@@ -408,19 +443,29 @@ def _count(readings: Sequence[Reading], leave_out: Callable[[str], bool] = lambd
     return result
 
 
+def _attempt_sessions(directory: Path, record: Mapping[str, Any], stores: Sequence[Path]
+                      ) -> tuple[set[str], list[Reading]]:
+    """The attempt's own sessions, and what could not be read in ``stores`` while looking for them."""
+    from kankan import partners
+    ids, readings = partners.session_ids(directory, record), list[Reading]()
+    if not ids and record.get("mode") == "continue" and record.get("session"):
+        ids = {str(record["session"])}
+    if not ids and record.get("harness") == "devin":  # T§4: a stopped run leaves no export with its session
+        for store in stores:
+            found, reading = tokenusage.prompted(store, str(record["worktree"]), str(directory / "context.md"),
+                                                 float(record["started_at"]))
+            ids |= found
+            readings.append(reading)
+    return ids, readings
+
+
 def _read_attempt(directory: Path, record: Mapping[str, Any]) -> tuple[_Count, Optional[str]]:
     """The attempt's own requests, and why something is missing."""
-    from kankan import partners
     harness, worktree = str(record["harness"]), str(record["worktree"])
     recorded = record.get("session_store")
     store = Path(recorded) if recorded else tokenusage.store(harness, os.environ, worktree)
     since, until = float(record["started_at"]), float(record.get("ended_at") or _now())
-    ids, readings = partners.session_ids(directory, record), list[Reading]()
-    if not ids and record.get("mode") == "continue" and record.get("session"):
-        ids = {str(record["session"])}
-    if not ids and harness == "devin" and store is not None:  # T§4: a stopped run leaves no export with its session
-        ids, found = tokenusage.prompted(store, worktree, str(directory / "context.md"), since)
-        readings.append(found)
+    ids, readings = _attempt_sessions(directory, record, [store] if store is not None else [])
     if ids and store is not None:
         readings.append(tokenusage.by_id(harness, store, worktree, ids, since, until))
     count = _count(readings)
@@ -437,6 +482,13 @@ def count_attempt(paths: Paths, directory: Path, record: Mapping[str, Any]) -> N
     count, missing = _read_attempt(directory, record)
     _counted(paths, str(record["card"]), key, _entry("partners", attempt_row(record), record["type"],
                                                      record["harness"]), count, missing)
+
+
+def count_ended(paths: Paths, directory: Path, record: Mapping[str, Any], outcome: Mapping[str, Any]) -> None:
+    """``count_attempt`` for the attempt's runner, before it records ``outcome``. The attempt is read again: the
+    session may be only there. The runner calls it through ``guard``, so that also a failure of this read is harmless."""
+    from kankan import partners
+    count_attempt(paths, directory, {**(partners.read_attempt(directory) or record), **outcome})
 
 
 def count_uncounted(paths: Paths, directory: Path, record: Mapping[str, Any]) -> None:
@@ -611,15 +663,19 @@ def _active(paths: Paths, instance: str, assignment: str) -> bool:
 
 
 def _read_lead(paths: Paths, ledger: Ledger, holding: Mapping[str, Any], until: float) -> _Count:
-    """The agent's own sessions: those of its worktree but its partners', with their descendants."""
+    """The agent's own sessions: those of its worktree but its partners', with their descendants. A partner may not be
+    counted yet, so its sessions are looked for here too; when they cannot be, the count is unreadable."""
     from kankan import partners
+    stores, lookups = [Path(store) for store in holding["stores"]], list[Reading]()
     named = {session for c in ledger["conversations"].values() for session in c["sessions"]}
     for task in _task_folders(paths, holding["instance"], holding["assignment"]):
         for directory, record in partners.attempts(paths, holding["instance"], task.name):
-            named |= partners.session_ids(directory, record)
-    readings = [tokenusage.sessions(holding["harness"], Path(store), holding["worktree"], holding["started_at"], until,
-                                    named)
-                for store in holding["stores"]]
+            ids, found = _attempt_sessions(directory, record,
+                                           stores if record.get("harness") == holding["harness"] else [])
+            named |= ids
+            lookups += found
+    readings = [tokenusage.sessions(holding["harness"], store, holding["worktree"], holding["started_at"], until, named)
+                for store in stores]
     parents = {s.id: s.parent for reading in readings for s in reading.sessions}
 
     def of_partner(session: str) -> bool:
@@ -631,7 +687,7 @@ def _read_lead(paths: Paths, ledger: Ledger, holding: Mapping[str, Any], until: 
             seen.add(current)
             current = parents.get(current)
         return False
-    return _count(readings, of_partner)
+    return _count([*readings, *lookups], of_partner)
 
 
 def _lead_missing(holding: Mapping[str, Any], count: _Count) -> Optional[str]:
@@ -746,7 +802,15 @@ def _settle_holding(paths: Paths, card: str, ledger: Ledger, holding: Mapping[st
 
 
 def _read_entry(paths: Paths, key: str) -> tuple[_Count, Optional[str]]:
-    """What the records say of an entry of ``conversations``; ``unreadable`` when kankan's own record is gone."""
+    """What the records say of an entry of ``conversations``; ``unreadable`` when kankan's own record is gone or
+    cannot be read, which leaves the other entries to be read."""
+    try:
+        return _read_recorded(paths, key)
+    except (OSError, KankanError):
+        return _Count(), "unreadable"
+
+
+def _read_recorded(paths: Paths, key: str) -> tuple[_Count, Optional[str]]:
     from kankan import partners, reviewloop
     instance, task_id, *rest = key.split("/")
     task = partners.task_dir(paths, instance, task_id)

@@ -1071,8 +1071,7 @@ def run(directory_arg: str, cwd: Optional[str] = None) -> int:
     signal.signal(signal.SIGTERM, lambda *_: setattr(stop, "requested", True))
     outcome = _run_partner(paths, directory, record, stop)
     from kankan import costs
-    costs.guard(paths, "count_attempt", record.get("card"), costs.count_attempt, paths, directory,
-                {**(read_attempt(directory) or record), **outcome})  # read again: the session may be only there
+    costs.guard(paths, "count_attempt", record.get("card"), costs.count_ended, paths, directory, record, outcome)
     final = change_attempt(directory, lambda r: _finish(r, **outcome)) or record
     auditlog.append(paths, "partner_ended", instance=record.get("instance"), card=record.get("card"),
                     id=record.get("id"), status=final.get("status"), failure=final.get("failure"),
