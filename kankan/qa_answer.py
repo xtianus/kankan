@@ -579,6 +579,9 @@ def make_task(holding: Holding, turn: str) -> dict[str, Any]:
                     state.task.update(kind="task", branch=new.branch, integration_branch=new.integration_branch)
                 state.question_checkout = False
             instancestate.update_state(project.paths, holding.lease.instance, put)
+        from kankan import costs  # card-cost T§3.3: from here on the task's own phase
+        costs.guard(project.paths, "begin", holding.card_id, costs.begin, project.paths,
+                    {**holding.task, "kind": "task"}, holding.lease.instance, holding.lease.harness, os.environ)
         try:  # after the project lock: the label's board read (WT§3.4)
             activation.implementer_label(project, holding.card_id, holder_type)
         except KankanError as err:

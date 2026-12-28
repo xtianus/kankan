@@ -38,7 +38,7 @@ COMMANDS: dict[str, CommandHandler] = {}
 # ``statusline`` are offline machine commands (``--version`` is answered by the parser, and `adapter check` on a saved
 # screen by ``is_exempt``). Every other command is checked first: a command added later is refused on a board of
 # another version unless it is listed here.
-EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "skill", "statusline", "partner-run", "inspector-run", "suite-run", "update"})
+EXEMPT_COMMANDS = frozenset({"cost", "migrate", "doctor", "destroy", "status", "stop", "skill", "statusline", "partner-run", "inspector-run", "suite-run", "update"})
 # ``init`` binds the clone and reads the registry block of the board it is given itself (operations technical §2.3):
 # there is no binding to check before it runs, and a clone whose board another clone took over must still reach it.
 # The hidden ``dispatcher`` and ``supervisor`` check the board themselves at every cycle and stop with ``FATAL_EXIT``
@@ -135,6 +135,8 @@ def build_parser() -> argparse.ArgumentParser:
     request.add_argument("--into", metavar="<branch>")
     request.add_argument("--remote", action="store_true")
     request.add_argument("--bottom", action="store_true")
+    sub.add_parser("cost", parents=[_common()], help=messages.COST_HELP).add_argument(
+        "card", metavar="<card>", help=messages.CARD_REF_HELP)
     card = sub.add_parser("card", help=messages.CARD_HELP)
     card_actions = card.add_subparsers(dest="action", parser_class=parser_class, metavar="<action>", required=True)
     card_add = card_actions.add_parser("add", parents=[_common()], help=messages.CARD_ADD_HELP)
@@ -763,6 +765,15 @@ def _card_edit(args: argparse.Namespace) -> CommandResult:
 
 
 COMMANDS["card"] = _cmd_card
+
+
+def _cmd_cost(args: argparse.Namespace) -> CommandResult:
+    """``kankan cost <card>`` (card-cost T§8): offline, from any worktree of the repository."""
+    from kankan import costs
+    return costs.command(os.getcwd(), args.card)
+
+
+COMMANDS["cost"] = _cmd_cost
 
 
 def _cmd_dispatcher(args: argparse.Namespace) -> CommandResult:

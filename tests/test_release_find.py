@@ -314,6 +314,14 @@ def test_a_release_already_running_is_refused(project, harness):
     assert not harness.called
 
 
+@pytest.mark.parametrize("type_name, unsaved", [
+    (CLAUDE, "--no-session-persistence"), (CODEX, "--ephemeral")])
+def test_the_search_saves_no_conversation(project, tmp_path, type_name, unsaved):
+    """card-cost T§5.2: the release search keeps the unsaved arguments of the team review command."""
+    agent_type = next(t for t in boardsettings.phase_types(project, "analysis") if t.name == type_name)
+    assert unsaved in shlex.split(releasefind.command_line(project, agent_type, tmp_path / "prompt"))
+
+
 def test_the_command_line_holds_the_wrapped_harness_command(project, harness, tmp_path):
     from kankan import boardsettings
     agent_type = next(t for t in boardsettings.phase_types(project, "analysis") if t.name == CLAUDE)

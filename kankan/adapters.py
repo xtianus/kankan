@@ -156,6 +156,9 @@ class Adapter:
     label_color: str = ""
     skills_dir: str = ""
     teamreview: List[str] = field(default_factory=list)
+    # card-cost T§5.2: the arguments of ``teamreview`` that keep the harness from saving the conversation, which a
+    # counted round leaves out
+    teamreview_unsaved: List[str] = field(default_factory=list)
     # teamreview-loop T§2: the first and a further request of a team review conversation that can be continued
     # (``{model}``, ``{effort}``, and ``{session}`` in the further one; empty: the conversation is not kept)
     teamreview_keep: List[str] = field(default_factory=list)
@@ -504,6 +507,11 @@ def _check_placeholders(adapter: Adapter, key: str, allowed: Collection[str], re
             raise ValueError(f"{key} must contain {{{name}}} at most once")
 
 
+def saved_teamreview(adapter: Adapter) -> list[str]:
+    """The ``teamreview`` template that saves the conversation (card-cost T§5.2)."""
+    return [arg for arg in adapter.teamreview if arg not in adapter.teamreview_unsaved]
+
+
 def _check_teamreview_loop(adapter: Adapter) -> None:
     """teamreview-loop T§2: the placeholders and dependencies of the continuable team review templates; unlike a
     partner's, they need no full access."""
@@ -622,6 +630,10 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         _template(adapter.model_check, {"model", "effort"}, _required(adapter, "model", "effort"))
         _template(adapter.teamreview, {"model", "effort"}, _required(adapter, "model", "effort") if adapter.teamreview else [])
         _template(adapter.inspector, {"model", "effort"}, _required(adapter, "model", "effort") if adapter.inspector else [])
+        unsaved = adapter.teamreview_unsaved
+        if not isinstance(unsaved, list) or not all(isinstance(arg, str) and arg and "\x00" not in arg
+                                                    for arg in unsaved):
+            raise ValueError("teamreview_unsaved must be a list of non-empty strings")
         _check_teamreview_loop(adapter)
         _check_partner(adapter)
         _template(adapter.version_command, set())

@@ -192,6 +192,8 @@ def entries(project: Project, card: Card, *, members: Optional[Set[str]] = None
     for att in card.attachment_items:  # the card's order
         if deps.attachment_short(att.url):
             continue
+        if att.is_upload and att.file_name == messages.COST_FILE and att.member_id == kankan_id:
+            continue  # card-cost T§7.4: for the user, not for agents
         entry: Dict[str, Any] = {"id": att.id, "name": att.name, "kind": "file" if att.is_upload else "link", "url": att.url}
         if att.is_upload:
             entry.update(mime_type=att.mime_type, bytes=att.bytes)

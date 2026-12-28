@@ -246,6 +246,8 @@ class Unheld:
             else:
                 project.trello.move_card(card.id, cfg.lists["done"], "top")
                 labels.clear_kankan_labels(project, fresh)
+                from kankan import costs  # card-cost T§7.1: a finish without a record
+                costs.guard(project.paths, "finish", card.id, costs.finish, project.paths, card.id, fresh.short)
             return "question_done"
         if not labelled:
             for checklist in fresh.checklists:

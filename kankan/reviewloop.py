@@ -12,12 +12,13 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
-from kankan import messages, partners, procutil
+from kankan import costs, messages, partners, procutil
 from kankan.adapters import Adapter, expand, template_program
 from kankan.config_io import atomic_write_json, read_json
 from kankan.errors import KankanError, Status
@@ -269,9 +270,11 @@ class _Writer:
     """The new requests of a round: their folders, and their entries in ``data``, which the caller publishes."""
 
     def __init__(self, folder: Path, data: dict[str, Any], candidates: Candidates, snapshot: Path,
-                 preambles: Mapping[str, bytes]) -> None:
+                 preambles: Mapping[str, bytes], card: str, short: str) -> None:
         self.folder, self.data, self.candidates = folder, data, candidates
         self.snapshot, self.preambles = snapshot, preambles
+        self.card, self.short = card, short
+        self.conversations: list[dict[str, Any]] = []  # those begun in this round
         self.created: list[Path] = []
         self.entries: list[dict[str, Any]] = []
         self.round = Round()
@@ -310,8 +313,10 @@ class _Writer:
             "session_store": str(store) if store is not None else None,
             "store_set": store is not None and bool(os.environ.get(partners.SESSION_STORES[agent_type.harness][0])),
             "session_deleted": False, "discarded": False,
+            "card": self.card, "short": self.short, "created_at": time.time(),  # card-cost T§5.1
         }
         self.data["conversations"].append(entry)
+        self.conversations.append(entry)
         return entry
 
 
@@ -327,7 +332,7 @@ def record_round(ctx: AgentContext, options: Options, candidates: Candidates, sn
         data = _load(folder)
         earlier, dropped = data["rounds"][:options.round - 1], data["rounds"][options.round - 1:]
         conversations = {c["number"]: c for c in data["conversations"]}
-        writer = _Writer(folder, data, candidates, snapshot, preambles)
+        writer = _Writer(folder, data, candidates, snapshot, preambles, ctx.card_id, ctx.short)
         available = candidates.available
         try:
             if available:
@@ -375,6 +380,8 @@ def record_round(ctx: AgentContext, options: Options, candidates: Candidates, sn
             if isinstance(err, OSError):
                 raise KankanError(Status.INTERNAL_ERROR, messages.TEAMREVIEW_RECORD_FAILED.format(error=err)) from err
             raise
+        costs.guard(paths, "start_conversations", ctx.card_id, costs.start_conversations, paths, ctx.card_id, ctx.short,
+                    ctx.instance, task_id, writer.conversations)
         return writer.round
 
 
@@ -385,8 +392,24 @@ def has_sessions(task_folder: Path) -> bool:
     return any(not conversation["session_deleted"] for conversation in _load(task_folder / FOLDER)["conversations"])
 
 
-def delete_sessions(task_folder: Path) -> bool:
-    """End the teammates still running and delete the kept conversations; False when something is left for a retry. The
+def _is_dropped(data: Mapping[str, Any], conversation: Mapping[str, Any]) -> bool:
+    """Whether the conversation is in no round: the one it began in was repeated."""
+    return not any(request["conversation"] == conversation["number"]
+                   for entry in data["rounds"] for request in entry["requests"])
+
+
+def find_conversation(task_folder: Path, number: int) -> Optional[tuple[dict[str, Any], Optional[str], bool]]:
+    """The conversation, its session when it is known, and whether its round was dropped; nothing is written."""
+    folder = task_folder / FOLDER
+    data = _load(folder)
+    for conversation in data["conversations"]:
+        if conversation["number"] == number:
+            return conversation, _find_session(folder, conversation), _is_dropped(data, conversation)
+    return None
+
+
+def delete_sessions(paths: Paths, task_folder: Path) -> bool:
+    """End the teammates still running, count and delete the kept conversations; False when something is left for a retry. The
     caller holds the partner lock."""
     folder = task_folder / FOLDER
     # a live process, also one left by a finished teammate, could write a conversation again after the deletion
@@ -401,6 +424,9 @@ def delete_sessions(task_folder: Path) -> bool:
         except OSError:  # the only way to the session may be in the unread file: retry later
             clean = False
             continue
+        costs.guard(paths, "count_conversation", conversation.get("card"), costs.count_conversation, paths,
+                    task_folder.parent.name, task_folder.name, conversation, session,
+                    dropped=_is_dropped(data, conversation))
         if session is None or partners.delete_session(
                 conversation["harness"], session, conversation["worktree"], lead_session=conversation["lead_session"],
                 session_store=conversation["session_store"]):

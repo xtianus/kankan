@@ -921,7 +921,7 @@ def test_a_teammate_still_running_is_ended_before_the_deletion(loop):
 def test_the_deletion_withdraws_a_request_never_started(loop):
     loop.start()
     result = loop.first()
-    assert reviewloop.delete_sessions(loop.task_folder()) is True
+    assert reviewloop.delete_sessions(loop.project.paths, loop.task_folder()) is True
     assert [run.returncode for run in loop.answer(result)] == [1, 1]
     assert not list(loop.folder().glob("*/output.log"))
 
@@ -934,14 +934,14 @@ def test_a_process_left_by_a_finished_teammate_is_ended(loop):
     assert done.returncode == 0
     marker = f"{reviewloop.DIR_VAR}={folder}"
     assert procutil.pids_with_env(marker)
-    assert reviewloop.delete_sessions(loop.task_folder()) is True
+    assert reviewloop.delete_sessions(loop.project.paths, loop.task_folder()) is True
     assert procutil.pids_with_env(marker) == []
 
 
 def test_a_survivor_keeps_the_conversations_for_a_retry(loop, monkeypatch):
     answered(loop)
     monkeypatch.setattr(reviewloop, "_end_teammate", lambda directory: [1])
-    assert reviewloop.delete_sessions(loop.task_folder()) is False
+    assert reviewloop.delete_sessions(loop.project.paths, loop.task_folder()) is False
     assert not any(c["session_deleted"] for c in loop.data()["conversations"])
 
 
@@ -963,7 +963,7 @@ def test_a_conversation_without_a_session_is_not_retried_for_ever(loop, monkeypa
     loop.start()
     loop.answer(loop.first())
     monkeypatch.setattr(partners, "delete_session", lambda *a, **k: pytest.fail("nothing to delete"))
-    assert reviewloop.delete_sessions(loop.task_folder()) is True
+    assert reviewloop.delete_sessions(loop.project.paths, loop.task_folder()) is True
     assert loop.data()["conversations"][0]["session_deleted"]
     assert not reviewloop.has_sessions(loop.task_folder())
 
@@ -975,7 +975,7 @@ def test_dropped_rounds_conversations_are_deleted_too(loop):
     loop.first()
     files = [loop.transcript(c) for c in loop.data()["conversations"]]
     assert first["number"] == 1 and len(files) == 2
-    assert reviewloop.delete_sessions(loop.task_folder()) is True
+    assert reviewloop.delete_sessions(loop.project.paths, loop.task_folder()) is True
     assert not any(path.exists() for path in files)
 
 
@@ -1086,11 +1086,11 @@ def test_a_session_that_cannot_be_read_is_retried(loop, monkeypatch):
 
     with monkeypatch.context() as patch:
         patch.setattr(Path, "open", unreadable)
-        assert reviewloop.delete_sessions(loop.task_folder()) is False
+        assert reviewloop.delete_sessions(loop.project.paths, loop.task_folder()) is False
         assert not loop.data()["conversations"][0]["session_deleted"] and transcript.exists()
         [refused] = loop.further(2, 1)["not_continued"]
         assert refused["reason"] == messages.TEAMREVIEW_NOT_KEPT
-    assert reviewloop.delete_sessions(loop.task_folder()) is True
+    assert reviewloop.delete_sessions(loop.project.paths, loop.task_folder()) is True
     assert not transcript.exists()
 
 

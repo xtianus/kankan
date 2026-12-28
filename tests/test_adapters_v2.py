@@ -12,7 +12,7 @@ import pytest
 
 from kankan.errors import KankanError, Status
 from kankan import adapters, model_catalog
-from kankan.adapters import adapter_types, classify, expand, load_adapter, parse_resume, tail
+from kankan.adapters import adapter_types, classify, expand, load_adapter, parse_resume, saved_teamreview, tail
 
 SCREENS = Path(__file__).parent / "fixtures" / "screens"
 NOW = datetime(2026, 11, 8, 14, 0, tzinfo=timezone.utc)
@@ -1480,3 +1480,29 @@ def test_removing_the_keeping_template_removes_the_continuation(tmp_path, shippe
 def test_a_later_layer_changes_one_teamreview_template(tmp_path, shipped, isolated_home, change, expected):
     user_file(isolated_home, {"claude": {"teamreview": TR, "teamreview_keep": KEEP, "teamreview_continue": CONTINUE}})
     assert templates(load_adapter(project(tmp_path, {"claude": change}), "claude")) == expected
+
+
+# ---------------------------------------------------------------------- unsaved team review arguments (card-cost T§5.2)
+
+@pytest.mark.parametrize("harness, unsaved", [
+    ("claude", ["--no-session-persistence"]), ("codex", ["--ephemeral"]), ("devin", [])])
+def test_shipped_unsaved_teamreview_arguments(shipped, harness, unsaved):
+    adapter = load_adapter(None, harness)
+    assert adapter.teamreview_unsaved == unsaved
+    for arg in unsaved:
+        assert arg in adapter.teamreview
+        assert arg not in adapter.teamreview_keep and arg not in adapter.teamreview_continue
+    expected = list(adapter.teamreview)
+    for arg in unsaved:
+        expected.remove(arg)
+    assert saved_teamreview(adapter) == expected
+
+
+def test_an_override_without_the_unsaved_arguments_is_returned_as_it_is(tmp_path, shipped):
+    adapter = load_adapter(project(tmp_path, {"claude": {"teamreview": TR}}), "claude")
+    assert saved_teamreview(adapter) == TR
+
+
+@pytest.mark.parametrize("value", ["--ephemeral", [""], [1], [None], {}, ["a\x00b"]])
+def test_invalid_unsaved_teamreview_arguments(tmp_path, shipped, value):
+    assert "teamreview_unsaved" in refused(project(tmp_path, {"claude": {"teamreview_unsaved": value}}))

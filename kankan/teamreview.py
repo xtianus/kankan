@@ -7,7 +7,7 @@ import shlex
 import shutil
 import stat
 from contextlib import ExitStack, contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ContextManager, Iterator, Optional, Sequence
 
@@ -16,8 +16,8 @@ from kankan.config import FileLockTimeout, Paths, file_lock, project_lock
 from kankan.errors import KankanError, Status
 from kankan.model_catalog import AgentType, is_free
 from kankan.trello import Card
-from kankan import boardsettings, checklists, globalcommands, instances, login, messages, partners, reserve as reserves, reviewloop, worktrees
-from kankan.adapters import expand, has_full_access, has_shipped_full_access, load_adapter, template_program
+from kankan import boardsettings, checklists, costs, globalcommands, instances, login, messages, partners, reserve as reserves, reviewloop, worktrees
+from kankan.adapters import expand, has_full_access, has_shipped_full_access, load_adapter, saved_teamreview, template_program
 
 if TYPE_CHECKING:
     from kankan.agentcmds import AgentContext
@@ -346,7 +346,8 @@ def prepare(ctx: AgentContext, prompt_file: Path | None = None, *, round_number:
             item = messages.TEAMREVIEW_SKIP_OPTION.format(phase=messages.PHASE_NAMES[ctx.phase])
             skip_reason = item if checklists.option(card, item, project.settings) else None
             if options is None:
-                return teammates(project, combined, cwd=path, skip_reason=skip_reason, timeout_minutes=timeout_minutes)
+                return _recorded(ctx, path, combined, teammates(project, combined, cwd=path, skip_reason=skip_reason,
+                                                                timeout_minutes=timeout_minutes))
             return _loop_round(ctx, options, path, skip_reason, timeout_minutes, prompt_data, fixes_data, check_data)
         except BaseException:
             try:
@@ -354,6 +355,24 @@ def prepare(ctx: AgentContext, prompt_file: Path | None = None, *, round_number:
             except Exception:
                 pass
             raise
+
+
+def _recorded(ctx: AgentContext, path: Path, prompt_file: Path | None, review: TeamReview) -> TeamReview:
+    """The round noted for the card's token counts, its teammates then saving their conversations until they are
+    counted and deleted; unchanged when it cannot be noted (card-cost T§5.2)."""
+    paths = ctx.project.paths
+    mates = [{"type": mate.type, "harness": mate.harness, "model": mate.model} for mate in review.teammates]
+    if not mates or not costs.guard(paths, "record_round", ctx.card_id, costs.record_round, paths, ctx.task,
+                                    ctx.instance, mates, str(path), os.environ):
+        return review
+    saved = []
+    for mate in review.teammates:
+        argv = expand(saved_teamreview(load_adapter(ctx.project.main_checkout, mate.harness)), model=mate.model,
+                      effort=mate.effort)
+        if prompt_file is not None:
+            argv = with_prompt(argv, prompt_file)
+        saved.append(replace(mate, argv=argv, display=shlex.join(argv)))
+    return replace(review, teammates=saved)
 
 
 def _loop_round(ctx: AgentContext, options: reviewloop.Options, path: Path, skip_reason: str | None, minutes: int,

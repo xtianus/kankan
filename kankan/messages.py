@@ -2440,3 +2440,29 @@ End your answer with one JSON object and nothing after it, with these keys: "tes
 
 {"test_command": <string or null>, "prepare_command": <string or null>, "where": <string>}
 """
+
+# card-cost F§3–§5: the tokens a card used
+COST_FILE = "card-cost.md"
+COST_HELP = "show the tokens used by a card, by phase and by model"
+COST_COLUMNS = ("Input", "Cache writes", "Cache reads", "Output")
+COST_NOT_REPORTED = "–"
+COST_PHASE, COST_MODEL = "Phase", "Model"
+COST_ROWS = {"question": "Question", "analysis": "Analysis", "impl": "Implementation", "review": "Review",
+             "integration": "Integration"}
+COST_WORKERS = {"agent": "agent", "partners": "partners", "teamreview": "team review"}
+COST_WORKER_NAMES = {"agent": "agent", "partners": "partner", "teamreview": "team review"}
+COST_TOTAL = "Total"
+COST_TOTAL_INCOMPLETE = "Total (incomplete)"
+COST_NOT_COUNTED = "Not counted:"
+COST_MISSING = "{phase}, {worker} {name}: {reason}"
+COST_REASONS = {"unreadable": "its usage could not be read", "not_found": "no usage found",
+                "not_run": "not run, or no usage found"}
+COST_EARLIER_WORK = "work before {since}"
+COST_HEADING = "# Tokens used by the card {card} until {time}"
+COST_COMMENT = ("kankan: tokens used by this card{incomplete}: input {input}, cache writes {cache_write}, cache reads "
+                "{cache_read}, output {output}. Details in `{file}`.")
+COST_COMMENT_INCOMPLETE = " (incomplete)"
+COST_COMMENT_NOTHING = "kankan: the tokens used by this card could not be counted. Details in `{file}`."
+COST_IN_PROGRESS = "Work in progress: only completed requests are counted."
+COST_NONE = "no token usage is recorded for the card {card}"
+COST_LEDGER_INVALID = "the token counts in {path} cannot be read by this version of kankan: the file is left as it is"

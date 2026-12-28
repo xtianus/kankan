@@ -707,14 +707,18 @@ def upload(ctx: AgentContext, card: Card, name: str, content: bytes) -> Attachme
     """Attach ``content`` as ``name``, replacing kankan's own attachments of that name (a person's are kept,
     workflow T§7.4): a repeat after a crash converges to one attachment. An ambiguous failure inside the upload is
     resolved by ``upload_attachment`` from the time this call started."""
-    project = ctx.project
+    found = replace_upload(ctx.project, card, name, content)
+    ctx.log("attachment_uploaded", name=name, attachment=found.id)
+    return found
+
+
+def replace_upload(project: Project, card: Card, name: str, content: bytes) -> Attachment:
+    """``upload`` without an agent's context."""
     started = datetime.now(timezone.utc)
     for old in _own_uploads(project, card, name):
         project.trello.delete_attachment(card.id, old.id)
-    found = project.trello.upload_attachment(card.id, name, content, op_started=started,
-                                             member_id=notify.kankan_member_id(project))
-    ctx.log("attachment_uploaded", name=name, attachment=found.id)
-    return found
+    return project.trello.upload_attachment(card.id, name, content, op_started=started,
+                                            member_id=notify.kankan_member_id(project))
 
 
 def _file_content(ctx: AgentContext, file: Committed) -> bytes:
