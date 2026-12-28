@@ -10,7 +10,7 @@ In `kankan/inspector_run.py`, remove the external wrapper and probe. In `kankan/
 
 ## 2. Preserve stop and crash recovery
 
-Add the Inspector supervisor and connect it to `kankan/inspector_run.py` and, as needed, the Linux helpers in `kankan/procutil.py` and the internal CLI entry point in `kankan/cli.py`. Require durable launch authorization, revocation and cleanup confirmation. Verify completion, stop, timeout and worker death, including a restart after the supervisor has finished, descendant reparenting, a concurrent stop during startup, incomplete cleanup records, PID reuse and unrelated processes. Exercise stop and destroy through the common Inspector stop path. Verify that both preserve the attempt when cleanup is unconfirmed and that a changed boot ID makes recovery possible.
+Add the Inspector supervisor and connect it to `kankan/inspector_run.py` using the existing Linux helpers in `kankan/procutil.py`. Give the supervisor a private module entry point. Require durable launch authorization, revocation and cleanup confirmation. Verify completion, stop, timeout and worker death, including a restart after the supervisor has finished, descendant reparenting, a concurrent stop during startup, incomplete cleanup records, PID reuse and unrelated processes. Exercise stop and destroy through the common Inspector stop path. Verify that both preserve the attempt when cleanup is unconfirmed and that a changed boot ID makes recovery possible.
 
 ## 3. Recover waiting inspections
 
@@ -31,12 +31,11 @@ Use the current worktree’s environment per [developer manual §1](../docs/deve
 - docs/user-manual.md
 - kankan/VERSION
 - kankan/adapters_default.json
-- kankan/cli.py
+- kankan/destroy.py
 - kankan/inspector_dispatch.py
 - kankan/inspector_run.py
 - kankan/inspector_supervisor.py
 - kankan/modelcheck.py
-- kankan/procutil.py
 - tests/test_inspector_dispatch.py
 - tests/test_inspector_run.py
 - tests/test_inspector_supervisor.py

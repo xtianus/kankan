@@ -3,14 +3,16 @@ output (claude-model-checks T§1)."""
 from __future__ import annotations
 
 import json
+import hashlib
 import os
 import re
 import signal
+import stat
 import shutil
 import subprocess
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO, Iterable, Mapping, Optional, Sequence
@@ -120,6 +122,7 @@ class CheckSandbox:
     home: tempfile.TemporaryDirectory[str]
     env: dict[str, str]
     secrets: set[str]
+    credential_files: list[str] = field(default_factory=list)
 
     def message(self, output: BinaryIO) -> str:
         """The last 8 KiB of the check's output, credentials redacted and cut to its last lines."""
@@ -227,6 +230,105 @@ def check_sandbox(model_check_home: Mapping[str, Any] | None, parent: Path | Non
         env.pop(key, None)
     env.update(PWD=work.name, TMPDIR=work.name, TEMP=work.name, TMP=work.name)
     return CheckSandbox(work, home, env, secrets)
+
+
+
+
+def _inspector_work_name(parent: Path, root: Path) -> Path:
+    identity = hashlib.sha256(os.fsencode(str(parent.resolve()))).hexdigest()
+    return root / f'kankan-inspector-{os.getuid()}-{identity}'
+
+
+def cleanup_inspector_work(parent: Path) -> None:
+    """Remove only this attempt's owned, real work directory on either supported temporary root."""
+    for root in (Path('/tmp').resolve(), Path('/var/tmp').resolve()):
+        path = _inspector_work_name(parent, root)
+        try:
+            info = path.lstat()
+        except FileNotFoundError:
+            continue
+        if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+            raise OSError(f'Inspector work directory has unexpected ownership or mode: {path}')
+        shutil.rmtree(path)
+
+
+class _InspectorWork(tempfile.TemporaryDirectory[str]):
+    """An attempt-named temporary directory that can be recovered after worker death."""
+
+    def __init__(self, parent: Path) -> None:
+        self.parent = parent
+        cleanup_inspector_work(parent)
+        for root in (Path('/tmp').resolve(), Path('/var/tmp').resolve()):
+            if any((ancestor / '.git').exists() or (ancestor / 'AGENTS.md').exists()
+                   or (ancestor / 'CLAUDE.md').exists()
+                   or ((ancestor / 'HEAD').is_file() and (ancestor / 'objects').is_dir()
+                       and (ancestor / 'refs').is_dir())
+                   for ancestor in (root, *root.parents)):
+                continue
+            path = _inspector_work_name(parent, root)
+            try:
+                path.mkdir(mode=0o700)
+            except OSError:
+                continue
+            self.name = str(path)
+            return
+        raise OSError('no temporary directory outside repositories and instruction files is available')
+
+    def cleanup(self) -> None:
+        cleanup_inspector_work(self.parent)
+
+
+def inspector_sandbox(home_spec: Mapping[str, Any] | None, parent: Path) -> CheckSandbox:
+    """Prepare private Inspector credentials without linking the user's login files."""
+    work = _InspectorWork(parent)
+    try:
+        home = _FixedDirectory(parent / 'home')
+    except BaseException:
+        work.cleanup()
+        raise
+    env = dict(os.environ)
+    secrets: set[str] = set()
+    files: list[str] = []
+    try:
+        if home_spec:
+            variable = str(home_spec['env'])
+            origin = home_spec.get('from')
+            if origin:
+                source = Path(os.path.expanduser(str(origin)))
+            else:
+                default = '~/.claude' if variable == 'CLAUDE_CONFIG_DIR' else '~/.codex'
+                source = Path(os.path.expanduser(env.get(variable) or default))
+            for name in home_spec.get('files', []):
+                files.append(str(name))
+                original = source / name
+                if original.is_file():
+                    target = Path(home.name) / name
+                    target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+                    shutil.copyfile(original, target)
+                    target.chmod(0o600)
+                    secrets.update(_file_secrets(target, str(name)))
+        env.pop('CLAUDE_CONFIG_DIR', None)
+        env.pop('CODEX_HOME', None)
+        if home_spec:
+            env[str(home_spec['env'])] = home.name
+        env['HOME'] = home.name
+        for key in (*XDG_ROOTS, 'GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR'):
+            env.pop(key, None)
+        scratch = _FixedDirectory(parent / 'tmp')
+        env.update(PWD=work.name, TMPDIR=scratch.name, TEMP=scratch.name, TMP=scratch.name)
+        return CheckSandbox(work, home, env, secrets, files)
+    except BaseException:
+        work.cleanup()
+        home.cleanup()
+        raise
+
+
+def inspector_secrets(sandbox: CheckSandbox) -> set[str]:
+    """Collect original and refreshed credentials before deleting the private home."""
+    secrets = set(sandbox.secrets)
+    for name in sandbox.credential_files:
+        secrets.update(_file_secrets(Path(sandbox.home.name) / name, name))
+    return secrets
 
 
 def tail(output: BinaryIO) -> str:

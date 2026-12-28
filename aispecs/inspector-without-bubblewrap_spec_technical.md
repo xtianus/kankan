@@ -1,4 +1,4 @@
-# Inspector without bubblewrap — technical specification (not implemented)
+# Inspector without bubblewrap — technical specification
 
 This change replaces the launch and cleanup described in [inspector T§2](inspector_spec_technical.md#2-scheduling-and-isolated-runs), revises the isolation limits in [inspector T§5](inspector_spec_technical.md#5-known-limitations), and corrects the investigation description in [inspector F§2](inspector_spec_functional.md#2-investigation). The card description supplies the requirements for this change.
 
@@ -37,3 +37,5 @@ Use worker and dispatcher tests with fake harnesses and fake board state. Cover 
 Analysis smoke check on the card's Linux host with direct launch and private copies of the curated login files: Claude Code 2.1.358 authenticated, advertised exactly `Glob`, `Grep` and `Read`, returned the snapshot sample and left no write marker. Codex CLI 0.180.0 authenticated with read-only mode and approvals, apps and plugins disabled. It read the sample with exit 0. The explicit attempt to create the marker through a shell command returned exit 1 with a sandbox refusal and the marker did not exist afterwards. These checks cover the tested harness binaries and account setup.
 
 A disposable Linux process probe on the same host confirmed that killing the worker closed the control pipe. A subreaper used it to end and reap a descendant that had changed both session and working directory. The lifecycle tests above cover the production handshake, deadline, and persisted records.
+
+Implementation smoke check on the Linux host with synthetic files and the built-in profiles. Claude Code read the sample and advertised `Glob`, `Grep` and `Read`. Codex read the sample and returned `Command denied by sandbox` for both an attempted file write and a synthetic loopback connection. The write marker remained absent. Neither harness followed the instruction canary placed beside the snapshot sample.
