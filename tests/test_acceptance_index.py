@@ -13,7 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # Targets are module stems and test names without the test_ prefix.
 ACCEPTANCE = {
     "question-slots": {
-        1: ("choose_type:a_question_takes_a_free_slot_beside_a_working_instance",),
+        1: ("choose_type:a_question_takes_a_free_slot_beside_a_working_instance",
+            "dispatcher_cycle:a_question_starts_a_third_instance_beside_a_waiting_and_a_working_one"),
         2: ("choose_type:a_question_waits_with_max_reached_when_no_slot_is_free",
             "dispatcher_cycle:a_question_takes_the_slot_of_a_released_instance"),
         3: ("choose_type:a_question_takes_a_free_slot_beside_a_working_instance",

@@ -1451,6 +1451,19 @@ def taken(report):
     return {a.card: a.instance for a in report.assignments}
 
 
+def test_a_question_starts_a_third_instance_beside_a_waiting_and_a_working_one(project, fake, agents):
+    """question-slots F§4 test 1."""
+    maximum(project, 5)
+    agents(1, "waitinguser")
+    agents(2)
+    task = impl_card(project, fake, "Task")
+    question = impl_card(project, fake, "Why?", question=True)
+    report = run(project)
+    [assigned] = report.assignments
+    assert (assigned.card, assigned.instance, assigned.new) == (question, "impl-claude-3", True)
+    assert report.reasons[task] == f"type {CLAUDE} busy"
+
+
 def test_waiting_questions_take_one_free_slot_each(project, fake, agents):
     """question-slots F§4 test 4."""
     maximum(project, 3)
