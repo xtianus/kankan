@@ -2469,8 +2469,8 @@ class Launcher:
                 paths = self.project.paths
                 try:
                     reviewloop.withdraw(paths, self.instance, partners.task_dir(paths, self.instance, task_id))
-                except KankanError as err:  # the next replacement, task end or repair removes it
-                    self.log("teamreview_removal_deferred", path=str(path), error=err.message)
+                except (KankanError, OSError) as err:  # the next replacement, task end or repair removes it
+                    self.log("teamreview_removal_deferred", path=str(path), error=getattr(err, "message", None) or str(err))
                     return
             if teamreview.remove_snapshot(self.project, self.instance):
                 self.log("teamreview_removed", path=str(path))
