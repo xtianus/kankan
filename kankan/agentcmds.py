@@ -1369,6 +1369,8 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
     elif phase == "impl":
         if not is_question:  # review-skip T§4: read from the main checkout at each `kankan task`
             workflow["skip_objections"] = [rule.as_json() for rule in settings.get("skip_objections_when")]
+            from kankan import reviewloop  # reviewloop imports partners
+            workflow["teamreview_rounds"] = reviewloop.max_rounds(record) if workflow["teamreview"] else None
         step = plan_step(record)
         workflow["revised_plan_approval"] = step is not None and not (record.plan or {}).get("revised_approved") \
             and not options.get(AUTO_REVISED_PLAN, False)

@@ -1307,13 +1307,42 @@ PARTNER_CONTEXT_REVIEWS = "## Review reports"
 PARTNER_CONTEXT_ATTACHMENTS = "## Attachments"
 PARTNER_CONTEXT_COMMENTS = "## Comments, oldest first"
 PARTNER_CONTEXT_NONE = "(none)"
-TEAMREVIEW_PREAMBLE = (
+_TEAMREVIEW_RULES = (
     "You are working in a disposable copy of the repository. Do not change the repository: "
     "no file edits, commits, pushes, branch or configuration changes, and no kankan commands. "
     "You may run the tests the request asks for. Give your findings within {budget} minute(s) of starting, even if the review is incomplete. "
     "You will be stopped at the {minutes}-minute time limit; an answer not given by then is lost. "
     "Read the files the request names rather than exploring the whole repository.\n\n"
 )
+TEAMREVIEW_PREAMBLE = _TEAMREVIEW_RULES
+TEAMREVIEW_CHECK_PREAMBLE = (  # teamreview-loop T§5
+    "This continues your own earlier review in this conversation. The copy of the repository has been replaced by the "
+    "current state of the change: files you read before may differ, so read them again before you judge.\n\n"
+) + _TEAMREVIEW_RULES
+TEAMREVIEW_LIMIT = "team review round {round} refused: this card has at most {rounds} round(s) of team review"
+TEAMREVIEW_LOOP_OPTIONS = "`--round`, `--fixes` and `--check` are for the implementation phase"
+TEAMREVIEW_ROUND_ORDER = "team review round {round} cannot run now: the next one is round {next}"
+TEAMREVIEW_FILE_ROUND = "`--file` is for round 1: the new look of a later round reuses its request"
+TEAMREVIEW_CHECK_ROUND = "`--check` is for rounds 2 and 3"
+TEAMREVIEW_FIXES_USAGE = ("`--fixes` needs `--file` and a card that came back from a review or a test failure")
+TEAMREVIEW_CHECK_USAGE = "`--check` takes <conversation>=<prompt>: {value}"
+TEAMREVIEW_CHECK_UNKNOWN = "conversation {conversation} had no request in round {round}"
+TEAMREVIEW_CHECK_TWICE = "conversation {conversation} is given twice"
+TEAMREVIEW_RECORD_FAILED = "cannot write the team review requests: {error}"
+TEAMREVIEW_STILL_RUNNING = ("teammates of an earlier round cannot be ended (processes {pids}): "
+                            "end them, then run the round again")
+TEAMREVIEW_NOT_SELECTED = "no longer selected with the same model and effort"
+TEAMREVIEW_NOT_CONTINUABLE = "{harness}: configured without continuing"
+TEAMREVIEW_NOT_KEPT = "conversation not kept"
+TEAMREVIEW_NOT_ANSWERED = "it gave no answer"
+TEAMREVIEW_DISCARDED = "it already received a request of the round that is repeated"
+TEAMREVIEW_ROUND_TEXT = "round {round} of at most {rounds}"
+TEAMREVIEW_REQUEST_TEXT = "conversation {conversation} ({role}): {command}"
+TEAMREVIEW_NOT_CONTINUED_TEXT = "conversation {conversation} ({type}) not continued: {reason}"
+TEAMREVIEW_ROUND_HELP = "the round of the team review loop, 1 by default (implementation only)"
+TEAMREVIEW_FILE_HELP = "the request; in the loop, that of every new look"
+TEAMREVIEW_FIXES_HELP = "the request that checks the fixes of a card that came back (implementation only)"
+TEAMREVIEW_CHECK_HELP = "the request that continues a conversation of the previous round; can be repeated"
 TEAMREVIEW_PROMPT_UNREADABLE = "cannot read team review prompt {path}: {error}"
 TEAMREVIEW_NEEDS_PROMPT = "`{type}`: full-access team review command needs `--file`"
 TEAMREVIEW_READY = "team review in {cwd}, with {seconds} seconds per teammate"

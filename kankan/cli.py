@@ -186,8 +186,12 @@ def _agent_parsers(sub: Any) -> None:
     done.add_argument("--skip-review", action="store_true")
     changes = sub.add_parser("changes", parents=[_common()], help=messages.CHANGES_HELP)
     changes.add_argument("--file", required=True, metavar="<path>")
-    sub.add_parser("teamreview", parents=[_common()], help=messages.TEAMREVIEW_HELP).add_argument(
-        "--file", metavar="<prompt>", type=Path)
+    review = sub.add_parser("teamreview", parents=[_common()], help=messages.TEAMREVIEW_HELP)
+    review.add_argument("--file", metavar="<prompt>", type=Path, help=messages.TEAMREVIEW_FILE_HELP)
+    review.add_argument("--round", metavar="<n>", type=int, help=messages.TEAMREVIEW_ROUND_HELP)
+    review.add_argument("--fixes", metavar="<prompt>", type=Path, help=messages.TEAMREVIEW_FIXES_HELP)
+    review.add_argument("--check", metavar="<conversation>=<prompt>", action="append", default=[],
+                        help=messages.TEAMREVIEW_CHECK_HELP)
     partner = sub.add_parser("partner", help=messages.PARTNER_HELP)
     partner_actions = partner.add_subparsers(dest="action", parser_class=_Parser, metavar="<action>",
                                              required=True)
@@ -893,7 +897,7 @@ def _cmd_changes(args: argparse.Namespace) -> CommandResult:
 def _cmd_teamreview(args: argparse.Namespace) -> CommandResult:
     from kankan import teamreview
     ctx, _ = _agent("teamreview", args)
-    review = teamreview.prepare(ctx, args.file)
+    review = teamreview.prepare(ctx, args.file, round_number=args.round, fixes_file=args.fixes, checks=args.check)
     return asdict(review), review.text()
 
 
