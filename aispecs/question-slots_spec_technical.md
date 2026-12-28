@@ -9,6 +9,7 @@ Implements [question-slots F](question-slots_spec_functional.md). Changes [agent
 - **Which cards.** A new helper of `dispatcher` tells whether a card is a question for the type rules: the phase is `impl` and `Context.kind` (the record's kind, else the label) is `question`. `_allowed` uses the same helper for its existing exception, the implementer label that does not bind a question. `_takers` calls it once per card.
 - **Known limitation.** The record's kind comes before the label, as everywhere in the dispatcher. A card that already has a `task` record and gets the `question` label while it waits unheld in `Implementation` is still assigned and activated as a task, so it keeps the rule of task cards. This is so before the change too, and converting such a card is not part of this feature.
 - **Room does not change.** `idle_instance` comes first, then `_counted` against `Context.maxima`. `InstanceView.working`, the maxima and the idle management (`_obsolete`, `_idle`) do not change either: an extra idle instance left by an answered question is stopped as today ([agents T§6.6](workflowagents_spec_technical.md#66-idle-instances)).
+- **Force start.** The second pass of a ticked card ([force-start T§2](force-start_spec_technical.md#2-choosing-the-type-of-a-forced-card)) already ignores both the one-working condition and the room, for questions too, and does not change. A question with a free slot is taken by the regular pass and is never offered the item. One that waits with `max reached` is.
 - **Reasons.** For a question, a type stopped by nothing else is always a taker, so `_takers` returns `MAX_REACHED` where it returned `BUSY` or, with a ticked agent item, `UNAVAILABLE`. The existing order of the reasons stays: a held type's reserve before `MAX_REACHED`, `MAX_REACHED` before the obstacles of other types. `UNAVAILABLE` remains for a question whose items leave no type, or whose first obstacle is a type that is not starting while an item is ticked.
 
 ## 2. What follows without a change
@@ -33,7 +34,8 @@ No record, state file, setting or message changes, and no Trello read or write i
 - [harness-usage F§4](harness-usage_spec_functional.md#4-which-type-takes-a-card): the one-working condition, the sentence on free types and the example "Devin cannot take a second card" concern task cards.
 - [excluded-agents F§3](excluded-agents_spec_functional.md#3-what-a-tick-means): for a question, a full type gives `max reached`, not `workflow agent unavailable`.
 - [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) rule 2 and [workflow T§11.1](workflow_spec_technical.md#111-assignment): §1 above in short, with a link.
-- The user manual, in the paragraph on the instances of a type and in the section on questions, without references to technical documents.
+- [force-start F§7](force-start_spec_functional.md#7-acceptance-tests) test 14: the question waits for an implementer at its maximum.
+- The user manual, in the paragraph on `Force start`, in the paragraph on the instances of a type and in the section on questions, without references to technical documents.
 - `aiknowledge/questions.md`.
 - The mark "(not implemented)" is dropped from the titles of this pair.
 
@@ -43,4 +45,5 @@ All offline, with the fake Trello. No live test is needed.
 
 - `tests/test_choose_type.py`: the choice for a question and for a task card on the same instances (F§4 tests 1, 2, 3, 8, 9 and 10), including the reason with and without a ticked agent item.
 - `tests/test_dispatcher_cycle.py`: full cycles with real records and instance refs, for several questions in one walk, the idle instance, the order of the list, the task card after an answer (F§4 tests 2 to 7) and a question given back by its agent, reassigned and answered included (F§2).
+- `tests/test_force_start.py`: a question with a free slot is never offered `Force start`, one without is.
 - `tests/test_acceptance_index.py`: the feature's entry.
