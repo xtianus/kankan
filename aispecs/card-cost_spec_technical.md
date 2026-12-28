@@ -28,7 +28,7 @@ Counting never stops or delays the work on a card. Every call from the launcher,
 
 - `Counts`: `input`, `cache_write`, `cache_read`, `output`, each `int` or `None` (not reported). `add` treats `None` as absent: `None + None` is `None`, `None + n` is `n`. This gives the sums and `–` of F§2.1.
 - `Session`: `id`, `parent` (Codex subagent threads), `created_at`, `models: dict[str, Counts]` for the requests in the asked window, `requests` (their number) and `uncounted` (the model's messages in the window for which no copy has usage, `<synthetic>` ones excluded).
-- `Reading`: `sessions` (a list of `Session`) and `unreadable`, true when something that may belong to the answer could not be read, and `failed`, true when the reason was an input/output error, which may pass.
+- `Reading`: `sessions` (a list of `Session`) and `unreadable`, true when something that may belong to the answer could not be read, `failed`, true when the reason was an input/output error, which may pass, and `ancestors`, the Codex threads the sessions descend from that were last written before `since`: they tell whose a session is and carry no counts.
 - `sessions(harness, store, cwd, since, until, leave_out=()) -> Reading`: every session started in `cwd` before `until` that was written at or after `since`, also with `requests == 0`. The limit on the start matters for the snapshot folder of a team review, which the instance's next card uses again: a session of that card must be neither matched to an earlier round nor deleted with it.
   With `leave_out`, the named sessions are skipped before requests are counted: the transcript of a forked partner repeats the entries of the agent's, which must stay the agent's.
 - `by_id(harness, store, cwd, ids, since, until) -> Reading`: the named sessions and the Codex threads that descend from them.
@@ -51,7 +51,7 @@ The facts of the following three sections were checked on this project's own rec
 
 ### 2.3 Codex
 
-- Files: `<store>/sessions/**/rollout-*.jsonl` modified at or after `since`. The working folder, the thread ID and the parent (`source.subagent.thread_spawn.parent_thread_id`) are in the first line, `session_meta`: any other rollout is closed after that line.
+- Files: `<store>/sessions/**/rollout-*.jsonl` modified at or after `since`. The working folder, the thread ID and the parent (`source.subagent.thread_spawn.parent_thread_id`) are in the first line, `session_meta`: any other rollout is closed after that line. An ancestor of a session found is looked up by the ID in its file name also when it was last modified before `since`, because a thread can outlive the last write of its parent.
 - A request is an `event_msg` whose payload is a `token_count`, with `info.last_token_usage`. **`total_token_usage` is never summed:** it is cumulative, and in a fork it includes the parent's requests. An event whose `total_token_usage` equals the previous one's is a repetition and is skipped.
 - Mapping: `cache_read` = `cached_input_tokens`; `cache_write` = `cache_write_input_tokens`, `None` when the key is missing; `input` = `input_tokens` less both, never below 0; `output` = `output_tokens`, which includes the reasoning.
 - The model is that of the last `turn_context` before the event.
@@ -59,7 +59,7 @@ The facts of the following three sections were checked on this project's own rec
 
 ### 2.4 Devin
 
-- Database `<store>/sessions.db`, opened with the URI `mode=ro` and a busy timeout of 5 seconds. For a database with a write-ahead log, SQLite also with `mode=ro` creates a missing `sessions.db-shm` or `sessions.db-wal` and rebuilds a stale `sessions.db-shm`. When both files exist, kankan therefore adds `readonly_shm=1`, with which SQLite rebuilds a stale index in memory only. Otherwise it adds `immutable=1` when there is no log content, and reads a temporary copy of the database and its log when there is, because `immutable` ignores the log and `readonly_shm` needs `sessions.db-shm`. Sessions are those whose `working_directory` equals the folder and whose `last_activity_at` is not before `since`. The requests of a session's subagents are rows of the same session.
+- Database `<store>/sessions.db`, opened with the URI `mode=ro` and a busy timeout of 5 seconds. For a database with a write-ahead log, SQLite also with `mode=ro` creates a missing `sessions.db-shm` or `sessions.db-wal` and rebuilds a stale `sessions.db-shm`. When both files exist, kankan therefore adds `readonly_shm=1`, with which SQLite rebuilds a stale index in memory only. Otherwise it adds `immutable=1` when there is no log content, and reads a temporary copy of the database and its log when there is, because `immutable` ignores the log and `readonly_shm` needs `sessions.db-shm`. When `sessions.db-shm` disappears before SQLite opens it, the choice is made once more. Sessions are those whose `working_directory` equals the folder and whose `last_activity_at` is not before `since`. The requests of a session's subagents are rows of the same session.
 - A request is a `message_nodes` row whose `chat_message` has `role` `assistant` and `metadata.metrics`. **The same `metadata.request_id` is stored in two to six rows** of a session: each counts once. The time is `metadata.created_at`, not the row's.
 - Mapping: `input_tokens`, `cache_creation_tokens` (always null so far, hence `None`), `cache_read_tokens`, `output_tokens`. `input_tokens` already excludes the cache reads.
 - The model is `metadata.generation_model`, else `sessions.model`.
@@ -87,7 +87,7 @@ The ledger lock is always the last lock taken: no other lock, board call or harn
 
 `usage` is a map from model to the four counts. `row` is `question` when the task's `kind` is `question`, else the task's phase (`analysis`, `impl`, `review`, `integration`). `missing` holds a reason code: `unreadable`, `not_found` or `not_run`.
 
-A ledger that cannot be parsed, of a higher `version`, or whose keys above are missing or have values of another type, or that is JSON `null`, is left untouched. The same holds for the values inside the lists: counts, states, workers and reason codes that are not those above, keys of `conversations` of another form, a round without its holding. The file is kept as it is: writers fail through `guard`, and `kankan cost` refuses with `needs_reconciliation`, naming the file.
+A ledger that cannot be parsed, of a higher `version`, or whose keys above are missing or have values of another type, or that is JSON `null`, is left untouched. The same holds for the values inside the lists: counts, states, workers and reason codes that are not those above, keys of `conversations` of another form, a round without its holding, times that are not finite or cannot be shown as a date. The file is kept as it is: writers fail through `guard`, and `kankan cost` refuses with `needs_reconciliation`, naming the file.
 
 ### 3.3 Holdings
 

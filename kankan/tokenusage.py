@@ -14,7 +14,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Collection, Iterator, Mapping, Optional
+from typing import Any, Collection, Iterator, Mapping, Optional, Sequence
 
 SESSION_STORES = {"claude": ("CLAUDE_CONFIG_DIR", ".claude"), "codex": ("CODEX_HOME", ".codex")}
 KINDS = ("input", "cache_write", "cache_read", "output")
@@ -69,6 +69,8 @@ class Reading:
     sessions: list[Session] = field(default_factory=list)
     unreadable: bool = False
     failed: bool = False  # an I/O error, which may pass; always with ``unreadable``
+    # the Codex threads the sessions descend from, not written since the window began: they tell only whose those are
+    ancestors: list[Session] = field(default_factory=list)
 
     def fail(self) -> None:
         self.unreadable = self.failed = True
@@ -313,13 +315,41 @@ def _codex_parent(meta: Mapping[str, Any]) -> Optional[str]:
     return value if isinstance(value, str) else None
 
 
+def _codex_ancestors(reading: Reading, found: Mapping[str, Session], older: Sequence[Path], cwd: str
+                     ) -> dict[str, Session]:
+    """The threads those of ``found`` descend from that are only in ``older``, told by the id in the file's name."""
+    ancestors: dict[str, Session] = {}
+    waiting = [session.parent for session in found.values()]
+    while waiting:
+        sid = waiting.pop()
+        if sid is None or sid in found or sid in ancestors:
+            continue
+        for path in older:
+            if not path.name.endswith(f"-{sid}.jsonl"):
+                continue
+            try:
+                meta = _codex_meta(path)
+            except FileNotFoundError:
+                continue
+            except OSError:
+                reading.fail()
+                continue
+            if meta is not None and meta.get("cwd") == cwd and meta.get("id") == sid:
+                ancestors[sid] = Session(sid, _codex_parent(meta), _time(meta.get("timestamp")))
+                waiting.append(ancestors[sid].parent)
+                break
+    return ancestors
+
+
 def _codex(reading: Reading, folder: Path, cwd: str, ids: Optional[frozenset[str]], since: float,
            until: float) -> None:
     found: dict[str, Session] = {}
     files: dict[str, list[Path]] = {}
+    older: list[Path] = []
     for path in _rollouts(reading, folder):
         named = ids is not None and any(path.name.endswith(f"-{sid}.jsonl") for sid in ids)
         if not _recent(reading, path, float("-inf") if named else since):
+            older.append(path)
             continue
         try:
             meta = _codex_meta(path)
@@ -338,10 +368,13 @@ def _codex(reading: Reading, folder: Path, cwd: str, ids: Optional[frozenset[str
         if at is not None and (session.created_at is None or at < session.created_at):
             session.created_at = at
         files.setdefault(sid, []).append(path)
+    ancestors = _codex_ancestors(reading, found, older, cwd)
+    reading.ancestors = list(ancestors.values())
     if ids is not None:
         wanted = set(ids)
+        threads = [*found.values(), *ancestors.values()]
         while True:
-            more = {s.id for s in found.values() if s.parent in wanted and s.id not in wanted}
+            more = {s.id for s in threads if s.parent in wanted and s.id not in wanted}
             if not more:
                 break
             wanted |= more
@@ -396,27 +429,49 @@ def _devin_open(folder: Path) -> Iterator[Optional[sqlite3.Connection]]:
     """The database, or None when there is none, without creating or changing a file next to it. ``mode=ro`` alone does
     not ensure that for a WAL database: it creates a missing ``-shm`` or ``-wal`` and rebuilds a stale ``-shm``.
     ``readonly_shm`` avoids it but needs the ``-shm``. ``immutable`` avoids it but ignores the ``-wal``, so it serves
-    only when there is no log content. Else a copy of both is read."""
+    only when there is no log content. Else a copy of both is read. Another program may remove the ``-shm`` before SQLite
+    opens it: the way is then chosen again."""
     path = (folder / "sessions.db").resolve()
     if not path.is_file():
         yield None
         return
     with path.open("rb") as stream:
         wal_mode = stream.read(20)[18:20] == b"\x02\x02"
-    query = "?mode=ro"
     with tempfile.TemporaryDirectory() as scratch:
-        if wal_mode:
-            wal = path.with_name(path.name + "-wal")
-            if wal.is_file() and path.with_name(path.name + "-shm").exists():
-                query += "&readonly_shm=1"
-            elif wal.is_file() and wal.stat().st_size:
-                for source in (path, wal):
-                    shutil.copyfile(source, Path(scratch) / source.name)
-                path = Path(scratch).resolve() / path.name
-            else:
-                query += "&immutable=1"
-        with closing(sqlite3.connect(path.as_uri() + query, uri=True, timeout=DEVIN_BUSY_SECONDS)) as database:
+        try:
+            database = _devin_connect(path, wal_mode, Path(scratch).resolve())
+        except sqlite3.OperationalError:
+            if not wal_mode or _beside(path, "-shm").exists():
+                raise
+            database = _devin_connect(path, wal_mode, Path(scratch).resolve())
+        with closing(database):
             yield database
+
+
+def _beside(path: Path, suffix: str) -> Path:
+    return path.with_name(path.name + suffix)
+
+
+def _devin_connect(path: Path, wal_mode: bool, scratch: Path) -> sqlite3.Connection:
+    """A connection that has opened its files, which SQLite does only at the first query."""
+    query = "?mode=ro"
+    if wal_mode:
+        wal = _beside(path, "-wal")
+        if wal.is_file() and _beside(path, "-shm").exists():
+            query += "&readonly_shm=1"
+        elif wal.is_file() and wal.stat().st_size:
+            for source in (path, wal):
+                shutil.copyfile(source, scratch / source.name)
+            path = scratch / path.name
+        else:
+            query += "&immutable=1"
+    database = sqlite3.connect(path.as_uri() + query, uri=True, timeout=DEVIN_BUSY_SECONDS)
+    try:
+        database.execute("select count(*) from sqlite_master").fetchone()
+    except sqlite3.Error:
+        database.close()
+        raise
+    return database
 
 
 def _devin_sessions(database: sqlite3.Connection, cwd: str) -> list[tuple[Any, ...]]:

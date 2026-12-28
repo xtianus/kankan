@@ -281,6 +281,22 @@ def test_codex_by_id_includes_descendant_threads(tmp_path):
     assert ids(tokenusage.by_id("codex", tmp_path, CWD, ["gone"], SINCE, UNTIL)) == []
 
 
+def test_codex_an_ancestor_not_written_since_is_told_apart_from_the_sessions(tmp_path):
+    codex(tmp_path, "root", meta("root"), tokens(1), mtime=BASE - 1)
+    codex(tmp_path, "child", meta("child", parent="root"), tokens(1))
+    reading = read_codex(tmp_path)
+    assert ids(reading) == ["child"] and not reading.unreadable
+    assert [(s.id, s.parent, s.requests) for s in reading.ancestors] == [("root", None, 0)]
+
+
+def test_codex_by_id_finds_a_descendant_through_an_old_thread(tmp_path):
+    codex(tmp_path, "root", meta("root"), tokens(1))
+    codex(tmp_path, "child", meta("child", parent="root"), tokens(1), mtime=BASE - 1)
+    codex(tmp_path, "grand", meta("grand", parent="child"), tokens(1))
+    reading = tokenusage.by_id("codex", tmp_path, CWD, ["root"], SINCE, UNTIL)
+    assert ids(reading) == ["grand", "root"]
+
+
 def test_codex_bad_events_and_partial_line(tmp_path):
     codex(tmp_path, "t1", meta("t1"), tokens(1), tail='{"type":"event_msg","payload":{"type":"token_count"')
     assert not read_codex(tmp_path).unreadable
@@ -428,6 +444,32 @@ def test_devin_wal_database_with_a_stale_shm_is_read_and_left_alone(tmp_path, sh
         shutil.copyfile(live / "sessions.db", store / "sessions.db")
     (store / "sessions.db-shm").write_bytes(shm)
     before = snapshot(store)
+    reading = tokenusage.sessions("devin", store, CWD, SINCE, UNTIL)
+    assert not reading.unreadable and [s.requests for s in reading.sessions] == [2]
+    assert snapshot(store) == before
+
+
+def test_devin_wal_database_whose_shm_goes_before_it_is_opened_is_still_read(tmp_path, monkeypatch):
+    live, store = tmp_path / "live", tmp_path / "store"
+    live.mkdir()
+    store.mkdir()
+    devin(live, "d1", reply("a"))
+    holder = sqlite3.connect(live / "sessions.db")
+    holder.execute("pragma journal_mode=wal")
+    holder.execute("insert into message_nodes (session_id, chat_message) values (?, ?)",
+                   ("d1", json.dumps(reply("b"))))
+    holder.commit()
+    for name in ("sessions.db", "sessions.db-wal", "sessions.db-shm"):
+        shutil.copyfile(live / name, store / name)
+    holder.close()
+    before = snapshot(store)
+    del before["sessions.db-shm"]
+    connect = sqlite3.connect
+
+    def removing(*args, **kwargs):
+        (store / "sessions.db-shm").unlink(missing_ok=True)
+        return connect(*args, **kwargs)
+    monkeypatch.setattr(tokenusage.sqlite3, "connect", removing)
     reading = tokenusage.sessions("devin", store, CWD, SINCE, UNTIL)
     assert not reading.unreadable and [s.requests for s in reading.sessions] == [2]
     assert snapshot(store) == before

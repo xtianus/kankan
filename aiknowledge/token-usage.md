@@ -17,7 +17,7 @@ kankan counts the tokens agents, partners and team review teammates use on each 
 - Devin stores one `request_id` in several rows, and its sessions of subagents are rows of the same session.
 - The lead's sessions exclude those of its partners and loop conversations, with their Codex descendants, or a partner is counted twice. A stopped Devin partner has no recorded session and may still be uncounted when the lead is settled, so the lead's reading looks for it by its prompt too.
 - A team review snapshot folder is reused by the instance's next card: sessions started after the window are left out.
-- A team review round owns the sessions by their start, not by their file time: a transcript of an earlier round can be written during the next.
+- A team review round owns the sessions by their start, not by their file time: a transcript of an earlier round can be written during the next. A Codex thread belongs to the round of its topmost ancestor, whose file may be older than the window (`Reading.ancestors`).
 - A record that cannot be read, or an answer without usage in any copy, gives `unreadable`, never a silent zero.
 
 ## Rules of the program

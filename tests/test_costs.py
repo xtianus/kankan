@@ -402,6 +402,20 @@ def test_the_lead_leaves_out_partner_sessions_and_their_codex_descendants(kproje
     assert (holding["requests"], holding["usage"]["gpt-a"]["output"]) == (2, 3)
 
 
+def test_the_lead_leaves_out_a_partner_descendant_behind_threads_written_before_the_holding(kproject, world, now):
+    paths = kproject.paths
+    codex_session(world.codex, world.worktree, "lead", T0, (T0 + 1, 100, 40, 1))
+    codex_session(world.codex, world.worktree, "partner", T0 - 100, (T0 - 99, 1000, 0, 3))
+    codex_session(world.codex, world.worktree, "partnerkid", T0 - 50, (T0 - 49, 1000, 0, 4), parent="partner")
+    codex_session(world.codex, world.worktree, "grandkid", T0 - 40, (T0 + 5, 1000, 0, 5), parent="partnerkid")
+    attempt(paths, world, harness="codex", partner_session="partner", session_store=str(world.codex))
+    open_and_end(paths, world, harness="codex")
+    now[0] += 200
+    costs.settle(kproject)
+    holding, = holdings(paths)
+    assert (holding["requests"], holding["usage"]["gpt-a"]["output"]) == (1, 1)
+
+
 def test_the_lead_leaves_out_the_sessions_of_the_ledger_after_the_partner_folder_is_gone(kproject, world, now):
     paths = kproject.paths
     claude_session(world.claude, world.worktree, "lead", claude_answer("m1", T0 + 1))
@@ -1000,6 +1014,26 @@ def test_a_transcript_of_an_earlier_round_is_not_that_of_a_later_one(kproject, w
         assert not path.exists()
 
 
+@pytest.mark.parametrize("old", [["parent"], ["parent", "kid"]])
+def test_a_thread_of_an_old_codex_session_stays_with_the_round_of_that_session(kproject, world, now, cwd, monkeypatch,
+                                                                              old):
+    paths = kproject.paths
+    monkeypatch.setattr(costs, "_delete_sessions", lambda *_: None)  # keeps the lists to delete
+    begin(paths, world)
+    round_(paths, world, cwd, mate("a", "gpt-a", "codex"))
+    now[0] = T0 + 100
+    round_(paths, world, cwd, mate("a", "gpt-a", "codex"))
+    parent = None
+    for number, sid in enumerate(old):
+        codex_session(world.codex, cwd, sid, T0 + 20 + number, (T0 + 20 + number, 1, 0, 1), parent=parent)
+        parent = sid
+    codex_session(world.codex, cwd, "late", T0 + 120, (T0 + 120, 1, 0, 2), parent=parent)
+    first, second = settle_after_end(kproject, world, now)
+    assert first["requests"] == len(old) + 1 and first["missing"] == []
+    assert sorted(s["session"] for s in first["delete"]) == sorted([*old, "late"])
+    assert (second["requests"], second["delete"], second["missing"]) == (0, [], [{"type": "a", "reason": "not_run"}])
+
+
 def shaped(data):
     return {"version": 1, "card": CARD, "short": "s", "earlier_work": None, "holdings": [], "conversations": {},
             "rounds": [], "finishes": [], **data}
@@ -1043,6 +1077,10 @@ BAD_SHAPES += [
                                                     "output": "100"}})]}),
     shaped({"conversations": {"nonsense": valid_conversation()}}),
     shaped({"finishes": [valid_finish(comment=None)]}),
+    shaped({"earlier_work": 1e30}),
+    shaped({"earlier_work": float("inf")}),
+    shaped({"earlier_work": float("nan")}),
+    shaped({"holdings": [valid_holding(started_at=1e30)]}),
 ]
 
 

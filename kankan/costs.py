@@ -111,7 +111,20 @@ def load(paths: Paths, card: str) -> Optional[Ledger]:
 
 
 def _typed(entry: Any, keys: Mapping[str, Any]) -> bool:
-    return isinstance(entry, dict) and all(key in entry and isinstance(entry[key], kind) for key, kind in keys.items())
+    return isinstance(entry, dict) and all(
+        key in entry and isinstance(entry[key], kind) and (kind not in (_TIME, _MAYBE_TIME) or _usable_time(entry[key]))
+        for key, kind in keys.items())
+
+
+def _usable_time(value: Optional[float]) -> bool:
+    """Whether the time can be shown as a date, in the local time zone too."""
+    try:
+        if value is not None:
+            datetime.fromtimestamp(value, timezone.utc)
+            datetime.fromtimestamp(value)
+    except (ValueError, OverflowError, OSError):  # not finite, or outside the calendar
+        return False
+    return True
 
 
 def _all_text(values: Iterable[Any]) -> bool:
@@ -602,7 +615,7 @@ def _read_round(ledger: Ledger, entry: Mapping[str, Any], until: float) -> _Roun
     models: dict[str, Counts] = {}
     for harness, store in entry["stores"].items():
         reading = tokenusage.sessions(harness, Path(store), entry["cwd"], entry["at"], until, named)
-        own = _owned(harness, reading.sessions, entry["at"], end, named)
+        own = _owned(harness, reading, entry["at"], end, named)
         count = _count([Reading(own, reading.unreadable)])
         result.requests += count.requests
         result.unreadable = result.unreadable or count.unreadable
@@ -631,20 +644,20 @@ def _read_round(ledger: Ledger, entry: Mapping[str, Any], until: float) -> _Roun
     return result
 
 
-def _owned(harness: str, sessions: Sequence[tokenusage.Session], start: float, end: Optional[float],
-           named: set[str]) -> list[tokenusage.Session]:
+def _owned(harness: str, reading: Reading, start: float, end: Optional[float], named: set[str]
+           ) -> list[tokenusage.Session]:
     """The sessions of the round that began at ``start``: a thread belongs to the round of its topmost known ancestor,
-    and none of a session ``named`` elsewhere. Devin's creation times are whole seconds."""
-    known = {s.id: s for s in sessions}
+    also one not written since, and none of a session ``named`` elsewhere. Devin's creation times are whole seconds."""
+    known = {s.id: s for s in (*reading.ancestors, *reading.sessions)}
     if harness == "devin":
         start, end = int(start), None if end is None else int(end)
     result = []
-    for session in sessions:
+    for session in reading.sessions:
         top, seen = session, {session.id}
         while top.parent in known and top.parent not in seen:
             top = known[top.parent]
             seen.add(top.id)
-        if top.parent in named:
+        if top.parent in named or seen & named:
             continue
         if top.created_at is None or (start <= top.created_at and (end is None or top.created_at < end)):
             result.append(session)
@@ -681,7 +694,7 @@ def _read_lead(paths: Paths, ledger: Ledger, holding: Mapping[str, Any], until: 
             lookups += found
     readings = [tokenusage.sessions(holding["harness"], store, holding["worktree"], holding["started_at"], until, named)
                 for store in stores]
-    parents = {s.id: s.parent for reading in readings for s in reading.sessions}
+    parents = {s.id: s.parent for reading in readings for s in (*reading.ancestors, *reading.sessions)}
 
     def of_partner(session: str) -> bool:
         seen: set[str] = set()

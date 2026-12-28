@@ -209,3 +209,13 @@ def test_a_ledger_of_the_wrong_shape_needs_reconciliation(work, capsys):
     path.write_text('{"version": 1}')
     code, envelope = run(capsys, CARD)
     assert code == 30 and str(path) in envelope["message"] and path.read_text() == '{"version": 1}'
+
+
+def test_a_time_outside_the_calendar_needs_reconciliation(work, capsys):
+    path = costs.folder(work.paths) / f"{CARD}.json"
+    path.parent.mkdir(parents=True)
+    content = json.dumps({"version": 1, "card": CARD, "short": SHORT, "earlier_work": 1e30, "holdings": [],
+                          "conversations": {}, "rounds": [], "finishes": []})
+    path.write_text(content)
+    code, envelope = run(capsys, CARD)
+    assert code == 30 and str(path) in envelope["message"] and path.read_text() == content
