@@ -86,7 +86,7 @@ def command_line(project: Project, agent_type: AgentType, prompt_file: Path) -> 
 
 def _choose(project: Project) -> AgentType:
     """The first type of ``Analysis``, by name, that can be asked now."""
-    facts = teamreview.facts(project, "analysis", True)
+    facts = teamreview.facts(project, "analysis", True, reserve=False)  # asked for at the terminal (usage-reserve T§7)
     reasons = []
     for agent_type in sorted(boardsettings.phase_types(project, "analysis"), key=lambda found: found.name):
         reason = teamreview.unavailable(project, agent_type, facts)

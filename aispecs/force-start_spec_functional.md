@@ -12,7 +12,7 @@ In each phase, kankan limits the agents at work in two ways ([agents F§6](workf
 
 In this file, a **slot** is the room these two limits leave for one more agent. A card that finds no slot waits, even when it is urgent or needs only a short answer. Today the user can only raise the maximum, which does not lift the first limit, or wait.
 
-**The usage reserve** is a feature of its own, on card [`09D6w8LB`](https://trello.com/c/09D6w8LB): while the user reserves part of the usage allowance of a harness, its paid agents take no new card. `Force start` ignores the reserve too. The two features can be implemented in either order. What this file says about the reserve comes with the second one, and until then only slots count and `Integration` never offers the item.
+**The usage reserve** is a [feature of its own](usage-reserve_spec_functional.md): while the user reserves part of the usage allowance of a harness, its paid agents take no new card. `Force start` ignores the reserve too.
 
 ## 2. When the item appears
 
@@ -106,7 +106,7 @@ Taken by the user on the card on 2026-12-26:
 - A second integrator of the same harness at work in `Integration`.
 - A `Workflow` item that forces every phase of a card.
 - Starting a card in spite of a used-up usage allowance or a paused harness.
-- The usage reserve itself and its comment on waiting cards, which belong to card [`09D6w8LB`](https://trello.com/c/09D6w8LB).
+- The usage reserve itself and its comment on waiting cards, which belong to the [usage reserve](usage-reserve_spec_functional.md).
 - Starting a card in spite of an overlap, which `skip affected files check` already allows, or of an unfinished dependency, whose link the user can remove.
 - Moving a full test run to the front of the suite warden's queue.
 - A limit on the number of forced cards.

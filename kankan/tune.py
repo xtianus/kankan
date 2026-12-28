@@ -58,7 +58,7 @@ class Setting:
     local: bool
     description: str
     # bool, int, int_or_empty, float, list, relpath, name, list_prefix, session_prefix, worktree_root, user_path,
-    # skip_rules or text
+    # skip_rules, usage_limits or text
     kind: str = "text"
     minimum: float = 0
 
@@ -83,6 +83,7 @@ SETTINGS: list[Setting] = [
     _setting("Tests", "test_command", "shell command; empty: no tests", ""),
     _setting("Tests", "test_timeout", "seconds, >= 1", "1800", kind="int", minimum=1),
     _setting("Tests", "release_prepare_command", "shell command; empty: none", ""),
+    _setting("Tests", "phase_check_command", "shell command; empty: none", ""),
     _setting("Tests", "suite_warden", "yes, no", "yes", kind="bool"),
     _setting("Tests", "suite_turn_folder", "path starting with `/` or `~/`, without `..`", "~/.config/kankan/suitewarden",
              True, kind="user_path"),
@@ -119,6 +120,10 @@ SETTINGS: list[Setting] = [
     _setting("Agents", "inspector_enabled", "yes, no", "no", kind="bool"),
     _setting("Agents", "partner_timeout_minutes", "minutes, >= 1", "20", kind="int", minimum=1),
     _setting("Agents", "partner_max_parallel", "count, >= 1", "4", kind="int", minimum=1),
+    _setting("Usage", "usage_limits", "comma-separated `<harness>: <limit>`, limits from 1 to 100",
+             "claude: 80, codex: 80, devin: 80", True, kind="usage_limits"),
+    _setting("Usage", "usage_reserve_short_minutes", "minutes, >= 0", "30", True, kind="int"),
+    _setting("Usage", "usage_reserve_week_minutes", "minutes, >= 0", "60", True, kind="int"),
     _setting("Login", "login_poll_minutes", "minutes, >= 1", "2", True, kind="int", minimum=1),
     _setting("Login", "login_attempt_minutes", "minutes, >= 1", "15", True, kind="int", minimum=1),
     _setting("Login", "login_probe_seconds", "seconds, >= 1", "20", True, kind="int", minimum=1),
@@ -145,11 +150,23 @@ _INTEGER = re.compile(r"[0-9]+")
 _DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+")
 _NAME = re.compile(r"[A-Za-z0-9_-]*")
 _SESSION_PREFIX = re.compile(r"[A-Za-z0-9_]+-")
+_USAGE_LIMIT = re.compile(r"([A-Za-z0-9_-]+)\s*:\s*([0-9]+)")
+
+
+def _usage_limits(raw: str) -> dict[str, int]:
+    """usage-reserve T§2: harness -> limit, empty for an empty value; ValueError when any part is not valid."""
+    limits: dict[str, int] = {}
+    for part in raw.split(",") if raw.strip() else ():
+        found = _USAGE_LIMIT.fullmatch(part.strip())
+        if found is None or found.group(1) in limits or not 1 <= int(found.group(2)) <= 100:
+            raise ValueError(raw)
+        limits[found.group(1)] = int(found.group(2))
+    return limits
 
 
 def _parse(setting: Setting, raw: str, main_checkout: Path) -> Any:
     """The value of ``raw`` for ``setting`` (``bool``, ``int``, ``float``, ``list[str]``, ``list[skiprules.Rule]`` for
-    the kind ``skip_rules``, or ``str``; ``None`` for an empty ``idle_exit_minutes``); ValueError when it is not
+    the kind ``skip_rules``, ``dict[str, int]`` for ``usage_limits``, or ``str``; ``None`` for an empty ``idle_exit_minutes``); ValueError when it is not
     valid."""
     kind = setting.kind
     if kind == "bool":
@@ -171,6 +188,8 @@ def _parse(setting: Setting, raw: str, main_checkout: Path) -> Any:
             return items
     elif kind == "skip_rules":
         return skiprules.parse(raw)
+    elif kind == "usage_limits":
+        return _usage_limits(raw)
     elif kind == "relpath":
         if raw and not raw.startswith(("/", "~")) and ".." not in PurePosixPath(raw).parts:
             return raw
@@ -301,8 +320,8 @@ class Settings:
     def get(self, key: str) -> Any:
         """The value in force: a ``bool`` for ``yes``/``no`` keys, an ``int`` for counts, seconds, minutes and bytes
         (``None`` for an empty ``idle_exit_minutes``), a ``float`` for ``trello_timeout``, a ``list[str]`` for
-        ``doc_globs`` and ``overlap_ignore``, a ``list[skiprules.Rule]`` for ``skip_objections_when``, otherwise a
-        ``str``. KeyError for a key that is not a setting.
+        ``doc_globs`` and ``overlap_ignore``, a ``list[skiprules.Rule]`` for ``skip_objections_when``, a
+        ``dict[str, int]`` (harness -> limit) for ``usage_limits``, otherwise a ``str``. KeyError for a key that is not a setting.
         ``config_error`` for an invalid ``session_prefix``, ``project_name`` or ``worktree_root``."""
         if key in self._refused:
             raise KankanError(Status.CONFIG_ERROR, self._refused[key])

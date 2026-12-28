@@ -268,10 +268,11 @@ def test_doctor_no_fix_offline_and_another_board_version_write_nothing(project, 
 
 def test_doctor_reports_tune_problems_and_stale_integration(project, fake_trello):
     """Skills F§7 and workflow T§16: unknown folders of `kankan.tune` and an empty `SKILL.md` are reported (and
-    ignored); the default integration branch with a merge 7 days old not yet in the user branch is a warning with the
-    step `git merge <default> on <user>`; a fresh one is not."""
+    ignored), a project's own file there is not; the default integration branch with a merge 7 days old not yet in the
+    user branch is a warning with the step `git merge <default> on <user>`; a fresh one is not."""
     folder = project.main_checkout / tune.TUNE_DIR
     (folder / "notes").mkdir()
+    (folder / "check-version.py").write_text("")
     (folder / "skills-extend" / "kankan-nonsense").mkdir()
     empty = folder / "skills-override" / tune.SKILLS[0] / tune.SKILL_FILE
     empty.write_text("---\nname: x\ndescription: y\n---\n\n")
@@ -279,6 +280,7 @@ def test_doctor_reports_tune_problems_and_stale_integration(project, fake_trello
     checks = doctor.run(project.paths.repo, fix=False, online=False)
     [unknown] = by_name(checks, "kankan.tune-unknown")
     assert "kankan.tune/notes" in unknown.detail and "kankan.tune/skills-extend/kankan-nonsense" in unknown.detail
+    assert "check-version.py" not in unknown.detail
     [blank] = by_name(checks, "kankan.tune-empty")
     assert f"skills-override/{tune.SKILLS[0]}/SKILL.md" in blank.detail
     assert statuses(checks, "divergence") == [doctor.OK]
@@ -1518,3 +1520,21 @@ def test_doctor_reports_malformed_global_commands_state(project):
     path.write_text("{")
     checks = doctor.run(project.paths.repo, fix=False, online=False)
     assert any("global-commands.json" in check.detail for check in checks)
+
+
+def test_doctor_explains_the_usage_reserve_on_an_upgraded_board(project, fake_trello):
+    """usage-reserve F§8 test 1: `doctor` updates the `Global Commands` description and the properties files of a board
+    of an earlier version."""
+    found = board_cards(fake_trello, project, "Global Commands")
+    card = found[0] if found else fake_trello.add_card(project.cfg.lists["kankan"], "Global Commands")
+    card["desc"] = "old instructions"
+    paths = [project.main_checkout / tune.TUNE_DIR / name for name in (tune.COMMITTED_FILE, tune.LOCAL_FILE)]
+    for path in paths:
+        lines = path.read_text().splitlines(keepends=True)
+        path.write_text("".join(line for line in lines if "usage_" not in line and "=== Usage" not in line))
+    doctor.run(project.paths.repo, fix=True, online=True)
+    assert card["desc"] == messages.GLOBAL_DESC and "reserve <harness> usage above" in card["desc"]
+    for path in paths:
+        text = path.read_text()
+        assert "#usage_limits=claude: 80, codex: 80, devin: 80\n" in text
+        assert "#usage_reserve_short_minutes=30\n" in text and "Percentage of its usage allowance" in text

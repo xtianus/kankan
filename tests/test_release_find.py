@@ -10,7 +10,9 @@ from pathlib import Path
 
 import pytest
 
-from kankan import globalcommands, init, messages, release, releasefind, teamreview, tune, worktrees
+from kankan import boardsettings, clock, globalcommands, init, messages, release, releasefind, teamreview, tune, \
+    usage, worktrees
+from kankan.config import atomic_write_json
 from kankan.errors import KankanError, Status
 from tests.agent_helpers import CLAUDE, CODEX, configure
 from tests.conftest import git
@@ -343,3 +345,27 @@ def test_an_interruption_while_saving_says_to_check_the_settings(project, harnes
     late = writes > 0
     assert error.message == (messages.RELEASE_FIND_INTERRUPTED_LATE if late else messages.RELEASE_FIND_INTERRUPTED)
     assert saved(project, "test_command") == (TEST if late else None)
+
+
+def reserve_on(project, *harnesses):
+    """The `reserve ...` items of ``harnesses`` ticked, as the dispatcher records it."""
+    atomic_write_json(globalcommands.state_path(project.paths), {"pauses": {}, "reserves": sorted(harnesses)})
+
+
+def reading(project, harness, used, resets_in=7200):
+    """A fresh reading of ``harness``: ``used`` percent of the short window; returns the window's reset."""
+    at = clock.now().timestamp()
+    reset = int(at) + resets_in
+    adapter = boardsettings.adapters_for(project)[harness]
+    usage._store(usage.cache_key(adapter), {"short": {"name": "5h", "used": used, "resets_at": reset},
+                                            "week": {"name": "week", "used": 20, "resets_at": reset + 86400},
+                                            "at": at, "tried_at": at, "error": None})
+    return reset
+
+
+def test_the_reserve_does_not_keep_the_release_from_asking_a_claude_type(project, harness):
+    """usage-reserve F§8 test 17: the user asks at the terminal, so a reserve that holds is ignored."""
+    reading(project, "claude", 85)
+    reserve_on(project, "claude")
+    data, *_ = find(project, "", "", "n")
+    assert data["agent_type"] == CLAUDE and harness.call["name"] == "claude"

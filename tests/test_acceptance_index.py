@@ -33,6 +33,13 @@ ACCEPTANCE = {
         18: ("force_start:a_ticked_card_moved_from_analysis_to_implementation",),
         19: ("force_start:a_deleted_item_comes_back_unticked",),
         20: ("force_start:a_card_without_any_checklist",),
+        21: ("force_start:a_tick_starts_an_idle_reserved_harness_once",),
+        22: ("force_start:a_tick_starts_a_second_reserved_agent",),
+        23: ("force_start:a_free_harness_takes_the_card_of_a_reserved_one",),
+        24: ("force_start:a_tick_starts_no_paused_or_used_up_harness",),
+        25: ("force_start:integration_offers_an_idle_reserved_integrator",),
+        26: ("force_start:integration_offers_nothing_while_the_reserved_integrator_works",),
+        27: ("force_start:two_ticked_cards_are_integrated_one_after_the_other",),
     },
     "release-install": {  # tests 1, 14 and 16 are also checked by hand on GitHub (developer manual §9.1)
         1: ("install_script:a_first_installation_installs_the_wheel_the_skills_and_says_what_next",
@@ -1418,6 +1425,71 @@ ACCEPTANCE = {
         8: ("normalize:waiting_card_is_left_alone_until_the_prefix_is_removed",),
         9: ("normalize:interrupted_normalization_of_a_returning_card_finishes",),
     },
+    "branch-check": {
+        1: ("phase_check:without_a_setting_no_phase_is_checked",),
+        2: ("phase_check:each_phase_tells_the_command_its_name_and_integration_branch",
+            "phase_check:a_merge_request_skipping_analysis_and_review_is_checked_in_implementation_and_twice_in_integration"),
+        3: ("phase_check:a_refused_implementation_changes_nothing_and_passes_after_a_new_commit",),
+        4: ("phase_check:a_plain_merge_request_is_checked",
+            "phase_check:a_card_with_a_skip_item_is_still_checked"),
+        5: ("phase_check:analysis_checks_only_the_last_file_and_attaches_nothing_when_refused",
+            "phase_check:a_refused_bare_done_keeps_a_card_with_every_file_skipped_in_analysis"),
+        6: ("phase_check:a_refused_review_keeps_the_card_and_a_report_is_accepted_unchecked",),
+        7: ("phase_check:the_revised_plan_is_handed_over_without_a_check",
+            "phase_check:a_question_card_is_answered_without_a_check"),
+        8: ("phase_check:a_refusal_after_the_synchronization_keeps_it_and_stops_the_merge_until_corrected",),
+        9: ("phase_check:conflicts_are_checked_once_resolved_and_the_merge_is_checked_without_a_second_sync",),
+        10: ("phase_check:returning_a_refused_card_counts_one_test_failure_with_the_reason",),
+        11: ("phase_check:a_command_that_never_ends_is_stopped_and_leaves_no_process",),
+        12: ("phase_check:a_command_that_leaves_a_file_stops_the_card_until_it_is_removed",),
+        13: ("phase_check:the_setting_changed_while_an_agent_works_applies_to_its_next_command",),
+        14: ("phase_check:a_merge_request_refused_gets_one_commit_and_is_declared_plain_again",),
+        15: ("check_version:two_commits_without_an_increment_are_both_listed_with_both_versions",
+             "check_version:only_the_commit_after_the_increment_is_listed",
+             "check_version:a_later_increment_covers_the_earlier_commit"),
+        16: ("check_version:a_commit_that_only_raises_the_version_makes_a_refused_branch_pass",),
+        17: ("check_version:changes_outside_the_program_need_no_increment",
+             "check_version:a_skill_text_or_the_packaging_alone_needs_an_increment",
+             "check_version:a_change_of_the_program_that_is_undone_needs_no_increment"),
+        18: ("check_version:two_branches_raising_to_the_same_number_are_told_after_the_synchronization",),
+        19: ("check_version:a_conflict_resolved_above_the_integration_version_needs_no_further_increment",),
+        20: ("check_version:a_branch_without_the_script_is_checked_by_it",),
+        21: ("check_version:a_merged_branch_without_increments_is_listed_and_one_commit_covers_it",),
+        22: ("check_version:an_invalid_or_missing_version_has_its_own_message",),
+        23: ("check_version:analysis_and_review_pass_whatever_the_branch_contains",),
+    },
+    "usage-reserve": {
+        1: ("globalcommands:an_upgraded_card_gets_one_unticked_reserve_item_for_each_readable_harness",
+            "doctor:doctor_explains_the_usage_reserve_on_an_upgraded_board"),
+        2: ("choose_type:reserved_harness_is_passed_over_for_another_that_can_take_the_card",),
+        3: ("reserve:the_reserve_holds_as_in_each_row_of_the_table",
+            "dispatcher_cycle:a_card_waits_exactly_when_a_row_of_the_table_holds_the_reserve"),
+        4: ("dispatcher_cycle:one_comment_for_a_reserved_wait_over_cycles_and_a_restart_until_the_item_is_unticked",),
+        5: ("dispatcher_cycle:the_reserve_ends_the_configured_time_before_the_reset",),
+        6: ("dispatcher_cycle:no_comment_while_the_other_harness_is_busy_and_it_takes_the_card_when_free",),
+        7: ("dispatcher_cycle:one_comment_names_both_harnesses_when_the_busy_one_becomes_reserved_too",),
+        8: ("dispatcher_cycle:a_card_sent_back_loses_the_label_of_a_reserved_harness_and_another_takes_it",
+            "dispatcher_cycle:a_card_restricted_to_the_reserved_harness_keeps_its_label_waits_and_is_commented"),
+        9: ("choose_type:reserved_harness_with_a_free_type_still_takes_the_card",),
+        10: ("globalcommands:a_new_limit_renames_the_item_and_keeps_its_tick",
+             "globalcommands:limit_100_removes_the_ticked_item_and_a_lower_limit_brings_it_back_unticked"),
+        11: ("globalcommands:a_deleted_or_renamed_ticked_reserve_item_comes_back_ticked",),
+        12: ("dispatcher_cycle:a_held_card_keeps_its_label_and_agent_when_the_reserve_begins_and_no_other_is_taken",),
+        13: ("globalcommands:a_failed_reading_keeps_the_ticked_reserve_item",
+             "dispatcher_cycle:a_reading_too_old_leaves_the_item_ticked_and_the_harness_free"),
+        14: ("choose_type:used_up_harness_alone_waits_as_used_up_without_a_comment",
+             "dispatcher_cycle:a_used_up_harness_waits_without_a_reserve_comment"),
+        15: ("teamreview:a_reserved_harness_is_no_teammate_and_the_note_says_why_but_a_free_type_is_asked",
+             "teamreview:team_review_is_skipped_when_the_only_teammate_is_reserved_or_used_up"),
+        16: ("partners:a_reserve_that_begins_lets_a_running_partner_finish_and_starts_no_other",),
+        17: ("inspector_dispatch:the_inspector_ignores_the_reserve_of_its_harness",
+             "release_find:the_reserve_does_not_keep_the_release_from_asking_a_claude_type"),
+        18: ("force_start:a_tick_starts_an_idle_reserved_harness_once",),
+        19: ("force_start:a_tick_starts_a_second_reserved_agent",
+             "force_start:a_tick_starts_no_paused_or_used_up_harness"),
+        20: ("force_start:integration_offers_an_idle_reserved_integrator",
+             "force_start:integration_offers_nothing_while_the_reserved_integrator_works"),
+    },
 }
 
 SECTIONS = {'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
@@ -1427,11 +1499,9 @@ SECTIONS = {'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills'
             'limit-reassign': 5, 'doctor-output': 5, 'done-prefix': 4,
             'obsolete-labels': 6, 'phase-labels': 7, 'review-skip': 8, 'harness-enable': 11, 'kankan-path': 6, 'doctor-version': 5, 'suitewarden': 11,
             'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4,
-            'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'release-install': 7, 'renormalize': 6,
-            'force-start': 7}
+            'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'release-install': 7, 'renormalize': 6, 'usage-reserve': 8,
+            'branch-check': 5, 'force-start': 7}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
-# Numbers whose feature is not implemented yet: force-start 21 to 27 need the usage reserve.
-LATER = {"force-start": set(range(21, 28))}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
                ("thorough-review", 3): "Thorough review report",
@@ -1458,9 +1528,7 @@ def test_acceptance_index_has_every_number() -> None:
         scenarios = rest.split("\n## ", 1)[0]
         numbers = {int(number) for number in re.findall(r"^(\d+)\.", scenarios, re.MULTILINE)}
         assert numbers, path
-        later = LATER.get(spec, set())
-        assert later <= numbers and not later & set(ACCEPTANCE[spec]), spec
-        assert set(ACCEPTANCE[spec]) == numbers - later, spec
+        assert set(ACCEPTANCE[spec]) == numbers, spec
 
 
 def test_acceptance_index_names_test_functions_or_a_live_check() -> None:

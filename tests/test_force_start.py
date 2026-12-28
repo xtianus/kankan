@@ -1,14 +1,16 @@
-"""`Force start` in full dispatcher cycles (force-start T§3, T§4, T§8; acceptance tests F§7 1 to 20)."""
+"""`Force start` in full dispatcher cycles (force-start T§3, T§4, T§8; acceptance tests F§7 1 to 27, usage-reserve F§8 18 to
+20)."""
 import pytest
 
 from kankan import (activation, auditlog, boardsettings, checklists, dispatcher, forcestart, gitutil, instances,
-                    instancestate, login, usage, worktrees)
+                    instancestate, login, messages, usage, worktrees)
 from kankan.cards import Record
 from kankan.config import save_config
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref, instance_ref
 from kankan.usage import UsageView
-from tests.helpers import bind_project
+from tests.helpers import bind_project, comments_with
+from tests.test_dispatcher_cycle import RESERVED_TEXT, reading, tick_command, tick_reserve
 
 CLAUDE = "claude-opus55-medium"
 CODEX = "codex-gpt61sol-high"
@@ -601,3 +603,151 @@ def test_nothing_is_touched_once_the_lease_is_lost(project, fake, monkeypatch):
     monkeypatch.setattr(dispatcher, "dispatch", taken_over)
     run(project)
     assert items(fake, card_id) == [False]
+
+
+@pytest.mark.parametrize("change", ["done", "archived", "review", "hold"])
+def test_a_card_that_left_the_queue_is_not_offered(project, fake, leases, monkeypatch, change):
+    """The offer reads the card live before it writes (force-start T§4)."""
+    busy_card(project, fake, leases)
+    card_id = add(project, fake, title="Second")
+    real = forcestart.run
+
+    def changed_meanwhile(*args):
+        if change == "hold":
+            fake.user_label(card_id, project.cfg.labels["hold"])
+        elif change == "archived":
+            fake.state["cards"][card_id]["closed"] = True
+        else:
+            fake.user_move(card_id, project.cfg.lists[change])
+        real(*args)
+    monkeypatch.setattr(forcestart, "run", changed_meanwhile)
+    assert run(project).errors == {}
+    assert not [c for c in fake.state["checklists"].values()
+                if c["idCard"] == card_id and c["name"] == checklists.USER_COMMANDS]
+    assert not events(project, "force_start_offered")
+
+
+# ---------------------------------------------------------------------- with the usage reserve
+
+def reserve_claude(project, fake, **usage_left):
+    """A reading over the limit, and the user's tick of Claude's reserve."""
+    reading(project, "claude", **usage_left)
+    tick_reserve(project, fake, "claude")
+
+
+def reserve_comment(fake, card_id):
+    """The one comment about the reserve on the card, without its operation marker."""
+    [comment] = comments_with(fake, card_id, RESERVED_TEXT)
+    return comment.split("\n\n`kankan:")[0]
+
+
+def mentions_force_start(fake, card_id):
+    return reserve_comment(fake, card_id).endswith(messages.RESERVE_COMMENT_FORCE)
+
+
+def integration_card(project, fake, title="Card"):
+    card_id = add(project, fake, "integration", title)
+    branch_record(project, fake, card_id, "integration")
+    return card_id
+
+
+def assigned(report):
+    return [(a.card, a.instance) for a in report.assignments]
+
+
+def test_a_tick_starts_an_idle_reserved_harness_once(project, fake, leases):
+    """F§7 test 21, usage-reserve F§8 test 18."""
+    reserve_claude(project, fake)
+    first, second = add(project, fake, title="First"), add(project, fake, title="Second")
+    assert run(project).assignments == []
+    assert items(fake, first) == [False] and mentions_force_start(fake, first)
+    tick(fake, first)
+    assert assigned(run(project)) == [(first, "impl-claude-1")]
+    begin(project, leases, first)
+    run(project)
+    assert items(fake, first) == [] and items(fake, second) == [False]
+    assert record_of(project, second) is None
+    finish(project, fake, first, "review")
+    assert run(project).assignments == []
+    assert items(fake, first) == [False]
+
+
+def test_a_tick_starts_a_second_reserved_agent(project, fake, leases):
+    """F§7 test 22, usage-reserve F§8 test 19."""
+    first = busy_card(project, fake, leases)
+    reserve_claude(project, fake)
+    second = add(project, fake, title="Second")
+    run(project)
+    assert items(fake, second) == [False] and mentions_force_start(fake, second)
+    tick(fake, second)
+    assert assigned(run(project)) == [(second, "impl-claude-2")]
+    assert record_of(project, first).holder == "impl-claude-1"
+
+
+def test_a_free_harness_takes_the_card_of_a_reserved_one(project, fake):
+    """F§7 test 23."""
+    configure(project, [CLAUDE, CODEX])
+    reading(project, "codex", short=10)
+    reserve_claude(project, fake)
+    card_id = add(project, fake)
+    assert [(a.card, a.type.name) for a in run(project).assignments] == [(card_id, CODEX)]
+    assert items(fake, card_id) == [] and not events(project, "force_start_offered")
+
+
+@pytest.mark.parametrize("cause", ["paused", "used up"])
+def test_a_tick_starts_no_paused_or_used_up_harness(project, fake, cause):
+    """F§7 test 24, usage-reserve F§8 test 19."""
+    reserve_claude(project, fake, short=100 if cause == "used up" else 85)
+    if cause == "paused":
+        tick_command(fake, project, "pause claude")
+    plain, ticked = add(project, fake, title="Plain"), add(project, fake, title="Ticked")
+    add_item(project, ticked, True)
+    assert run(project).assignments == []
+    assert items(fake, plain) == [] and items(fake, ticked) == [True]
+
+
+def test_integration_offers_an_idle_reserved_integrator(project, fake, leases):
+    """F§7 test 25, usage-reserve F§8 test 20."""
+    reserve_claude(project, fake)
+    card_id = integration_card(project, fake)
+    assert run(project).assignments == []
+    assert items(fake, card_id) == [False] and mentions_force_start(fake, card_id)
+    tick(fake, card_id)
+    assert assigned(run(project)) == [(card_id, "integration-claude-1")]
+    begin(project, leases, card_id)
+    assert items(fake, card_id) == []
+
+
+def test_integration_offers_nothing_while_the_reserved_integrator_works(project, fake, leases):
+    """F§7 test 26, usage-reserve F§8 test 20."""
+    first = busy_card(project, fake, leases, "integration")
+    reserve_claude(project, fake)
+    card_id = integration_card(project, fake, "Second")
+    run(project)
+    assert items(fake, card_id) == [] and not mentions_force_start(fake, card_id)
+    finish(project, fake, first)
+    assert run(project).assignments == []
+    assert items(fake, card_id) == [False]
+
+
+def test_two_ticked_cards_are_integrated_one_after_the_other(project, fake, leases):
+    """F§7 test 27."""
+    reserve_claude(project, fake)
+    cards = [integration_card(project, fake, f"Card {n}") for n in (1, 2)]
+    run(project)
+    for card_id in cards:
+        tick(fake, card_id)
+    assert assigned(run(project)) == [(cards[0], "integration-claude-1")]
+    begin(project, leases, cards[0])
+    assert run(project).assignments == []
+    finish(project, fake, cards[0])
+    assert assigned(run(project)) == [(cards[1], "integration-claude-1")]
+
+
+def test_the_comment_does_not_mention_an_item_that_could_not_be_added(project, fake):
+    """usage-reserve T§9."""
+    reserve_claude(project, fake)
+    card_id = add(project, fake)
+    fake.inject("POST", r"/checkItems$", "403")
+    run(project)
+    assert items(fake, card_id) == [] and not mentions_force_start(fake, card_id)

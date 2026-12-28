@@ -17,17 +17,20 @@ if TYPE_CHECKING:
     from kankan.project import Project
 
 SLOTS = "slots"  # one working instance per harness in a phase, and the harness's maximum
+RESERVE = "reserve"  # the usage reserve of a harness (usage-reserve T§5)
 # The limits a tick ignores in each phase (force-start T§1); with none there is no second pass and no offer.
-IGNORED: dict[str, frozenset[str]] = {"analysis": frozenset({SLOTS}), "impl": frozenset({SLOTS}),
-                                      "review": frozenset({SLOTS}), "integration": frozenset()}
+IGNORED: dict[str, frozenset[str]] = {"analysis": frozenset({SLOTS, RESERVE}), "impl": frozenset({SLOTS, RESERVE}),
+                                      "review": frozenset({SLOTS, RESERVE}), "integration": frozenset({RESERVE})}
 
 
 @dataclass
 class Watch:
     """What one dispatch walk observed about the offer (force-start T§3): the unheld cards to offer the item to, and
-    those that wait for something a tick does not ignore."""
+    those that wait for something a tick does not ignore. ``run`` adds in ``shown`` the cards of ``offers`` that have the
+    item when it ends."""
     offers: set[str] = field(default_factory=set)
     others: set[str] = field(default_factory=set)
+    shown: set[str] = field(default_factory=set)
 
 
 def present(card: Card) -> bool:
@@ -69,13 +72,21 @@ def run(project: Project, snapshot: Snapshot, records: Mapping[str, Record], con
     phase_lists = {project.cfg.lists[phase] for phase in IGNORED}
     for card_id in sorted(watch.offers):
         card = snapshot.cards.get(card_id)
-        if card is None or present(card):
+        if card is None:
+            continue
+        if present(card):
+            watch.shown.add(card_id)
             continue
         try:
-            checklists.ensure_items(project.board, card, checklists.USER_COMMANDS, [(checklists.FORCE_START, False)])
+            live = project.board.card(card_id, LIVE)
+            if live is None or live.closed or live.list_id != card.list_id \
+                    or project.cfg.labels["hold"] in live.label_ids:
+                continue  # it left the queue since the snapshot: the next cycle decides
+            checklists.ensure_items(project.board, live, checklists.USER_COMMANDS, [(checklists.FORCE_START, False)])
         except KankanError as err:
             project.log("force_start_failed", card=card_id, error=err.message)
             continue
+        watch.shown.add(card_id)
         project.log("force_start_offered", card=card_id)
     for card in list(snapshot.cards.values()):
         if card.closed or card.id in control_cards or not present(card):

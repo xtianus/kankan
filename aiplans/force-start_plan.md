@@ -4,7 +4,7 @@ Implements the [functional specification](../aispecs/force-start_spec_functional
 
 Steps 1 to 4 each start with their tests, seen failing before the code is written. Create the worktree's own `.venv` first ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). Everything goes in one commit at the end.
 
-**[Usage reserve](https://trello.com/c/09D6w8LB) is not on the integration branch**: `kankan-agents` is still at `fdc737d` when the implementation starts, and has no `aispecs/usage-reserve_spec_functional.md`. Step 5 is therefore skipped: it belongs to that card. The conditions "when step 5 was skipped" below hold.
+**[Usage reserve](https://trello.com/c/09D6w8LB) reached the integration branch after steps 1 to 4** (`kankan-agents` at `75f529a`, `0.3.36`), without the connection with `Force start`, which its [technical specification §8](../aispecs/usage-reserve_spec_technical.md#8-force-start) leaves to this card. The integration branch is merged into the card branch and step 5 is done on top of it, with tests 18 to 20 of [its functional specification §8](../aispecs/usage-reserve_spec_functional.md#8-acceptance-tests). The conditions "when step 5 was skipped" below do not hold.
 
 ## Steps
 
@@ -38,6 +38,8 @@ Steps 1 to 4 each start with their tests, seen failing before the code is writte
 - `aispecs/force-start_spec_functional.md`
 - `aispecs/force-start_spec_technical.md`
 - `aispecs/kanban_requirements.md`
+- `aispecs/usage-reserve_spec_functional.md`
+- `aispecs/usage-reserve_spec_technical.md`
 - `aispecs/workflow_spec_functional.md`
 - `aispecs/workflow_spec_technical.md`
 - `aispecs/workflowagents_spec_functional.md`
@@ -48,6 +50,7 @@ Steps 1 to 4 each start with their tests, seen failing before the code is writte
 - `kankan/checklists.py`
 - `kankan/dispatcher.py`
 - `kankan/forcestart.py`
+- `kankan/messages.py`
 - `tests/test_acceptance_index.py`
 - `tests/test_choose_type.py`
 - `tests/test_dispatcher_cycle.py`

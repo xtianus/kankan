@@ -81,6 +81,8 @@ Whether a harness is stale does not depend on the types; [§6](#6-choosing-a-typ
 
 ## 6. Choosing a type
 
+Types of a harness whose reserve holds are left out before the choice ([usage-reserve T§5](usage-reserve_spec_technical.md#5-choosing-a-type)).
+
 **Implements F§4.** `choose_type` keeps rules 1 to 3 of [agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type) and the order of their reasons, with one change to rule 2, "can take". For a free type:
 - `ctx.check_limits` of its harness blocks it only when one of `ctx.limit_types` is free;
 - an instance in state `limited` blocks it only when the type of that instance (`InstanceView.type`) is free.

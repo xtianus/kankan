@@ -12,8 +12,8 @@ from pathlib import Path
 
 import pytest
 
-from kankan import adapters, gitutil, globalcommands, messages
-from kankan.config import project_lock
+from kankan import adapters, clock, gitutil, globalcommands, messages, usage
+from kankan.config import atomic_write_json, project_lock
 from kankan.refstore import instance_ref
 from kankan import boardconfig, boardsettings, checklists, dispatcher, instances, launcher, teamreview, tune, worktrees
 from kankan.config import save_config
@@ -275,7 +275,7 @@ def test_unavailable_gives_the_reason_of_one_type(agents, tmp_path, monkeypatch,
     elif reason == "rejected":
         monkeypatch.setattr(boardsettings, "check_status", lambda *_: "rejected")
         expected = messages.TEAMREVIEW_MODEL_REJECTED.format(harness=harness)
-    facts = teamreview.facts(project, boardsettings.TEAMREVIEW, True)
+    facts = teamreview.facts(project, boardsettings.TEAMREVIEW, True, reserve=True)
     assert teamreview.unavailable(project, agent_type, facts) == expected
 
 
@@ -759,3 +759,69 @@ def test_a_paused_harness_is_no_teammate(agents, tmp_path, monkeypatch):
     for agent in callers:
         result = round_of(agent, tmp_path)
         assert result["notes"] == [] and [mate["type"] for mate in result["teammates"]] == [CLAUDE, CODEX]
+
+
+# ---------------------------------------------------------------------- the usage reserve (usage-reserve F§5, T§7)
+
+DEVIN_FREE = "devin-swe21-medium"
+
+
+def reserve_on(project, *harnesses):
+    """The `reserve ...` items of ``harnesses`` ticked, as the dispatcher records it."""
+    atomic_write_json(globalcommands.state_path(project.paths), {"pauses": {}, "reserves": sorted(harnesses)})
+
+
+def reading(project, harness, used, resets_in=7200):
+    """A fresh reading of ``harness``: ``used`` percent of the short window; returns the window's reset."""
+    at = clock.now().timestamp()
+    reset = int(at) + resets_in
+    adapter = boardsettings.adapters_for(project)[harness]
+    usage._store(usage.cache_key(adapter), {"short": {"name": "5h", "used": used, "resets_at": reset},
+                                            "week": {"name": "week", "used": 20, "resets_at": reset + 86400},
+                                            "at": at, "tried_at": at, "error": None})
+    return reset
+
+
+def reserve_setup(agents, tmp_path, monkeypatch, agent_path, *ticked):
+    from tests.helpers import enable_devin
+    fake_harnesses(tmp_path, monkeypatch)
+    enable_devin(agent_path)
+    select(agents.project, *ticked)
+    card = agents.fake.add_card(agents.project.cfg.lists["analysis"], "Team review")
+    return agents.activate(card, "analysis", agent_type=CODEX)
+
+
+def test_a_reserved_harness_is_no_teammate_and_the_note_says_why_but_a_free_type_is_asked(
+        agents, agent_path, tmp_path, monkeypatch):
+    """usage-reserve F§8 test 15: a Codex analyst asks Codex and the free Devin type only."""
+    agent = reserve_setup(agents, tmp_path, monkeypatch, agent_path, CLAUDE_MATE[0], CODEX, DEVIN_FREE)
+    reset = reading(agents.project, "claude", 85)
+    reading(agents.project, "devin", 85)  # a free type does not use the allowance
+    reserve_on(agents.project, "claude", "devin")
+    result = round_of(agent, tmp_path)
+    assert result["skipped"] is None
+    assert sorted(mate["type"] for mate in result["teammates"]) == sorted([CODEX, DEVIN_FREE])
+    assert result["notes"] == [messages.TEAMREVIEW_LIMITED.format(
+        harness="claude", reason=messages.reserved_reason(80, reset - 1800))]
+
+
+@pytest.mark.parametrize("used", [85, 100])
+def test_team_review_is_skipped_when_the_only_teammate_is_reserved_or_used_up(
+        agents, agent_path, tmp_path, monkeypatch, used):
+    """usage-reserve F§8 test 15, also with the harness used up and its item ticked."""
+    agent = reserve_setup(agents, tmp_path, monkeypatch, agent_path, CLAUDE_MATE[0])
+    reset = reading(agents.project, "claude", used)
+    reserve_on(agents.project, "claude")
+    result = round_of(agent, tmp_path)
+    reason = messages.used_up_reason(reset) if used == 100 else messages.reserved_reason(80, reset - 1800)
+    assert result["teammates"] == [] and result["skipped"] == messages.TEAMREVIEW_NO_TEAMMATE
+    assert result["notes"] == [f"claude: {reason}"]
+
+
+@pytest.mark.parametrize("used", [85, 100])
+def test_with_the_reserve_item_unticked_teammates_are_chosen_as_before(agents, agent_path, tmp_path, monkeypatch, used):
+    """usage-reserve F§5: neither a reserve nor a used-up harness leaves a teammate out."""
+    agent = reserve_setup(agents, tmp_path, monkeypatch, agent_path, CLAUDE_MATE[0])
+    reading(agents.project, "claude", used)
+    result = round_of(agent, tmp_path)
+    assert result["notes"] == [] and [mate["type"] for mate in result["teammates"]] == [CLAUDE_MATE[0]]

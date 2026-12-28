@@ -43,6 +43,8 @@ The project configuration (in `<git common dir>/kankan/`, private to the clone, 
 
 ### 2.5 Workflow customization
 
+[usage-reserve F§3](usage-reserve_spec_functional.md#3-the-settings) adds the settings `usage_limits`, `usage_reserve_short_minutes` and `usage_reserve_week_minutes`.
+
 [suite warden F§7.1](suitewarden_spec_functional.md#71-the-two-settings) adds the settings of the suite warden.
 
 Two files of the `kankan.tune` folder ([skills §7](workflowskills_spec_functional.md#7-kankantune-overriding-and-extending-skills)) customize kankan, with the same keys:
@@ -53,6 +55,8 @@ Two files of the `kankan.tune` folder ([skills §7](workflowskills_spec_function
 They hold the **workflow defaults**, which `kankan init` asks for ([§2.1](#21-kankan-init)): for each `Workflow` item with a fixed name ([workflow §4.3](workflow_spec_functional.md#43-card-checklists)), whether new cards get it ticked; and the other **settings** the user may change, such as the test command or the prefix of kankan's lists (`kk:` by default). Among the settings is `release_prepare_command`, the command that prepares the folder where `kankan release` runs the tests ([release F§3.2](release_spec_functional.md)). Like an `sshd_config`, both files list every key, commented out, with its description and its default, so the user sets a key by writing its value under it. The user manual's configuration reference lists the keys.
 
 The user may edit either file at any time, also while agents run: kankan picks up the change without being stopped and without the file being committed. A changed workflow default applies to the cards normalized afterwards. `overlap_ignore` lists the paths and globs to skip during overlap checks. `overlap_small_bytes` gives the size limit for skipping existing paths on the integration branch, 100 bytes by default. A value of 0 disables the size rule. [Overlap-wait F§3](overlap-wait_spec_functional.md#3-files-left-out-of-the-overlap-check)
+
+`phase_check_command` is the project's own command that runs at the end of every phase of a card ([phase check F§2.1](branch-check_spec_functional.md#21-the-setting)).
 
 ## 3. Board version and `kankan migrate`
 
@@ -170,6 +174,8 @@ See the [Claude model-check amendment](claude-model-checks_spec_functional.md) a
 
 ### 9.1 User commands
 
+While a usage reserve is on, `kankan status` also shows `Usage reserve:`, and a card can wait with the reason `<harness> usage reserved above N% until …` ([usage-reserve F§6](usage-reserve_spec_functional.md#6-when-no-agent-can-take-the-card), [usage-reserve F§7](usage-reserve_spec_functional.md#7-kankan-status)).
+
 Each command is named here without its parameters; its options are described in the section it links to.
 
 | Command | Description |
@@ -203,6 +209,8 @@ The agents' own commands are part of kankan's implementation, not of this specif
 ### 9.2 Version
 
 `kankan --version` shows the installed version; every change to the installed program gets a new one. The board version ([§3](#3-board-version-and-kankan-migrate)) is independent of it. Releases are published under these versions, and kankan says when a newer one exists ([release-install F§2](release-install_spec_functional.md#2-releases), [F§5](release-install_spec_functional.md#5-new-version-notice)).
+
+This repository checks the increment with its [phase check](branch-check_spec_functional.md#3-the-check-of-this-repository).
 
 ## 10. Acceptance tests
 

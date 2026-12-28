@@ -234,13 +234,15 @@ The instance state is derived: `working` for `starting` with a task, `working`, 
 
 ### 6.2 The dispatch cycle
 
+The step `reserve_reports` comments on the cards that wait because of a usage reserve ([usage-reserve T§9](usage-reserve_spec_technical.md#9-the-comment)); it runs after `force_start` and before `idle`.
+
 [suite warden T§8](suitewarden_spec_technical.md#8-the-comment-and-the-item) adds the step `suite_tickets` after `stale_prefixes`.
 
 [unavailable-agents T§2](unavailable-agents_spec_technical.md#2-the-step) adds the step `agent_reports`; the step order is `settings`, `implementer_labels`, `agent_reports`, `inspector`.
 
 [global-pause T§3](global-pause_spec_technical.md#3-the-dispatcher-step) adds the step `global_commands` after `control_cards`, before implementer-label handling, inspections and dispatch.
 
-[force-start T§4](force-start_spec_technical.md#4-the-step-force_start) adds the step `force_start` after `dependency_reports` and before `idle`.
+[force-start T§4](force-start_spec_technical.md#4-the-step-force_start) adds the step `force_start` after `dependency_reports` and before `reserve_reports` and `idle`.
 
 Every `wait_poll_seconds` (new cards are seen with `poll_seconds` freshness; held cards with `wait_poll_seconds`), one cycle:
 1. read the configuration, settings, live board snapshot, card records, instance refs and instance liveness. Check the registry, board version and workflow lists before recovery or assignment;
@@ -251,13 +253,15 @@ Every `wait_poll_seconds` (new cards are seen with `poll_seconds` freshness; hel
 
 ### 6.3 Choosing a type
 
+The types of a harness whose reserve holds are not takers (except in the second pass of `Force start`, below), and are tested before room ([usage-reserve T§5](usage-reserve_spec_technical.md#5-choosing-a-type)).
+
 [suite warden T§7](suitewarden_spec_technical.md#7-the-launcher) adds `InstanceView.short_test_wait` to rule 2.
 
 [false-usage-limits T§2](false-usage-limits_spec_technical.md#2-separate-cardless-recovery-from-held-card-and-retirement-tracking) clears a false cardless stall so the existing cross-phase dispatch check can permit the harness again.
 
 [unavailable-agents T§1](unavailable-agents_spec_technical.md#1-deciding-that-a-card-is-stuck) decides that a card is stuck from rule 1 alone, before availability is considered, because `workflow agent unavailable` also covers matching types that are merely busy or not starting.
 
-[force-start T§2](force-start_spec_technical.md#2-choosing-the-type-of-a-forced-card) adds a second pass for a card whose `Force start` item is ticked, outside `Integration`. It leaves out two checks: that no instance of the harness is `working` in *P* (part of rule 2) and the room (rule 3). The rest of rule 2 stays in force: usage limits, login, model check, cost and instances that are not starting.
+[force-start T§2](force-start_spec_technical.md#2-choosing-the-type-of-a-forced-card) adds a second pass for a card whose `Force start` item is ticked. It does not leave out the types whose harness holds a reserve and, outside `Integration`, leaves out two checks: that no instance of the harness is `working` in *P* (part of rule 2) and the room (rule 3). The rest of rule 2 stays in force: usage limits, login, model check, cost and instances that are not starting.
 
 For a card in phase *P* that is not waiting with `awaiting approval`, a phase that no harness serves answers `no agent type enabled` first ([harness-enable T§5](harness-enable_spec_technical.md#5-values-in-force)); otherwise the type rules are, from the types of *P* ([§3.5](#35-effective-values)). Immediately after rule 1, `_takers` removes the types whose harness is in `Context.paused`; when none remains, it returns the pause reason of the harness whose pause ends first, with a pause without an end last ([global-pause T§5](global-pause_spec_technical.md#5-the-consumers)):
 1. **allowed:** the card's [agent items](excluded-agents_spec_technical.md#2-reading-the-items) for *P* (read live in the assignment) restrict the set: no ticked `do not use <type or harness> for <p>` may name the type or its harness, every ticked `only use <type> for <p>` must equal the type, every ticked `only use <harness> for <p>` must name its harness; `only use` ticks that no single type satisfies → `workflow agents conflict` (exclusions never conflict); no type left → `workflow agent unavailable`; integration has no items; an implementer label (implementation, task cards) restricts to that type; a conflict between the label and the items is `workflow agents conflict`;

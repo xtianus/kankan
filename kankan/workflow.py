@@ -24,6 +24,7 @@ from kankan.usage import UsageView
 
 if TYPE_CHECKING:
     from kankan.project import Project
+    from kankan.reserve import Reserve
 
 ELIGIBLE: Literal["eligible"] = "eligible"
 # Rule 1 is no waiting reason of `kankan status`: a held card is not queued, a card outside the phase lists is not
@@ -232,6 +233,8 @@ class Context:
     usage: UsageView = field(default_factory=UsageView)
     # global-pause T§5: the harnesses paused on the `Global Commands` card -> when the pause ends, None without an end
     paused: dict[str, Optional[float]] = field(default_factory=dict)
+    # usage-reserve T§5: the harnesses whose reserve holds; their paid types take no new card
+    reserved: dict[str, Reserve] = field(default_factory=dict)
     own_worktree: Optional[Path] = None  # an activation recheck: the activating instance's worktree (rule 8)
     _deps: dict[str, deps.DepStatus] = field(default_factory=dict)
     _dep_evaluator: Optional[deps.Evaluator] = field(default=None, init=False, repr=False)

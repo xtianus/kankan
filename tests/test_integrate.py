@@ -1,6 +1,7 @@
 """The integration phase (workflow technical §10): ``kankan sync``, ``verify``, ``integrate``, ``tests-failed`` and
 ``done`` in integration, through the version 0.2 command line as an integrator runs them."""
 import json
+import os
 import signal
 import subprocess
 import time
@@ -41,6 +42,15 @@ def test_phase_tests(policy, expected):
 def test_run_command_tail_length(tmp_path):
     ok, timed_out, code, tail = integrate.run_command("printf abcdefgh", tmp_path, 30, tail=3)
     assert (ok, timed_out, code, tail) == (True, False, 0, "fgh")
+
+
+def test_run_command_inherits_the_environment_or_replaces_it(tmp_path, monkeypatch):
+    """Branch-check T§3: without ``env`` the environment is inherited; with it, it is the whole environment."""
+    monkeypatch.setenv("KANKAN_TEST_INHERITED", "yes")
+    command = 'echo "${KANKAN_TEST_INHERITED-unset} ${KANKAN_PHASE-unset}"'
+    assert integrate.run_command(command, tmp_path, 30)[3] == "yes unset\n"
+    env = {"PATH": os.environ["PATH"], "KANKAN_PHASE": "impl"}
+    assert integrate.run_command(command, tmp_path, 30, env=env)[3] == "unset impl\n"
 
 
 def test_run_command_interrupted_leaves_no_process(tmp_path):

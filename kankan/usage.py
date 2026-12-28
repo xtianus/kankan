@@ -36,6 +36,8 @@ class Allowance:
     short_reset: Optional[float]
     week_left: float
     week_reset: Optional[float]
+    short_name: str = field(default="5h", compare=False)  # as the harness calls them: `5h`, `day`, `2h`
+    week_name: str = field(default="week", compare=False)
 
     def used_up(self) -> bool:
         """Nothing is left in one of the windows: the harness's paid types take no new card (F§4)."""
@@ -75,7 +77,8 @@ def allowance(entry: Mapping[str, Any], now: float) -> Optional[Allowance]:
     short, week = entry.get("short"), entry.get("week")
     if at is None or now - at > KEEP_SECONDS or (short is None and week is None):
         return None
-    return Allowance(*_window(short, now), *_window(week, now))
+    return Allowance(*_window(short, now), *_window(week, now),
+                     short_name=(short or {}).get("name") or "5h", week_name=(week or {}).get("name") or "week")
 
 
 # ---------------------------------------------------------------------- cache and scheduling (T§4)
