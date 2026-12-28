@@ -1,4 +1,6 @@
 """The wrapper of one request of a continuable team review conversation (teamreview-loop T§4)."""
+import os
+import shutil
 import stat
 import subprocess
 import time
@@ -20,10 +22,11 @@ def folder(tmp_path):
     return result
 
 
-def run(folder, script, *args, prefix=()):
-    """``script`` as the teammate's command, run by the wrapper."""
-    return subprocess.run([*prefix, "bash", str(KEEP), str(folder), "--", "bash", "-c", script, "stand-in", *args],
-                          capture_output=True, timeout=30)
+def run(folder, script, *args, prefix=(), answer="output.log", env=None):
+    """``script`` as the teammate's command, run by the wrapper with ``answer`` as its answer file."""
+    return subprocess.run(
+        [*prefix, "bash", str(KEEP), str(folder), answer, "--", "bash", "-c", script, "stand-in", *args],
+        capture_output=True, timeout=30, env=env)
 
 
 def test_prompt_output_exit_code_and_arguments(folder):
@@ -35,7 +38,7 @@ def test_prompt_output_exit_code_and_arguments(folder):
 
 
 def test_files_are_private(folder):
-    run(folder, 'echo answer > "$KANKAN_TEAMREVIEW_DIR/report.md"')
+    run(folder, 'echo answer > "$KANKAN_TEAMREVIEW_DIR/report.md"', answer="report.md")
     for name in ("output.log", "exit"):
         assert stat.S_IMODE((folder / name).stat().st_mode) == 0o600, name
     assert not (folder / "exit.tmp").exists()
@@ -56,14 +59,63 @@ def test_the_command_keeps_the_callers_umask(folder):
 
 
 def test_report_is_printed_in_place_of_the_output(folder):
-    result = run(folder, 'echo events; echo answer > "$KANKAN_TEAMREVIEW_DIR/report.md"')
+    result = run(folder, 'echo events; echo answer > "$KANKAN_TEAMREVIEW_DIR/report.md"', answer="report.md")
     assert (result.returncode, result.stdout) == (0, b"answer\n")
 
 
-def test_empty_report_prints_the_output(folder):
-    result = run(folder, 'echo events; : > "$KANKAN_TEAMREVIEW_DIR/report.md"')
-    assert (result.returncode, result.stdout) == (0, b"events\n")
+def test_empty_report_prints_the_output_and_is_no_answer(folder):
+    result = run(folder, 'echo events; : > "$KANKAN_TEAMREVIEW_DIR/report.md"', answer="report.md")
+    assert (result.returncode, result.stdout) == (1, b"events\n")
+    assert b"No answer" in result.stderr
+    assert (folder / "exit").read_text() == "1\n"
     assert (folder / "report.md").read_bytes() == b""
+
+
+def test_a_missing_report_is_no_answer_and_prints_the_output(folder):
+    result = run(folder, "echo events", answer="report.md")
+    assert (result.returncode, result.stdout) == (1, b"events\n")
+    assert (folder / "exit").read_text() == "1\n"
+
+
+@pytest.mark.parametrize("script", ["true", r"printf ' \n\t\n'"])
+def test_a_blank_answer_is_no_answer(folder, script):
+    assert run(folder, script).returncode == 1
+    assert (folder / "exit").read_text() == "1\n"
+
+
+def test_a_failing_command_keeps_its_exit_code_without_an_answer(folder):
+    assert run(folder, "exit 7").returncode == 7
+    assert (folder / "exit").read_text() == "7\n"
+
+
+def test_a_second_run_is_refused_and_leaves_the_first_one(folder):
+    assert run(folder, "echo first").returncode == 0
+    second = run(folder, "echo second; exit 5")
+    assert second.returncode == 1 and second.stdout == b""
+    assert (folder / "output.log").read_bytes() == b"first\n"
+    assert (folder / "exit").read_text() == "0\n"
+
+
+def test_a_withdrawn_request_is_refused_and_never_runs(folder, tmp_path):
+    (folder / "started").mkdir()
+    ran = tmp_path / "ran"
+    result = run(folder, f'touch "{ran}"')
+    assert result.returncode == 1 and b"withdrawn" in result.stderr
+    assert not ran.exists() and not (folder / "output.log").exists() and not (folder / "exit").exists()
+
+
+def test_the_wrapper_carries_the_marker_when_it_claims_the_request(folder, tmp_path):
+    """The deletion finds the wrapper by the environment it started with, before it claims."""
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    seen = tmp_path / "environ"
+    mkdir = shutil.which("mkdir")
+    (bin_dir / "mkdir").write_text(f'#!/bin/sh\ncat "/proc/$PPID/environ" > "{seen}"\nexec "{mkdir}" "$@"\n')
+    (bin_dir / "mkdir").chmod(0o755)
+    env = {**os.environ, "PATH": f"{bin_dir}{os.pathsep}{os.environ['PATH']}"}
+    env.pop("KANKAN_TEAMREVIEW_DIR", None)
+    assert run(folder, "echo ok", env=env).returncode == 0
+    assert f"KANKAN_TEAMREVIEW_DIR={folder}".encode() in seen.read_bytes().split(b"\0")
 
 
 @pytest.mark.parametrize("script", ["sleep 30", "trap 'exit 0' TERM; sleep 30 & wait"])
@@ -77,7 +129,7 @@ def test_a_stopped_request_records_no_exit_and_leaves_no_process(folder, script)
     assert procutil.pids_with_env(f"KANKAN_TEAMREVIEW_DIR={folder}") == []
 
 
-@pytest.mark.parametrize("args", [[], ["folder", "--"], ["folder", "cat", "x"]])
+@pytest.mark.parametrize("args", [[], ["folder", "--"], ["folder", "output.log", "--"], ["folder", "cat", "x", "y"]])
 def test_usage(tmp_path, args):
     result = subprocess.run(["bash", str(KEEP), *args], capture_output=True, cwd=tmp_path, timeout=30)
     assert result.returncode == 2 and result.stderr.startswith(b"Usage:")

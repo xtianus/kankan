@@ -167,13 +167,15 @@ def _snapshot(project: Project, instance: str, path: Path) -> Path:
         (admin / MARKER).write_text(path.name + "\n", encoding="utf-8")
         if diff:
             gitutil.run_bytes(path, ["apply", "--index", "--whitespace=nowarn"], input=diff)
-        for name in untracked.split(b"\0"):
-            if not name or name.endswith(b"/"):  # ls-files reports nested repositories as directory entries
-                continue
+        # ls-files reports nested repositories as directory entries
+        names = [name for name in untracked.split(b"\0") if name and not name.endswith(b"/")]
+        for name in names:
             relative = os.fsdecode(name)
             target = path / relative
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(author / relative, target, follow_symlinks=False)
+        if names:  # so that `git diff <branch>`, the request's view of the change, shows them
+            gitutil.run_bytes(path, ["update-index", "--add", "-z", "--stdin"], input=b"\0".join(names) + b"\0")
     except OSError as err:
         _remove_snapshot(project, path)
         raise KankanError(Status.INTERNAL_ERROR, messages.TEAMREVIEW_COPY_FAILED.format(error=err)) from err
@@ -205,8 +207,9 @@ def with_prompt(argv: list[str], prompt_file: Path) -> list[str]:
     return ["bash", str(WRAPPER), str(prompt_file.expanduser().resolve()), "--", *argv]
 
 
-def unavailable(project: Project, agent_type: AgentType, facts: Facts) -> Optional[str]:
-    """Why ``agent_type`` cannot be asked, or None, without starting a harness or running a model check."""
+def unavailable(project: Project, agent_type: AgentType, facts: Facts, *, loop: bool = False) -> Optional[str]:
+    """Why ``agent_type`` cannot be asked, or None, without starting a harness or running a model check. ``loop`` judges
+    the command of a new conversation of the team review loop."""
     harness = agent_type.harness
     if harness in facts.paused:
         return messages.TEAMREVIEW_PAUSED.format(harness=harness)
@@ -216,10 +219,10 @@ def unavailable(project: Project, agent_type: AgentType, facts: Facts) -> Option
     if not facts.prompt and (has_full_access(adapter, adapter.teamreview)
                              or has_shipped_full_access(harness, adapter.teamreview)):
         return messages.TEAMREVIEW_NEEDS_PROMPT.format(type=agent_type.name)
-    argv = expand(adapter.teamreview, model=agent_type.model, effort=agent_type.effort)
-    if not argv:
+    template = (loop and adapter.teamreview_keep) or adapter.teamreview
+    if not template:
         return messages.TEAMREVIEW_NO_COMMAND.format(harness=harness)
-    if shutil.which(argv[0]) is None:
+    if shutil.which(template[0]) is None:
         return messages.TEAMREVIEW_NOT_INSTALLED.format(harness=harness)
     # claude-model-checks T§2: a logout, a usage limit and a rejection skip the teammate with their reason
     status = boardsettings.check_status(project, agent_type)
@@ -236,13 +239,13 @@ def unavailable(project: Project, agent_type: AgentType, facts: Facts) -> Option
     return None
 
 
-def _candidates(project: Project, prompt: bool) -> reviewloop.Candidates:
+def _candidates(project: Project, prompt: bool, *, loop: bool = False) -> reviewloop.Candidates:
     """The selected teammates that can be asked, in the order of the selection, and why the others cannot."""
     found = reviewloop.Candidates()
     read = facts(project, boardsettings.TEAMREVIEW, prompt, reserve=True)
     for agent_type in boardsettings.teammates(project):
         found.selected[agent_type.name] = agent_type
-        reason = unavailable(project, agent_type, read)
+        reason = unavailable(project, agent_type, read, loop=loop)
         if reason is not None:
             found.reasons[agent_type.name] = reason
             continue
@@ -361,7 +364,7 @@ def _loop_round(ctx: AgentContext, options: reviewloop.Options, path: Path, skip
 
     if skip_reason is not None:
         return result(skip_reason, reviewloop.Round(), [])
-    candidates = _candidates(ctx.project, True)
+    candidates = _candidates(ctx.project, True, loop=True)
     preambles = {role: text.format(budget=budget_minutes(minutes), minutes=minutes).encode("utf-8")
                  for role, text in (("new", messages.TEAMREVIEW_PREAMBLE), ("fixes", messages.TEAMREVIEW_PREAMBLE),
                                     ("check", messages.TEAMREVIEW_CHECK_PREAMBLE))}

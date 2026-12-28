@@ -121,6 +121,25 @@ def test_snapshot_has_uncommitted_work_and_author_untouched(agents, tmp_path):
     assert not (snapshot / "extra-review-file").exists()
 
 
+def test_snapshot_diff_shows_the_untracked_files_and_the_author_keeps_its_index(agents):
+    _, agent = activate(agents)
+    author = agent.worktree
+    head = gitutil.out(author, ["rev-parse", "HEAD"])
+    (author / "new file").write_text("new content\n")
+    (author / "sub/dir").mkdir(parents=True)
+    (author / "sub/dir/other").write_text("other content\n")
+    index = Path(gitutil.out(author, ["rev-parse", "--path-format=absolute", "--git-path", "index"]))
+    before = index.read_bytes()
+
+    snapshot = Path(agent.ok("teamreview")["cwd"])
+
+    diff = gitutil.out(snapshot, ["diff", head])
+    assert "+new content" in diff and "+other content" in diff
+    assert gitutil.out(snapshot, ["diff", "--name-only", head]).splitlines() == ["new file", "sub/dir/other"]
+    assert index.read_bytes() == before
+    assert gitutil.out(author, ["diff", "--name-only", "--cached"]) == ""
+
+
 CLAUDE_MATE = ("claude-opus55-high", "claude", "claude-opus-5-5", "high")
 CODEX_MATE = (CODEX, "codex", "gpt-6.1-sol", "high")
 
@@ -136,7 +155,7 @@ def test_every_ticked_harness_is_asked_whoever_asks(agents, tmp_path, monkeypatc
     assert result["skipped"] is None and result["notes"] == []
     assert mates(result) == [CLAUDE_MATE, CODEX_MATE]
     codex = result["teammates"][1]
-    assert codex["argv"][4:6] == ["codex", "exec"]
+    assert codex["argv"][codex["argv"].index("codex"):][:2] == ["codex", "exec"]
     assert codex["argv"][codex["argv"].index("--color") + 1] == "never"
     assert shlex.split(codex["display"]) == codex["argv"]
 

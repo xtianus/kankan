@@ -200,6 +200,7 @@ def test_options_refused_in_the_wrong_place(loop):
     assert refused["status"] == "needs_action" and missing in refused["message"]
     refused = loop.run("--file", missing)
     assert refused["status"] == "needs_action" and missing in refused["message"]
+    assert loop.run("--round", "2", "--check", f"{'9' * 5000}={request}")["status"] == "usage_error"
     assert len(loop.data()["rounds"]) == 1
 
 
@@ -278,6 +279,27 @@ def test_repeating_a_round_drops_it_and_the_later_ones_but_keeps_their_conversat
     assert len(set(numbers)) == len(numbers)
     dropped = set(numbers) - {r["conversation"] for round_ in data["rounds"] for r in round_["requests"]}
     assert dropped and all(mate["conversation"] not in dropped for mate in again["teammates"])
+
+
+def test_a_repeated_round_does_not_continue_a_conversation_that_was_checked(loop):
+    answered(loop)
+    loop.answer(loop.further(2, 1))
+    expected = [{"conversation": 1, "type": CLAUDE_MATE, "reason": messages.TEAMREVIEW_DISCARDED}]
+    for _ in range(2):
+        again = loop.further(2, 1)
+        assert again["not_continued"] == expected
+        assert [mate["role"] for mate in again["teammates"]] == ["new"]
+
+
+def test_a_repeated_round_continues_a_conversation_whose_check_never_ran(loop):
+    answered(loop)
+    second = loop.further(2, 1)
+    again = loop.further(2, 1)
+    assert again["not_continued"] == []
+    assert shape(again)[0] == (CLAUDE_MATE, "check", 1)
+    assert [run.returncode for run in loop.answer(second)] == [1, 1]
+    assert not list(loop.folder().glob(f"{Path(second['teammates'][0]['argv'][2]).name}/output.log"))
+    assert [run.returncode for run in loop.answer(again)] == [0, 0]
 
 
 def test_repeating_round_one_starts_over(loop):
@@ -446,12 +468,16 @@ def test_the_private_modes_of_the_record(loop):
     loop.answer(loop.first())
     for path in [loop.folder(), loop.folder() / "1", loop.folder() / "2"]:
         assert stat.S_IMODE(path.stat().st_mode) == 0o700, path
-    for path in [loop.folder() / "prompt.md", loop.folder() / "loop.json"]:
+    request = loop.folder() / str(loop.data()["rounds"][0]["request"]) / "request.md"
+    for path in [request, loop.folder() / "loop.json"]:
         assert stat.S_IMODE(path.stat().st_mode) == 0o600, path
     for number in ("1", "2"):
         for path in (loop.folder() / number).iterdir():
             if path.name in ("report.md", "export.json"):
                 continue  # written by the harness: the folder protects it
+            if path.name == "started":
+                assert stat.S_IMODE(path.stat().st_mode) == 0o700, path
+                continue
             assert stat.S_IMODE(path.stat().st_mode) == 0o600, path
 
 
@@ -494,6 +520,38 @@ def test_not_continued_without_a_continue_template(loop):
     (tune_dir / "agents.json").write_text(json.dumps({"claude": {"teamreview_continue": []}}))
     answered(loop)
     check_refused(loop, messages.TEAMREVIEW_NOT_CONTINUABLE.format(harness="claude"))
+
+
+def override(loop, data):
+    tune_dir = loop.project.main_checkout / "kankan.tune"
+    tune_dir.mkdir(exist_ok=True)
+    (tune_dir / "agents.json").write_text(json.dumps(data))
+
+
+MISSING = ["no-such-program", "--model", "{model}", "--effort", "{effort}"]
+
+
+def test_a_missing_keep_executable_leaves_the_teammate_out_of_the_loop(loop):
+    override(loop, {"claude": {"teamreview_keep": MISSING}})
+    loop.start()
+    result = loop.first()
+    assert shape(result) == [(CODEX, "new", 1)]
+    assert result["notes"] == [messages.TEAMREVIEW_NOT_INSTALLED.format(harness="claude")]
+
+
+def test_a_missing_keep_executable_does_not_touch_analysis(loop):
+    override(loop, {"claude": {"teamreview_keep": MISSING}})
+    card = loop.agents.fake.add_card(loop.project.cfg.lists["analysis"], "Analyse")
+    loop.agent = loop.agents.activate(card, "analysis")
+    result = loop.first()
+    assert [mate["type"] for mate in result["teammates"]] == [CLAUDE_MATE, CODEX]
+    assert result["notes"] == []
+
+
+def test_not_continued_when_the_continue_executable_is_missing(loop):
+    override(loop, {"claude": {"teamreview_continue": [*MISSING, "--resume", "{session}"]}})
+    answered(loop)
+    check_refused(loop, messages.TEAMREVIEW_NOT_INSTALLED.format(harness="claude"))
 
 
 def test_not_continued_when_the_session_was_deleted(loop):
@@ -579,6 +637,42 @@ def test_the_check_continues_the_session(loop):
     assert "--sandbox" in codex["argv"] and "read-only" in codex["argv"]
 
 
+def store_prefixes(result):
+    """What stands before the harness in each command: between ``--`` and the program."""
+    found = []
+    for mate in result["teammates"]:
+        argv = mate["argv"]
+        start = argv.index("--") + 1
+        program = next(i for i in range(start, len(argv)) if argv[i] in ("claude", "codex"))
+        found.append(argv[start:program])
+    return found
+
+
+def test_the_session_store_is_pinned_for_every_request(loop, monkeypatch):
+    loop.start()
+    first = loop.first()
+    pinned = [["env", f"CLAUDE_CONFIG_DIR={loop.claude_store}"], ["env", f"CODEX_HOME={loop.codex_store}"]]
+    assert store_prefixes(first) == pinned
+    loop.answer(first)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(loop.tmp / "other-claude"))
+    monkeypatch.setenv("CODEX_HOME", str(loop.tmp / "other-codex"))
+    second = loop.further(2, 1, 2)
+    assert store_prefixes(second)[:2] == pinned
+
+
+def test_an_unset_store_variable_is_removed_from_every_request(loop, monkeypatch):
+    monkeypatch.setenv("HOME", str(loop.tmp / "home"))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR")
+    monkeypatch.delenv("CODEX_HOME")
+    loop.start()
+    first = loop.first()
+    unset = [["env", "-u", "CLAUDE_CONFIG_DIR"], ["env", "-u", "CODEX_HOME"]]
+    assert store_prefixes(first) == unset
+    loop.answer(first)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(loop.tmp / "other"))
+    assert store_prefixes(loop.further(2, 1, 2))[:2] == unset
+
+
 def test_codex_output_without_the_event_is_not_kept(loop):
     loop.select(CODEX)
     loop.behaviour({"codex": {"thread": False}})
@@ -620,16 +714,21 @@ def test_an_oserror_leaves_the_record_as_it_was(loop, monkeypatch):
 
 def test_an_oserror_while_repeating_round_one_keeps_its_request(loop, monkeypatch):
     loop.start()
-    loop.answer(loop.first())
-    before = (loop.folder() / "prompt.md").read_bytes()
+    loop.answer(loop.first("the original request"))
+    request = loop.folder() / str(loop.data()["rounds"][0]["request"]) / "request.md"
+    record = (loop.folder() / "loop.json").read_bytes()
+    original = reviewloop.atomic_write_json
 
     def fail(*args, **kwargs):
         raise OSError("disk full")
 
     monkeypatch.setattr(reviewloop, "atomic_write_json", fail)
     assert loop.run("--file", loop.file("another", "another request"))["status"] == "internal_error"
-    assert (loop.folder() / "prompt.md").read_bytes() == before
-    assert not (loop.folder() / ".prompt.new").exists()
+    assert (loop.folder() / "loop.json").read_bytes() == record
+    assert request.read_bytes() == b"the original request"
+    monkeypatch.setattr(reviewloop, "atomic_write_json", original)
+    [mate] = loop.further(2)["teammates"]
+    assert Path(mate["argv"][2], "prompt.md").read_bytes().endswith(b"the original request")
 
 
 def test_an_oserror_in_round_one_writes_no_request(loop, monkeypatch):
@@ -642,6 +741,23 @@ def test_an_oserror_in_round_one_writes_no_request(loop, monkeypatch):
     assert loop.run("--file", loop.file("request", "r"))["status"] == "internal_error"
     assert not (loop.folder() / "loop.json").exists()
     assert not [p for p in loop.folder().glob("*") if p.is_dir()]
+
+
+def test_an_oserror_while_repeating_a_round_gives_its_commands_back(loop, monkeypatch):
+    answered(loop)
+    second = loop.further(2, 1)
+    record = (loop.folder() / "loop.json").read_bytes()
+    original = reviewloop.atomic_write_json
+
+    def fail(*args, **kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(reviewloop, "atomic_write_json", fail)
+    assert loop.run("--round", "2")["status"] == "internal_error"
+    monkeypatch.setattr(reviewloop, "atomic_write_json", original)
+    assert (loop.folder() / "loop.json").read_bytes() == record
+    # the failed call removed the snapshot, so the commands run elsewhere
+    assert [run.returncode for run in loop.answer({**second, "cwd": str(loop.agent.worktree)})] == [0, 0]
 
 
 def test_a_task_ended_meanwhile_is_refused(loop):
@@ -704,6 +820,14 @@ def test_a_teammate_still_running_is_ended_before_the_deletion(loop):
     finally:
         process.kill()
         process.wait()
+
+
+def test_the_deletion_withdraws_a_request_never_started(loop):
+    loop.start()
+    result = loop.first()
+    assert reviewloop.delete_sessions(loop.task_folder()) is True
+    assert [run.returncode for run in loop.answer(result)] == [1, 1]
+    assert not list(loop.folder().glob("*/output.log"))
 
 
 def test_a_survivor_keeps_the_conversations_for_a_retry(loop, monkeypatch):

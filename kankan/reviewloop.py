@@ -1,15 +1,16 @@
 """The team review loop of an implementation (teamreview-loop T§3–§6): the rounds a card may have, who is asked in each,
 the record of the requests, and the deletion of the teammates' conversations.
 
-A loop belongs to one task and lives in ``<gcd>/kankan/partners/<instance>/<task_id>/teamreview/``: ``prompt.md`` (the
-request of every new look), ``loop.json`` (the rounds and the conversations) and one numbered folder per request
-(``prompt.md``, and ``output.log``, ``report.md``, ``export.json`` and ``exit`` once it ran). ``loop.json`` is written
-under the instance's partner lock."""
+A loop belongs to one task and lives in ``<gcd>/kankan/partners/<instance>/<task_id>/teamreview/``: ``loop.json`` (the
+rounds and the conversations) and one numbered folder per request (``prompt.md``; ``started`` once it ran or was
+withdrawn; ``output.log``, ``report.md``, ``export.json`` and ``exit`` once it ran; ``request.md``, the request of every
+new look, in one folder of round 1). ``loop.json`` is written under the instance's partner lock."""
 
 from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shutil
 import uuid
 from dataclasses import dataclass, field
@@ -76,7 +77,7 @@ def options(record: Record, task_folder: Path, round_number: Optional[int], prom
     wanted: dict[int, Path] = {}
     for value in checks:
         name, separator, path = value.partition("=")
-        if not separator or not path or not (name.isascii() and name.isdigit()):
+        if not separator or not path or not re.fullmatch("[0-9]{1,9}", name):
             raise _usage(messages.TEAMREVIEW_CHECK_USAGE.format(value=value))
         conversation = int(name)
         if conversation not in asked:
@@ -110,14 +111,20 @@ def _numbered(folder: Path) -> list[Path]:
 
 
 def _answered(folder: Path, request: Mapping[str, Any]) -> bool:
-    """Whether the request ran to a successful end with an answer. The output of a template with ``{report}`` holds
-    events also when there is no answer."""
-    directory = folder / str(request["folder"])
+    """Whether the request gave an answer: the wrapper records 0 only for a successful command with one."""
     try:
-        return (directory / "exit").read_text(encoding="ascii").strip() == "0" and bool(
-            (directory / ("report.md" if request["report"] else "output.log")).read_bytes().strip())
+        return (folder / str(request["folder"]) / "exit").read_text(encoding="ascii").strip() == "0"
     except (OSError, ValueError):
         return False
+
+
+def _claim(directory: Path) -> bool:
+    """Withdraw a request, so that the wrapper refuses to run it; False when it ran already or was withdrawn."""
+    try:
+        (directory / "started").mkdir(mode=0o700)
+    except FileExistsError:
+        return False
+    return True
 
 
 def _find_session(folder: Path, conversation: dict[str, Any]) -> Optional[str]:
@@ -179,12 +186,17 @@ def _why_not_continued(folder: Path, conversation: dict[str, Any], last: Mapping
         return messages.TEAMREVIEW_NOT_SELECTED
     if name in candidates.reasons:
         return candidates.reasons[name]
-    if not candidates.adapters[harness].teamreview_continue:
+    template = candidates.adapters[harness].teamreview_continue
+    if not template:
         return messages.TEAMREVIEW_NOT_CONTINUABLE.format(harness=harness)
+    if shutil.which(template[0]) is None:
+        return messages.TEAMREVIEW_NOT_INSTALLED.format(harness=harness)
     if not _answered(folder, last):
         return messages.TEAMREVIEW_NOT_ANSWERED
     if conversation["session_deleted"] or _find_session(folder, conversation) is None:
         return messages.TEAMREVIEW_NOT_KEPT
+    if conversation["discarded"]:
+        return messages.TEAMREVIEW_DISCARDED
     return None
 
 
@@ -215,6 +227,18 @@ def _write_private(path: Path, *parts: bytes) -> None:
         handle.writelines(parts)
 
 
+def _store_env(conversation: Mapping[str, Any]) -> list[str]:
+    """The start of a command that uses the recorded session store whatever the environment it runs in. The variable is
+    removed when it was not set: naming the default folder is not the same for Claude Code, which then looks for its
+    settings file elsewhere."""
+    if conversation["session_store"] is None:
+        return []
+    variable = partners.SESSION_STORES[conversation["harness"]][0]
+    if conversation["store_set"]:
+        return ["env", f"{variable}={conversation['session_store']}"]
+    return ["env", "-u", variable]
+
+
 class _Writer:
     """The new requests of a round: their folders, and their entries in ``data``, which the caller publishes."""
 
@@ -243,10 +267,10 @@ class _Writer:
         command = expand(template, model=agent_type.model, effort=agent_type.effort, session=session,
                          partner_session=session, report=str(directory / "report.md"),
                          export=str(directory / "export.json"))
-        self.entries.append({"conversation": conversation["number"], "role": role, "folder": number,
-                             "report": partners.has_placeholder(template, "report")})
-        self.round.requests.append(Request(agent_type, role, conversation["number"],
-                                           ["bash", str(WRAPPER), str(directory), "--", *command]))
+        answer = "report.md" if partners.has_placeholder(template, "report") else "output.log"
+        self.entries.append({"conversation": conversation["number"], "role": role, "folder": number})
+        self.round.requests.append(Request(agent_type, role, conversation["number"], [
+            "bash", str(WRAPPER), str(directory), answer, "--", *_store_env(conversation), *command]))
 
     def _conversation(self, agent_type: AgentType, adapter: Adapter, folder: int) -> dict[str, Any]:
         keep = adapter.teamreview_keep
@@ -257,7 +281,9 @@ class _Writer:
             "effort": agent_type.effort, "worktree": str(self.snapshot), "kept": bool(keep),
             "session": str(uuid.uuid4()) if partners.has_placeholder(keep, "partner_session") else None,
             "lead_session": os.environ.get(adapter.session_env) if adapter.session_env else None,
-            "session_store": str(store) if store is not None else None, "session_deleted": False,
+            "session_store": str(store) if store is not None else None,
+            "store_set": store is not None and bool(os.environ.get(partners.SESSION_STORES[agent_type.harness][0])),
+            "session_deleted": False, "discarded": False,
         }
         self.data["conversations"].append(entry)
         return entry
@@ -273,28 +299,34 @@ def record_round(ctx: AgentContext, options: Options, candidates: Candidates, sn
     with partners.partner_lock(paths, ctx.instance):
         partners.check_start_owner(ctx, task_id, task_folder)
         data = _load(folder)
-        earlier = data["rounds"][:options.round - 1]
+        earlier, dropped = data["rounds"][:options.round - 1], data["rounds"][options.round - 1:]
+        conversations = {c["number"]: c for c in data["conversations"]}
         writer = _Writer(folder, data, candidates, snapshot, preambles)
-        continued = []
-        for number in checks:
-            conversation = next(c for c in data["conversations"] if c["number"] == number)
-            last = [r for r in earlier[-1]["requests"] if r["conversation"] == number][-1]
-            reason = _why_not_continued(folder, conversation, last, candidates)
-            if reason is None:
-                continued.append(conversation)
-            else:
-                writer.round.not_continued.append({"conversation": number, "type": conversation["type"],
-                                                   "reason": reason})
         available = candidates.available
-        if not available:
-            return writer.round  # a conversation is continued only with an available teammate: nobody can be asked
-        pending = folder / ".prompt.new"
-        previous: Optional[bytes] = None  # the replaced request of a repeated round 1
+        withdrawn: list[Path] = []
         try:
+            if available:
+                for request in (request for entry in dropped for request in entry["requests"]):
+                    directory = folder / str(request["folder"])
+                    if _claim(directory):
+                        withdrawn.append(directory)
+                    else:  # its harness conversation may hold an exchange that is no longer part of the loop
+                        conversations[request["conversation"]]["discarded"] = True
+            continued = []
+            for number in checks:
+                conversation = conversations[number]
+                last = [r for r in earlier[-1]["requests"] if r["conversation"] == number][-1]
+                reason = _why_not_continued(folder, conversation, last, candidates)
+                if reason is None:
+                    continued.append(conversation)
+                else:
+                    writer.round.not_continued.append({"conversation": number, "type": conversation["type"],
+                                                       "reason": reason})
+            if not available:
+                return writer.round  # a conversation is continued only with an available teammate: nobody can be asked
             folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+            entry: dict[str, Any] = {"requests": writer.entries}
             if prompt is not None:
-                pending.unlink(missing_ok=True)
-                _write_private(pending, prompt)
                 if fixes is not None:
                     k = options.returns
                     writer.add(available[(k - 1) % len(available)], "fixes", fixes)
@@ -302,24 +334,21 @@ def record_round(ctx: AgentContext, options: Options, candidates: Candidates, sn
                 else:
                     for agent_type in available:
                         writer.add(agent_type, "new", prompt)
+                # in a folder of its own round, so that ``loop.json`` publishes the two together
+                _write_private(writer.created[0] / "request.md", prompt)
+                entry["request"] = int(writer.created[0].name)
             else:
                 for conversation in continued:
                     writer.add(candidates.selected[conversation["type"]], "check", checks[conversation["number"]],
                                conversation)
-                writer.add(_new_look(folder, data, earlier, available), "new", (folder / "prompt.md").read_bytes())
-            data["rounds"] = [*earlier, {"requests": writer.entries}]
-            if prompt is not None:
-                # before ``loop.json``, whose write publishes the round: a later round never misses its request
-                saved = folder / "prompt.md"
-                previous = saved.read_bytes() if saved.exists() else None
-                os.replace(pending, saved)
+                writer.add(_new_look(folder, data, earlier, available), "new",
+                           (folder / str(earlier[0]["request"]) / "request.md").read_bytes())
+            data["rounds"] = [*earlier, entry]
             atomic_write_json(folder / "loop.json", data)
         except BaseException as err:
-            with contextlib.suppress(OSError):
-                pending.unlink(missing_ok=True)
-                if previous is not None:
-                    _write_private(pending, previous)
-                    os.replace(pending, folder / "prompt.md")
+            for directory in withdrawn:
+                with contextlib.suppress(OSError):
+                    (directory / "started").rmdir()
             for directory in writer.created:
                 shutil.rmtree(directory, ignore_errors=True)
             if isinstance(err, OSError):
@@ -339,8 +368,11 @@ def delete_sessions(task_folder: Path) -> bool:
     """End the teammates still running and delete the kept conversations; False when something is left for a retry. The
     caller holds the partner lock."""
     folder = task_folder / FOLDER
+    requests = _numbered(folder)
+    for directory in requests:  # before looking for the teammates: one that starts later is refused by the wrapper
+        _claim(directory)
     # a live teammate could write its conversation again after the deletion
-    survivors = [pid for directory in _numbered(folder) if not (directory / "exit").exists()
+    survivors = [pid for directory in requests if not (directory / "exit").exists()
                  for pid in _end_teammate(directory)]
     if survivors:
         return False
