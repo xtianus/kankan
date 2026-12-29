@@ -6,7 +6,7 @@ The developer guide explains how to create a custom Trello Power-Up named `kanka
 
 ## 2. Card details presence
 
-Presence covers members with write access who open card details in the Trello desktop web client with the Power-Up running. Observers and clients that cannot run the Power-Up or write its shared data produce no signal. The guide names the browser it verifies and explains any limitations for background tabs.
+Presence covers members with write access who open card details in the Trello desktop web client with the Power-Up running. Observers and clients that cannot run the Power-Up produce no signal. The guide names the browser it verifies and explains any limitations for background tabs.
 
 The reader returns the exact IDs of cards with at least one active view. Concurrent opens and closes do not erase other views. It returns each ID once and can represent at least three simultaneous views across at least two cards. The signal is limited to the enabled board and contains no viewer identity or card contents.
 

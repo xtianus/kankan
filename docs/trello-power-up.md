@@ -1,0 +1,45 @@
+# Set up the kankan Trello Power-Up
+
+The optional **kankan** Power-Up lets a board poller read the IDs of cards whose details are open in the Trello desktop web client. The setup uses a GitHub Pages site for the Trello frames and a Cloudflare Worker for temporary presence. The installed kankan CLI does not consume this signal. The [Python example](examples/poll-trello-presence.py) shows how a poller can read it alongside a normal board snapshot.
+
+Use a disposable board for setup and verification. You need a board owner who can create and enable apps in its workspace, a separate writer and read-only observer for validation, and the separate [kankan bot account](developer-manual.md#32-api-key-and-token) that reads board snapshots. The workspace app that renders the Power-Up is separate from the bot's API-only app.
+
+## 1. Reserve the Pages URL and create the Trello app
+
+1. Choose a GitHub repository for the static site. For a project site, reserve the base URL `https://OWNER.github.io/REPOSITORY/` and use the exact origin `https://OWNER.github.io` in the Worker. Set the repository's **Settings → Pages** publishing source to the site branch and choose the root folder. Publish the contents of the static example directly at that root. See [GitHub Pages publishing sources](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site).
+2. As the board owner, open [Trello app administration](https://trello.com/apps/admin) and create an app named **kankan** with Power-Up capabilities. Select the disposable board's workspace. Enter the absolute HTTPS URL of the published `index.html` connector page as the iframe connector URL.
+3. Enable **Card Back Section** in the app's capabilities and record the full Power-Up ID from the app administration page. The connector uses the [card-back-section capability](https://developer.atlassian.com/cloud/trello/power-ups/capabilities/card-back-section/) to load a small frame with a presence notice.
+
+## 2. Deploy the presence Worker
+
+The [service example](examples/trello-presence-service/) uses a Worker and a WebSocket Durable Object. Use Node.js 22 or later and npm with your Cloudflare developer account. Deploy a separate instance for each board you configure.
+
+1. In the service example directory, run `npm ci`. Set `BOARD_ID` to the board's full 24-character ID, `POWER_UP_ID` to the full app ID, and `PAGES_ORIGIN` to the exact Pages origin with no path or trailing slash. Keep the Durable Object binding and migration in the supplied Wrangler configuration. Run `npx wrangler deploy` to create the Worker and its Durable Object. The endpoints require the secrets in the next two steps.
+2. Obtain a read-scoped Trello token for a dedicated service identity with access to the board's memberships and enabled Power-Ups. For a Trello API key, request a token at `https://trello.com/1/authorize?expiration=never&scope=read&response_type=token&name=kankan-presence&key=<key>`. The token follows that identity's board access, so limit the boards the identity can access. Set `TRELLO_API_KEY` and `TRELLO_API_TOKEN` through the interactive `npx wrangler secret put NAME` command, substituting each secret's name.
+3. On the machine holding the bot token, call `presence_bearer(bot_token, board_id, power_up_id)` from the Python example. Transfer the result privately to the Worker as `PRESENCE_BEARER` using the same interactive secret command. Recompute and replace that secret when the bot token changes. Keep both values out of terminals that record command history and out of shared logs.
+4. Record the deployment's HTTPS origin for polling and the corresponding WSS origin for the browser. Consult [Cloudflare's WebSocket Durable Object example](https://developers.cloudflare.com/durable-objects/examples/websocket-hibernation-server/) and [Wrangler secrets](https://developers.cloudflare.com/workers/configuration/secrets/) for deployment details.
+
+The browser authenticates each view with a short-lived [Trello JWT](https://developer.atlassian.com/cloud/trello/power-ups/client-library/t-jwt/). The Worker checks board access and app enablement, and it keeps a separate connection for each view. The service uses server-issued heartbeat deadlines, so a failed browser or connection cannot leave a permanent record. The presence signal is advisory.
+
+## 3. Publish and enable the Power-Up
+
+Copy only the files in [the static example directory](examples/trello-power-up/) to the Pages publishing source. Set `PRESENCE_ORIGIN` in `config.js` to your WSS origin. Keep the relative asset paths and publish over HTTPS. Confirm the iframe connector URL from step 1 loads and that the browser can fetch the scripts and section icon under the project path. Publish only public settings. The Trello REST credentials and polling bearer belong on the Worker and polling host as described above.
+
+Open the disposable board as owner, select **Power-Ups → Add Power-Ups**, and add **kankan** from the workspace's custom apps. Open a card and check that the kankan section appears. See [Trello's board enablement guide](https://support.atlassian.com/trello/docs/enabling-power-ups/).
+
+## 4. Read presence alongside the board snapshot
+
+Copy the Python example as `poll_trello_presence.py` next to your board poller so it can be imported as a module. Call `read_open_cards(service_origin, board_id, power_up_id, bot_token, current_card_ids)` once per normal board poll. Pass the Worker's HTTPS origin and the non-archived card IDs from the current board snapshot. The example makes one HTTPS request with a short socket timeout and intersects the result with those IDs.
+
+An empty set means the read succeeded with no matching open cards. `None` means presence is unavailable for this poll. Discard any prior result and continue normal board polling with the project's configured `poll_seconds` interval.
+
+## 5. Verify on the disposable board
+
+Live deployment and browser timing checks are pending. Record the browser and version, configured poll interval, elapsed time for each case, and any background-tab limitations before relying on the example. For measurements, inspect the endpoint from the polling host in addition to observing the normal poll so that you can distinguish service delay from the wait for the next poll.
+
+1. Open a card as a signed-in writer with the board already loaded. Confirm the endpoint returns that exact ID within five seconds, and the next successful normal poll reflects it. Close the card details while leaving the board loaded and verify the ID is removed within 25 seconds. Reopen it and verify it returns. Repeat as the observer and check that the observer adds no presence.
+2. Open two different cards in separate tabs and one of those cards in a second writer's session. Verify that three views produce two IDs. Close the first view of the duplicated card and confirm both IDs remain. Close its last view and confirm only that card's ID clears.
+3. Close details while authentication is in flight. Confirm the view is absent after the close deadline. Force-stop a browser with details open and confirm the ID clears within 60 seconds of the interruption plus one successful poll. Repeat with a network cut, then reconnect while details are still open and confirm presence returns. Repeat after backgrounding or suspending a tab and bringing it back.
+4. Disable the app and confirm that views expire and the poll gives an empty result. Check that regular board polling continues. Try an unconfigured board, the wrong Power-Up ID, and an unavailable Worker. Each failed read should produce `None`. For a readable board without the app enabled, verify that it cannot produce presence.
+
+If the section does not appear, check the workspace, app capability and connector URL. If the section appears but the reader is empty, check the browser's WebSocket connection, the configured exact origin, writer status, and the service identity's permission to read the board and its enabled apps. For a refused read, check the board and app IDs and regenerate the Worker bearer from the current bot token. Keep raw tokens, JWTs and WebSocket frames containing JWTs out of diagnostic captures.

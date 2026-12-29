@@ -93,6 +93,8 @@ The key comes from a Trello *app* (formerly "Power-Up"); one app is enough for k
 
 Because the bot, a member of your test board ([section 3.1](#31-create-the-board)), owns the token, kankan's comments that mention you, and all comments on the cards you are a card member of, reach you as notifications, and in the live run of [section 3.5](#35-live-run-with-real-agents) you answer questions as a real user would. Trello does not let you reset an API key, so keep the token private; it stays valid until you revoke it from your Trello account settings.
 
+For the optional workspace app that reports open card details, see the [Trello Power-Up setup guide](trello-power-up.md).
+
 ### 3.3 Configure the tests
 
 The configuration stays outside the repository. Either create `~/.config/kankan/test.properties` (mode 600):

@@ -159,3 +159,9 @@ Strong-weak collaboration and partner test runs add no endpoint. Normalization c
 | I3 | MUST | Upload a text screen attachment, read attachments for reconciliation, create the two initially unticked Workflow checklist items on an Analysis fix card, and post idempotently marked source and refusal comments. | `POST /1/cards/{id}/attachments`; `GET /1/cards/{id}/attachments`; checklist endpoints C7–C8; comment endpoints M2–M3 |
 
 A probe on 2026-12-19 found no actions for label additions or removals; Inspector does not rely on label action history.
+
+## Optional Trello Power-Up presence example
+
+The [developer example](../docs/trello-power-up.md) depends on the Trello desktop web client rendering a signed `card-back-section` iframe with board and card context. The iframe requests a signed member JWT via `t.jwt()` and opens a WebSocket to the presence service. The example relies on closing the details stopping the iframe or closing its WebSocket. A server-side heartbeat deadline expires views when the browser stops responding, including when it cannot signal closure.
+
+The service needs Trello's JWT signing keys, B6 board memberships (including confirmed writer status), and [`GET /1/boards/{id}/boardPlugins`](https://developer.atlassian.com/cloud/trello/rest/api-group-boards/#api-boards-id-boardplugins-get) to check that the configured Power-Up is enabled. Its Trello credential has read scope. The poll example filters returned card IDs against the ordinary board snapshot. The installed CLI has no dependency on the example.
