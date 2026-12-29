@@ -499,7 +499,9 @@ def test_cleanup_record_must_match_the_authorized_supervisor(project, monkeypatc
         inspector_run.cleanup(project.paths, occ_id)
     assert (folder / "supervisor.json").exists()
     monkeypatch.setattr(procutil, "boot_id", lambda: "new-boot")
-    assert inspector_run.poll(project, occ_id) == "exited"
-    assert inspectorstate.load(project.paths).occurrences[occ_id].wait is None
+    assert inspector_run.poll(project, occ_id) == "reserved"
+    resumed = inspectorstate.load(project.paths).occurrences[occ_id]
+    assert resumed.attempt.suspended and not resumed.retried
+    assert resumed.wait is None
     inspector_run.cleanup(project.paths, occ_id)
     assert not folder.exists()
