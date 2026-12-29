@@ -175,11 +175,13 @@ def test_fast_window_default_and_explicit_overrides(main):
     assert tune.Settings.load(main).get("fast_window_seconds") == 60
     put(main, COMMITTED, "fast_window_seconds=30\n")
     assert tune.Settings.load(main).get("fast_window_seconds") == 30
-    put(main, LOCAL, "fast_window_seconds=0\n")
-    assert tune.Settings.load(main).get("fast_window_seconds") == 0
     put(main, COMMITTED, "fast_window_seconds=0\n")
+    assert tune.Settings.load(main).get("fast_window_seconds") == 0
     put(main, LOCAL, "fast_window_seconds=30\n")
     assert tune.Settings.load(main).get("fast_window_seconds") == 30
+    put(main, COMMITTED, "fast_window_seconds=30\n")
+    put(main, LOCAL, "fast_window_seconds=0\n")
+    assert tune.Settings.load(main).get("fast_window_seconds") == 0
 
 
 def test_local_overrides_committed_and_duplicate_key_reported(main):
