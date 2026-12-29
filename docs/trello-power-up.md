@@ -8,7 +8,7 @@ Use a disposable board for setup and verification. You need a board owner who ca
 
 ### Configure GitHub Pages from `main`
 
-Use the `xtianus/kankan` repository or a fork. Keep the website at `site/index.html`, the static Power-Up files under `site/power-up/`, and the manuals in `docs/`. In **Settings → Pages → Build and deployment**, set **Source** to **GitHub Actions**. [GitHub Pages publishing options](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+In [`xtianus/kankan`](https://github.com/xtianus/kankan), keep the website at `site/index.html`, the static Power-Up files under `site/power-up/`, and the manuals in `docs/`. In the repository’s **Settings → Pages → Build and deployment**, set **Source** to **GitHub Actions**. [GitHub Pages publishing options](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
 
 Save this workflow as `.github/workflows/pages.yml`.
 
@@ -53,7 +53,7 @@ The workflow deploys when changes to `site/` or the workflow reach `main`. You c
 ### Create the Trello app
 
 1. As the board owner, open [Trello app administration](https://trello.com/apps/admin) and create an app named **kankan** with Power-Up capabilities. Select the disposable board's workspace.
-2. Enter `https://xtianus.github.io/kankan/power-up/index.html` as the iframe connector URL. For a fork, use `https://OWNER.github.io/REPOSITORY/power-up/index.html`. Use only the origin for the Worker's `PAGES_ORIGIN`, for example `https://xtianus.github.io`.
+2. Enter `https://xtianus.github.io/kankan/power-up/index.html` as the iframe connector URL. Use `https://xtianus.github.io` for the Worker’s `PAGES_ORIGIN`.
 3. Enable **Card Back Section** in the app's capabilities and record the full Power-Up ID from the app administration page. The connector uses the [card-back-section capability](https://developer.atlassian.com/cloud/trello/power-ups/capabilities/card-back-section/) to load a small frame with a presence notice.
 
 ## 2. Deploy the presence Worker
