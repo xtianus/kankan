@@ -6,7 +6,6 @@ kankan coordinates Claude Code and Codex agents on a shared Trello board. An ana
 
 - Linux, Python ≥ 3.10 with virtual environments, Git ≥ 2.38, tmux ≥ 3.2 and pipx ≥ 1.1; Claude Code and/or Codex CLI installed and logged in. Install both agent CLIs for the workflow where an agent of the other type reviews each implementation.
 - A Trello account, an API key and a token (see [section 3](#3-binding-a-project-to-a-board)).
-- For the Inspector ([section 5.7](#57-inspector-fix-cards)), bubblewrap (`bwrap`) able to create unprivileged sandboxes; see [Bubblewrap for the Inspector](#bubblewrap-for-the-inspector).
 - On systems using systemd, `KillUserProcesses=no` in logind lets tmux sessions survive logout. Enable lingering if agents must start at boot before you log in (see [section 9.1](#91-starting-at-boot)).
 
 ### 1.1 Install the required software
@@ -52,24 +51,6 @@ Run the corresponding login command to sign in or change accounts.
 claude auth login
 codex login
 ```
-
-#### Bubblewrap for the Inspector
-
-The Inspector runs its agent inside a bubblewrap sandbox that shows it only the system's programs and configuration and the files prepared for the inspection: your home folder, your other projects and data folders are not there. kankan does not use an agent type for inspections when the sandbox cannot be created, and `kankan status` shows the inspection waiting with the reason: bubblewrap is not installed, or it cannot create the sandbox on this machine. You need bubblewrap only if you turn the Inspector on. Install it and check that it can create a sandbox:
-
-```bash
-sudo apt install bubblewrap
-bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true && echo ok
-```
-
-If the check prints `bwrap: Can't mount proc on /newroot/proc: Operation not permitted`, the machine is usually an LXD or Incus container. The container's `/proc` has files mounted over it, and Linux then refuses the new `/proc` the sandbox needs. Allow nesting for the container on its host, restart it, then repeat the check inside it:
-
-```bash
-lxc config set <container> security.nesting true && lxc restart <container>        # LXD
-incus config set <container> security.nesting=true && incus restart <container>    # Incus
-```
-
-Outside a container, on Ubuntu 23.10 and later, the same check can fail with `Permission denied` when AppArmor restricts unprivileged user namespaces (`sysctl kernel.apparmor_restrict_unprivileged_userns` prints `1`). An AppArmor profile must then allow `bwrap` to create them: ask your administrator.
 
 ### 1.2 Check and configure the login PATH
 
@@ -359,6 +340,8 @@ To avoid waiting for the limit, tick `Reassign to another agent`, which kankan a
 ### 5.7 Inspector fix cards
 
 The Inspector is off by default. Set `inspector_enabled=yes` in `kankan.tune/config.properties` to turn it on. From then on, when kankan puts `Error` on a card in Analysis, Implementation, Review or Integration, it queues an inspection. An agent of another harness than the one that failed studies the error and prepares a fix card. A label you add by hand, a repeated report while the card already has `Error`, and errors on setting cards, control cards and Inspector fix cards start no inspection.
+
+The Inspector runs as your account using Claude Code or Codex with restricted tools and a private home and scratch directory. It receives a copy of the committed files and a brief with known secrets redacted. Its tools may also read files elsewhere on the machine that your account can access. Such content may reach the model provider, the Inspector's logs or the diagnosis it returns.
 
 The Inspector uses one of the Analysis agent types, with the model and effort of `Analysis Agents`. When none can run, it uses an Implementation type, and then any other configured type. It never uses the harness of the agent that failed. One inspection runs at a time per project, independently of the phases' capacity, and the source card keeps following its usual workflow. `kankan status` lists the queued and running inspections and the reason one waits, for example `HOLD` on the source card, no available agent type or a closed destination list.
 

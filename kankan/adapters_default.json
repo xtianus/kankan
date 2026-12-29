@@ -162,10 +162,10 @@
     "skills_dir": "~/.claude/skills",
     "inspector": [
       "claude", "-p", "--no-session-persistence", "--model", "{model}", "--effort", "{effort}",
-      "--permission-mode", "plan", "--disallowedTools", "Edit,Write,NotebookEdit,Bash,WebFetch,WebSearch",
+      "--permission-mode", "plan", "--tools", "Read,Glob,Grep",
       "--setting-sources", "", "--strict-mcp-config"
     ],
-    "inspector_home": {"env": "HOME", "files": [".claude/.credentials.json"], "from": "~"},
+    "inspector_home": {"env": "CLAUDE_CONFIG_DIR", "files": [".credentials.json"]},
     "teamreview_unsaved": [
       "--no-session-persistence"
     ],
@@ -453,7 +453,8 @@
     "maker": "openai",
     "skills_dir": "~/.codex/skills",
     "inspector": [
-      "codex", "exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never",
+      "codex", "-a", "never", "exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never",
+      "-c", "features.apps=false", "-c", "features.plugins=false",
       "--model", "{model}", "-c", "model_reasoning_effort=\"{effort}\"", "-"
     ],
     "teamreview_unsaved": [
