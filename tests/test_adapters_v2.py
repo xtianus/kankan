@@ -1127,7 +1127,7 @@ def test_inspector_templates(tmp_path):
 
 def test_inspector_home_is_validated_like_the_model_check_home(tmp_path):
     claude = load_adapter(project(tmp_path, {}), "claude")
-    assert claude.inspector_home == {"env": "HOME", "files": [".claude/.credentials.json"], "from": "~"}
+    assert claude.inspector_home == {"env": "CLAUDE_CONFIG_DIR", "files": [".credentials.json"]}
     for value in ({"env": "1bad"}, {"env": "HOME", "files": ["../x"]}, {"env": "HOME", "files": ["/etc/x"]},
                   {"env": "HOME", "from": 3}):
         with pytest.raises(Exception):

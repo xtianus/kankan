@@ -2223,10 +2223,7 @@ def _execute(ctx: Ctx, tmux: Tmux, say: Callable[[str], None], local: LocalPlan,
     local_left = [messages.DESTROY_LEFT_LOCAL]
     try:
         try:
-            if inspectorstate.exists(ctx.paths):
-                for occ in inspectorstate.load(ctx.paths).ordered():
-                    if occ.attempt is not None:
-                        inspector_run.stop_paths(ctx.paths, occ.id)
+            _stop_inspectors(ctx.paths)
         except (OSError, KankanError) as err:
             raise _Stop(str(err), local_left) from None
         if board is not None:
@@ -2318,6 +2315,38 @@ def _rest_left(targets: List[Worktree], refs: Dict[str, str]) -> List[str]:
         items.append(messages.DESTROY_LEFT_REFS.format(count=len(refs)))
     return items + [messages.DESTROY_LEFT_LOCAL]
 
+
+def _stop_inspectors(paths: Paths) -> None:
+    """Stop every Inspector attempt before state removal, trying them all and preserving unconfirmed cleanups."""
+    if not inspectorstate.exists(paths):
+        return
+    errors: list[Exception] = []
+    try:
+        occurrences = inspectorstate.load(paths).ordered()
+    except (OSError, KankanError) as err:
+        errors.append(err)
+    else:
+        for occ in occurrences:
+            if occ.attempt is None:
+                continue
+            try:
+                inspector_run.stop_paths(paths, occ.id)
+            except (OSError, KankanError) as err:
+                if str(err) == inspector_run.CLEANUP_WAIT:
+                    def mark(journal: inspectorstate.Journal) -> None:
+                        current = journal.occurrences.get(occ.id)
+                        if current is not None:
+                            current.wait = inspector_run.CLEANUP_WAIT
+                    try:
+                        inspectorstate.update(paths, mark)
+                    except (OSError, KankanError):
+                        pass  # the stop error itself decides; destroy never hides it behind a journal failure
+                errors.append(err)
+    if not errors:
+        return
+    if len(errors) == 1:
+        raise errors[0]
+    raise OSError("; ".join(str(err) for err in errors))
 
 # --- report ---
 
