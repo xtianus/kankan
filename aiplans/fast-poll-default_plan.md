@@ -21,4 +21,5 @@ Checked against `kankan-agents` at `6dbacf2`. The timing implementation already 
 - `kankan/VERSION`
 - `kankan/tune.py`
 - `tests/test_fastpoll.py`
+- `tests/test_status.py`
 - `tests/test_tune_settings.py`
