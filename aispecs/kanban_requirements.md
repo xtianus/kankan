@@ -159,3 +159,7 @@ Strong-weak collaboration and partner test runs add no endpoint. Normalization c
 | I3 | MUST | Upload a text screen attachment, read attachments for reconciliation, create the two initially unticked Workflow checklist items on an Analysis fix card, and post idempotently marked source and refusal comments. | `POST /1/cards/{id}/attachments`; `GET /1/cards/{id}/attachments`; checklist endpoints C7–C8; comment endpoints M2–M3 |
 
 A probe on 2026-12-19 found no actions for label additions or removals; Inspector does not rely on label action history.
+
+## Optional Trello Power-Up probe
+
+The [developer manual's probe](../docs/developer-manual.md#10-trello-power-up) uses Trello's desktop web client to render a signed `card-back-section` iframe with card context. A board writer can use `t.set` to write a shared timestamp on the card. The bot can read the Power-Up identifier and shared card data in B3 with `cards=open&card_pluginData=true`; alternatively, Trello exposes `GET /1/cards/{id}/pluginData`. The current installed CLI does not use this probe. Automatic presence and its board requirements are for the [follow-up card](https://trello.com/c/yecoQbdR).

@@ -93,6 +93,8 @@ The key comes from a Trello *app* (formerly "Power-Up"); one app is enough for k
 
 Because the bot, a member of your test board ([section 3.1](#31-create-the-board)), owns the token, kankan's comments that mention you, and all comments on the cards you are a card member of, reach you as notifications, and in the live run of [section 3.5](#35-live-run-with-real-agents) you answer questions as a real user would. Trello does not let you reset an API key, so keep the token private; it stays valid until you revoke it from your Trello account settings.
 
+For the optional workspace app that reports open card details, see the [Trello Power-Up chapter](#10-trello-power-up).
+
 ### 3.3 Configure the tests
 
 The configuration stays outside the repository. Either create `~/.config/kankan/test.properties` (mode 600):
@@ -303,3 +305,30 @@ The local tests cannot reach GitHub or a clean machine. Check these by hand at t
 - [ ] **14, publishing.** Merge the version into the local `main` and run `deploy/bin/kkghrelease`. It shows the version and the notes, after `y` pushes `main` and the tag, waits and prints the address of the release. The release has its notes and both files. A merge into `main` without `kkghrelease` publishes nothing.
 - [ ] **1, installing.** In a fresh Ubuntu 24.04 container with Claude Code and Codex and no kankan, run the installation command of the [user manual](user-manual.md#2-installation). It ends with the installed version, `kankan --version` in a new login shell prints the latest release, `kankan doctor` finds the skills of both harnesses, and no clone of kankan is left.
 - [ ] **16, refused releases.** Push by hand a tag that does not match the version on `main`, and one on a commit outside `main`. The workflow fails, nothing is published and the installation command still installs the previous release. Delete the tags afterwards. To check that a version the installation script cannot install is not published, do it in a fork, since it needs a broken `main`.
+
+## 10. Trello Power-Up
+
+The optional **kankan** Power-Up uses GitHub Pages for its browser files and Trello’s shared Power-Up data for the card signal. This chapter covers the one-write probe. Automatic refresh, expiry and consumption by the installed CLI are tracked in the [card presence implementation card](https://trello.com/c/yecoQbdR).
+
+Use a disposable Trello board. The board owner creates and enables the Power-Up in the Workspace that owns the board. The separate kankan bot account reads the probe data using its [existing API credentials](#32-api-key-and-token).
+
+### 10.1 GitHub Pages
+
+In `xtianus/kankan`, the static Power-Up files live under [`site/power-up/` on `main`](https://github.com/xtianus/kankan/tree/main/site/power-up). The project website can use `site/index.html`. Under **Settings → Pages → Build and deployment**, set **Source** to **GitHub Actions**. The [Pages workflow](https://github.com/xtianus/kankan/blob/main/.github/workflows/pages.yml) publishes the contents of `site/` when changes land on `main`. It can also be run from the **Actions** tab.
+
+After deployment, confirm that the [iframe connector](https://xtianus.github.io/kankan/power-up/index.html) loads. Keep changes to the Power-Up’s HTML, scripts and icon together under `site/power-up/` so their relative URLs resolve.
+
+### 10.2 Create and enable the Trello app
+
+1. Open [Trello app administration](https://trello.com/apps/admin), choose **New**, and select **My app will use Power-Up capabilities**. Name the app **kankan**, select the disposable board’s Workspace, and fill in the author and contact fields. The private app is available on boards in that Workspace. [Trello app administration](https://developer.atlassian.com/cloud/trello/guides/power-ups/managing-apps/)
+2. Set **Iframe connector URL** to `https://xtianus.github.io/kankan/power-up/index.html`. To edit the URL later, use **Basic Information**.
+3. Leave the **OAuth 2.0** tab unconfigured. The probe uses the signed-in Trello member’s board permissions through the Power-Up client library. It requires no OAuth client ID, secret, callback URL or scopes. [Trello Power-Up storage and permissions](https://developer.atlassian.com/cloud/trello/power-ups/client-library/getting-and-setting-data/#write-permissions)
+4. In **Capabilities**, enable **Card Back Section** and record the full Power-Up ID. On the disposable board, select **Power-Ups → Add Power-Ups** and add **kankan** from the Workspace’s custom apps. [Trello board enablement](https://support.atlassian.com/trello/docs/enabling-power-ups/)
+
+### 10.3 Verify the probe
+
+1. Open an unarchived test card as a signed-in writer and click **Write test timestamp** in the kankan section.
+2. With the bot’s existing credentials, request `GET /1/boards/{id}?cards=open&card_pluginData=true`. Find the test card’s `pluginData` entry for the recorded Power-Up ID. Decode its JSON `value` and check for the Unix timestamp in milliseconds under `presenceProbeAt`. [Trello board API](https://developer.atlassian.com/cloud/trello/rest/api-group-boards/#api-boards-id-get)
+3. If the kankan section is missing, check the board’s Workspace, the app’s capabilities and the connector URL. If the timestamp is missing, check that the viewer can write to the card and the bot can read the board.
+
+See [the Trello knowledge base](../aiknowledge/trello.md#power-up-card-data) for the observed API behavior and the constraints that apply to automatic refresh.
