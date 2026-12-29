@@ -4,6 +4,8 @@ const ID = /^[0-9a-f]{24}$/;
 const HEARTBEAT_INTERVAL = 10000;
 const HEARTBEAT_LIFETIME = 20000;
 const AUTH_TIMEOUT = 5000;
+const MAX_PENDING = 32;
+const MAX_PENDING_PER_IP = 8;
 const encoder = new TextEncoder();
 const empty = (status) => new Response('', { status, headers: { 'Cache-Control': 'no-store' } });
 
@@ -28,7 +30,7 @@ export class Presence {
 		this.env = env;
 		this.keys = [];
 		this.keysFetched = 0;
-		this.keysAttempted = 0;
+		this.nextKeyFetch = 0;
 		this.keyRequest = null;
 		this.enabledCache = null;
 		this.enabledRequest = null;
@@ -49,11 +51,17 @@ export class Presence {
 			}
 			return Response.json({ boardId: this.env.BOARD_ID, cardIds: [...ids] }, { headers: { 'Cache-Control': 'no-store' } });
 		}
-		if (this.ctx.getWebSockets().length >= 256) return empty(503);
+		const source = request.headers.get('CF-Connecting-IP') || '';
+		const sockets = this.ctx.getWebSockets();
+		if (sockets.length >= 256) return empty(503);
+		const pending = sockets.map(socket => socket.deserializeAttachment()).filter(state => state && !state.cardId);
+		if (pending.length >= MAX_PENDING || pending.filter(state => state.source === source).length >= MAX_PENDING_PER_IP) {
+			return empty(429);
+		}
 		const [client, socket] = Object.values(new WebSocketPair());
 		this.ctx.acceptWebSocket(socket);
 		const now = Date.now();
-		this.challenge(socket, { deadline: now + AUTH_TIMEOUT }, now);
+		this.challenge(socket, { deadline: now + AUTH_TIMEOUT, source }, now);
 		if (await this.ctx.storage.getAlarm() === null) await this.ctx.storage.setAlarm(now + 5000);
 		return new Response(null, { status: 101, webSocket: client });
 	}
@@ -115,9 +123,14 @@ export class Presence {
 	async refreshKeys(force = false) {
 		const now = Date.now();
 		if (this.keyRequest) return this.keyRequest;
-		if ((!force && this.keys.length && now - this.keysFetched < 3600000) || now - this.keysAttempted < 60000) return;
-		this.keysAttempted = now;
-		this.keyRequest = this.fetchKeys().finally(() => { this.keyRequest = null; });
+		if ((!force && this.keys.length && now - this.keysFetched < 3600000) || now < this.nextKeyFetch) return;
+		this.keyRequest = this.fetchKeys().then(
+			() => { this.nextKeyFetch = Date.now() + 60000; },
+			(error) => {
+				this.nextKeyFetch = Date.now() + 2000;
+				throw error;
+			}
+		).finally(() => { this.keyRequest = null; });
 		return this.keyRequest;
 	}
 
@@ -166,6 +179,7 @@ export class Presence {
 				]);
 				if (!enabled) throw new Error('Disabled');
 				if (!Array.isArray(memberships) || !memberships.some(m => m.idMember === payload.idMember && m.unconfirmed === false && ['admin', 'normal'].includes(m.memberType))) throw new Error('Not a writer');
+				delete state.source;
 				state.cardId = data.cardId;
 				state.expiresAt = payload.exp * 1000;
 			} else if (data.type !== 'heartbeat' || !await this.enabled()) {

@@ -13,6 +13,7 @@
 	let candidate = null;
 	let retryTimer;
 	let refreshTimer;
+	let livenessTimer;
 	let backoff = 250;
 
 	function retry() {
@@ -85,15 +86,23 @@
 			active = null;
 			clearTimeout(refreshTimer);
 		}
-		if (stale(candidate)) {
+		const replacementStale = stale(candidate);
+		if (replacementStale) {
 			candidate.socket.close();
 			candidate = null;
 		}
-		if (!active) connect();
+		if (!active || replacementStale) retry();
+	}
+
+	// This timer only recovers a dead transport. The Worker controls expiry.
+	function start() {
+		connect();
+		livenessTimer = setInterval(resume, 5000);
 	}
 
 	window.addEventListener('pagehide', () => {
 		mounted = false;
+		clearInterval(livenessTimer);
 		clearTimeout(retryTimer);
 		retryTimer = undefined;
 		clearTimeout(refreshTimer);
@@ -105,11 +114,11 @@
 	window.addEventListener('pageshow', (event) => {
 		if (!event.persisted) return;
 		mounted = true;
-		resume();
+		start();
 	});
 	window.addEventListener('online', resume);
 	document.addEventListener('visibilitychange', () => {
 		if (!document.hidden) resume();
 	});
-	connect();
+	start();
 })();
