@@ -6,8 +6,54 @@ Use a disposable board for setup and verification. You need a board owner who ca
 
 ## 1. Reserve the Pages URL and create the Trello app
 
-1. Choose a GitHub repository for the static site. For a project site, reserve the base URL `https://OWNER.github.io/REPOSITORY/` and use the exact origin `https://OWNER.github.io` in the Worker. Set the repository's **Settings → Pages** publishing source to the site branch and choose the root folder. Publish the contents of the static example directly at that root. See [GitHub Pages publishing sources](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site).
-2. As the board owner, open [Trello app administration](https://trello.com/apps/admin) and create an app named **kankan** with Power-Up capabilities. Select the disposable board's workspace. Enter the absolute HTTPS URL of the published `index.html` connector page as the iframe connector URL.
+### Configure GitHub Pages from `main`
+
+Use the `xtianus/kankan` repository or a fork. Keep the website at `site/index.html`, the static Power-Up files under `site/power-up/`, and the manuals in `docs/`. In **Settings → Pages → Build and deployment**, set **Source** to **GitHub Actions**. [GitHub Pages publishing options](https://docs.github.com/en/pages/getting-started-with-github-pages/configuring-a-publishing-source-for-your-github-pages-site)
+
+Save this workflow as `.github/workflows/pages.yml`.
+
+```yaml
+name: Publish kankan site
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - '.github/workflows/pages.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/configure-pages@v5
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: ./site
+      - uses: actions/deploy-pages@v5
+        id: deployment
+```
+
+The workflow deploys when changes to `site/` or the workflow reach `main`. You can also run it from the **Actions** tab. The contents of `site/` become the root of the published site. [GitHub's static Pages workflow](https://github.com/actions/starter-workflows/blob/main/pages/static.yml)
+
+### Create the Trello app
+
+1. As the board owner, open [Trello app administration](https://trello.com/apps/admin) and create an app named **kankan** with Power-Up capabilities. Select the disposable board's workspace.
+2. Enter `https://xtianus.github.io/kankan/power-up/index.html` as the iframe connector URL. For a fork, use `https://OWNER.github.io/REPOSITORY/power-up/index.html`. Use only the origin for the Worker's `PAGES_ORIGIN`, for example `https://xtianus.github.io`.
 3. Enable **Card Back Section** in the app's capabilities and record the full Power-Up ID from the app administration page. The connector uses the [card-back-section capability](https://developer.atlassian.com/cloud/trello/power-ups/capabilities/card-back-section/) to load a small frame with a presence notice.
 
 ## 2. Deploy the presence Worker
@@ -23,7 +69,7 @@ The browser authenticates each view with a short-lived [Trello JWT](https://deve
 
 ## 3. Publish and enable the Power-Up
 
-Copy only the files in [the static example directory](examples/trello-power-up/) to the Pages publishing source. Set `PRESENCE_ORIGIN` in `config.js` to your WSS origin. Keep the relative asset paths and publish over HTTPS. Confirm the iframe connector URL from step 1 loads and that the browser can fetch the scripts and section icon under the project path. Publish only public settings. The Trello REST credentials and polling bearer belong on the Worker and polling host as described above.
+Copy only the files in [the static example directory](examples/trello-power-up/) to `site/power-up/`. Set `PRESENCE_ORIGIN` in `site/power-up/config.js` to your WSS origin. Keep the relative asset paths and push the files to `main`. Once the workflow succeeds, confirm the iframe connector URL from section 1 loads and that the browser can fetch the scripts and section icon under the project path. Publish only public settings. The Trello REST credentials and polling bearer belong on the Worker and polling host as described above.
 
 Open the disposable board as owner, select **Power-Ups → Add Power-Ups**, and add **kankan** from the workspace's custom apps. Open a card and check that the kankan section appears. See [Trello's board enablement guide](https://support.atlassian.com/trello/docs/enabling-power-ups/).
 
