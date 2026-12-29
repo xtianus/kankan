@@ -41,3 +41,4 @@ Run mypy and the tests required by the refreshed implementation workflow after c
 - aispecs/renormalize_spec_technical.md
 - aispecs/disabled-harness-normalization_spec_functional.md
 - aispecs/disabled-harness-normalization_spec_technical.md
+- aiknowledge/workflow.md

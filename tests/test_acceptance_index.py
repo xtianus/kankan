@@ -1211,7 +1211,7 @@ ACCEPTANCE = {
         14: ("settingtree_board:existing_board_upgrade_adds_switches_without_changing_values_or_commenting",
              "settingtree_board:existing_board_conversion_disables_a_stale_harness_up_left_out"),
         15: ("cardsections:agent_headings_and_instructions_accept_a_harness_disabled_everywhere",
-             "normalize:agent_items_follow_the_serving_harnesses"),
+             "normalize:agent_items_include_known_harnesses_in_every_phase"),
         16: ("skill_texts:user_manual_says_card_choices_are_temporary",),
     },
     "kankan-path": {
@@ -1386,8 +1386,8 @@ ACCEPTANCE = {
         12: ("agent_reports:moved_card_loses_error",),
     },
     "harness-items": {
-        1: ("normalize:agent_items_follow_the_serving_harnesses",),
-        2: ("normalize:agent_items_follow_the_serving_harnesses",),
+        1: ("normalize:agent_items_include_known_harnesses_in_every_phase",),
+        2: ("normalize:agent_items_include_known_harnesses_in_every_phase",),
         3: ("normalize:normalizing_again_keeps_the_items_naming_a_type",),
         4: ("choose_type:type_item_against_the_type_in_force",
             "agent_reports:tick_names_an_old_type"),
@@ -1471,8 +1471,8 @@ ACCEPTANCE = {
         7: ("doctor:doctor_cli_json_keeps_each_finding_on_one_line",),
     },
     "excluded-agents": {
-        1: ("normalize:agent_items_follow_the_serving_harnesses", "normalize:normalization_steps_and_stays"),
-        2: ("normalize:agent_items_follow_the_serving_harnesses",),
+        1: ("normalize:agent_items_include_known_harnesses_in_every_phase", "normalize:normalization_steps_and_stays"),
+        2: ("normalize:agent_items_include_known_harnesses_in_every_phase",),
         3: ("choose_type:do_not_use_items_exclude_their_harness",
             "agent_reports:excluded_review_waits_for_the_busy_agent_without_a_report"),
         4: ("choose_type:excluding_two_harnesses_leaves_the_third",),
@@ -1494,7 +1494,7 @@ ACCEPTANCE = {
         2: ("normalize:returning_card_without_hold_waits_then_goes_on_as_its_boxes_say",),
         3: ("normalize:changed_defaults_change_no_box_of_a_returning_card",),
         4: ("normalize:card_coming_back_from_anywhere_is_normalized_with_a_new_comment",),
-        5: ("normalize:returning_card_gets_the_boxes_of_a_harness_enabled_meanwhile",),
+        5: ("normalize:returning_legacy_card_gets_missing_exclusions",),
         6: ("normalize:copy_of_a_normalized_card_is_normalized_and_keeps_its_ticks",),
         7: ("normalize:renamed_option_keeps_the_tick_of_the_former_box",),
         8: ("normalize:waiting_card_is_left_alone_until_the_prefix_is_removed",),
@@ -1532,6 +1532,14 @@ ACCEPTANCE = {
         21: ("check_version:a_merged_branch_without_increments_is_listed_and_one_commit_covers_it",),
         22: ("check_version:an_invalid_or_missing_version_has_its_own_message",),
         23: ("check_version:analysis_and_review_pass_whatever_the_branch_contains",),
+    },
+    "disabled-harness-normalization": {
+        1: ("normalize:agent_items_include_known_harnesses_in_every_phase",),
+        2: ("normalize:agent_items_include_known_harnesses_in_every_phase",),
+        3: ("normalize:generated_review_exclusion_controls_assignment",),
+        4: ("normalize:returning_legacy_card_gets_missing_exclusions",),
+        5: ("normalize:missing_settings_and_optional_harness_inventory",),
+        6: ("normalize:missing_settings_and_optional_harness_inventory",),
     },
     "usage-reserve": {
         1: ("globalcommands:an_upgraded_card_gets_one_unticked_reserve_item_for_each_readable_harness",
@@ -1576,7 +1584,7 @@ SECTIONS = {'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills'
             'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4,
             'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'release-install': 7, 'renormalize': 6, 'usage-reserve': 8,
             'branch-check': 5, 'teamreview-loop': 9, 'force-start': 7, 'card-cost': 8,
-            'question-slots': 4}
+            'question-slots': 4, 'disabled-harness-normalization': 4}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

@@ -71,7 +71,7 @@ The consumers that read `configured` directly change as follows:
 | Consumer | New source |
 |---|---|
 | `dispatcher.context` `harnesses`, `offered`; `cardsections_feedback.targets`; `settings_setup.instructions_text` | every loaded harness |
-| `normalize.offered_items` | `serving` |
+| `normalize.offered_items` | project adapter inventory ([disabled-harness-normalization T§1](disabled-harness-normalization_spec_technical.md#1-inventory-and-item-names)) |
 | `dispatcher._obsolete` | `phase_types` alone |
 | `dispatcher.maxima`, used by `context` and `diag.status` | the saved maxima, plus `DEFAULT_MAX` for each serving harness that is not configured for the phase |
 | `doctor.configured_harnesses` | `harnesses_of(agents)` plus the harnesses with a type in force in `board-settings.json`, on the six cards |
@@ -80,7 +80,7 @@ The consumers that read `configured` directly change as follows:
 
 `DEFAULT_MAX` moves from `agents_up.py` to `boardsettings.py`, which the dispatcher already imports. After the upgrade, `doctor` may rewrite a generated autostart unit once, to add the directories of the other harnesses.
 
-**Fixed shortcuts.** `checklists.do_not_use_items` ([excluded-agents T§1](excluded-agents_spec_technical.md#1-offering-the-items)) adds no `claude` or `codex` shortcut for every phase. Such items would name harnesses that do not serve the phase, against F§7 and F§11 test 15.
+**Exclusion items.** Normalization offers an item for every known harness in each phase, including disabled harnesses ([disabled-harness-normalization T§1](disabled-harness-normalization_spec_technical.md#1-inventory-and-item-names)).
 
 **Dispatch reason.** `Context` gains `unserved`, the phases for which `serving` is empty. `dispatcher._allowed` answers `no agent type enabled` (`NO_TYPE`) for them before any other rule. When a harness serves the phase but its type cannot be used, the reasons stay as they are.
 

@@ -1,4 +1,4 @@
-# Normalization for disabled harnesses — technical specification (not implemented)
+# Normalization for disabled harnesses — technical specification
 
 Implements the [functional specification](disabled-harness-normalization_spec_functional.md). Supersedes the offer source in [workflow T§4.3](workflow_spec_technical.md#43-checklists), [harness-enable T§5](harness-enable_spec_technical.md#5-values-in-force) and [harness-items T§1](harness-items_spec_technical.md#1-offering-the-items). Uses the existing [workflow T§6](workflow_spec_technical.md#6-normalization) reconciliation protocol.
 

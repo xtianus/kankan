@@ -1,4 +1,4 @@
-# Normalization for disabled harnesses — functional specification (not implemented)
+# Normalization for disabled harnesses — functional specification
 
 [Card w6i3aH6a](https://trello.com/c/w6i3aH6a). Changes the options offered in [workflow F§4.3](workflow_spec_functional.md#43-card-checklists), [workflow F§5.1](workflow_spec_functional.md#51-normalization), [excluded-agents F§2–§3 and F§6](excluded-agents_spec_functional.md#2-the-items-kankan-offers) and [harness-enable F§7](harness-enable_spec_functional.md#7-where-the-enabled-harnesses-show).
 
