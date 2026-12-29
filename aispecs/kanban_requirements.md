@@ -160,8 +160,6 @@ Strong-weak collaboration and partner test runs add no endpoint. Normalization c
 
 A probe on 2026-12-19 found no actions for label additions or removals; Inspector does not rely on label action history.
 
-## Optional Trello Power-Up presence example
+## Optional Trello Power-Up probe
 
-The [developer example](../docs/trello-power-up.md) depends on the Trello desktop web client rendering a signed `card-back-section` iframe with board and card context. The iframe requests a signed member JWT via `t.jwt()` and opens a WebSocket to the presence service. The example relies on closing the details stopping the iframe or closing its WebSocket. A server-side heartbeat deadline expires views when the browser stops responding, including when it cannot signal closure.
-
-The service needs Trello's JWT signing keys, B6 board memberships (including confirmed writer status), and [`GET /1/boards/{id}/boardPlugins`](https://developer.atlassian.com/cloud/trello/rest/api-group-boards/#api-boards-id-boardplugins-get) to check that the configured Power-Up is enabled. Its Trello credential has read scope. The poll example filters returned card IDs against the ordinary board snapshot. The installed CLI has no dependency on the example.
+The [developer manual's probe](../docs/developer-manual.md#10-trello-power-up) uses Trello's desktop web client to render a signed `card-back-section` iframe with card context. A board writer can use `t.set` to write a shared timestamp on the card. The bot can read the Power-Up identifier and shared card data in B3 with `cards=open&card_pluginData=true`; alternatively, Trello exposes `GET /1/cards/{id}/pluginData`. The current installed CLI does not use this probe. Automatic presence and its board requirements are for the [follow-up card](https://trello.com/c/yecoQbdR).
