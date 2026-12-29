@@ -131,7 +131,7 @@ SETTINGS: list[Setting] = [
     _setting("Board polling", "wait_poll_seconds", "seconds, >= 5", "20", True, kind="int", minimum=5),
     _setting("Board polling", "settings_poll_seconds", "seconds, >= 5", "20", True, kind="int", minimum=5),
     _setting("Board polling", "fast_poll_seconds", "seconds, >= 1", "3", True, kind="int", minimum=1),
-    _setting("Board polling", "fast_window_seconds", "seconds, >= 0; 0 turns the fast-poll window off", "30", True,
+    _setting("Board polling", "fast_window_seconds", "seconds, >= 0; 0 turns the fast-poll window off", "60", True,
              kind="int", minimum=0),
     _setting("Board polling", "trello_timeout", "seconds, decimal, > 0", "5.0", True, kind="float"),
     _setting("Alerts", "alert_min_interval_minutes", "minutes, >= 0; 0 posts every occurrence", "5", True,
