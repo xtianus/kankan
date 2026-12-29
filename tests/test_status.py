@@ -276,7 +276,7 @@ def test_f9_12_status_lists_an_open_fast_poll_window_until_it_closes(project, fa
     window_seconds = project.settings.get("fast_window_seconds")
     data = diag.status(project)
     assert data["fast_poll"] == [{"card": card["id"], "name": "Analysis Agents",
-                                  "seconds_left": window_seconds - 11}]  # 18.5 s left, rounded up
+                                  "seconds_left": window_seconds - 11}]  # remaining seconds rounded up
     code, out, err = run(capsys, ["status"])
     assert code == 0, err
     assert "fast-poll windows: Analysis Agents (" in out and " s left)" in out
