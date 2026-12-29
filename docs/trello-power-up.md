@@ -1,6 +1,6 @@
 # Set up the kankan Trello Power-Up
 
-The optional **kankan** Power-Up lets a board poller read the IDs of cards whose details are open in the Trello desktop web client. The setup uses a GitHub Pages site for the Trello frames and a Cloudflare Worker for temporary presence. The installed kankan CLI does not consume this signal. The [Python example](examples/poll-trello-presence.py) shows how a poller can read it alongside a normal board snapshot.
+The optional **kankan** Power-Up lets a board poller read the IDs of cards whose details are open in the Trello desktop web client. The setup uses a GitHub Pages site for the Trello frames and a Cloudflare Worker for temporary presence. The installed kankan CLI does not consume this signal. The [Python example](examples/poll-trello-presence.py) shows how a poller can read it alongside a normal board snapshot. See [the GitHub Pages-only design](#6-github-pages-only-design) for the Trello storage probe and the remaining browser checks.
 
 Use a disposable board for setup and verification. You need a board owner who can create and enable apps in its workspace, a separate writer and read-only observer for validation, and the separate [kankan bot account](developer-manual.md#32-api-key-and-token) that reads board snapshots. The workspace app that renders the Power-Up is separate from the bot's API-only app.
 
@@ -90,3 +90,22 @@ Live deployment and browser timing checks are pending. Record the browser and ve
 5. Disable the app and confirm that views expire and the poll gives an empty result. Check that regular board polling continues. Try an unconfigured board, the wrong Power-Up ID, an invalid polling credential and an unavailable Worker. Each failed read should produce `None`. For a readable board without the app enabled, verify that it cannot produce presence.
 
 If the section does not appear, check the workspace, app capability and connector URL. If the section appears but the reader is empty, check the browser's WebSocket connection, the configured exact origin, writer status, and the service identity's permission to read the board and its enabled apps. For a refused read, check the board and app IDs and regenerate the Worker bearer from the current bot token. Keep raw tokens, JWTs and WebSocket frames containing JWTs out of diagnostic captures.
+
+
+## 6. GitHub Pages-only design
+
+The proposed version serves the Power-Up from GitHub Pages and stores a last-seen timestamp in each Trello card’s shared Power-Up data. Opening a card starts periodic refreshes. Closing it stops refreshes and leaves the timestamp to expire at the bot’s configured fast-poll window timeout. Per-card storage lets different cards update independently. Two views of the same card refresh the same timestamp, so one view closing leaves the other free to keep refreshing.
+
+The iframe can cache the last successful write using one `localStorage` key per board and card to reduce duplicate writes within a browser profile. The poller reads from Trello. It needs to see each timestamp before it ages out, so verify how the normal polling interval, refresh interval and fast-poll window interact. A brief open can fall between polls.
+
+### What the live board read confirmed
+
+The kankan test bot read an open probe card via the normal board endpoint. Adding `card_pluginData=true` to the request returned a `pluginData` array on the nested card in the same response. The array was empty. A direct card plugin-data read also returned an empty array, and the probe card was archived after testing. This confirms the response shape with the existing bot credentials. A populated timestamp from the separate Power-Up app still needs verification. [Trello board API](https://developer.atlassian.com/cloud/trello/rest/api-group-boards/#api-boards-id-get)
+
+### Verify the remaining behavior on a disposable board
+
+The board read was tested before the custom app was enabled and while the Pages connector returned HTTP 404. To complete the test, publish a static test connector and enable its custom app on the disposable board.
+
+1. With the card open as a writer, make the section iframe write once on an explicit test button click using `t.set("card", "shared", "presenceProbeAt", Date.now())`. Repeat the board read with `cards=open&card_pluginData=true` under the existing bot credentials. Check the nested card for the timestamp and identify its owning Power-Up.
+2. Check how the section remounts after the write. Trello reloads the card section iframe when card plugin data changes. Test periodic refresh with the last successful write carried across remounts, and check that mounting a section does not trigger an immediate write and reload cycle. Check that the refresh still works if browser storage is unavailable. [Trello card section behavior](https://developer.atlassian.com/cloud/trello/power-ups/capabilities/card-back-section/)
+3. Open two different cards in separate browser sessions, then open the same card in both. Confirm the bot sees both card IDs, closing one view leaves the other refreshing, and the timestamp ages out after the last view closes or the browser is terminated. Observe the first read at the ordinary polling cadence and expiry at the configured fast-poll window timeout.
