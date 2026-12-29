@@ -582,25 +582,17 @@ def test_card_coming_back_from_anywhere_is_normalized_with_a_new_comment(project
 
 
 def test_returning_legacy_card_gets_missing_exclusions(project, fake):
-    """Renormalize F§6 test 5: a harness enabled between two stays adds its `do not use` boxes unticked; the boxes of
-    the first keep their ticks."""
-    from tests.test_choose_type import write_card_values
-    phases = ("analysis", "impl", "review")
-    for phase in phases:
-        write_card_values(project, phase, {"claude": CLAUDE})
+    """A later stay appends missing exclusions and preserves existing items and ticks."""
     card_id = normalized_card(project, fake)
     tick_box(fake, card_id, "do not use claude for review")
     missing = [f"do not use codex for {phase}" for phase in ("analysis", "implementation", "review")]
     delete_boxes(fake, card_id, *missing)
-    before = workflow_items(fake, card_id)
+    before = agent_items(fake, card_id)
     run(project)
-    assert workflow_items(fake, card_id) == before
+    assert agent_items(fake, card_id) == before
     move_away(project, fake, card_id)
-    for phase in phases:
-        write_card_values(project, phase, {"claude": CLAUDE, "codex": "codex-gpt61sol-high"})
     move_back(project, fake, card_id)
-    assert workflow_items(fake, card_id) == {**before, **{f"do not use codex for {phase}": False
-                                                         for phase in ("analysis", "implementation", "review")}}
+    assert agent_items(fake, card_id) == before + [(name, False) for name in missing]
 
 
 def test_copy_of_a_normalized_card_is_normalized_and_keeps_its_ticks(project, fake):
