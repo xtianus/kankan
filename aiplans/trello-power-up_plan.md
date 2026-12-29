@@ -1,10 +1,12 @@
 # kankan Trello Power-Up — implementation plan
 
-## 1. Verify the setup and lifecycle on a disposable board
+## 1. Check deployment prerequisites
 
-Use the [functional specification](../aispecs/trello-power-up_spec_functional.md) and [technical specification](../aispecs/trello-power-up_spec_technical.md) as the acceptance contract. On an authorized disposable workspace and board, prove the minimal Pages connector, card section, and Worker WebSocket upgrade. Verify that the iframe obtains the Trello JWT and sends a close when the card details close or the iframe is discarded. Measure the 5-second appearance and 25-second normal-close bounds from the browser action, allowing for the normal polling interval when observing them. Resolve lifecycle or hosting blockers before documenting support for the tested browser.
+Use the [functional specification](../aispecs/trello-power-up_spec_functional.md) and [technical specification](../aispecs/trello-power-up_spec_technical.md) as the acceptance contract. Check for an authorized disposable workspace and board, separate Trello test accounts, a GitHub Pages project and a Cloudflare Workers deployment. The existing kankan live test fixture provides bot REST credentials only. With the deployment prerequisites available, prove the minimal Pages connector, card section, and Worker WebSocket upgrade. Verify that the iframe obtains the Trello JWT and sends a close when the card details close or the iframe is discarded. Measure the 5-second appearance and 25-second normal-close bounds from the browser action, allowing for the normal polling interval when observing them. Resolve lifecycle or hosting blockers before documenting support for the tested browser.
 
 ## 2. Write the example and guide
+
+Implement and check the examples locally while live deployment prerequisites are pending. Keep the live acceptance checks open and record which environments and behaviors have been verified.
 
 Add the static example files under `docs/examples/trello-power-up/`, the separately deployable Worker example under `docs/examples/trello-presence-service/`, and the Python poll example under `docs/examples/`. Exercise view isolation and deduplication, delayed and replayed messages, authentication and permissions, server-side expiry without a close frame, and the poller's unavailable result.
 
