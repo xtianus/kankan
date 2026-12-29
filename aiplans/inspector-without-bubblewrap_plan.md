@@ -36,6 +36,7 @@ Use the current worktree’s environment per [developer manual §1](../docs/deve
 - kankan/inspector_run.py
 - kankan/inspector_supervisor.py
 - kankan/modelcheck.py
+- tests/test_adapters_v2.py
 - tests/test_inspector_dispatch.py
 - tests/test_inspector_run.py
 - tests/test_inspector_supervisor.py
