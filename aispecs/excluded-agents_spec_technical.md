@@ -71,7 +71,7 @@ Acceptance tests of other features that use a ticked `only use` item as their se
 ## 7. Known limits
 
 - A misspelled name in an item added by hand excludes nothing and is not reported (F§3). A check would have to tell a mistake from a harness that is not installed or does not serve the phase, which is legitimate.
-- A harness enabled after a card was normalized has no item on that card (F§3).
+- An older card or a card normalized before a harness was added may lack its exclusion item ([disabled-harness-normalization F§2](disabled-harness-normalization_spec_functional.md#2-cards-normalized-under-an-earlier-version)).
 - A card stuck before the upgrade because its implementer label contradicts only some of its ticked `only use` items gets one more comment after it: `label_items` names fewer items than before, so its key changes.
 - With `only use claude` and `do not use claude` ticked together, while the type of Claude cannot be resolved, the card is reported only once it is.
 

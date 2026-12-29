@@ -8,7 +8,7 @@ Changes [workflow F§5.1](workflow_spec_functional.md#51-normalization) (Normali
 
 kankan recognizes a normalized card by the `✅ ` at the start of its title. The mark stays on a card that the user moves from `Normalization` to a list of their own. When the card comes back, kankan takes it as already normalized:
 
-- boxes missing from its `Workflow` checklist, for example options added by a newer version of kankan or harnesses enabled since, are not added;
+- boxes missing from its `Workflow` checklist, for example options added by a newer version of kankan or harnesses added to the project since, are not added;
 - if its `HOLD` label was removed in the meantime, kankan sends it on at once, before the user can review its options.
 
 A card that comes back without `✅ ` is normalized again, but sometimes without the comment that tells the user to review the options and remove `HOLD`.
@@ -51,7 +51,7 @@ When kankan is updated to this version, the cards it normalized in their current
 2. The same card comes back with `✅ ` but without `HOLD`: it gets `HOLD` and stays in `Normalization`. When the user then removes `HOLD`, it goes on as its boxes say.
 3. The workflow defaults change between two stays: no box already on the card changes, ticked or not.
 4. A card normalized earlier comes back from a phase list or from `Done`, or comes back from a list of the user with the `✅ ` removed: it is normalized and gets a new comment.
-5. A card normalized while only one harness was enabled comes back after a second one was enabled: the boxes of the second harness are added unticked, and the boxes of the first keep their ticks.
+5. A card normalized under the earlier offering rule comes back with a harness exclusion missing: the missing boxes are added unticked, and the existing boxes keep their ticks ([disabled-harness-normalization F§2](disabled-harness-normalization_spec_functional.md#2-cards-normalized-under-an-earlier-version)).
 6. A copy of a normalized card, with `✅ ` in its title, is normalized like any new card and keeps the ticks it already has.
 7. A card has `skip strong-weak collaboration in implementation` ticked and lacks `skip partner in implementation`, whose default is unticked: the new box is added ticked. With the former box unticked and the default ticked, the new box is added unticked.
 8. A normalized card waits in `Normalization` with a box deleted by the user: later polls change nothing and write no comment. Without `✅ ` it is completed, with no second comment.
