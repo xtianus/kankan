@@ -366,7 +366,7 @@ def test_new_adapter_is_added_on_next_normalization_stay(project, fake):
     before = agent_items(fake, card_id)
     tune = project.main_checkout / "kankan.tune"
     tune.mkdir(exist_ok=True)
-    (tune / "agents.json").write_text(json.dumps({"custom": {}}))
+    (tune / "agents.json").write_text(json.dumps({"custom": adapters._shipped()["claude"]}))
     run(project)
     assert agent_items(fake, card_id) == before
     move_away(project, fake, card_id)
@@ -380,7 +380,7 @@ def test_new_adapter_is_added_on_next_normalization_stay(project, fake):
 @pytest.mark.parametrize("untick", [False, True])
 def test_generated_review_exclusion_controls_assignment(project, fake, untick):
     from tests.test_choose_type import CODEX, write_card_values
-    from tests.test_dispatcher_cycle import record_of
+    from tests.test_dispatcher_cycle import record_of, release
 
     project.cfg.agents["phases"]["review"].append({"type": CODEX, "max": 1})
     save_config(project.paths, project.cfg)
@@ -400,7 +400,8 @@ def test_generated_review_exclusion_controls_assignment(project, fake, untick):
     if untick:
         tick_box(fake, card_id, "do not use claude for review", False)
     else:
-        fake.user_move(busy["id"], project.cfg.lists["done"])
+        release(project, fake, busy)
+        run(project)  # The released instance is removed before another card can be assigned.
     run(project)
     assert record_of(project, card_id).holder_type == (CLAUDE if untick else CODEX)
 
