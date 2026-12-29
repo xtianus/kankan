@@ -578,6 +578,27 @@ def test_stop_runs_marks_the_attempt_suspended_and_the_next_cycle_relaunches_it(
     assert len(worker.launched) == 2 and not only(project).attempt.suspended and not only(project).retried
 
 
+def test_suspension_recovers_if_stop_left_its_launch_record(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes += [("running", None), ("running", None)]
+    step(project)
+    occ = only(project)
+    first = occ.attempt.id
+
+    def suspend(journal):
+        attempt = journal.occurrences[occ.id].attempt
+        attempt.status = "reserved"
+        attempt.suspended = True
+    inspectorstate.update(project.paths, suspend)
+    monkeypatch.setattr(inspector_run, "stop", _stopped)
+
+    step(project)
+    assert [attempt_id for _, attempt_id in worker.launched] == [first, first]
+    assert not only(project).attempt.suspended
+    assert not only(project).retried
+
+
 def test_unconfirmed_cleanup_is_not_suspended_and_is_visible_in_status(project, fake, candidates, worker, monkeypatch):
     turn_on(project)
     fail_card(project, fake)

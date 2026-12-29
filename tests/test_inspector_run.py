@@ -130,6 +130,20 @@ def test_prepare_copies_committed_files_only(project):
     assert inspector_run.REPORT_OPEN in (folder / "prompt.txt").read_text()
 
 
+def test_prepare_redacts_default_claude_login_values(project, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    login = home / ".claude" / ".credentials.json"
+    login.parent.mkdir(parents=True)
+    secret = "plain-fixture-secret-with-no-token-prefix"
+    login.write_text(json.dumps({"accessToken": secret}))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    occ_id, attempt = occurrence(project)
+    folder = inspector_run.prepare(project, occ_id, attempt, f"credential from error evidence: {secret}")
+    assert "[redacted]" in (folder / "brief.md").read_text()
+    assert secret not in (folder / "prompt.txt").read_text()
+
+
 def test_prepare_without_revision_says_the_evidence_is_the_boards(project):
     occ_id, attempt = occurrence(project, revision=False)
     folder = inspector_run.prepare(project, occ_id, attempt, "brief")
@@ -268,6 +282,16 @@ def test_poll_turns_a_dead_registered_worker_into_exited(project):
     assert inspector_run.poll(project, occ_id) == "exited"
 
 
+def test_poll_removes_private_scratch_before_returning_a_final_status(project):
+    occ_id, attempt = occurrence(project, status="exited")
+    folder = inspector_run.prepare(project, occ_id, attempt, "brief")
+    login = folder / "scratch" / "home" / ".credentials.json"
+    login.parent.mkdir(parents=True)
+    login.write_text("{}")
+    assert inspector_run.poll(project, occ_id) == "exited"
+    assert not (folder / "scratch").exists()
+
+
 def test_poll_of_a_reserved_attempt_never_launched_waits_then_exits(project, monkeypatch):
     occ_id, _ = occurrence(project)
     assert inspector_run.poll(project, occ_id) == "reserved"
@@ -390,7 +414,7 @@ def test_abrupt_worker_scratch_is_removed_by_occurrence_cleanup(project):
     assert not work.exists()
 
 
-@pytest.mark.parametrize("event", ["exit", "timeout", "stop", "worker_killed"])
+@pytest.mark.parametrize("event", ["exit", "timeout", "stop", "stop_interrupted", "timeout_then_stop", "worker_killed"])
 def test_supervision_reaps_reparented_harness_processes(project, harness, tmp_path, event):
     marker = tmp_path / "descendant"
     body = f"""\
@@ -426,6 +450,13 @@ while not Path({str(marker)!r}).exists():
             worker.kill()
         elif event == "stop":
             inspector_run.stop_paths(project.paths, occ_id)
+        elif event in ("stop_interrupted", "timeout_then_stop"):
+            launch = json.loads((folder / "launch.json").read_text())
+            inspector_run.atomic_write_json(folder / "supervisor-stop.json",
+                                            {"generation": launch["generation"],
+                                             "suspend": event == "stop_interrupted"})
+            if event == "timeout_then_stop":
+                inspector_run.stop_paths(project.paths, occ_id)
         worker.wait(timeout=15)
         status = inspector_run.poll(project, occ_id)
         until = time.monotonic() + 10
@@ -433,9 +464,11 @@ while not Path({str(marker)!r}).exists():
             time.sleep(0.05)
             status = inspector_run.poll(project, occ_id)
         assert status == {"exit": "unusable", "timeout": "timeout", "stop": "reserved",
+                          "stop_interrupted": "reserved", "timeout_then_stop": "timeout",
                           "worker_killed": "exited"}[event]
         assert not procutil.alive(descendant, original)
         assert unrelated.poll() is None
+        assert not (folder / "scratch").exists()
         inspector_run.cleanup(project.paths, occ_id)
         assert not folder.exists()
     finally:

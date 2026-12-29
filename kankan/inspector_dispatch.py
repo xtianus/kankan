@@ -491,7 +491,13 @@ def _relaunch(facts: Facts, occ: Occurrence) -> Literal["no", "handled", "requeu
         return "no"
     folder = inspector_run.attempt_dir(facts.project.paths, occ.id, attempt.id)
     if (folder / "launch.json").exists():
-        return "no"
+        # A stop can commit the suspension before deleting its verified launch records.
+        try:
+            inspector_run.stop(facts.project, occ.id)
+        except (KankanError, OSError) as err:
+            _record_cleanup_wait(facts.project, occ.id, err)
+            facts.project.log("inspector_stop_failed", occurrence=occ.id, error=str(err))
+            return "handled"
     list_id, key = facts.destination()
     try:  # the source last, closest to the launch
         destination = facts.project.board.list_info(list_id, LIVE) if list_id else None

@@ -167,16 +167,22 @@ def _file_secrets(original: Path, name: str) -> set[str]:
     return secrets
 
 
-def credential_values(model_check_home: Mapping[str, Any] | None) -> set[str]:
-    """The secrets of an adapter's credential files (``model_check_home``), read where ``check_sandbox`` links them
-    from, without preparing a sandbox: the values a capture must never carry (inspector T§1)."""
-    if not model_check_home:
+def _credential_source(home_spec: Mapping[str, Any]) -> Path:
+    origin = home_spec.get('from')
+    if origin:
+        return Path(os.path.expanduser(str(origin)))
+    variable = str(home_spec['env'])
+    default = '~/.claude' if variable == 'CLAUDE_CONFIG_DIR' else '~/.codex'
+    return Path(os.path.expanduser(os.environ.get(variable) or default))
+
+
+def credential_values(home_spec: Mapping[str, Any] | None) -> set[str]:
+    """The configured login values that must be redacted before an Inspector reads its evidence."""
+    if not home_spec:
         return set()
-    origin = model_check_home.get('from')
-    source = Path(os.path.expanduser(origin)) if origin \
-        else Path(os.environ.get(model_check_home['env'], str(Path.home()/'.codex')))
+    source = _credential_source(home_spec)
     secrets: set[str] = set()
-    for name in model_check_home.get('files', []):
+    for name in home_spec.get('files', []):
         if (source/name).is_file():
             secrets.update(_file_secrets(source/name, name))
     return secrets
@@ -278,6 +284,25 @@ class _InspectorWork(tempfile.TemporaryDirectory[str]):
         cleanup_inspector_work(self.parent)
 
 
+def _copy_inspector_login(source: Path, target: Path) -> None:
+    """Retry a JSON login copy once if an interactive login is rewriting the source."""
+    for index in range(2):
+        try:
+            shutil.copyfile(source, target)
+        except FileNotFoundError:
+            return
+        if source.suffix == '.json':
+            try:
+                json.loads(target.read_bytes())
+            except ValueError:
+                target.unlink()
+                if index == 0:
+                    time.sleep(0.05)
+                continue
+        target.chmod(0o600)
+        return
+
+
 def inspector_sandbox(home_spec: Mapping[str, Any] | None, parent: Path) -> CheckSandbox:
     """Prepare private Inspector credentials without linking the user's login files."""
     work = _InspectorWork(parent)
@@ -291,21 +316,14 @@ def inspector_sandbox(home_spec: Mapping[str, Any] | None, parent: Path) -> Chec
     files: list[str] = []
     try:
         if home_spec:
-            variable = str(home_spec['env'])
-            origin = home_spec.get('from')
-            if origin:
-                source = Path(os.path.expanduser(str(origin)))
-            else:
-                default = '~/.claude' if variable == 'CLAUDE_CONFIG_DIR' else '~/.codex'
-                source = Path(os.path.expanduser(env.get(variable) or default))
+            source = _credential_source(home_spec)
             for name in home_spec.get('files', []):
                 files.append(str(name))
                 original = source / name
                 if original.is_file():
                     target = Path(home.name) / name
                     target.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-                    shutil.copyfile(original, target)
-                    target.chmod(0o600)
+                    _copy_inspector_login(original, target)
                     secrets.update(_file_secrets(target, str(name)))
         env.pop('CLAUDE_CONFIG_DIR', None)
         env.pop('CODEX_HOME', None)

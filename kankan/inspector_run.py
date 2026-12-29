@@ -34,6 +34,7 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Optional
 from kankan import build, clock, gitutil, inspector, inspector_supervisor, inspectorstate, modelcheck, procutil
 from kankan.adapters import Adapter, expand, load_adapter, partner_failure
 from kankan.config import Paths, atomic_write_json, read_json
+from kankan.config_io import FileLockTimeout
 from kankan.errors import KankanError, Status
 from kankan.inspectorstate import Attempt, Journal, Occurrence
 
@@ -377,6 +378,16 @@ def _verified_cleanup(folder: Path) -> bool:
         return False
 
 
+def _clear_scratch(folder: Path) -> None:
+    """Remove private credentials and scratch data once the harness tree is gone."""
+    scratch = folder / "scratch"
+    modelcheck.cleanup_inspector_work(scratch)
+    try:
+        shutil.rmtree(scratch)
+    except FileNotFoundError:
+        pass
+
+
 def _worker_launch(folder: Path, deadline: float, limit: float) -> dict[str, Any]:
     while time.monotonic() < limit and time.time() < deadline:
         launch = _record(folder, "launch.json")
@@ -454,9 +465,11 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
     except (KankanError, KeyError, ValueError) as err:
         _finish_attempt(paths, occ_id, attempt_id, "exited", note=f"no Inspector invocation: {err}"[:300], pid=me)
         return 0
-    if not argv:
-        _finish_attempt(paths, occ_id, attempt_id, "exited", note="no Inspector invocation", pid=me)
+    executable = shutil.which(argv[0]) if argv else None
+    if executable is None:
+        _finish_attempt(paths, occ_id, attempt_id, "exited", note="no executable Inspector invocation", pid=me)
         return 0
+    argv[0] = os.path.abspath(executable)
     sandbox = modelcheck.inspector_sandbox(home_spec(adapter), parent=folder / "scratch")
     secrets = set(sandbox.secrets) | set(inspector.known_secrets())
     output = bytearray()
@@ -467,6 +480,7 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
             started = _start_supervisor(folder, launch, argv, sandbox, env, attempt.deadline)
         except OSError as err:
             if _verified_cleanup(folder):
+                _clear_scratch(folder)
                 _finish_attempt(paths, occ_id, attempt_id, "exited", note=f"launch failed: {err}"[:300], pid=me)
             return 0
         if started is None:
@@ -485,9 +499,9 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
             child.wait(timeout=inspector_supervisor.CLEANUP_GRACE + 1)
         except subprocess.TimeoutExpired:
             return 0
-        reader.join(timeout=DRAIN_SECONDS)
         if not _verified_cleanup(folder) or stop["requested"] or _is_revoked(folder, launch["generation"]):
             return 0
+        reader.join(timeout=DRAIN_SECONDS)
         outcome = _record(folder, "supervisor-result.json")
         code = outcome.get("exit_code")
         exit_code = code if type(code) is int else None
@@ -515,7 +529,7 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
             (folder / "result.json").chmod(0o600)
     finally:
         if _verified_cleanup(folder):
-            sandbox.cleanup()
+            _clear_scratch(folder)
     _finish_attempt(paths, occ_id, attempt_id, status, blocked=blocked, exit_code=exit_code, pid=me)
     return 0
 
@@ -586,20 +600,31 @@ def poll(project: Project, occ_id: str) -> str:
     attempt = occ.attempt
     folder = attempt_dir(paths, occ_id, attempt.id)
     if attempt.status in FINAL:
-        return attempt.status if _cleanup_checked(paths, occ_id, attempt.id, folder) else "running"
-    if time.time() >= attempt.deadline:
+        if not _cleanup_checked(paths, occ_id, attempt.id, folder):
+            return "running"
+        _clear_scratch(folder)
+        return attempt.status
+    try:
+        launch = _record(folder, "launch.json")
+        revocation = _record(folder, "supervisor-stop.json")
+    except (OSError, ValueError):
+        _cleanup_checked(paths, occ_id, attempt.id, folder)
+        return attempt.status
+    generation = launch.get("generation")
+    requested = revocation.get("suspend")
+    revoked = isinstance(generation, str) and revocation.get("generation") == generation and type(requested) is bool
+    if revoked or time.time() >= attempt.deadline:
         try:
-            stop(project, occ_id)
-        except OSError:
+            stop_paths(paths, occ_id, suspend=revoked and requested is True)
+        except (OSError, FileLockTimeout):
             return attempt.status
-        _finish_attempt(paths, occ_id, attempt.id, "timeout")
         return _status(paths, occ_id)
     if attempt.status == "running" and not _identity_alive(attempt):
         if not _cleanup_checked(paths, occ_id, attempt.id, folder):
             return "running"
-        if not _record(folder, "launch.json").get("generation") and _end_leftovers(attempt, folder):
+        if not generation and _end_leftovers(attempt, folder):
             raise OSError("Inspector harness processes survived termination")
-        modelcheck.cleanup_inspector_work(folder / "scratch")
+        _clear_scratch(folder)
         _finish_attempt(paths, occ_id, attempt.id, "exited")
         return _status(paths, occ_id)
     if attempt.status == "reserved":
@@ -678,7 +703,7 @@ def _stop_supervised(paths: Paths, occ_id: str, attempt: Attempt, folder: Path) 
         time.sleep(0.05)
 
 
-def stop_paths(paths: Paths, occ_id: str) -> None:
+def stop_paths(paths: Paths, occ_id: str, *, suspend: bool = True) -> None:
     """Stop an attempt before its state is removed (inspector T§2)."""
     occ = inspectorstate.load(paths).occurrences.get(occ_id)
     if occ is None or occ.attempt is None:
@@ -689,8 +714,8 @@ def stop_paths(paths: Paths, occ_id: str) -> None:
     def release(journal: Journal) -> None:
         found = _current(journal, occ_id, attempt.id)
         if found is not None and found[1].status not in FINAL:
-            found[1].status = "reserved"
-            found[1].suspended = True
+            found[1].status = "reserved" if suspend else "timeout"
+            found[1].suspended = suspend
             found[1].pid = found[1].start_ticks = found[1].boot_id = None
 
     if not folder.exists():
@@ -705,11 +730,17 @@ def stop_paths(paths: Paths, occ_id: str) -> None:
         generation = launch.get("generation")
         supervised = isinstance(generation, str)
         if supervised:
-            atomic_write_json(folder / "supervisor-stop.json", {"generation": generation})
+            revoke = _record(folder, "supervisor-stop.json")
+            prior = revoke.get("suspend")
+            if revoke.get("generation") == generation and type(prior) is bool:
+                suspend = prior
+            else:
+                atomic_write_json(folder / "supervisor-stop.json", {"generation": generation, "suspend": suspend})
         elif (folder / "supervisor.json").exists():
             _cleanup_checked(paths, occ_id, attempt.id, folder)
             raise OSError(CLEANUP_WAIT)
         elif not launch and attempt.status == "reserved":
+            _clear_scratch(folder)
             inspectorstate.update(paths, release)
             return
     if supervised:
@@ -722,11 +753,10 @@ def stop_paths(paths: Paths, occ_id: str) -> None:
         survivors += _end_leftovers(attempt, folder)
         if survivors:
             raise OSError(f"Inspector processes survived termination: {survivors}")
-    lock_time = max(0.0, min(startup_limit - time.monotonic(), attempt.deadline - time.time()))
-    with inspector_supervisor.lock_attempt(folder, lock_time):
-        if time.monotonic() >= startup_limit or _record(folder, "launch.json") != launch:
+    with inspector_supervisor.lock_attempt(folder):
+        if _record(folder, "launch.json") != launch:
             return
-        modelcheck.cleanup_inspector_work(folder / "scratch")
+        _clear_scratch(folder)
         inspectorstate.update(paths, release)
         for name in ("supervisor.json", "supervisor-result.json", "launch.json", "supervisor-stop.json"):
             (folder / name).unlink(missing_ok=True)
@@ -750,7 +780,7 @@ def cleanup(paths: Paths, occ_id: str) -> None:
             if folder.is_dir() and not folder.is_symlink():
                 if not _verified_cleanup(folder):
                     raise OSError(CLEANUP_WAIT)
-                modelcheck.cleanup_inspector_work(folder / "scratch")
+                _clear_scratch(folder)
     shutil.rmtree(root, ignore_errors=True)
     ref = inspectorstate.pinned_ref(occ_id)
     if gitutil.rev(paths.repo, ref) is None:
