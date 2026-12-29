@@ -76,7 +76,7 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                 "teamreview_timeout_minutes": "15", "inspector_enabled": "no", "partner_timeout_minutes": "20", "partner_max_parallel": "4",
                 "login_poll_minutes": "2", "login_attempt_minutes": "15",
                 "login_probe_seconds": "20", "poll_seconds": "60", "wait_poll_seconds": "20",
-                "settings_poll_seconds": "20", "fast_poll_seconds": "3", "fast_window_seconds": "30", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
+                "settings_poll_seconds": "20", "fast_poll_seconds": "3", "fast_window_seconds": "60", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
                 "attachment_max_bytes": "26214400", "list_prefix": "kk:", "add_card_members": "no",
                 "overlap_ignore": "", "overlap_small_bytes": "100", "skip_objections_when": SKIP_DEFAULT,
                 "phase_check_command": "",
@@ -169,6 +169,17 @@ def test_maintain_keeps_a_former_key_line_and_documents_the_new_key(main):
     tune.maintain_file(main / "kankan.tune" / COMMITTED, False)
     text = read(main, COMMITTED)
     assert text.splitlines().count(former) == 1 and "#workflow.skip-partner-in-implementation=no" in text
+
+
+def test_fast_window_default_and_explicit_overrides(main):
+    assert tune.Settings.load(main).get("fast_window_seconds") == 60
+    put(main, COMMITTED, "fast_window_seconds=30\n")
+    assert tune.Settings.load(main).get("fast_window_seconds") == 30
+    put(main, LOCAL, "fast_window_seconds=0\n")
+    assert tune.Settings.load(main).get("fast_window_seconds") == 0
+    put(main, COMMITTED, "fast_window_seconds=0\n")
+    put(main, LOCAL, "fast_window_seconds=30\n")
+    assert tune.Settings.load(main).get("fast_window_seconds") == 30
 
 
 def test_local_overrides_committed_and_duplicate_key_reported(main):
