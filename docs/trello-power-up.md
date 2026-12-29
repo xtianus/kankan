@@ -77,11 +77,11 @@ The iframe can cache the last successful write using one `localStorage` key per 
 
 ### What the live board read confirmed
 
-The kankan test bot read an open probe card via the normal board endpoint. Adding `card_pluginData=true` to the request returned a `pluginData` array on the nested card in the same response. The array was empty. A direct card plugin-data read also returned an empty array, and the probe card was archived after testing. This confirms the response shape with the existing bot credentials. A populated timestamp from the separate Power-Up app still needs verification. [Trello board API](https://developer.atlassian.com/cloud/trello/rest/api-group-boards/#api-boards-id-get)
+With the GitHub Pages probe deployed and the kankan Power-Up enabled on the disposable board, the existing kankan bot read a `presenceProbeAt` timestamp owned by that app. The timestamp was included in the nested card’s `pluginData` array in a single board read using `cards=open&card_pluginData=true`. [Trello board API](https://developer.atlassian.com/cloud/trello/rest/api-group-boards/#api-boards-id-get)
 
 ### Verify the remaining behavior on a disposable board
 
-The board read was tested before the custom app was enabled and while the Pages connector returned HTTP 404. To complete the test, publish a static test connector and enable its custom app on the disposable board.
+Repeat the one-write test after setup. Run the refresh and expiry checks once automatic refresh and bot-side expiry are implemented.
 
 1. With the card open as a writer, click **Write test timestamp** once. Repeat the board read with `cards=open&card_pluginData=true` under the existing bot credentials. Check the nested card for the timestamp and identify its owning Power-Up.
 2. Check how the section remounts after the write. Trello reloads the card section iframe when card plugin data changes. Test periodic refresh with the last successful write carried across remounts, and check that mounting a section does not trigger an immediate write and reload cycle. Check that the refresh still works if browser storage is unavailable. [Trello card section behavior](https://developer.atlassian.com/cloud/trello/power-ups/capabilities/card-back-section/)
