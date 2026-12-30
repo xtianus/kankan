@@ -28,5 +28,5 @@ These texts must stay correct under this version and the following ones:
 
 1. After the update, `kankan --version` prints `kankan 0.3.0`.
 2. `kankan --help` describes the program as `kankan 0.3.0, the phase workflow.`
-3. `kankan doctor` with an invalid adapter shows the new text of [§2](#2-texts-that-name-version-02), without a kankan version number. Retired: the version-1 board check of `kankan stop` is no longer required (see [v1-board-tests F§3](v1-board-tests_spec_functional.md#3-changes-to-existing-acceptance-tests)).
+3. `kankan doctor` with an invalid adapter shows the new text of [§2](#2-texts-that-name-version-02), without a kankan version number. Retired: the version-1 board check of `kankan stop` is no longer required (see [v1-board-tests F§1](v1-board-tests_spec_functional.md#1-goal-and-scope)).
 4. A project set up with version 0.2 runs after the update without `kankan migrate`.
