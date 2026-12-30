@@ -1,4 +1,4 @@
-# Antigravity quota dialog — technical specification (not implemented)
+# Antigravity quota dialog — technical specification
 
 This bug fix implements the [Inspector card](https://trello.com/c/7hfdDSA7) and amends [agy-harness T§1–2](agy-harness_spec_technical.md#1-evidence) and [agents T§5.8](workflowagents_spec_technical.md#58-usage-limits). The existing behavior is specified in [agy-harness F§10](agy-harness_spec_functional.md#10-login-usage-limits-and-the-agents-screen) and [agents F§5.4](workflowagents_spec_functional.md#54-stalled-instances).
 

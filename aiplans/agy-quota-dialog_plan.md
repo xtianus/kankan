@@ -6,7 +6,7 @@ Plan checked against integration commit `30b462b`. The shipped adapter and the h
 
 ## 1. Reproduce the incident and fix the adapter
 
-Save the sanitized Inspector capture in `tests/fixtures/screens/limit__agy_quota_dialog.txt`. Record the current `unknown` result using the fixture and the deterministic inputs in [agy-quota-dialog T§3](../aispecs/agy-quota-dialog_spec_technical.md#3-regression-coverage). In `tests/test_adapters_v2.py`, add the expected limit result and the warning-only, stale-warning and prose cases before changing the defaults. Exercise both clock rollover and a dated reset. The classifier joins later rows with ` · ` when extracting the reset, so the menu pattern must accept that separator after a complete time. Apply the three `agy` pattern changes in `kankan/adapters_default.json` and rerun the adapter test file, including the other harnesses' limits and the existing Antigravity screen cases.
+Save the sanitized Inspector capture in `tests/fixtures/screens/limit__agy_quota_dialog.txt`. Record the current `unknown` result using the fixture and the deterministic inputs in [agy-quota-dialog T§3](../aispecs/agy-quota-dialog_spec_technical.md#3-regression-coverage). In `tests/test_adapters_v2.py`, add the expected limit result and the warning-only, stale-warning and prose cases before changing the defaults. Exercise both clock rollover and a dated reset. The classifier joins later rows with spaces when extracting the reset, so the menu pattern must accept that separator after a complete time. Apply the three `agy` pattern changes in `kankan/adapters_default.json` and rerun the adapter test file, including the other harnesses' limits and the existing Antigravity screen cases.
 
 ## 2. Verify the launcher behavior
 

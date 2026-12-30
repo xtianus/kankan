@@ -1522,3 +1522,41 @@ def test_agy_screen_classification_and_submitted_prompt():
     assert trust.state == "trust"
     assert trust.answer == ["Enter"]
     assert adapters.last_submitted_prompt(adapter, "> earlier\n> resume\n> \n") == "resume"
+
+
+@pytest.mark.parametrize("hour, expected_day", [(20, 30), (23, 31)])
+def test_agy_quota_menu_limit_reset_and_freshness(shipped, hour, expected_day):
+    adapter = load_adapter(None, "agy")
+    zone = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 30, hour, tzinfo=zone)
+    screen = (SCREENS / "limit__agy_quota_dialog.txt").read_text()
+    result = classify(adapter, screen, tail_lines=30, now=now, tz=zone)
+    assert result.state == "limit"
+    assert result.resume_at == datetime(2026, 12, expected_day, 22, 16, tzinfo=zone)
+    assert result.limit_resumes == 0
+
+
+@pytest.mark.parametrize("warning", ["⚠", "⚠️"])
+def test_agy_quota_warning_closed_and_resumed(shipped, warning):
+    adapter = load_adapter(None, "agy")
+    zone = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 30, 20, tzinfo=zone)
+    line = f"{warning} You've reached your Google AI Pro quota limit. Resets 10:16 PM."
+    result = classify(adapter, line + "\n> \n? for shortcuts", now=now, tz=zone)
+    assert result.state == "limit"
+    assert result.resume_at == datetime(2026, 12, 30, 22, 16, tzinfo=zone)
+    assert classify(adapter, line + "\n> resume\n> \n? for shortcuts", now=now, tz=zone).state == "ready"
+    assert classify(adapter, line + "\n> resume\nGenerating...", now=now, tz=zone).state == "working"
+
+
+def test_agy_quota_menu_requires_reset_time_and_ignores_prose(shipped):
+    adapter = load_adapter(None, "agy")
+    zone = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 30, 20, tzinfo=zone)
+    for screen in ("The agent mentioned a quota limit reached during its response.",
+                   "  Wait until quota resets sometime later"):
+        assert classify(adapter, screen, now=now, tz=zone).state != "limit"
+    result = classify(adapter, "  Wait until quota resets Jan 2, 2027 10:16 PM",
+                      now=now, tz=zone)
+    assert result.state == "limit"
+    assert result.resume_at == datetime(2027, 1, 2, 22, 16, tzinfo=zone)
