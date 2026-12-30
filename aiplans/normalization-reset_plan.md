@@ -2,6 +2,10 @@
 
 Implements the approved [functional specification](../aispecs/normalization-reset_spec_functional.md) and its [technical specification](../aispecs/normalization-reset_spec_technical.md). Work through the stages against the integration branch at implementation time.
 
+## Integration recheck
+
+Checked against `kankan-agents` at `e288d5e` (0.3.64). Use the current normalization builder for both the preserve setup and the destructive reset defaults, including exclusions offered for disabled harnesses. Reuse the current Inspector shutdown and process-identity checks when fencing the old agent. Keep usage telemetry independent of reset cleanup and retire only pending publications belonging to the old card run. Extend the current acceptance index in place.
+
 ## Steps
 
 1. **Persist entry and started history.** Add `kankan/normalization_reset.py` and the lifecycle ref in `kankan/refstore.py`. Register cleanup in `kankan/destroy.py`. Mark committed activation and genuine automatic phase exits via `activation.py`, `cards.py` and dispatcher routing. Handle upgraded records, cold history and same-stay repair as specified in T§1. Cover activation versus unsent assignment, ordinary routing versus automatic phase exits, legacy Done, missing legacy evidence, copy isolation and crash recovery in `test_normalization_reset.py` and cover ref validation and teardown in `test_refstore.py` and `test_destroy_local.py`.
