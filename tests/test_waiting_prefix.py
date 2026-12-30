@@ -4,8 +4,8 @@ from __future__ import annotations
 import pytest
 
 from kankan import (activation, auditlog, boardsettings, checklists, controlcards, diag, dispatcher, dispatcherstate,
-                    fastpoll, fastpoll_titles, gitutil, instances, instancestate, launcher, login, prefix, usage,
-                    waitingprefix, worktrees)
+                    fastpoll, fastpoll_titles, gitutil, instances, instancestate, launcher, login,
+                    normalization_reset, prefix, usage, waitingprefix, worktrees)
 from kankan.boardreader import LIVE
 from kankan.cards import Record
 from kankan.config import project_lock, save_config
@@ -652,20 +652,28 @@ def test_startup_keeps_waiting_prefix_until_activated_or_returned(project, fake,
     assert name_of(fake, third) == "Third"
 
     # Startup failure returning to queue while still qualifying keeps `🚦 `.
+    blocker = busy_card(project, fake, leases, "impl", "Blocker")
     fourth = add(project, fake, "impl", "Fourth")
     fake.user_label(third, project.cfg.labels["hold"], add=False)
-    run(project)  # third is assigned
+    run(project)  # `blocker` holds the slot, so `third` and `fourth` wait with `🚦 `
+    assert name_of(fake, third) == WAITING + "Third"
+    assert name_of(fake, fourth) == WAITING + "Fourth"
+    finish(project, fake, blocker)
+    run(project)  # `third` is assigned while carrying `🚦 Third`
     rec3 = record_of(project, third)
     assert rec3 is not None and rec3.held == "assigned"
+    assert name_of(fake, third) == WAITING + "Third"
     assert name_of(fake, fourth) == WAITING + "Fourth"
     run(project)
+    assert name_of(fake, third) == WAITING + "Third"
     actor = dispatcher.occupy_lease(project)
     assert dispatcher.release_unsent(project, actor, third, rec3.assignment)
     instancestate.update_state(project.paths, rec3.holder, lambda state: setattr(state, "assignment_hint", None))
     # Give `fourth` higher position so it takes the slot and `third` stays waiting and keeps `🚦 `.
     fake.state["cards"][fourth]["pos"] = 0
     run(project)
-    assert record_of(project, fourth) is not None
+    rec4 = record_of(project, fourth)
+    assert rec4 is not None and rec4.held == "assigned"
     assert name_of(fake, third) == WAITING + "Third"
 
 
@@ -854,11 +862,47 @@ def test_config_error_propagates_from_waiting_prefix_run(project, fake, monkeypa
     assert exc.value.status is Status.CONFIG_ERROR
 
 
-def test_lost_lease_mid_pass_stops_waiting_prefix_run(project, fake):
-    card_id = add(project, fake, "impl", "LeaseLost")
+def test_lost_lease_mid_pass_stops_waiting_prefix_run(project, fake, monkeypatch):
+    first = add(project, fake, "impl", "First")
+    second = add(project, fake, "impl", "Second")
+    titles = {first: "First", second: "Second"}
+    actor = dispatcher.occupy_lease(project)
     snapshot = project.board.snapshot(LIVE)
-    watch = waitingprefix.Watch(waiting={card_id})
+    watch = waitingprefix.Watch(waiting={first, second})
+    real_mutate = fastpoll_titles.mutate_workflow_title
+    calls: list[str] = []
+
+    def rotate_after_first(proj, card_id, *args, **kwargs):
+        result = real_mutate(proj, card_id, *args, **kwargs)
+        calls.append(card_id)
+        if len(calls) == 1:
+            dispatcher.occupy_lease(proj)
+        return result
+
+    monkeypatch.setattr(fastpoll_titles, "mutate_workflow_title", rotate_after_first)
+    waitingprefix.run(project, snapshot, {}, frozenset(), watch, lambda cid: False, actor_ref_oid=actor.ref_oid)
+    ordered = sorted([first, second])
+    assert calls == [ordered[0]]
+    assert name_of(fake, ordered[0]) == WAITING + titles[ordered[0]]
+    assert name_of(fake, ordered[1]) == titles[ordered[1]]
+
+
+def test_gated_normalization_reset_cards_are_skipped(project, fake):
+    add_card = add(project, fake, "impl", "GatedAdd")
+    rm_card = add(project, fake, "impl", WAITING + "GatedRm")
+    for cid in (add_card, rm_card):
+        short = fake.state["cards"][cid]["shortLink"]
+        lifecycle = normalization_reset.Lifecycle(
+            cid, project.cfg.board_id, short, True,
+            normalization_reset.Operation("stay-1", "op-1", "preserving", {}),
+        )
+        op = normalization_reset.write_op(project.refs, lifecycle, None)
+        assert project.refs.transaction([op])
+        assert normalization_reset.gated(project.refs, cid)
+    snapshot = project.board.snapshot(LIVE)
+    watch = waitingprefix.Watch(waiting={add_card}, others={rm_card})
     before = len(rename_writes(fake))
-    waitingprefix.run(project, snapshot, {}, frozenset(), watch, lambda cid: False, actor_ref_oid="deadbeef")
+    waitingprefix.run(project, snapshot, {}, frozenset(), watch, lambda cid: False)
     assert len(rename_writes(fake)) == before
-    assert name_of(fake, card_id) == "LeaseLost"
+    assert name_of(fake, add_card) == "GatedAdd"
+    assert name_of(fake, rm_card) == WAITING + "GatedRm"

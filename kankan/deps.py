@@ -111,9 +111,10 @@ class Evaluator:
             try:
                 target = self.cards.get(short) or self.fetch(short)
                 self.placements[short] = self._placement(short, target)
-                if (short not in self.cards and target is not None and isinstance(target.name, str)
+                resolved, _ = self.placements[short]
+                if (short not in self.cards and resolved is not None and isinstance(resolved.name, str)
                         and getattr(self.project, "paths", None) is not None):
-                    self._titles[short] = fastpoll_titles.effective_title(self.project, target)
+                    self._titles[short] = fastpoll_titles.effective_title(self.project, resolved)
             except KankanError as err:
                 refused = err.status == Status.CONFIG_ERROR and (err.data or {}).get("status") in (401, 403)
                 self.placements[short] = (None, "unreadable" if refused else "pending")

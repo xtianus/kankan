@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Callable, Collection, Mapping, Optional
 
-from kankan import fastpoll_titles, instances, prefix
+from kankan import fastpoll_titles, instances, normalization_reset, prefix
 from kankan.config import project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref, dispatcher_ref
@@ -62,6 +62,8 @@ def run(project: Project, snapshot: Snapshot, records: Mapping[str, Record], con
             with project_lock(project.paths):
                 if not _lease_valid(project, actor_ref_oid):
                     return
+                if normalization_reset.gated(project.refs, card_id):
+                    continue
                 value = project.refs.read(card_ref(card_id))
                 if value is not None and (value.meta.get("held") or value.meta.get("holder")):
                     continue
@@ -82,7 +84,7 @@ def run(project: Project, snapshot: Snapshot, records: Mapping[str, Record], con
         except KankanError as err:
             if err.status is Status.CONFIG_ERROR:
                 raise
-            project.log("waiting_prefix_failed", card=card_id, error=str(err))
+            project.log("waiting_prefix_failed", card=card_id, error=err.message)
 
     # Pass 2: remove `🚦 ` from non-qualifying phase cards and leftover `Blocked` / `Done` cards.
     for card in list(snapshot.cards.values()):
@@ -105,6 +107,8 @@ def run(project: Project, snapshot: Snapshot, records: Mapping[str, Record], con
             with project_lock(project.paths):
                 if not _lease_valid(project, actor_ref_oid):
                     return
+                if in_phase and normalization_reset.gated(project.refs, card.id):
+                    continue
                 value = project.refs.read(card_ref(card.id))
                 if value is not None:
                     if in_phase:
@@ -132,4 +136,4 @@ def run(project: Project, snapshot: Snapshot, records: Mapping[str, Record], con
         except KankanError as err:
             if err.status is Status.CONFIG_ERROR:
                 raise
-            project.log("waiting_prefix_failed", card=card.id, error=str(err))
+            project.log("waiting_prefix_failed", card=card.id, error=err.message)
