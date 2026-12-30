@@ -146,12 +146,12 @@ def test_closed_consumer_stops_the_stream_child(tmp_path):
         "received = signal.sigtimedwait({signal.SIGTERM}, 20)\n"
         "if received is None or received.si_signo != signal.SIGTERM:\n"
         "    sys.exit(1)\n"
-        f"Path({str(marker)!r}).touch()\n"
+        f"Path({str(marker)!r}).write_text(json.dumps([pid, started]))\n"
     )
 
-    def child_identity():
+    def child_identity(path):
         try:
-            identity = json.loads(ready.read_text())
+            identity = json.loads(path.read_text())
             if (isinstance(identity, list) and len(identity) == 2
                     and all(type(value) is int for value in identity)
                     and identity[0] > 0 and identity[1] >= 0):
@@ -159,6 +159,18 @@ def test_closed_consumer_stops_the_stream_child(tmp_path):
         except (OSError, ValueError):
             pass
         return None
+
+    def live_children():
+        directory = str(tmp_path)
+        own_pids = {os.getpid(), os.getppid()}
+        candidates = [(pid, procutil.start_time(pid))
+                      for pid in procutil.pids_with_cwd_under(directory)
+                      if pid not in own_pids]
+        # Recheck the directory after capturing start times in case a PID was reused.
+        in_directory = set(procutil.pids_with_cwd_under(directory))
+        return [(pid, started) for pid, started in candidates
+                if pid in in_directory and started is not None
+                and procutil.alive(pid, started)]
 
     command = [sys.executable, "-m", "kankan.agy_stream", "--report", str(tmp_path / "report"),
                "--", sys.executable, str(child)]
@@ -168,10 +180,12 @@ def test_closed_consumer_stops_the_stream_child(tmp_path):
         bridge.stdout.close()
         assert bridge.wait(timeout=10) != 0
         assert ready.exists(), "child did not publish readiness"
-        identity = child_identity()
+        identity = child_identity(ready)
         assert identity is not None, "invalid child identity"
         assert marker.exists(), "child did not record SIGTERM"
+        assert child_identity(marker) == identity, "termination marker has a different identity"
         assert not procutil.alive(*identity), "child survived bridge exit"
+        assert not live_children(), "fixture process survived bridge exit"
     finally:
         test_failed = sys.exc_info()[0] is not None
         try:
@@ -188,20 +202,7 @@ def test_closed_consumer_stops_the_stream_child(tmp_path):
             print(f"bridge cleanup failed: {error}", file=sys.stderr)
         finally:
             primary_failure = sys.exc_info()[0] is not None
-            identity = child_identity()
-            if identity is not None:
-                identities = [identity]
-            else:
-                directory = str(tmp_path)
-                own_pids = {os.getpid(), os.getppid()}
-                candidates = [(pid, procutil.start_time(pid))
-                              for pid in procutil.pids_with_cwd_under(directory)
-                              if pid not in own_pids]
-                # Recheck the directory after capturing start times in case a PID was reused.
-                in_directory = set(procutil.pids_with_cwd_under(directory))
-                identities = [(pid, started) for pid, started in candidates if pid in in_directory]
-            live = [(pid, started) for pid, started in identities
-                    if started is not None and procutil.alive(pid, started)]
+            live = live_children()
             unsignalled = [pid for pid, started in live
                            if not procutil.signal_pinned(pid, started, signal.SIGKILL)
                            and procutil.alive(pid, started)]
