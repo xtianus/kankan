@@ -39,6 +39,5 @@ The CLI prints the propagated `KankanError` and exits with the code of its statu
 - Client (`tests/test_trello.py`): `create_list` under each fault raises `NEEDS_ACTION` with `TOO_MANY_LISTS` naming the list, data `reason`, and makes a single POST (no find, no retry); another request under the fault raises `TRELLO_TOO_MANY_LISTS`; the injected plain `403` and `401` still raise `CONFIG_ERROR` with `refused the credentials`; the message contains neither `credentials` nor `--reauth`.
 - `init` (`tests/test_init.py`): the second list creation refused → exit status 14 and `Too many lists in board`; rerun without the fault → every list once, the first one reused.
 - `doctor` (`tests/test_doctor.py`): a deleted workflow list and the fault → `NEEDS_ACTION` from the repair; `--no-fix` → the usual manual check, no error.
-- `migrate` (`tests/test_migrate.py`): the second list creation refused → `NEEDS_ACTION`, no card moved, board version still 1; rerun → completes with the first created list reused.
 - `destroy` (`tests/test_destroy_board.py`): `_unreadable_status` of the `NEEDS_ACTION` error is `None`; the existing 401/403 cases are unchanged.
 - No live test: the test board cannot be brought to 3000 lists on purpose.

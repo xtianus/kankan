@@ -1,8 +1,8 @@
 """The board version gate and the command frame of the v0.2 CLI (operations technical §1, §3, §9; operations
-functional §10 tests 3-4).
+functional §10 tests 4 and 9).
 
 The gate and its exemptions are tested through a recording handler table: an exempt invocation reaches its handler on a
-version-1 board, a refused one never does. The commands themselves belong to later tasks."""
+newer board, a refused one never does. The commands themselves belong to later tasks."""
 import json
 
 import pytest
@@ -12,10 +12,8 @@ from kankan.config import registry_block, write_registry_block
 from kankan import cli as v2_cli
 from kankan import messages
 from kankan.project import Project
-from tests.fixtures.v1_board import build_v1_board
 from tests.helpers import bind_project
 
-REFUSED_V1 = "board version 1, this kankan needs 2: run `kankan migrate`"
 REFUSED_V3 = "the board was set up by a newer kankan (board version 3): upgrade kankan"
 UP_START = "kankan up: checking the agent configuration...\n"
 SCREEN = "SCREEN"  # replaced by the path of a saved screen file
@@ -102,17 +100,16 @@ def screen(tmp_path):
 
 
 @pytest.fixture
-def v1_board(git_repo, fake_trello, monkeypatch):
-    board = build_v1_board(git_repo, fake_trello, monkeypatch)
-    monkeypatch.chdir(git_repo)
-    return board
-
-
-@pytest.fixture
 def v2_project(git_repo, fake_trello, monkeypatch):
     project = bind_project(git_repo, fake_trello, monkeypatch)
     monkeypatch.chdir(git_repo)
     return project
+
+
+@pytest.fixture
+def v3_board(v2_project, fake_trello):
+    set_registry(fake_trello, v2_project.cfg.board_id, **{"board-version": "3"})
+    return v2_project
 
 
 def set_registry(fake, board_id, **fields):
@@ -134,29 +131,6 @@ def argv_with(argv, screen):
 
 
 # ---------------------------------------------------------------------- refusal
-
-def test_v1_board_refuses_up_with_migrate_step(v1_board, recorder, capsys):
-    code, out, err = run(capsys, ["up"])
-    assert code == 40 and out == ""  # config_error
-    assert err == f"{UP_START}config_error: {REFUSED_V1}\n"
-    code, out, err = run(capsys, ["--json", "up", "analysis=claude-opus55-high"])
-    assert err == UP_START
-    envelope = json.loads(out)
-    assert code == 40 and envelope["ok"] is False and envelope["status"] == "config_error"
-    assert envelope["message"] == REFUSED_V1 and envelope["data"] == {"board_version": 1}
-    assert recorder.calls == []
-
-
-def test_schema_2_configuration_on_a_version_1_board_refuses_the_same_way(v2_project, fake_trello, recorder, capsys):
-    """`kankan migrate` writes the schema-2 configuration before `board-version: 2` (operations technical §3 steps 6
-    and 7): a run interrupted between them leaves a board that still counts as version 1, whatever the file says."""
-    set_registry(fake_trello, v2_project.cfg.board_id, **{"board-version": None})
-    code, _, err = run(capsys, ["up"])
-    assert code == 40 and err == f"{UP_START}config_error: {REFUSED_V1}\n"
-    set_registry(fake_trello, v2_project.cfg.board_id, **{"board-version": "1"})
-    assert run(capsys, ["start"])[2] == f"config_error: {REFUSED_V1}\n"
-    assert recorder.calls == []
-
 
 def test_v3_board_says_upgrade(v2_project, fake_trello, recorder, capsys):
     set_registry(fake_trello, v2_project.cfg.board_id, **{"board-version": "3"})
@@ -219,31 +193,31 @@ def test_the_gate_reads_the_description_live(v2_project, fake_trello, recorder, 
 # ---------------------------------------------------------------------- exemptions
 
 @pytest.mark.parametrize("argv", EXEMPT, ids=lambda argv: " ".join(argv))
-def test_exempt_commands_run_on_v1_board(v1_board, recorder, screen, capsys, argv):
+def test_exempt_commands_run_on_newer_board(v3_board, recorder, screen, capsys, argv):
     code, _, err = run(capsys, argv_with(argv, screen))
     assert (code, err) == (0, "")
     assert recorder.names == [argv[0]]
 
 
-def test_init_is_not_checked_by_the_frame(v1_board, recorder, capsys):
+def test_init_is_not_checked_by_the_frame(v3_board, recorder, capsys):
     """`init` binds the clone and reads the board's registry block itself (operations technical §2.3)."""
     assert run(capsys, ["init", "https://trello.com/b/abcdefgh/board"])[0] == 0
     assert recorder.names == ["init"]
 
 
 @pytest.mark.parametrize("argv", REFUSED, ids=lambda argv: " ".join(argv))
-def test_everything_else_is_refused_on_v1_board(v1_board, recorder, screen, capsys, argv):
+def test_everything_else_is_refused_on_newer_board(v3_board, recorder, screen, capsys, argv):
     code, _, err = run(capsys, argv_with(argv, screen))
     progress = UP_START if argv[0] == "up" else ""
-    assert code == 40 and err == f"{progress}config_error: {REFUSED_V1}\n"
+    assert code == 40 and err == f"{progress}config_error: {REFUSED_V3}\n"
     assert recorder.calls == []
 
 
-def test_adapter_check_of_a_directory_is_not_a_saved_screen(v1_board, recorder, git_repo, capsys):
+def test_adapter_check_of_a_directory_is_not_a_saved_screen(v3_board, recorder, git_repo, capsys):
     """Only a file is a saved screen: a directory with an instance's name leaves it an instance."""
     (git_repo / "impl-claude-1").mkdir()
     code, _, err = run(capsys, ["adapter", "check", "impl-claude-1"])
-    assert code == 40 and err == f"config_error: {REFUSED_V1}\n"
+    assert code == 40 and err == f"config_error: {REFUSED_V3}\n"
     assert recorder.calls == []
 
 
@@ -260,7 +234,7 @@ def test_exempt_commands_need_no_project(tmp_path, recorder, screen, monkeypatch
         assert recorder.names == [argv[0]]
 
 
-def test_version_runs_on_v1_board(v1_board, recorder, capsys):
+def test_version_runs_on_newer_board(v3_board, recorder, capsys):
     with pytest.raises(SystemExit) as stop:
         v2_cli.main(["--version"])
     assert stop.value.code == 0
@@ -268,7 +242,20 @@ def test_version_runs_on_v1_board(v1_board, recorder, capsys):
     assert recorder.calls == []
 
 
-def test_help_describes_the_installed_version(v1_board, recorder, capsys):
+def test_version_runs_outside_project(tmp_path, recorder, monkeypatch, capsys):
+    """Outside any repository: `--version` never opens the project."""
+    def refuse(cwd):
+        raise AssertionError("`--version` opened the project")
+    monkeypatch.setattr(Project, "open", staticmethod(refuse))
+    monkeypatch.chdir(tmp_path)
+    with pytest.raises(SystemExit) as stop:
+        v2_cli.main(["--version"])
+    assert stop.value.code == 0
+    assert capsys.readouterr().out == f"kankan {__version__}\n"
+    assert recorder.calls == []
+
+
+def test_help_describes_the_installed_version(v3_board, recorder, capsys):
     with pytest.raises(SystemExit) as stop:
         v2_cli.main(["--help"])
     assert stop.value.code == 0
@@ -320,7 +307,7 @@ def test_removed_commands_name_replacement(tmp_path, monkeypatch, recorder, caps
     assert recorder.calls == []
 
 
-def test_removed_commands_answer_before_the_version_refusal(v1_board, recorder, capsys):
+def test_removed_commands_answer_before_the_version_refusal(v3_board, recorder, capsys):
     for argv in (["agent", "claude"], ["up", "qa=claude"], ["seat", "stop", "claude-1"]):
         code, _, err = run(capsys, argv)
         assert code == 41 and "was removed" in err, argv

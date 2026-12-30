@@ -1,11 +1,10 @@
 """``kankan destroy`` of version 0.2: operations F§10 tests 8, 10 (destroy part) and 21–24, the team review and
-blocked worktrees, and a version-1 board (operations F§7, T§7)."""
+blocked worktrees (operations F§7, T§7)."""
 
 import fcntl
 import json
 import os
 import subprocess
-from pathlib import Path
 
 import pytest
 
@@ -13,7 +12,6 @@ from kankan.config import registry_block
 from kankan.errors import KankanError, Status
 from kankan import cli, destroy, messages, teamreview, tune
 from tests.conftest import git
-from tests.fixtures.v1_board import build_v1_board
 from tests.destroy_helpers import (AGENT_LABELS, DESC, IMPL, KANKAN_LISTS, NAME, OWNED, RESUME, RESUME_OUTSIDE, REVIEW,
                                    SHORT, SLUG, Script, add_agent_labels, agent_refs, board_phrase, branches, disk,
                                    full_project, only_locks, run, target_lists, writes)  # noqa: F401 - the fixture
@@ -388,7 +386,7 @@ def test_destroy_without_a_terminal_needs_every_phrase_and_hides_arguments(full_
     assert not (full.paths.kankan_dir / "config.json").exists() and not full.impl_wt.exists()
 
 
-# --- worktrees and version-1 boards ------------------------------------------------------------------------------
+# --- worktrees -------------------------------------------------------------------------------------------------
 
 def test_destroy_removes_teamreview_and_blocked_worktrees(full_project, tmp_path):
     """Operations T§7: the instances', `teamreview-…` and `blocked-…` worktrees are removed; a user's directory in
@@ -436,36 +434,3 @@ def test_destroy_stops_when_a_snapshot_lock_appears_before_final_validation(full
         run(full.repo, Script(board_phrase()))
     assert caught.value.status is Status.NEEDS_ACTION and caught.value.data["path"] == str(lock)
     assert full.teamreview_wt.is_dir()
-
-
-def test_destroy_on_a_version_1_board(git_repo, fake_trello, monkeypatch):
-    """A clone still configured by version 1 is destroyed as version 1 did: its cards deleted, its seat lists
-    archived, its seat refs, worktrees and state removed, its branches kept."""
-    v1 = build_v1_board(git_repo, fake_trello, monkeypatch)
-    project = v1.project
-    cfg = project.cfg
-    paths = project.paths
-    fake_trello.state["boards"][cfg.board_id]["name"] = NAME
-    hook = paths.gcd / "hooks" / "pre-push"  # version 1's hook, which version 1's init installed
-    hook.parent.mkdir(exist_ok=True)
-    hook.write_text((Path(__file__).parent / "fixtures" / "v1_pre_push").read_text())
-    seat_wt = paths.seat_worktree("claude-1")
-    assert seat_wt.exists()
-    before = branches(git_repo)
-    report = run(git_repo, Script(board_phrase()))
-    state = fake_trello.state
-    seat_lists = [list_id for seat in cfg.seats.values() if seat.role != "qa"
-                  for list_id in (seat.in_progress, seat.implemented, seat.review)]
-    assert all(state["lists"][list_id]["closed"] for list_id in seat_lists)
-    for list_id in (cfg.backlog, cfg.done, cfg.blocked, cfg.qa_list, cfg.settings_list):
-        assert not state["lists"][list_id]["closed"]
-        assert not [card for card in state["cards"].values() if card["idList"] == list_id]
-    assert report["board"]["registry_removed"] and len(report["board"]["lists_archived"]) == len(seat_lists)
-    assert sorted(item["name"] for item in report["kept_lists"]) == sorted(
-        f"kk: {name}" for name in ("Backlog", "Done", "Blocked", "Q&A", "kankan"))
-    assert not seat_wt.exists() and agent_refs(git_repo) == ""
-    ok, files = only_locks(paths.kankan_dir)
-    assert ok, files
-    assert branches(git_repo) == before
-    assert Path(paths.kankan_dir / "config.json").exists() is False
-    assert report["hook"] == "removed" and not hook.exists()

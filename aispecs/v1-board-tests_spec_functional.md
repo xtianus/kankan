@@ -1,4 +1,4 @@
-# Removing version-1 board tests — functional specification (not implemented)
+# Removing version-1 board tests — functional specification
 
 [Card AUYuCYX9](https://trello.com/c/AUYuCYX9/249-%F0%9F%91%B7-remove-v1-board-tests). Changes [operations F§10](workflowops_spec_functional.md#10-acceptance-tests) (tests 3, 9 and 25) and the live release checklist in the [developer manual](../docs/developer-manual.md#35-live-run-with-real-agents).
 

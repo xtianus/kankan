@@ -380,29 +380,18 @@ def test_list_pos_rule():
     assert init.list_pos(["analysis"], "analysis", {}, []) == "bottom"
 
 
-def test_init_refuses_v1_and_newer_boards(git_repo, env, tmp_path):
-    """A board of board version 1 (a block without the line) is refused naming `kankan migrate`, a newer one asks
-    to upgrade; nothing is written, on the board or in the clone."""
+def test_init_refuses_newer_board(git_repo, env):
+    """A board of a newer version asks to upgrade; nothing is written, on the board or in the clone."""
     fake, board = env
     stored = fake.state["boards"][board["id"]]
-    for version, needle in ((None, "kankan migrate"), ("3", "upgrade kankan")):
-        fields = {"registry-id": "a" * 32, "host": "h", "clone": str(git_repo)}
-        if version:
-            fields["board-version"] = version
-        stored["desc"] = write_registry_block("Our board.", fields)
-        desc = stored["desc"]
-        with pytest.raises(KankanError) as err:
-            run(git_repo, board, takeover=True)
-        assert err.value.status == Status.CONFIG_ERROR and needle in err.value.message
-        assert stored["desc"] == desc and not fake.state["lists"]
-        assert not (git_repo / ".git" / "kankan" / "config.json").exists()
-    # a clone still configured by version 1 (config.json without schema) is refused as well
-    stored["desc"] = "Our board."
-    (git_repo / ".git" / "kankan").mkdir(exist_ok=True)
-    (git_repo / ".git" / "kankan" / "config.json").write_text('{"board_id": "x"}')
+    fields = {"registry-id": "a" * 32, "host": "h", "clone": str(git_repo), "board-version": "3"}
+    stored["desc"] = write_registry_block("Our board.", fields)
+    desc = stored["desc"]
     with pytest.raises(KankanError) as err:
-        run(git_repo, board)
-    assert "kankan migrate" in err.value.message and stored["desc"] == "Our board."
+        run(git_repo, board, takeover=True)
+    assert err.value.status == Status.CONFIG_ERROR and "upgrade kankan" in err.value.message
+    assert stored["desc"] == desc and not fake.state["lists"]
+    assert not (git_repo / ".git" / "kankan" / "config.json").exists()
 
 
 def test_init_credentials_file_and_reauth(git_repo, env, monkeypatch, tmp_path):
