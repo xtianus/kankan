@@ -6,6 +6,10 @@ Follow [agy-stream-cleanup F§2](../aispecs/agy-stream-cleanup_spec_functional.m
 2. Verify both signal orderings with the controlled scratch procedure in T§3. Run the focused test 16 times in batches of four concurrent runs with separate temporary directories. Require every run to pass. Use `kankan suite submit` for the full suite when the card uses the suite warden. Otherwise run `setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`. If a run fails, use T§3 to diagnose the missing event before considering any production change. Update the plan and its affected files if that investigation establishes a runtime defect.
 3. Mark both specifications implemented after the checks pass. Record the reproduction and verification results on card S3gmoNu8 and let the existing workflow run its integration verification.
 
+## Integration branch check
+
+Checked against `kankan-agents` at `e288d5e`. The bridge still terminates the child session on a broken pipe, and `procutil` provides the identity and pinned cleanup helpers in the technical specification. Run the final checks on the committed implementation after refreshing the test policy, delegating focused and scratch checks through the partner workflow.
+
 ## Affected files
 
 - `tests/test_agy_stream.py`

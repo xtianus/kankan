@@ -121,29 +121,75 @@ def test_complete_final_result_without_newline_is_read_after_exit(tmp_path):
 
 def test_closed_consumer_stops_the_stream_child(tmp_path):
     import signal
+    import time
+
+    from kankan import procutil
 
     marker = tmp_path / "terminated"
     ready = tmp_path / "ready"
     child = tmp_path / "child.py"
     child.write_text(
-        "import signal, sys\nfrom pathlib import Path\n"
-        "def terminated(signum, frame):\n"
-        f"    Path({str(marker)!r}).touch()\n"
-        "    sys.exit(0)\n"
-        "signal.signal(signal.SIGTERM, terminated)\n"
-        f"Path({str(ready)!r}).touch()\n"
+        "import json, os, signal, sys\nfrom pathlib import Path\n"
+        "from kankan import procutil\n"
+        "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})\n"
+        "pid = os.getpid()\n"
+        "started = procutil.start_time(pid)\n"
+        "assert isinstance(started, int)\n"
+        f"ready = Path({str(ready)!r})\n"
+        "temporary = ready.with_suffix('.tmp')\n"
+        "temporary.write_text(json.dumps([pid, started]))\n"
+        "temporary.replace(ready)\n"
         "print('output', flush=True)\n"
-        "signal.pause()\n"
+        "received = signal.sigtimedwait({signal.SIGTERM}, 20)\n"
+        "if received is None or received.si_signo != signal.SIGTERM:\n"
+        "    sys.exit(1)\n"
+        f"Path({str(marker)!r}).touch()\n"
     )
+
+    def child_identity():
+        try:
+            identity = json.loads(ready.read_text())
+            if (isinstance(identity, list) and len(identity) == 2
+                    and all(type(value) is int and value > 0 for value in identity)):
+                return tuple(identity)
+        except (OSError, ValueError):
+            pass
+        return None
+
     command = [sys.executable, "-m", "kankan.agy_stream", "--report", str(tmp_path / "report"),
                "--", sys.executable, str(child)]
-    bridge = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    bridge = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, cwd=tmp_path)
     assert bridge.stdout is not None
     bridge.stdout.close()
     try:
         assert bridge.wait(timeout=10) != 0
-        assert ready.exists() and marker.exists()
+        assert ready.exists(), "child did not publish readiness"
+        assert marker.exists(), "child did not record SIGTERM"
+        identity = child_identity()
+        assert identity is not None, "invalid child identity"
+        assert not procutil.alive(*identity), "child survived bridge exit"
     finally:
-        if bridge.poll() is None:
-            bridge.send_signal(signal.SIGTERM)
-            bridge.wait(timeout=5)
+        try:
+            if bridge.poll() is None:
+                bridge.send_signal(signal.SIGTERM)
+                try:
+                    bridge.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    bridge.kill()
+                    bridge.wait(timeout=2)
+        finally:
+            identity = child_identity()
+            if identity is not None:
+                identities = [identity]
+            else:
+                identities = [(pid, procutil.start_time(pid))
+                              for pid in procutil.pids_with_cwd_under(str(tmp_path))]
+            for pid, started in identities:
+                if started is not None and procutil.alive(pid, started):
+                    procutil.signal_pinned(pid, started, signal.SIGKILL)
+            deadline = time.monotonic() + 2
+            while any(started is not None and procutil.alive(pid, started)
+                      for pid, started in identities) and time.monotonic() < deadline:
+                time.sleep(0.01)
+            assert all(started is None or not procutil.alive(pid, started)
+                       for pid, started in identities), "child cleanup timed out"

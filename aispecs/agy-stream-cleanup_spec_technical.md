@@ -1,4 +1,4 @@
-# Closed agy stream cleanup technical specification (not implemented)
+# Closed agy stream cleanup technical specification
 
 This specifies the test in [agy-stream-cleanup F§2](agy-stream-cleanup_spec_functional.md#2-acceptance) and extends [agy-harness T§5](agy-harness_spec_technical.md#5-makers-team-review-partners-and-inspector) and [agy-harness T§11](agy-harness_spec_technical.md#11-test-strategy).
 

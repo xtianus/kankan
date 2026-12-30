@@ -1,4 +1,4 @@
-# Closed agy stream cleanup (not implemented)
+# Closed agy stream cleanup
 
 ## 1. Scope
 
