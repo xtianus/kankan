@@ -564,7 +564,8 @@ def test_leaving_phase_to_blocked_done_or_normalization(project, fake, leases):
     busy_card(project, fake, leases, "impl", "Busy")
     to_blocked = add(project, fake, "impl", "ToBlocked")
     to_done = add(project, fake, "impl", "ToDone")
-    to_norm = add(project, fake, "impl", "ToNorm")
+    to_norm = add(project, fake, "normalization", "ToNorm")
+    fake.user_move(to_norm, project.cfg.lists["impl"])
     run(project)
     assert name_of(fake, to_blocked) == WAITING + "ToBlocked"
     assert name_of(fake, to_done) == WAITING + "ToDone"
