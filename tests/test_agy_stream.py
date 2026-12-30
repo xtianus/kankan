@@ -120,6 +120,7 @@ def test_complete_final_result_without_newline_is_read_after_exit(tmp_path):
 
 
 def test_closed_consumer_stops_the_stream_child(tmp_path):
+    import os
     import signal
     import time
 
@@ -132,9 +133,11 @@ def test_closed_consumer_stops_the_stream_child(tmp_path):
         "import json, os, signal, sys\nfrom pathlib import Path\n"
         "from kankan import procutil\n"
         "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_DFL)\n"
         "pid = os.getpid()\n"
         "started = procutil.start_time(pid)\n"
-        "assert isinstance(started, int)\n"
+        "if started is None:\n"
+        "    sys.exit(1)\n"
         f"ready = Path({str(ready)!r})\n"
         "temporary = ready.with_suffix('.tmp')\n"
         "temporary.write_text(json.dumps([pid, started]))\n"
@@ -150,7 +153,8 @@ def test_closed_consumer_stops_the_stream_child(tmp_path):
         try:
             identity = json.loads(ready.read_text())
             if (isinstance(identity, list) and len(identity) == 2
-                    and all(type(value) is int and value > 0 for value in identity)):
+                    and all(type(value) is int for value in identity)
+                    and identity[0] > 0 and identity[1] >= 0):
                 return tuple(identity)
         except (OSError, ValueError):
             pass
@@ -159,16 +163,17 @@ def test_closed_consumer_stops_the_stream_child(tmp_path):
     command = [sys.executable, "-m", "kankan.agy_stream", "--report", str(tmp_path / "report"),
                "--", sys.executable, str(child)]
     bridge = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, cwd=tmp_path)
-    assert bridge.stdout is not None
-    bridge.stdout.close()
     try:
+        assert bridge.stdout is not None
+        bridge.stdout.close()
         assert bridge.wait(timeout=10) != 0
         assert ready.exists(), "child did not publish readiness"
-        assert marker.exists(), "child did not record SIGTERM"
         identity = child_identity()
         assert identity is not None, "invalid child identity"
+        assert marker.exists(), "child did not record SIGTERM"
         assert not procutil.alive(*identity), "child survived bridge exit"
     finally:
+        test_failed = sys.exc_info()[0] is not None
         try:
             if bridge.poll() is None:
                 bridge.send_signal(signal.SIGTERM)
@@ -177,19 +182,38 @@ def test_closed_consumer_stops_the_stream_child(tmp_path):
                 except subprocess.TimeoutExpired:
                     bridge.kill()
                     bridge.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            if not test_failed:
+                raise
+            print(f"bridge cleanup failed: {error}", file=sys.stderr)
         finally:
+            primary_failure = sys.exc_info()[0] is not None
             identity = child_identity()
             if identity is not None:
                 identities = [identity]
             else:
-                identities = [(pid, procutil.start_time(pid))
-                              for pid in procutil.pids_with_cwd_under(str(tmp_path))]
-            for pid, started in identities:
-                if started is not None and procutil.alive(pid, started):
-                    procutil.signal_pinned(pid, started, signal.SIGKILL)
-            deadline = time.monotonic() + 2
-            while any(started is not None and procutil.alive(pid, started)
-                      for pid, started in identities) and time.monotonic() < deadline:
-                time.sleep(0.01)
-            assert all(started is None or not procutil.alive(pid, started)
-                       for pid, started in identities), "child cleanup timed out"
+                directory = str(tmp_path)
+                own_pids = {os.getpid(), os.getppid()}
+                candidates = [(pid, procutil.start_time(pid))
+                              for pid in procutil.pids_with_cwd_under(directory)
+                              if pid not in own_pids]
+                # Recheck the directory after capturing start times in case a PID was reused.
+                in_directory = set(procutil.pids_with_cwd_under(directory))
+                identities = [(pid, started) for pid, started in candidates if pid in in_directory]
+            live = [(pid, started) for pid, started in identities
+                    if started is not None and procutil.alive(pid, started)]
+            unsignalled = [pid for pid, started in live
+                           if not procutil.signal_pinned(pid, started, signal.SIGKILL)
+                           and procutil.alive(pid, started)]
+            # If pinned signaling is unavailable, let the fixture's own wait expire.
+            deadline = time.monotonic() + (22 if unsignalled else 2)
+            while live and time.monotonic() < deadline:
+                live = [(pid, started) for pid, started in live if procutil.alive(pid, started)]
+                if live:
+                    time.sleep(0.01)
+            if live:
+                message = f"child cleanup timed out: {live}"
+                if primary_failure:
+                    print(message, file=sys.stderr)
+                else:
+                    pytest.fail(message)
