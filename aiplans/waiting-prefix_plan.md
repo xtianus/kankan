@@ -1,6 +1,6 @@
 # Waiting card title prefix — implementation plan
 
-Implements the [functional specification](../aispecs/waiting-prefix_spec_functional.md) and the [technical specification](../aispecs/waiting-prefix_spec_technical.md). Checked against `kankan-agents` at `30b462b`, where `kankan/VERSION` is `0.3.64`.
+Implements the [functional specification](../aispecs/waiting-prefix_spec_functional.md) and the [technical specification](../aispecs/waiting-prefix_spec_technical.md). Checked against `kankan-agents` at `7668b14`, where `kankan/VERSION` is `0.3.68`.
 
 Create the worktree's own `.venv` first ([developer manual §1](../docs/developer-manual.md#1-setup-and-tests)). Steps 1 to 5 each start with their tests, seen failing before the code is written.
 
