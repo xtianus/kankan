@@ -122,6 +122,18 @@ def has_instance_prefix(card: Card, journal: JournalView) -> bool:
     return prefix.has_instance_prefix(effective_name(card, journal))
 
 
+def has_waiting_prefix(card: Card, journal: JournalView) -> bool:
+    return prefix.has_waiting_prefix(effective_name(card, journal))
+
+
+def has_non_normalized_prefix(card: Card, journal: JournalView) -> bool:
+    return prefix.has_non_normalized_prefix(effective_name(card, journal))
+
+
+def has_phase_stale_prefix(card: Card, journal: JournalView) -> bool:
+    return prefix.has_phase_stale_prefix(effective_name(card, journal))
+
+
 def title_acks(project: Project, journal: Optional[JournalView] = None) -> dict[str, dict[str, Any]]:
     current = journal if journal is not None else view(project)
     return {cid: dict(entry["ack"]) for cid, entry in current.entries.items() if isinstance(entry.get("ack"), dict)}

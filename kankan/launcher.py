@@ -1980,10 +1980,10 @@ class Launcher:
         self.update(lambda state: state.prefix_written.__setitem__(card_id, want))
 
     def clear_prefix(self, card_id: str) -> None:
-        """Remove the released card's instance-state prefix (a ``✅ `` stays, done-prefix T§2), unless another instance
-        already holds the card or the record cannot be read: a closeout late behind a blocked or limit screen leaves
-        the successor's prefix alone, and a prefix left without a live holder is the dispatcher's stale-prefix cleanup
-        (false-usage-limits T§2)."""
+        """Remove the released card's instance-state and waiting prefixes (a ``✅ `` stays, done-prefix T§2,
+        waiting-prefix T§5), unless another instance already holds the card or the record cannot be read: a closeout
+        late behind a blocked or limit screen leaves the successor's prefix alone, and a prefix left without a live
+        holder is the dispatcher's stale-prefix cleanup (false-usage-limits T§2)."""
         holder: Optional[str] = None
         try:
             value = self.project.refs.read(card_ref(card_id))
@@ -1995,7 +1995,7 @@ class Launcher:
             if holder is not None and holder != self.instance:
                 self.log("prefix_left_to_holder", card=card_id, holder=holder)
             else:
-                fastpoll_titles.mutate_workflow_title(self.project, card_id, prefix.without_instance_prefixes,
+                fastpoll_titles.mutate_workflow_title(self.project, card_id, prefix.without_non_normalized_prefixes,
                                                       live_check=lambda fresh: not fresh.closed)
         except KankanError as err:
             self.log("prefix_failed", error=err.message)

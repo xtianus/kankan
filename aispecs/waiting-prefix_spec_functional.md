@@ -1,4 +1,4 @@
-# Waiting card title prefix — functional specification (not implemented)
+# Waiting card title prefix — functional specification
 
 Card [`TufFZJQF`](https://trello.com/c/TufFZJQF). A card waiting for its turn in a phase list gets the title prefix `🚦 ` until an agent starts it or it stops waiting.
 

@@ -1,4 +1,4 @@
-# Waiting card title prefix — technical specification (not implemented)
+# Waiting card title prefix — technical specification
 
 Implements [waiting-prefix F](waiting-prefix_spec_functional.md). Changes [workflow T§4.6](workflow_spec_technical.md#46-title-prefixes) (prefix table, stale-prefix rules and title display), [done-prefix T§2–§3](done-prefix_spec_technical.md#2-a-lost-task) (`Launcher.clear_prefix` and leftover prefixes in `Blocked` and `Done`), [agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle) (a new step `waiting_prefix` and snapshot refresh after `stale_prefixes`), [operations T§5.1](workflowops_spec_technical.md#51-kankan-reconcile) (reconcile reporting of `stale_prefix` in `Blocked` and `Done` vs phase lists) and [operations T§2.3](workflowops_spec_technical.md#23-board-binding) (takeover warning). It adds no setting, no CLI command, no record field and no state file: the card's title on Trello is the whole state. It reuses the existing title rename and live card read endpoints of [Kanban requirements C11](kanban_requirements.md); extend C11's wording to include the `🚦 ` waiting prefix.
 

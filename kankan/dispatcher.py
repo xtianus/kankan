@@ -32,7 +32,7 @@ from kankan.trello import Card, Snapshot
 from kankan import (alerts, boardconfig, boardsettings, cards, costs, fastpoll, fastpoll_titles, cardsections, cardsections_feedback,
                        config, controlcards, deps, dirtyworktree, dispatcherstate, forcestart, globalcommands, ibranches, inspector, instances, instancestate, labels,
                        limit_reassign, login, messages, model_catalog, normalize, notify, overlap, prefix, reserve, teamreview,
-                       tmux_names, trello, tune, unheld, usage, workflow, worktrees)
+                       tmux_names, trello, tune, unheld, usage, waitingprefix, workflow, worktrees)
 from kankan.adapters import Adapter, adapter_types, load_adapter, maker, named_catalog
 from kankan.model_catalog import AgentType, offered_types, parse_type
 from kankan.workflow import Context, InstanceView
@@ -418,11 +418,13 @@ def decide(card: Card, phase: str, ctx: Context) -> Decision:
     return Decision(choose_type(card, phase, ctx, ignored), True, ignored)
 
 
-def offered(card: Card, phase: str, ctx: Context, decision: Decision) -> bool:
-    """Whether only a limit a tick ignores keeps the card waiting, so that it is offered `Force start` (force-start
-    T§3): some type could take it without those limits and is free or not used up (an unknown allowance counts as
-    available)."""
-    ignored = forcestart.IGNORED.get(phase, frozenset())
+ALL_IGNORED: frozenset[str] = frozenset({forcestart.SLOTS, forcestart.RESERVE})
+
+
+def _could_take_ignoring(card: Card, phase: str, ctx: Context, decision: Decision,
+                         ignored: frozenset[str]) -> bool:
+    """Whether some type could take ``card`` without ``ignored`` and is free or not used up (an unknown allowance
+    counts as available)."""
     if not (decision.eligible and isinstance(decision.result, str) and decision.result != READING_USAGE and ignored):
         return False
     for agent_type in roomy_types(card, phase, ctx, ignored):
@@ -430,6 +432,23 @@ def offered(card: Card, phase: str, ctx: Context, decision: Decision) -> bool:
         if ctx.free(agent_type.name) or allowance is None or not allowance.used_up():
             return True
     return False
+
+
+def offered(card: Card, phase: str, ctx: Context, decision: Decision) -> bool:
+    """Whether only a limit a tick ignores keeps the card waiting, so that it is offered `Force start` (force-start
+    T§3): some type could take it without those limits and is free or not used up (an unknown allowance counts as
+    available)."""
+    return _could_take_ignoring(card, phase, ctx, decision, forcestart.IGNORED.get(phase, frozenset()))
+
+
+def waiting_for_turn(card: Card, phase: str, ctx: Context, decision: Decision) -> bool:
+    """Whether ``card`` waits for its turn and qualifies for the `🚦 ` waiting prefix (waiting-prefix T§3)."""
+    if decision.result == workflow.DEPENDENCY:
+        return True
+    if phase == "impl" and card.id in ctx.overlaps and decision.result == workflow.OVERLAPS.format(
+            short=ctx.overlaps[card.id].short_link):
+        return True
+    return _could_take_ignoring(card, phase, ctx, decision, ALL_IGNORED)
 
 
 # ---------------------------------------------------------------------- the facts of a cycle
@@ -866,15 +885,17 @@ class ReserveWait:
 
 def dispatch(project: Project, actor: cards.DispatcherActor, ctx: Context, start: Starter,
              watch: Optional[DependencyWatch] = None, force: Optional[forcestart.Watch] = None,
-             reserve_waits: Optional[dict[str, ReserveWait]] = None
+             reserve_waits: Optional[dict[str, ReserveWait]] = None,
+             waiting: Optional[waitingprefix.Watch] = None
              ) -> tuple[list[Assignment], dict[str, str], dict[str, overlap.Wait]]:
     """Per phase, independently, in the order analysis, impl, review, integration: walk the phase list from the top
     (Trello ``pos``); an eligible card gets a type and an assignment, a card that cannot be taken records its reason
     and the walk goes on. The records and instances are read again after each assignment, so the next card sees the
     capacity and the claim order it took. A card that waits for the usage of a harness has its reading started at once
-    (harness-usage T§6). Returns the assignments, reasons and reported overlap waits; ``watch``
-    collects the dependency observations of the walk, ``force`` those of the `Force start` offer (force-start T§3) and
-    ``reserve_waits`` the cards to comment because of a usage reserve."""
+    (harness-usage T§6). Returns the assignments, reasons and reported overlap waits; ``watch`` collects the
+    dependency observations of the walk, ``force`` those of the `Force start` offer (force-start T§3),
+    ``reserve_waits`` the cards to comment because of a usage reserve, and ``waiting`` those of the `🚦 ` waiting
+    prefix (waiting-prefix T§3)."""
     done: list[Assignment] = []
     reasons: dict[str, str] = {}
     waits: dict[str, overlap.Wait] = {}
@@ -893,6 +914,11 @@ def dispatch(project: Project, actor: cards.DispatcherActor, ctx: Context, start
                     force.offers.add(card.id)
                 elif isinstance(chosen, str) and chosen != READING_USAGE:
                     force.others.add(card.id)
+            if waiting is not None and not (record is not None and record.held):
+                if waiting_for_turn(card, phase, ctx, decision):
+                    waiting.waiting.add(card.id)
+                elif isinstance(chosen, str) and chosen not in (READING_USAGE, workflow.CONTROL_CARD):
+                    waiting.others.add(card.id)
             if isinstance(chosen, str):
                 if chosen not in (workflow.HELD, workflow.NOT_QUEUED, workflow.CONTROL_CARD):
                     reasons[card.id] = chosen
@@ -1007,6 +1033,7 @@ class CycleReport:
     waits: dict[str, overlap.Wait] = field(default_factory=dict)
     dependency_watch: DependencyWatch = field(default_factory=DependencyWatch)
     force_watch: forcestart.Watch = field(default_factory=forcestart.Watch)
+    waiting_watch: waitingprefix.Watch = field(default_factory=waitingprefix.Watch)
     reserve_waits: dict[str, ReserveWait] = field(default_factory=dict)
     started: list[str] = field(default_factory=list)
     normalized: list[tuple[str, str]] = field(default_factory=list)
@@ -1197,7 +1224,8 @@ def _convergence(cycle: Cycle) -> None:
 
 
 def _stale_prefixes(cycle: Cycle) -> None:
-    remove_stale_prefixes(cycle.project, cycle.snapshot, cycle.holder_alive)
+    if remove_stale_prefixes(cycle.project, cycle.snapshot, cycle.holder_alive):
+        cycle.refresh()
 
 
 def _suite_tickets(cycle: Cycle) -> None:
@@ -1221,20 +1249,20 @@ def stale_prefix_lists(project: Project) -> tuple[set[str], set[str]]:
 def remove_stale_prefixes(project: Project, snapshot: Snapshot, holder_alive: Callable[[str], bool]) -> list[str]:
     """Workflow T§4.6: an instance prefix on a card of a phase list, `Blocked` or `Done` that no live instance holds
     is removed, from a live read and a fresh record under the project lock (a launcher that just activated the card
-    keeps its prefix). In the phase lists every workflow prefix goes; in `Blocked` and `Done` only instance prefixes
-    do, and `✅ ` stays (done-prefix T§3). The `✅ ` of a card in `Normalization` is never touched here. Also run by
-    ``kankan reconcile --fix``. Returns the cards whose prefix was removed. An owned fast-poll marker stays
-    (fast-poll-indicator T§2)."""
+    keeps its prefix). In the phase lists leftover instance prefixes and `✅ ` go while `🚦 ` stays (waiting-prefix
+    T§5); in `Blocked` and `Done` instance prefixes and `🚦 ` go while `✅ ` stays (done-prefix T§3, waiting-prefix
+    T§5). The `✅ ` of a card in `Normalization` is never touched here. Also run by ``kankan reconcile --fix``.
+    Returns the cards whose prefix was removed. An owned fast-poll marker stays (fast-poll-indicator T§2)."""
     journal = fastpoll_titles.view(project)
     phase_lists, rest_lists = stale_prefix_lists(project)
     removed: list[str] = []
     for card in list(snapshot.cards.values()):
         if card.list_id in phase_lists:
-            candidate = fastpoll_titles.has_workflow_prefix(card, journal)
-            transform = prefix.plain_title
+            candidate = fastpoll_titles.has_phase_stale_prefix(card, journal)
+            transform = prefix.without_phase_stale_prefixes
         elif card.list_id in rest_lists:
-            candidate = fastpoll_titles.has_instance_prefix(card, journal)
-            transform = prefix.without_instance_prefixes
+            candidate = fastpoll_titles.has_non_normalized_prefix(card, journal)
+            transform = prefix.without_non_normalized_prefixes
         else:
             continue
         if not candidate or holder_alive(card.id):
@@ -1759,7 +1787,8 @@ def _dispatch(cycle: Cycle) -> None:
     cycle.report.assignments, cycle.report.reasons, cycle.report.waits = dispatch(project, cycle.actor, ctx, cycle.start,
                                                                                     cycle.report.dependency_watch,
                                                                                     cycle.report.force_watch,
-                                                                                    cycle.report.reserve_waits)
+                                                                                    cycle.report.reserve_waits,
+                                                                                    cycle.report.waiting_watch)
 
 
 def _overlap_reports(cycle: Cycle) -> None:
@@ -1776,8 +1805,9 @@ def _overlap_reports(cycle: Cycle) -> None:
         files = ", ".join(f"`{entry}`" for entry in wait.shared[:10])
         if len(wait.shared) > 10:
             files += " " + messages.OVERLAP_WAIT_MORE.format(n=len(wait.shared) - 10)
+        blocker_title = fastpoll_titles.effective_title(project, blocker) if blocker is not None else ""
         text = messages.OVERLAP_WAIT.format(url=f"https://trello.com/c/{wait.short_link}", files=files,
-                                            title=f" ({blocker.name})" if blocker is not None else "")
+                                            title=f" ({blocker_title})" if blocker_title else "")
         try:
             project.trello.comment_once(card_id, text, f"overlap-{card_id}-{wait.short_link}")
         except KankanError as err:
@@ -1964,6 +1994,18 @@ def _force_start(cycle: Cycle) -> None:
     forcestart.run(cycle.project, cycle.snapshot, cycle.records, ctx.control_cards, cycle.report.force_watch)
 
 
+def _waiting_prefix(cycle: Cycle) -> None:
+    """The `🚦 ` waiting prefixes (waiting-prefix T§4)."""
+    ctx = cycle.dispatch_ctx
+    if "dispatch" in cycle.report.errors or ctx is None:
+        return
+    lease = cycle.project.refs.read(dispatcher_ref())
+    if lease is None or lease.oid != cycle.actor.ref_oid:
+        return
+    waitingprefix.run(cycle.project, cycle.snapshot, cycle.records, ctx.control_cards, cycle.report.waiting_watch,
+                      cycle.holder_alive)
+
+
 def reserve_text(project: Project, snapshot: Snapshot, wait: ReserveWait, force: bool = False) -> str:
     """The comment on a card that waits because of usage reserves (usage-reserve F§6); ``force``: the card has the item
     `Force start`."""
@@ -2064,6 +2106,7 @@ STEPS: list[tuple[str, Step]] = [
     ("overlap_reports", _overlap_reports),
     ("dependency_reports", _dependency_reports),
     ("force_start", _force_start),
+    ("waiting_prefix", _waiting_prefix),
     ("reserve_reports", _reserve_reports),
     ("costs", _costs),
     ("idle", _idle),
