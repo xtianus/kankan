@@ -81,7 +81,7 @@ The agent can also ask for a ticket's state at any time, and cancel its ticket, 
 
 **An agent that forgets to wait.** When an agent ends its turn with a ticket still open and without telling kankan, kankan waits on its behalf with the suggested time. The card does not get the `Error` label "agent stopped without a signal".
 
-**kankan's verification** follows the same path. The integrator asks kankan to verify the tip, ends its turn, and is told when the run is over. It then asks for the verification's outcome: a pass allows the merge, and a failure sends the card back as [workflow F§6.7](workflow_spec_functional.md#67-integration) says. When the integration branch has moved by the time the verification's turn comes, the suite does not run, since its result could not be used: the integrator is told to synchronize again. The guarantee is unchanged: when verification is required, only a tip on which kankan saw the test command pass is merged.
+**kankan's verification** follows the same path. The integrator asks kankan to verify the tip, ends its turn, and is told when the run is over. It then asks for the verification's outcome: a pass allows the merge, and a failure sends the card back, unless the test command could not run, as [workflow F§6.7](workflow_spec_functional.md#67-integration) says. When the integration branch has moved by the time the verification's turn comes, the suite does not run, since its result could not be used: the integrator is told to synchronize again. The guarantee is unchanged: when verification is required, only a tip on which kankan saw the test command pass is merged.
 
 ### 5.1 The new state
 
