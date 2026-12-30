@@ -813,6 +813,7 @@ def test_concurrent_claim_under_project_lock_prevents_add_and_remove(project, fa
     its title."""
     add_card = add(project, fake, "impl", "AddCard")
     rm_card = add(project, fake, "impl", WAITING + "RmCard")
+    done_card = fake.add_card(project.cfg.lists["done"], WAITING + "DoneCard")["id"]
     watch = waitingprefix.Watch(waiting={add_card}, others={rm_card})
     snapshot = project.board.snapshot(LIVE)
 
@@ -820,7 +821,7 @@ def test_concurrent_claim_under_project_lock_prevents_add_and_remove(project, fa
     claimed: set[str] = set()
 
     def claim_on_read(ref):
-        if ref in (card_ref(add_card), card_ref(rm_card)) and ref not in claimed:
+        if ref in (card_ref(add_card), card_ref(rm_card), card_ref(done_card)) and ref not in claimed:
             claimed.add(ref)
             cid = ref.rsplit("/", 1)[-1]
             project.refs.create(ref, project.refs.write_blob(
@@ -829,12 +830,14 @@ def test_concurrent_claim_under_project_lock_prevents_add_and_remove(project, fa
                        assignment="a" * 16).to_dict()))
         return real_read(ref)
     monkeypatch.setattr(project.refs, "read", claim_on_read)
+    monkeypatch.setattr(instances, "liveness", lambda proj, name: "alive" if name == "impl-claude-1" else "free")
 
     before = len(rename_writes(fake))
     waitingprefix.run(project, snapshot, {}, frozenset(), watch, lambda cid: False)
     assert len(rename_writes(fake)) == before
     assert name_of(fake, add_card) == "AddCard"
     assert name_of(fake, rm_card) == WAITING + "RmCard"
+    assert name_of(fake, done_card) == WAITING + "DoneCard"
 
 
 def test_config_error_propagates_from_waiting_prefix_run(project, fake, monkeypatch):
@@ -848,3 +851,13 @@ def test_config_error_propagates_from_waiting_prefix_run(project, fake, monkeypa
     with pytest.raises(KankanError) as exc:
         waitingprefix.run(project, snapshot, {}, frozenset(), watch, lambda cid: False)
     assert exc.value.status is Status.CONFIG_ERROR
+
+
+def test_lost_lease_mid_pass_stops_waiting_prefix_run(project, fake):
+    card_id = add(project, fake, "impl", "LeaseLost")
+    snapshot = project.board.snapshot(LIVE)
+    watch = waitingprefix.Watch(waiting={card_id})
+    before = len(rename_writes(fake))
+    waitingprefix.run(project, snapshot, {}, frozenset(), watch, lambda cid: False, actor_ref_oid="deadbeef")
+    assert len(rename_writes(fake)) == before
+    assert name_of(fake, card_id) == "LeaseLost"

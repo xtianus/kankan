@@ -570,20 +570,26 @@ def test_reconcile_ignores_waiting_prefix_in_phase_lists(project, fake_trello):
     lists = project.cfg.lists
     without_record = fake_trello.add_card(lists["analysis"], "\U0001F6A6 A")
     with_record = fake_trello.add_card(lists["analysis"], "\U0001F6A6 B")
+    norm_card = fake_trello.add_card(lists["normalization"], "\U0001F6A6 N") if lists.get("normalization") else None
     record(project, with_record, stage="analysis")
     stop_recorded(project)
     issues = diag.reconcile(project)
-    for card in (without_record, with_record):
+    checked = [without_record, with_record] + ([norm_card] if norm_card is not None else [])
+    for card in checked:
         assert card["id"] not in kinds(issues, "stale_prefix")
         assert card["id"] not in kinds(issues, "stranded_card")
     fixed = diag.reconcile(project, fix=True)
-    for card in (without_record, with_record):
+    for card in checked:
         assert card["id"] not in kinds(fixed, "stale_prefix_removed")
         assert card["id"] not in kinds(fixed, "stranded_card_moved")
-        assert fake_trello.state["cards"][card["id"]]["idList"] == lists["analysis"]
         assert not fake_trello.card_comments(card["id"])
+    assert fake_trello.state["cards"][without_record["id"]]["idList"] == lists["analysis"]
+    assert fake_trello.state["cards"][with_record["id"]]["idList"] == lists["analysis"]
     assert fake_trello.state["cards"][without_record["id"]]["name"] == "\U0001F6A6 A"
     assert fake_trello.state["cards"][with_record["id"]]["name"] == "\U0001F6A6 B"
+    if norm_card is not None:
+        assert fake_trello.state["cards"][norm_card["id"]]["idList"] == lists["normalization"]
+        assert fake_trello.state["cards"][norm_card["id"]]["name"] == "\U0001F6A6 N"
 
 
 def test_reconcile_reports_and_removes_waiting_prefix_in_blocked_and_done(project, fake_trello):

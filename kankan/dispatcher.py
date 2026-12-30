@@ -2003,7 +2003,7 @@ def _waiting_prefix(cycle: Cycle) -> None:
     if lease is None or lease.oid != cycle.actor.ref_oid:
         return
     waitingprefix.run(cycle.project, cycle.snapshot, cycle.records, ctx.control_cards, cycle.report.waiting_watch,
-                      cycle.holder_alive)
+                      cycle.holder_alive, actor_ref_oid=cycle.actor.ref_oid)
 
 
 def reserve_text(project: Project, snapshot: Snapshot, wait: ReserveWait, force: bool = False) -> str:

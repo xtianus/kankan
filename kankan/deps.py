@@ -77,12 +77,15 @@ class Evaluator:
         self.edges: dict[str, list[str]] = {}
         self.managed = {project.cfg.lists[key] for key in _MANAGED if project.cfg.lists.get(key)}
         self._journal: Optional[fastpoll_titles.JournalView] = None
+        self._titles: dict[str, Optional[str]] = {}
 
     def _title(self, short: str, target: Optional[Card]) -> Optional[str]:
         if target is None or not isinstance(target.name, str):
             return None
         if getattr(self.project, "paths", None) is None:
             return prefix.plain_title(target.name)
+        if short in self._titles:
+            return self._titles[short]
         if short in self.cards:
             if self._journal is None:
                 self._journal = fastpoll_titles.view(self.project)
@@ -108,6 +111,9 @@ class Evaluator:
             try:
                 target = self.cards.get(short) or self.fetch(short)
                 self.placements[short] = self._placement(short, target)
+                if (short not in self.cards and target is not None and isinstance(target.name, str)
+                        and getattr(self.project, "paths", None) is not None):
+                    self._titles[short] = fastpoll_titles.effective_title(self.project, target)
             except KankanError as err:
                 refused = err.status == Status.CONFIG_ERROR and (err.data or {}).get("status") in (401, 403)
                 self.placements[short] = (None, "unreadable" if refused else "pending")

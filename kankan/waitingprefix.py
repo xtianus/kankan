@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Callable, Collection, Mapping, Optional
 from kankan import fastpoll_titles, instances, prefix
 from kankan.config import project_lock
 from kankan.errors import KankanError, Status
-from kankan.refstore import card_ref
+from kankan.refstore import card_ref, dispatcher_ref
 from kankan.trello import Card, Snapshot
 
 if TYPE_CHECKING:
@@ -32,8 +32,15 @@ def _live_in_list(list_id: str, hold: Optional[str] = None) -> Callable[[Card], 
     return check
 
 
+def _lease_valid(project: Project, actor_ref_oid: Optional[str]) -> bool:
+    if actor_ref_oid is None:
+        return True
+    lease = project.refs.read(dispatcher_ref())
+    return lease is not None and lease.oid == actor_ref_oid
+
+
 def run(project: Project, snapshot: Snapshot, records: Mapping[str, Record], control_cards: Collection[str],
-        watch: Watch, holder_alive: Callable[[str], bool]) -> None:
+        watch: Watch, holder_alive: Callable[[str], bool], *, actor_ref_oid: Optional[str] = None) -> None:
     """The step ``waiting_prefix`` (waiting-prefix T§4): add `🚦 ` to unheld qualifying cards in phase lists and
     remove it from cards in phase lists that stopped qualifying or leftover cards in `Blocked` and `Done` without a
     live holder. Acquires ``project_lock`` before ``mutate_workflow_title``'s card title lock."""
@@ -53,6 +60,8 @@ def run(project: Project, snapshot: Snapshot, records: Mapping[str, Record], con
             continue
         try:
             with project_lock(project.paths):
+                if not _lease_valid(project, actor_ref_oid):
+                    return
                 value = project.refs.read(card_ref(card_id))
                 if value is not None and (value.meta.get("held") or value.meta.get("holder")):
                     continue
@@ -94,6 +103,8 @@ def run(project: Project, snapshot: Snapshot, records: Mapping[str, Record], con
             continue
         try:
             with project_lock(project.paths):
+                if not _lease_valid(project, actor_ref_oid):
+                    return
                 value = project.refs.read(card_ref(card.id))
                 if value is not None:
                     if in_phase:
