@@ -4,6 +4,10 @@ Implements [agy-harness functional](../aispecs/agy-harness_spec_functional.md) a
 
 Run each step's focused tests serially while working, keep `.venv/bin/mypy` at exit 0 after every step, and run the full test suite in parallel once at the end (`setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`, or `kankan suite submit` if `workflow.suite_warden` is true). Increment `kankan/VERSION` in the commit touching `kankan/`: `0.3.60` → `0.3.61`. No real `agy` binary is required until the optional live check in Step 9.
 
+## Integration branch check
+
+Checked against `kankan-agents` at `d8ba32e`. Changes since the branch point publish the Trello Power-Up site and leave the harness implementation paths and version baseline at `0.3.60`.
+
 ## Step 1 — catalog fixture and pure `agy_catalog` parser
 
 - New `tests/fixtures/models/agy-models.tsv`: free-plan models (`gemini-helium-*`, `gemini-4-hydrogen-*`) plus paid-plan examples (`gemini-4-neon-xhigh`, `gemini-3-8-flash-medium`, `claude-opus-5-5-high`, `claude-sonnet-5-5-medium`, `orchestrator`).
