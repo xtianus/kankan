@@ -1329,3 +1329,28 @@ def test_a_transcript_that_stays_unreadable_is_given_up_after_ten_minutes(loop, 
     assert delete(loop) is True and not path.exists()
     entry = counted(loop)[1]
     assert (entry["state"], entry["missing"]) == ("counted", "unreadable")
+
+
+def test_agy_review_loop_continues_the_reported_conversation(loop, monkeypatch):
+    from tests.helpers import enable_agy
+
+    enable_agy(loop.bin)
+    teammate = "agy-geminihelium-high"
+    loop.select(teammate)
+    prompt = loop.tmp / "agy-prompt.json"
+    scenario = loop.file("agy-scenario.json", json.dumps({
+        "agy": {"stream_response": "1. finding", "stream_prompt": str(prompt)}}))
+    monkeypatch.setenv("FAKE_AGENT_SCENARIO", scenario)
+    loop.start()
+    first = loop.first()
+    assert shape(first) == [(teammate, "new", 1)]
+    [answer] = loop.answer(first)
+    assert answer.returncode == 0 and b"1. finding" in answer.stdout
+    assert "the request" in json.loads(prompt.read_text())["message"]["content"]
+    second = loop.further(2, 1)
+    [check] = [mate for mate in second["teammates"] if mate["role"] == "check"]
+    [conversation] = loop.data()["conversations"][:1]
+    argv = check["argv"]
+    assert conversation["session"]
+    assert argv[argv.index("--resume") + 1] == conversation["session"]
+    assert all(answer.returncode == 0 for answer in loop.answer(second))

@@ -21,3 +21,5 @@
 
 - Devin's named `devin-json` catalog has no shipped list. Its cache records `ok_at` for the last successful read and `skipped` models that need names; see [`devin_catalog.py`](../kankan/devin_catalog.py).
 - Choice trees use `CardSpec.parts` and `levels`; `DEVIN_LEVELS` supplies cost, kind, model levels and sidekick, in the order from `offered_types`. `SettingsState.models`, `chosen_free` and `paths` retain model identity, free choice and tree paths. A card record's `costs` tracks cost refusals like `probes` tracks checks. Renaming a model preserves its paths and updates the type in force; remapping a name leaves an existing holder on its original model.
+
+- Antigravity uses the four standard setting-tree levels (family, version, variant and effort) with names derived from its live TSV catalog. An alias changes the effective type without changing the model's setting-card path. [Antigravity functional §§4–5](../aispecs/agy-harness_spec_functional.md#4-type-names)

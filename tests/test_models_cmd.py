@@ -112,3 +112,15 @@ def test_non_catalog_alignment(agent_path):
     assert len(text.splitlines()) == len(rows)
     for row, line in zip(rows, text.splitlines()):
         assert line == f'{row["type"]:<{width}}  {row["uid"]}  -'
+
+
+def test_agy_catalog_has_no_cost_and_free_excludes_it(monkeypatch):
+    from kankan import adapters, agy_catalog
+
+    adapter = adapters.load_adapter(None, "agy")
+    adapter.models, _, _, _ = agy_catalog.parse_all("gemini-4-flash-high\tFlash\n")
+    monkeypatch.setattr(adapters, "load_adapter", lambda *args: adapter)
+    rows, text = models_cmd.models(None, "agy", False)
+    assert rows[0]["cost"] is None and rows[0]["kind"] is None
+    assert text == "agy-gemini4flash-high  gemini-4-flash-high  Flash"
+    assert models_cmd.models(None, "agy", True) == ([], "")

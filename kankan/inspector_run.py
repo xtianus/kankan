@@ -401,14 +401,19 @@ def _worker_launch(folder: Path, deadline: float, limit: float) -> dict[str, Any
 
 
 def _start_supervisor(folder: Path, launch: dict[str, Any], argv: list[str], sandbox: modelcheck.CheckSandbox,
-                      env: dict[str, str], deadline: float) -> tuple[subprocess.Popen[bytes], int] | None:
+                      env: dict[str, str], deadline: float, *, agy_ndjson: bool = False) -> tuple[subprocess.Popen[bytes], int] | None:
     with inspector_supervisor.lock_attempt(folder):
         generation = launch["generation"]
         if _record(folder, "launch.json") != launch or _is_revoked(folder, generation) or time.time() >= deadline:
             return None
         control, send = os.pipe()
         try:
-            with open(folder / "prompt.txt", "rb") as prompt:
+            from kankan import agy_stream
+            prompt_path = folder / "prompt.txt"
+            if agy_ndjson:
+                prompt_path = folder / "prompt.ndjson"
+                prompt_path.write_bytes(agy_stream.encode_prompt((folder / "prompt.txt").read_text(encoding="utf-8")))
+            with open(prompt_path, "rb") as prompt:
                 child = subprocess.Popen(
                     [sys.executable, "-m", "kankan.inspector_supervisor", str(folder), str(control),
                      sandbox.work.name, str(deadline), *argv],
@@ -476,8 +481,10 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
     status, exit_code, blocked, result = "exited", None, None, None
     try:
         env = _environment(adapter, sandbox.work.name, sandbox.env)
+        from kankan import agy_stream
+        agy_ndjson = attempt.harness == "agy" and agy_stream.is_agy_stream(argv)
         try:
-            started = _start_supervisor(folder, launch, argv, sandbox, env, attempt.deadline)
+            started = _start_supervisor(folder, launch, argv, sandbox, env, attempt.deadline, agy_ndjson=agy_ndjson)
         except OSError as err:
             if _verified_cleanup(folder):
                 _clear_scratch(folder)
@@ -514,11 +521,19 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
             status = "exited"  # the output never reached its end: a report read from part of it is not trusted
             raw += "\n[kankan: the harness output was not drained to its end]\n"
         else:
-            result = extract_report(raw, secrets)
+            report_text = raw
+            stream_failed = False
+            if agy_ndjson:
+                agy_status, response, error = agy_stream.parse_result(raw)
+                stream_failed = exit_code != 0 or agy_status != "SUCCESS" or not response
+                report_text = response if not stream_failed and response else ""
+                if error:
+                    raw += "\n" + error
+            result = extract_report(report_text, secrets)
             if result is not None:
                 status = "done"
             else:
-                failure = partner_failure(adapter, raw) if exit_code != 0 else None
+                failure = partner_failure(adapter, raw) if stream_failed or exit_code != 0 else None
                 if failure is not None:
                     status, blocked = "blocked", "logout" if failure == "logged_out" else "usage_limit"
                 else:

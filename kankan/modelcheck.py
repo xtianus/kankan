@@ -102,7 +102,7 @@ def _isolated_directory(prefix: str) -> tempfile.TemporaryDirectory[str]:
     for root in (Path('/tmp'), Path('/var/tmp')):
         root = root.resolve()
         ancestors = (root, *root.parents)
-        if any((parent/'.git').exists() or (parent/'AGENTS.md').exists() or (parent/'CLAUDE.md').exists()
+        if any((parent/'.git').exists() or (parent/'AGENTS.md').exists() or (parent/'CLAUDE.md').exists() or (parent/'GEMINI.md').exists()
                or ((parent/'HEAD').is_file() and (parent/'objects').is_dir() and (parent/'refs').is_dir())
                for parent in ancestors):
             continue
@@ -266,7 +266,7 @@ class _InspectorWork(tempfile.TemporaryDirectory[str]):
         cleanup_inspector_work(parent)
         for root in (Path('/tmp').resolve(), Path('/var/tmp').resolve()):
             if any((ancestor / '.git').exists() or (ancestor / 'AGENTS.md').exists()
-                   or (ancestor / 'CLAUDE.md').exists()
+                   or (ancestor / 'CLAUDE.md').exists() or (ancestor / 'GEMINI.md').exists()
                    or ((ancestor / 'HEAD').is_file() and (ancestor / 'objects').is_dir()
                        and (ancestor / 'refs').is_dir())
                    for ancestor in (root, *root.parents)):

@@ -73,12 +73,12 @@ class _CatalogSource(TypedDict, total=False):
     protocol: str  # how the command answers (CATALOG_PROTOCOLS); ``json`` when absent
 
 
-CATALOG_PROTOCOLS = ("json", "claude-stream-json", "devin-json")
+CATALOG_PROTOCOLS = ("json", "claude-stream-json", "devin-json", "agy-tsv")
 # devin-harness T§2: a catalog that names its own models; its adapter takes no ``models`` list
-NAMED_CATALOG = "devin-json"
-NAMED_MODELS_REFUSED = "devin models come from its catalog; name them with `names`"
+NAMED_CATALOGS = frozenset({"devin-json", "agy-tsv"})
+NAMED_MODELS_REFUSED = "{harness} models come from its catalog; name them with `names`"
 # harness-usage T§2: how the usage allowance of a harness is read
-USAGE_PROTOCOLS = ("claude-usage", "codex-app-server", "devin-screen")
+USAGE_PROTOCOLS = ("claude-usage", "codex-app-server", "devin-screen", "agy-json")
 
 # strong-weak T§10, devin-harness T§9: ``from`` is the directory the ``files`` are linked from (a path, ``~`` expanded);
 # without it, the home variable's own value
@@ -386,9 +386,14 @@ def effort_in_model(adapter: Adapter) -> bool:
     return not adapter.effort_args
 
 
+def catalog_levels(adapter: Adapter) -> tuple[str, ...]:
+    from kankan import devin_catalog, settingtree
+    return devin_catalog.LEVELS if adapter.models_from.get("protocol") == "devin-json" else settingtree.LEVELS
+
+
 def named_catalog(adapter: Adapter) -> bool:
     """devin-harness T§4: the adapter's models come from a catalog that names them (Devin's)."""
-    return adapter.models_from.get("protocol") == NAMED_CATALOG
+    return adapter.models_from.get("protocol") in NAMED_CATALOGS
 
 
 def maker(adapter: Adapter, model: ModelDefinition) -> str:
@@ -593,7 +598,7 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
             raise ValueError("a harness name is lowercase letters and digits and starts with a letter: it begins agent types")
         merged = dict(merged)
         merged.pop("seed", None)  # v1 seeds in the user file they share with this version: types come from the board
-        named = isinstance(merged.get("models_from"), dict) and merged["models_from"].get("protocol") == NAMED_CATALOG
+        named = isinstance(merged.get("models_from"), dict) and merged["models_from"].get("protocol") in NAMED_CATALOGS
         # Models from the agent's catalog (or the shipped list standing in for a missing one) follow the account.
         if not named and not _models_overridden(overrides, harness) and merged.get("models_from"):
             from kankan.model_catalog import cached
@@ -606,11 +611,12 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         unnamed: dict[str, ModelDefinition] = {}
         if named:
             if _models_overridden(overrides, harness) or "models" in merged:
-                raise ValueError(NAMED_MODELS_REFUSED)
+                raise ValueError(NAMED_MODELS_REFUSED.format(harness=harness))
             from kankan.model_catalog import cached
             catalog = cached(harness)
-            from kankan import devin_catalog
-            merged["models"] = devin_catalog.validate(catalog["models"] if catalog else {})
+            from kankan import devin_catalog, agy_catalog
+            catalog_parser = agy_catalog if merged["models_from"]["protocol"] == "agy-tsv" else devin_catalog
+            merged["models"] = catalog_parser.validate(catalog["models"] if catalog else {})
             colliding = catalog.get("colliding", {}) if catalog else {}
             unnamed = catalog.get("unnamed", {}) if catalog else {}
             skipped = [list(item) for item in catalog.get("skipped", [])] if catalog else []
@@ -767,9 +773,9 @@ def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinit
     level. Returns the models and the entries whose model the catalog does not list. Raises ValueError naming the
     entry for an invalid one, one whose type another model already has, an unnamed model given no name, and a rescued
     model whose setting path another model has or is made of the shown words ``base`` or ``noversion``."""
-    from kankan.devin_catalog import LEVELS
-    variant_at, effort_at, sidekick_at, version_at = (LEVELS.index(level) for level in
-                                                      ("variant", "effort", "sidekick", "version"))
+    levels_order = catalog_levels(adapter)
+    variant_at, effort_at, version_at = (levels_order.index(level) for level in ("variant", "effort", "version"))
+    sidekick_at = levels_order.index("sidekick") if "sidekick" in levels_order else 0
     candidates = dict(colliding or {})
     rescued_unnamed = {uid: model for uid, model in (unnamed or {}).items() if uid in adapter.names}
     models = {uid: cast(ModelDefinition, dict(model))
@@ -799,7 +805,7 @@ def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinit
             levels = list(model["levels"])
             levels[variant_at] = name
             levels[effort_at] = effort or model["efforts"][0]
-            if model["kind"] == "fusion":
+            if model.get("kind") == "fusion":
                 levels[sidekick_at] = "+" + name
             model["levels"] = levels
         if name:

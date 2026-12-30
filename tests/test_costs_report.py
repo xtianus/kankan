@@ -318,3 +318,45 @@ def test_a_finish_of_a_card_without_a_ledger_is_dropped(work):
     settle(work)
     assert list(folder.iterdir()) == [] and work.ledger() is None
     assert [e["event"] for e in auditlog.read(work.project.paths) if e["event"] == "cost_failed"] == ["cost_failed"]
+
+
+def test_finished_card_counts_and_cleans_up_an_agy_teammate(work, agent_path, tmp_path):
+    import sqlite3
+    from tests.helpers import enable_agy
+    from tests.test_tokenusage import _agy_field
+
+    enable_agy(agent_path)
+    home = tmp_path / "mate-home"
+    store = home / ".gemini" / "antigravity-cli"
+    (store / "conversations").mkdir(parents=True)
+    snapshot = tmp_path / "review-snapshot"
+    task = work.task("a1")
+    env = {"HOME": str(home), "CLAUDE_CONFIG_DIR": str(work.store)}
+    paths = work.project.paths
+    costs.begin(paths, task, INSTANCE, "claude", env)
+    work.record(200)
+    model = "gemini-helium-low"
+    costs.record_round(paths, task, INSTANCE, [{"type": "agy-geminihelium-low", "harness": "agy", "model": model}],
+                       str(snapshot), env)
+    at = time.time_ns()
+    seconds, nanos = divmod(at, 1_000_000_000)
+    timestamp = _agy_field(1, _agy_field(1, seconds) + _agy_field(2, nanos))
+    usage = _agy_field(2, 20) + _agy_field(3, 5) + _agy_field(5, 80)
+    session = "agy-session"
+    with sqlite3.connect(store / "conversation_summaries.db") as db:
+        db.execute("create table conversation_summaries (conversation_id text, workspace_uris text, last_modified_time real)")
+        db.execute("insert into conversation_summaries values (?, ?, ?)",
+                   (session, json.dumps([snapshot.as_uri()]), at / 1e9))
+    transcript = store / "conversations" / f"{session}.db"
+    with sqlite3.connect(transcript) as db:
+        db.execute("create table steps (idx integer, step_type integer, metadata blob)")
+        db.execute("insert into steps values (0, 15, ?)", (timestamp + _agy_field(9, usage) +
+                                                          _agy_field(35, model.encode()),))
+    costs.end(paths, task, INSTANCE, "claude", tail=0)
+    work.finish()
+    settle(work)
+    assert work.states() == ["posted"]
+    assert re.search(r"`gemini-helium-low`\s+\|\s+20\s+\|\s+–\s+\|\s+80\s+\|\s+5", work.file_text())
+    [comment] = work.comments()
+    assert "cache reads 80" in comment and "output 205" in comment
+    assert not transcript.exists()

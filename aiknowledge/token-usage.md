@@ -26,3 +26,5 @@ kankan counts the tokens agents, partners and team review teammates use on each 
 - Reading leaves the harness stores unchanged. With `mode=ro` SQLite still creates a missing `-shm` or `-wal` of a WAL database and rewrites a stale `-shm`. `readonly_shm=1` prevents it but fails without a `-shm`, and `immutable=1` ignores the log, so `tokenusage` picks the way to open Devin's database from the files present.
 - `Reading.failed` marks an input/output error, which is worth a retry; `unreadable` alone means unexpected content, which is not.
 - The ledger lock is the last lock taken and held for one small write; records, board and log are read before it.
+
+- Antigravity stores workspace associations in `conversation_summaries.db` and model response records in `conversations/<id>.db`. Protobuf metadata reports fresh input and cache reads separately. The earliest timestamp in a conversation supplies its creation time. [Antigravity technical §7](../aispecs/agy-harness_spec_technical.md#7-token-usage-per-card)
