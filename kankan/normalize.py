@@ -25,7 +25,7 @@ from kankan.errors import KankanError
 from kankan.refstore import RefValue, card_ref
 from kankan.trello import Card, Snapshot
 from kankan import fastpoll_titles
-from kankan import boardsettings, cards, checklists, inspector_publish, messages, notify, prefix, workflow
+from kankan import adapters, cards, checklists, inspector_publish, messages, notify, prefix, workflow
 from kankan.cards import Record
 
 if TYPE_CHECKING:
@@ -59,9 +59,11 @@ def merge_request(card: Card, record: Optional[Record]) -> bool:
 
 
 def offered_items(project: Project) -> list[str]:
-    """The `do not use` items offered now (workflow T§4.3): one per harness serving each phase."""
-    return checklists.do_not_use_items({phase: boardsettings.serving(project, phase)
-                                        for phase in ("analysis", "impl", "review")})
+    """Offer each available adapter for every phase in canonical harness order."""
+    inventory = adapters.adapter_types(project.main_checkout)
+    shipped = [name for name in adapters.shipped_types() if name in inventory]
+    ordered = shipped + [name for name in inventory if name not in shipped]
+    return checklists.do_not_use_items({phase: ordered for phase in ("analysis", "impl", "review")})
 
 
 def wanted_items(project: Project, card: Card, record: Optional[Record], offered: list[str]) -> list[tuple[str, bool]]:

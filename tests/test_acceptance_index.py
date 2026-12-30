@@ -12,6 +12,21 @@ from kankan import tune
 ROOT = Path(__file__).resolve().parents[1]
 # Targets are module stems and test names without the test_ prefix.
 ACCEPTANCE = {
+    "agy-harness": {
+        1: ("agy_board:absent_agy_has_no_checklist_and_cannot_be_selected",),
+        2: ("agy_board:installed_agy_has_disabled_switch_and_seeded_choice",),
+        3: ("agy_board:free_catalog_choice_tree_on_implementation_card",),
+        4: ("agy_board:catalog_addition_and_withdrawal_updates_choice_tree",),
+        5: ("agy_board:unread_agy_catalog_refuses_a_type", "models_cmd:agy_catalog_has_no_cost_and_free_excludes_it"),
+        6: ("agy_catalog:catalog_cache_names_and_selection_survive_reload", "agy_board:saved_agy_selection_follows_alias_and_invalid_alias_is_isolated"),
+        7: ("agy_board:review_prefers_a_different_maker_for_agy_implementers",),
+        8: ("teamreview:analysis_teamreview_reads_the_agy_response", "teamreview_loop:agy_review_loop_continues_the_reported_conversation"),
+        9: ("partners:agy_partner_receives_brief_and_keeps_its_conversation",),
+        10: ("agy_board:agy_allowance_and_global_commands",),
+        11: ("tokenusage:agy_sqlite_usage_and_fractional_creation", "costs:agy_partner_accounting_uses_its_prompt_marker", "costs_report:finished_card_counts_and_cleans_up_an_agy_teammate"),
+        12: ("login:agy_login_recovers_on_the_board_or_in_the_terminal",),
+        13: ("agy_board:agy_model_check_uses_private_home_and_version_key",),
+    },
     "question-slots": {
         1: ("choose_type:a_question_takes_a_free_slot_beside_a_working_instance",
             "dispatcher_cycle:a_question_starts_a_third_instance_beside_a_waiting_and_a_working_one"),
@@ -1211,7 +1226,7 @@ ACCEPTANCE = {
         14: ("settingtree_board:existing_board_upgrade_adds_switches_without_changing_values_or_commenting",
              "settingtree_board:existing_board_conversion_disables_a_stale_harness_up_left_out"),
         15: ("cardsections:agent_headings_and_instructions_accept_a_harness_disabled_everywhere",
-             "normalize:agent_items_follow_the_serving_harnesses"),
+             "normalize:agent_items_include_known_harnesses_in_every_phase"),
         16: ("skill_texts:user_manual_says_card_choices_are_temporary",),
     },
     "kankan-path": {
@@ -1386,8 +1401,8 @@ ACCEPTANCE = {
         12: ("agent_reports:moved_card_loses_error",),
     },
     "harness-items": {
-        1: ("normalize:agent_items_follow_the_serving_harnesses",),
-        2: ("normalize:agent_items_follow_the_serving_harnesses",),
+        1: ("normalize:agent_items_include_known_harnesses_in_every_phase",),
+        2: ("normalize:agent_items_include_known_harnesses_in_every_phase",),
         3: ("normalize:normalizing_again_keeps_the_items_naming_a_type",),
         4: ("choose_type:type_item_against_the_type_in_force",
             "agent_reports:tick_names_an_old_type"),
@@ -1471,8 +1486,8 @@ ACCEPTANCE = {
         7: ("doctor:doctor_cli_json_keeps_each_finding_on_one_line",),
     },
     "excluded-agents": {
-        1: ("normalize:agent_items_follow_the_serving_harnesses", "normalize:normalization_steps_and_stays"),
-        2: ("normalize:agent_items_follow_the_serving_harnesses",),
+        1: ("normalize:agent_items_include_known_harnesses_in_every_phase", "normalize:normalization_steps_and_stays"),
+        2: ("normalize:agent_items_include_known_harnesses_in_every_phase",),
         3: ("choose_type:do_not_use_items_exclude_their_harness",
             "agent_reports:excluded_review_waits_for_the_busy_agent_without_a_report"),
         4: ("choose_type:excluding_two_harnesses_leaves_the_third",),
@@ -1494,7 +1509,7 @@ ACCEPTANCE = {
         2: ("normalize:returning_card_without_hold_waits_then_goes_on_as_its_boxes_say",),
         3: ("normalize:changed_defaults_change_no_box_of_a_returning_card",),
         4: ("normalize:card_coming_back_from_anywhere_is_normalized_with_a_new_comment",),
-        5: ("normalize:returning_card_gets_the_boxes_of_a_harness_enabled_meanwhile",),
+        5: ("normalize:returning_legacy_card_gets_missing_exclusions",),
         6: ("normalize:copy_of_a_normalized_card_is_normalized_and_keeps_its_ticks",),
         7: ("normalize:renamed_option_keeps_the_tick_of_the_former_box",),
         8: ("normalize:waiting_card_is_left_alone_until_the_prefix_is_removed",),
@@ -1533,6 +1548,14 @@ ACCEPTANCE = {
         22: ("check_version:an_invalid_or_missing_version_has_its_own_message",),
         23: ("check_version:analysis_and_review_pass_whatever_the_branch_contains",),
     },
+    "disabled-harness-normalization": {
+        1: ("normalize:agent_items_include_known_harnesses_in_every_phase",),
+        2: ("normalize:agent_items_include_known_harnesses_in_every_phase",),
+        3: ("normalize:generated_review_exclusion_controls_assignment",),
+        4: ("normalize:returning_legacy_card_gets_missing_exclusions",),
+        5: ("normalize:missing_settings_and_optional_harness_inventory",),
+        6: ("normalize:missing_settings_and_optional_harness_inventory",),
+    },
     "usage-reserve": {
         1: ("globalcommands:an_upgraded_card_gets_one_unticked_reserve_item_for_each_readable_harness",
             "doctor:doctor_explains_the_usage_reserve_on_an_upgraded_board"),
@@ -1567,7 +1590,7 @@ ACCEPTANCE = {
     },
 }
 
-SECTIONS = {'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
+SECTIONS = {'agy-harness': 12, 'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8, 'setting-confirmation': 4,
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
             'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,
@@ -1576,7 +1599,7 @@ SECTIONS = {'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills'
             'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4,
             'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'release-install': 7, 'renormalize': 6, 'usage-reserve': 8,
             'branch-check': 5, 'teamreview-loop': 9, 'force-start': 7, 'card-cost': 8,
-            'question-slots': 4}
+            'question-slots': 4, 'disabled-harness-normalization': 4}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

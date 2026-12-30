@@ -188,3 +188,26 @@ def enable_devin(bindir, *, catalog: str | None = DEVIN_FIXTURE) -> None:
         model_catalog._save("devin", {"version": "fake-v1", "source": "command", "models": models,
                                       "observed_at": time.time_ns(), "protocol": "devin-json",
                                       "skipped": [list(item) for item in skipped], "ok_at": time.time_ns()})
+
+
+AGY_FIXTURE = "tests/fixtures/models/agy-models.tsv"
+
+
+def enable_agy(bindir, *, catalog: str | None = AGY_FIXTURE) -> None:
+    """Install a fake Antigravity CLI and optionally seed its last catalog."""
+    import sys
+    import time
+    from pathlib import Path
+    from kankan import agy_catalog, model_catalog
+
+    root = Path(__file__).resolve().parent.parent
+    script = Path(bindir) / "agy"
+    script.write_text(f"#!{sys.executable}\nimport runpy, sys\nsys.argv.insert(1, '--type=agy')\n"
+                      f"runpy.run_path({str(root / 'tests' / 'fakes' / 'fake_agent.py')!r}, run_name='__main__')\n")
+    script.chmod(0o755)
+    if catalog is not None:
+        models, skipped, colliding, unnamed = agy_catalog.parse_all((root / catalog).read_text())
+        model_catalog._save("agy", {"version": "fake-v1", "source": "command", "models": models,
+                                   "observed_at": time.time_ns(), "protocol": "agy-tsv",
+                                   "skipped": [list(item) for item in skipped], "colliding": colliding,
+                                   "unnamed": unnamed, "ok_at": time.time_ns()})

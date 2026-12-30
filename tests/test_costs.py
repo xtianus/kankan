@@ -1174,3 +1174,52 @@ def test_an_unreadable_teammate_record_holds_back_neither_the_others_nor_the_rep
     assert (two["state"], two["missing"], two["usage"]["claude-a"]["output"]) == ("counted", None, 9)
     ledger = costs.load(paths, CARD)
     assert costs._settled_for(ledger, ledger["finishes"][0]["at"])
+
+
+def test_agy_round_ownership_uses_fractional_creation():
+    from kankan import costs, tokenusage
+
+    before = tokenusage.Session("before", created_at=100.25)
+    after = tokenusage.Session("after", created_at=100.75)
+    reading = tokenusage.Reading(sessions=[before, after])
+    assert [session.id for session in costs._owned("agy", reading, 100.5, 101.0, set())] == ["after"]
+
+
+def test_agy_partner_accounting_uses_its_prompt_marker(paths, world, now, tmp_path, agent_path, monkeypatch):
+    from pathlib import Path
+    from tests.helpers import enable_agy
+    from tests.test_tokenusage import _agy_field
+
+    enable_agy(agent_path)
+    home = tmp_path / "agy-home"
+    world.env["HOME"] = str(home)
+    folder = home / ".gemini" / "antigravity-cli"
+    begin(paths, world, harness="agy")
+    (folder / "conversations").mkdir(parents=True)
+    directory, record = attempt(paths, world, harness="agy", session_store=str(folder))
+    workspace = Path(world.worktree).as_uri()
+    with sqlite3.connect(folder / "conversation_summaries.db") as db:
+        db.execute("create table conversation_summaries (conversation_id text, workspace_uris text, last_modified_time int)")
+        db.executemany("insert into conversation_summaries values (?, ?, ?)",
+                       [(sid, json.dumps([workspace]), T0 + 2) for sid in ("partner", "lead")])
+    stamp = lambda seconds: _agy_field(1, _agy_field(1, int(seconds)))
+    counts = _agy_field(2, 20) + _agy_field(3, 5) + _agy_field(5, 80)
+    for sid, prompt in (("partner", str(directory / "context.md")), ("lead", "lead request")):
+        with sqlite3.connect(folder / "conversations" / f"{sid}.db") as db:
+            db.execute("create table steps (idx integer, step_type integer, metadata blob, step_payload blob)")
+            db.execute("insert into steps values (0, 14, ?, ?)", (stamp(T0 + 1), prompt.encode()))
+            db.execute("insert into steps values (1, 15, ?, null)", (
+                stamp(T0 + 2) + _agy_field(9, counts) + _agy_field(35, b"gemini-helium-low"),))
+    found, missing = costs._read_attempt(directory, record)
+    assert missing is None and found.sessions == ["partner"] and found.requests == 1
+    assert found.usage == {"gemini-helium-low": {"input": 20, "output": 5, "cache_read": 80, "cache_write": None}}
+
+    ledger = costs.load(paths, CARD)
+    assert costs._read_lead(paths, ledger, ledger["holdings"][0], T0 + 100).sessions == ["lead"]
+    with monkeypatch.context() as patch:
+        patch.setattr(costs, "find_agy_attempt", lambda *args: costs.Reading(unreadable=True, failed=True))
+        assert not partners._delete_attempt_sessions(paths, INSTANCE, f"{ASSIGN}-0")
+        assert not partners.read_attempt(directory).get("session_deleted")
+    assert partners._delete_attempt_sessions(paths, INSTANCE, f"{ASSIGN}-0")
+    assert not (folder / "conversations" / "partner.db").exists()
+    assert (folder / "conversations" / "lead.db").exists()

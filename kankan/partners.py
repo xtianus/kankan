@@ -60,7 +60,7 @@ RUNNER_STOP_SECONDS = 2 * KILL_GRACE + 5.0  # a runner told to stop drains its p
 DRAIN_ROUNDS = 3  # processes started while a drain signals the others are ended in a further round
 SESSION_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]*")
 RESUME_REFUSALS = ("no conversation found with session id", "no rollout found for thread",
-                   "thread/resume failed", "no session found matching")
+                   "thread/resume failed", "no session found matching", "conversation not found")
 
 
 # ---------------------------------------------------------------------- paths and locks
@@ -222,8 +222,8 @@ def instances_with_sessions(paths: Paths) -> list[str]:
     left to clean up."""
     from kankan import reviewloop
     found = {instance for instance, directory, record in every_attempt(paths)
-             if record.get("harness") in SESSION_STORES and not record.get("session_deleted")
-             and session_ids(directory, record)}
+             if record.get("harness") in (*SESSION_STORES, "agy") and not record.get("session_deleted")
+             and (session_ids(directory, record) or (record.get("harness") == "agy" and record.get("session_store")))}
     found.update(folder.name for folder in _entries(root(paths))
                  if any(reviewloop.has_sessions(task) for task in _entries(folder)))
     return sorted(found)
@@ -899,6 +899,19 @@ def delete_session(harness: str, partner_session: str, worktree: str, *,
             resolve_store(harness, os.environ if env is None else env, worktree)
         if store is not None and store != store.resolve():
             return False
+        if harness == "agy":
+            from kankan import tokenusage
+            store = Path(session_store) if session_store else tokenusage.store("agy", os.environ if env is None else env, worktree)
+            if store is None or store.resolve() != store or store.parts[-2:] != (".gemini", "antigravity-cli"):
+                return False
+            target = store / "conversations" / f"{partner_session}.db"
+            if target.resolve() != target:
+                return False
+            child_env = dict(os.environ if env is None else env)
+            child_env["HOME"] = str(store.parent.parent)
+            result = subprocess.run(["agy", "conversations", "clean", "--yes", partner_session], env=child_env,
+                                    timeout=15, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return result.returncode == 0 and not target.exists()
         if harness == "claude" and store is not None:
             if not worktree:
                 return False
@@ -938,7 +951,7 @@ def delete_session(harness: str, partner_session: str, worktree: str, *,
                         pass
             if errors:
                 return False
-    except (OSError, RuntimeError, ValueError):
+    except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired):
         return False
     return True  # Devin's hidden sessions cannot be deleted with its CLI.
 
@@ -948,6 +961,9 @@ def session_ids(directory: Path, record: Mapping[str, Any]) -> set[str]:
     if session is None and record.get("harness") == "codex" and record.get("session_store"):
         # A hard-killed runner may have written the event before it could record the id.
         session = extract_codex_thread_id(directory / "output.log")
+    if session is None and record.get("harness") == "agy" and record.get("session_store"):
+        from kankan import agy_stream
+        session = agy_stream.extract_conversation_id(directory / "output.log", strict=True)
     candidates = [session, *(record.get("abandoned_sessions") or [])]
     return {sid for sid in candidates if isinstance(sid, str) and sid and sid != _lead_session(record)}
 
@@ -986,7 +1002,19 @@ def _delete_attempt_sessions(paths: Paths, instance: str, task_id: str) -> bool:
         deleted = True
         harness, worktree = str(record.get("harness")), str(record.get("worktree") or "")
         lead, store = _lead_session(record), record.get("session_store")
-        for session in session_ids(directory, record):
+        ids = session_ids(directory, record)
+        if harness == "agy" and not ids:
+            from kankan import tokenusage
+            root = Path(store) if store else tokenusage.store(harness, os.environ, worktree)
+            if root is not None:
+                recovered = costs.find_agy_attempt(directory, record, root)
+                if recovered.failed:
+                    clean = False
+                    continue
+                ids = {session.id for session in recovered.sessions}
+        for session in ids:
+            if not owned_session(record, session):
+                continue
             key = (harness, session, worktree, lead, store)
             if key not in results:
                 results[key] = delete_session(harness, session, worktree, lead_session=lead, session_store=store)
@@ -1179,6 +1207,7 @@ def _capture_export(directory: Path, record: Mapping[str, Any], export: Path) ->
 
 def _run_partner(paths: Paths, directory: Path, record: dict[str, Any], stop: _Stop) -> dict[str, Any]:
     """Run the partner (a fork refused at start falls back to brief mode once); the fields of its final status."""
+    from kankan import agy_stream, tokenusage
     from kankan.adapters import expand, load_adapter, partner_failure
     harness, worktree = str(record["harness"]), str(record["worktree"])
     try:
@@ -1194,6 +1223,15 @@ def _run_partner(paths: Paths, directory: Path, record: dict[str, Any], stop: _S
         template = {"fork": adapter.partner_fork, "continue": adapter.partner_continue}.get(mode, adapter.partner)
         if not template:
             return {"status": "failed", "failure": "launch_failed"}
+        use_agy_stream = harness == "agy" and agy_stream.is_agy_stream(template)
+        if use_agy_stream:
+            if mode == "continue" and record.get("session_store"):
+                env["HOME"] = str(Path(record["session_store"]).parent.parent)
+            store = tokenusage.store("agy", env, worktree)
+            fields = {"session_store": str(store) if store is not None else None}
+            change_attempt(directory, lambda r: r.update(fields) is None)
+            record.update(fields)
+            (directory / "prompt.ndjson").write_bytes(agy_stream.encode_prompt((directory / "prompt.md").read_text(encoding="utf-8")))
         new_session = has_placeholder(template, "partner_session")
         codex_json = harness == "codex" and "--json" in template
         capture_codex = codex_json and mode != "continue"
@@ -1213,13 +1251,18 @@ def _run_partner(paths: Paths, directory: Path, record: dict[str, Any], stop: _S
                       partner_session=str(record.get("partner_session") or ""), export=str(export))
         began = time.monotonic()
         try:
-            with open(directory / "prompt.md", "rb") as stdin, open(output, "wb") as stdout:
+            with open(directory / ("prompt.ndjson" if use_agy_stream else "prompt.md"), "rb") as stdin, open(output, "wb") as stdout:
                 child = subprocess.Popen(argv, cwd=worktree, stdin=stdin, stdout=stdout,
                                          stderr=subprocess.STDOUT, env=env)
         except OSError as err:
             return {"status": "failed", "failure": "launch_failed", "error": str(err)[:300]}
         status: Optional[str] = None
         while child.poll() is None:
+            if use_agy_stream and not record.get("partner_session"):
+                found = agy_stream.extract_conversation_id(output, strict=True)
+                if owned_session(record, found):
+                    change_attempt(directory, lambda r: r.update(partner_session=found) is None)
+                    record["partner_session"] = found
             if capture_codex:
                 _capture_codex_session(directory, record, output)
             if stop.requested:
@@ -1238,11 +1281,23 @@ def _run_partner(paths: Paths, directory: Path, record: dict[str, Any], stop: _S
         if capture_export:
             _capture_export(directory, record, export)
         code = child.returncode
+        if use_agy_stream:
+            found = agy_stream.extract_conversation_id(output, strict=True)
+            if owned_session(record, found) and not record.get("partner_session"):
+                change_attempt(directory, lambda r: r.update(partner_session=found) is None)
+                record["partner_session"] = found
+            result_status, response, _ = agy_stream.extract_result(output)
+            if code == 0 and result_status == "SUCCESS" and response:
+                report.write_text(response, encoding="utf-8")
+            else:
+                code = code or 1
         diagnostic = ""
         turn_started = False
         failure = None
         if code != 0 and status is None:
-            if codex_json:
+            if use_agy_stream:
+                diagnostic, turn_started = agy_stream.extract_error(output)
+            elif codex_json:
                 diagnostic, turn_started = _diagnostic_text(output)
             else:
                 diagnostic = _tail(output)
@@ -1269,7 +1324,10 @@ def _run_partner(paths: Paths, directory: Path, record: dict[str, Any], stop: _S
             record.update(fallback)
             continue
         break
-    if "{report}" not in " ".join(template) or not report.is_file():
+    if use_agy_stream:
+        if diagnostic:
+            report.write_text(diagnostic[-REPORT_LIMIT:] + "\n", encoding="utf-8")
+    elif "{report}" not in " ".join(template) or not report.is_file():
         _copy_report(output, report, (diagnostic + "\n" if diagnostic else _codex_report(output)) if codex_json else "")
     if status is not None:
         return {"status": status, "exit_code": code}

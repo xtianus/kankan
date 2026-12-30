@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Callable, Collection, Iterable, Mapping, Optional
+from typing import TYPE_CHECKING, Callable, Collection, Iterable, Literal, Mapping, Optional
 
 from kankan import boardsettings, clock, fastpoll_titles, globalcommands, inspector, inspectorstate, login, messages
 from kankan.boardreader import LIVE
@@ -40,6 +40,13 @@ WAIT_RUNNING = "another inspection is running"
 WAIT_NO_CANDIDATE = "no available agent type in another harness than {harness}"
 WAIT_NO_CANDIDATE_ANY = "no available agent type"
 WAIT_UNCERTAIN = "the fix card's creation is uncertain: kankan reconcile"
+WAIT_CLEANUP_UNCONFIRMED = "Inspector process cleanup could not be confirmed"
+
+# The waits of versions that gated inspections on bubblewrap; retired locally before the first board read.
+LEGACY_SANDBOX_WAITS = frozenset({
+    "bubblewrap (bwrap) is not installed",
+    "bubblewrap cannot create the Inspector's sandbox on this machine",
+})
 
 
 @dataclass(frozen=True)
@@ -148,10 +155,29 @@ def step(project: Project, snapshot: Snapshot, records: Mapping[str, object]) ->
     on = inspector.enabled(project)
     if not on and not inspectorstate.exists(project.paths):
         return
+    if inspectorstate.exists(project.paths):
+        _retire_legacy_waits(project)
     facts = Facts(project, snapshot, records, on)
     with project.trello.deadline(time.monotonic() + STEP_SECONDS):  # a slow board never holds up phase dispatch
         _pass(facts)
     _cleanup(project)
+
+
+def _retire_legacy_waits(project: Project) -> None:
+    """Clear the two exact waits of the removed bubblewrap gate, in every occurrence and before any board I/O.
+
+    They are observations of a gate that no longer exists, never control state: the ordinary pass below records the
+    obstacle that applies now, or launches the inspection. Every other persisted wait is display state and stays until
+    the pass replaces or clears it.
+    """
+    if not any(occ.wait in LEGACY_SANDBOX_WAITS for occ in inspectorstate.load(project.paths).occurrences.values()):
+        return
+
+    def retire(journal: Journal) -> None:
+        for occ in journal.occurrences.values():
+            if occ.wait in LEGACY_SANDBOX_WAITS:
+                occ.wait = None
+    inspectorstate.update(project.paths, retire)
 
 
 def _publication_settled(occ: Occurrence) -> bool:
@@ -237,6 +263,7 @@ def _reap_ended(project: Project) -> None:
         try:
             inspector_run.stop(project, occ.id)
         except (KankanError, OSError) as err:
+            _record_cleanup_wait(project, occ.id, err)
             project.log("inspector_stop_failed", occurrence=occ.id, error=str(err))
             continue
         _change(project, occ.id, _close)
@@ -245,6 +272,16 @@ def _reap_ended(project: Project) -> None:
 def _close(occ: Occurrence) -> None:
     occ.state = inspectorstate.CLOSED
     occ.wait = None
+
+
+def _record_cleanup_wait(project: Project, occ_id: str, err: Exception) -> None:
+    """Expose an unconfirmed-cleanup stop failure in the journal, whose ``wait`` is what status reads."""
+    if str(err) != WAIT_CLEANUP_UNCONFIRMED:
+        return
+    try:
+        _change(project, occ_id, lambda occ: setattr(occ, "wait", WAIT_CLEANUP_UNCONFIRMED))
+    except (KankanError, OSError):
+        pass  # the stop error itself decides; its original propagation matters more than the status annotation
 
 
 def _outcome(facts: Facts, occ: Occurrence) -> None:
@@ -289,9 +326,12 @@ def _run(facts: Facts) -> None:
     for occ in running:
         if occ.ended is not None:
             continue  # its worker is being stopped (``_reap_ended``); it blocks a new run until it is closed
-        if _relaunch(facts, occ):
+        relaunch = _relaunch(facts, occ)
+        if relaunch == "handled":
             relaunched = True
             continue
+        if relaunch == "requeued":
+            continue  # ordinary candidate selection below chooses any available harness in this same pass
         _poll(facts, occ)
     journal = inspectorstate.load(project.paths)
     if relaunched:
@@ -300,8 +340,6 @@ def _run(facts: Facts) -> None:
         _set_waits(project, [o.id for o in journal.ordered() if o.state == QUEUED], WAIT_RUNNING)
         return
     ctx: Optional[Context] = None
-    sandbox_checked = False
-    sandbox_reason: Optional[str] = None
     for occ in journal.ordered():
         if occ.state != QUEUED or occ.ended is not None:
             continue
@@ -316,12 +354,6 @@ def _run(facts: Facts) -> None:
         list_id, key = facts.destination()
         if list_id is None:
             _set_waits(project, [occ.id], WAIT_DESTINATION.format(name=key))
-            continue
-        if not sandbox_checked:
-            sandbox_reason = inspector_run.sandbox_problem()
-            sandbox_checked = True
-        if sandbox_reason is not None:
-            _set_waits(project, [occ.id], sandbox_reason)
             continue
         if ctx is None:
             ctx = light_context(project, facts.snapshot, facts.records)
@@ -446,27 +478,34 @@ def _attempt_failed(project: Project, occ_id: str, attempt_id: str, err: Excepti
         _terminal(project, occ_id, FAILED, reason)
 
 
-def _relaunch(facts: Facts, occ: Occurrence) -> bool:
+def _relaunch(facts: Facts, occ: Occurrence) -> Literal["no", "handled", "requeued"]:
     """A reserved attempt that ``kankan stop`` suspended (no launch record) is launched again with a fresh deadline,
     prepared anew when its prompt is missing; the unexpected-exit retry is not spent. A source on HOLD or a closed
-    destination sends it back to the queue, where it waits like any other. A reserved attempt without a launch record
-    that nobody suspended is an interrupted launch: ``inspector_run.poll`` ends it as an unexpected exit, which is
-    retried once and then fails."""
+    destination sends it back to the queue, where it waits like any other. One whose harness invocation or executable
+    is gone also returns to the queue, with ``retried`` exactly as the suspension left it, for ordinary candidate
+    selection. A reserved attempt without a launch record that nobody suspended is an interrupted launch:
+    ``inspector_run.poll`` ends it as an unexpected exit, which is retried once and then fails."""
     from kankan import inspector_run
     attempt = occ.attempt
     if attempt is None or attempt.status != "reserved" or not attempt.suspended:
-        return False
+        return "no"
     folder = inspector_run.attempt_dir(facts.project.paths, occ.id, attempt.id)
     if (folder / "launch.json").exists():
-        return False
+        # A stop can commit the suspension before deleting its verified launch records.
+        try:
+            inspector_run.stop(facts.project, occ.id)
+        except (KankanError, OSError) as err:
+            _record_cleanup_wait(facts.project, occ.id, err)
+            facts.project.log("inspector_stop_failed", occurrence=occ.id, error=str(err))
+            return "handled"
     list_id, key = facts.destination()
     try:  # the source last, closest to the launch
         destination = facts.project.board.list_info(list_id, LIVE) if list_id else None
         card = facts.project.board.card(occ.card_id, LIVE)
     except KankanError:
-        return True  # unreadable: the relaunch waits, the retry stays unspent
+        return "handled"  # unreadable: the relaunch waits, the retry stays unspent
     if card is None or not _still_active(facts.project, card):
-        return True  # never False: ``_poll`` would take the suspended attempt for an interrupted launch
+        return "handled"  # never "no": ``_poll`` would take the suspended attempt for an interrupted launch
     if facts.on_hold(card) or destination is None or destination.closed:
         reason = WAIT_HOLD if facts.on_hold(card) else WAIT_DESTINATION.format(name=key)
 
@@ -475,11 +514,15 @@ def _relaunch(facts: Facts, occ: Occurrence) -> bool:
             o.attempt = None
             o.wait = reason
         _change(facts.project, occ.id, requeue)
-        return True
-    problem = inspector_run.sandbox_problem()
-    if problem is not None:  # the attempt stays suspended, the retry unspent, until the sandbox works again
-        _set_waits(facts.project, [occ.id], problem)
-        return True
+        return "handled"
+    adapter = boardsettings.adapters_for(facts.project).get(attempt.harness)
+    if adapter is None or not inspector_run.available(adapter):
+        def select_again(o: Occurrence) -> None:
+            o.state = QUEUED
+            o.attempt = None
+            o.wait = None
+        _change(facts.project, occ.id, select_again)
+        return "requeued"
     deadline = time.time() + RUN_MINUTES * 60
 
     def renew(o: Occurrence) -> None:
@@ -493,9 +536,9 @@ def _relaunch(facts: Facts, occ: Occurrence) -> bool:
         inspector_run.launch(facts.project, occ.id, attempt.id)
     except Exception as err:  # bounded like a first launch (inspector T§2)
         _attempt_failed(facts.project, occ.id, attempt.id, err)
-        return True
+        return "handled"
     facts.project.log("inspector_relaunched", occurrence=occ.id, agent_type=attempt.agent_type)
-    return True
+    return "handled"
 
 
 def _poll(facts: Facts, occ: Occurrence) -> None:
@@ -509,6 +552,8 @@ def _poll(facts: Facts, occ: Occurrence) -> None:
     attempt = current.attempt
     if status in ("reserved", "running"):
         return
+    if current.wait == WAIT_CLEANUP_UNCONFIRMED:
+        _change(project, occ.id, lambda o: setattr(o, "wait", None))
     if status == "done":
         result = inspector_run.read_result(project, occ.id, attempt.id)
         if result is None:
@@ -657,6 +702,8 @@ def _cleanup(project: Project) -> None:
             occ = journal.occurrences.get(occ_id)
             if occ is not None:
                 occ.cleaned = True
+                if occ.wait == WAIT_CLEANUP_UNCONFIRMED:
+                    occ.wait = None
         for occ_id, occ in list(journal.occurrences.items()):
             pub = occ.publication
             if occ.cleaned and _settled(occ) and journal.active.get(occ.card_id) != occ_id \
@@ -678,7 +725,8 @@ def status_entries(project: Project) -> list[dict[str, object]]:
         return [{"state": "error", "reason": err.message}]
     entries: list[dict[str, object]] = []
     for occ in journal.ordered():
-        if occ.terminal() and not (occ.publication is not None and occ.publication.link_failed):
+        if occ.terminal() and occ.wait != WAIT_CLEANUP_UNCONFIRMED \
+                and not (occ.publication is not None and occ.publication.link_failed):
             continue
         pub = occ.publication
         entries.append({
@@ -695,6 +743,8 @@ def _suspend(occ: Occurrence) -> None:
     """Mark the attempt `kankan stop` ended: the next dispatcher launches it again with a fresh deadline."""
     if occ.attempt is not None and occ.attempt.status == "reserved":
         occ.attempt.suspended = True
+        if occ.wait == WAIT_CLEANUP_UNCONFIRMED:
+            occ.wait = None
 
 
 def stop_runs(project: Project) -> list[str]:
@@ -709,9 +759,19 @@ def stop_runs(project: Project) -> list[str]:
         project.log("inspector_stop_failed", error=err.message)
         return []
     stopped = []
+    errors: list[Exception] = []
     for occ in journal.ordered():
-        if occ.state == RUNNING and occ.attempt is not None:
+        if occ.state != RUNNING or occ.attempt is None:
+            continue
+        try:
             inspector_run.stop(project, occ.id)
-            _change(project, occ.id, _suspend)
-            stopped.append(occ.id)
+        except (KankanError, OSError) as err:
+            _record_cleanup_wait(project, occ.id, err)
+            project.log("inspector_stop_failed", occurrence=occ.id, error=str(err))
+            errors.append(err)
+            continue
+        _change(project, occ.id, _suspend)
+        stopped.append(occ.id)
+    if errors:
+        raise errors[0]
     return stopped

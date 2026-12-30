@@ -52,7 +52,7 @@ In `tests/test_normalize.py`, on the fake board, with whole dispatcher cycles:
 - F§6 tests 1 and 2: a card that goes to a list of the user and back with `✅ `, with and without `HOLD`, up to the routing when `HOLD` is removed;
 - test 3: a card that comes back with `✅ ` after the defaults changed in both directions, with unchanged ticks;
 - test 4: returns from a phase list, from `Done` without a record, and from a list of the user without `✅ `, each with a second comment;
-- test 5: a harness enabled between two stays, on a card that comes back with `✅ ` (without it, the test passes today);
+- test 5: a card normalized under the earlier rule returns with missing harness exclusions and `✅ ` ([disabled-harness-normalization T§3](disabled-harness-normalization_spec_technical.md#3-verification));
 - test 6: a new card whose title already has `✅ `, with ticked boxes;
 - test 7: the former box ticked and unticked, against the opposite default;
 - test 8: a card waiting with a deleted box, over more than one poll, then without `✅ `;

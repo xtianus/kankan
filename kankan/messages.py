@@ -1082,6 +1082,11 @@ VERIFY_CANNOT = "cannot verify: {problems}"
 VERIFY_CHANGED = "the worktree changed while the tests ran; the result is not recorded: {problems}"
 VERIFY_TIMED_OUT = "timed out after {seconds} s"
 VERIFY_EXIT = "exit code {code}"
+VERIFY_CANNOT_RUN = ("the test command could not run (exit code {code}: a program is missing or cannot be executed); this is "
+                     "not counted as a test failure and the card is still yours. Read the output, prepare the worktree as "
+                     "the project's instructions say, without changing tracked files, and run the same `kankan verify` "
+                     "again. When the card's own change is the cause, use `kankan tests-failed --file <summary>`; when the "
+                     "test command is wrong or the worktree cannot be prepared, use `kankan fail \"<reason>\"`")
 VERIFY_SUMMARY = "`kankan verify` ran the test command: {reason}.\n\n```\n{tail}\n```"
 VERIFY_FAILED = ("the tests failed ({reason}): the card went back to {stage}; stop here, without `kankan tests-failed` "
                  "or `kankan done`")

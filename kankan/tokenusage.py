@@ -106,6 +106,8 @@ def resolve_store(harness: str, env: Mapping[str, str], worktree: str) -> Option
 
 def store(harness: str, env: Mapping[str, str], worktree: str) -> Optional[Path]:
     """Where ``harness``, run in ``worktree`` with ``env``, keeps its records."""
+    if harness == "agy":
+        return (Path(worktree) / Path(env.get("HOME") or Path.home()) / ".gemini" / "antigravity-cli").resolve()
     if harness != "devin":
         return resolve_store(harness, env, worktree)
     value = env.get("XDG_DATA_HOME")
@@ -118,8 +120,8 @@ def _read(harness: str, folder: Path, cwd: str, ids: Optional[frozenset[str]], s
     reading = Reading()
     if harness == "claude":  # the only one whose requests are told apart across files
         _claude(reading, folder, cwd, ids, since, until, leave_out)
-    elif harness in ("codex", "devin"):
-        (_codex if harness == "codex" else _devin)(reading, folder, cwd, ids, since, until)
+    elif harness in ("codex", "devin", "agy"):
+        ({"codex": _codex, "devin": _devin, "agy": _agy}[harness])(reading, folder, cwd, ids, since, until)
         reading.sessions = [s for s in reading.sessions if s.id not in leave_out]
     if ids is None:  # a session of the folder's next card must not be taken for one of this window
         reading.sessions = [s for s in reading.sessions if s.created_at is None or s.created_at < until]
@@ -427,13 +429,13 @@ def _codex_request(reading: Reading, session: Session, data: Mapping[str, Any], 
 # ---------------------------------------------------------------------- Devin (T§2.4)
 
 @contextmanager
-def _devin_open(folder: Path) -> Iterator[Optional[sqlite3.Connection]]:
+def _sqlite_open(path: Path) -> Iterator[Optional[sqlite3.Connection]]:
     """The database, or None when there is none, without creating or changing a file next to it. ``mode=ro`` alone does
     not ensure that for a WAL database: it creates a missing ``-shm`` or ``-wal`` and rebuilds a stale ``-shm``.
     ``readonly_shm`` avoids it but needs the ``-shm``. ``immutable`` avoids it but ignores the ``-wal``, so it serves
     only when there is no log content. Else a copy of both is read. Another program may remove the ``-shm`` before
     SQLite opens it: the way is then chosen again. When it removes the ``-wal`` too, an empty one can be left."""
-    path = (folder / "sessions.db").resolve()
+    path = path.resolve()
     if not path.is_file():
         yield None
         return
@@ -441,11 +443,11 @@ def _devin_open(folder: Path) -> Iterator[Optional[sqlite3.Connection]]:
         wal_mode = stream.read(20)[18:20] == b"\x02\x02"
     with tempfile.TemporaryDirectory() as scratch:
         try:
-            database = _devin_connect(path, wal_mode, Path(scratch).resolve())
+            database = _sqlite_connect(path, wal_mode, Path(scratch).resolve())
         except sqlite3.OperationalError:
             if not wal_mode or _beside(path, "-shm").exists():
                 raise
-            database = _devin_connect(path, wal_mode, Path(scratch).resolve())
+            database = _sqlite_connect(path, wal_mode, Path(scratch).resolve())
         with closing(database):
             yield database
 
@@ -454,7 +456,7 @@ def _beside(path: Path, suffix: str) -> Path:
     return path.with_name(path.name + suffix)
 
 
-def _devin_connect(path: Path, wal_mode: bool, scratch: Path) -> sqlite3.Connection:
+def _sqlite_connect(path: Path, wal_mode: bool, scratch: Path) -> sqlite3.Connection:
     """A connection that has opened its files, which SQLite does only at the first query."""
     query = "?mode=ro"
     if wal_mode:
@@ -490,7 +492,7 @@ def _devin_messages(database: sqlite3.Connection, sid: str) -> Iterator[Any]:
 def _devin(reading: Reading, folder: Path, cwd: str, ids: Optional[frozenset[str]], since: float,
            until: float) -> None:
     try:
-        with _devin_open(folder) as database:
+        with _sqlite_open(folder / "sessions.db") as database:
             if database is None:
                 return
             for sid, model, created, active in _devin_sessions(database, cwd):
@@ -550,7 +552,7 @@ def prompted(store: Path, cwd: str, text: str, since: float) -> tuple[set[str], 
     found: set[str] = set()
     reading = Reading()
     try:
-        with _devin_open(store) as database:
+        with _sqlite_open(store / "sessions.db") as database:
             if database is None:
                 return found, reading
             for sid, _, _, active in _devin_sessions(database, cwd):
@@ -573,3 +575,142 @@ def prompted(store: Path, cwd: str, text: str, since: float) -> tuple[set[str], 
     except (sqlite3.Error, OSError, ValueError) as err:
         reading.fail_database(err)
     return found, reading
+
+
+# ---------------------------------------------------------------------- Antigravity
+
+def _pb_fields(data: bytes) -> dict[int, list[int | bytes]]:
+    """Read protobuf varints and length-delimited fields with bounded lengths."""
+    fields: dict[int, list[int | bytes]] = {}
+    pos = 0
+
+    def varint() -> int:
+        nonlocal pos
+        value = 0
+        for shift in range(0, 70, 7):
+            if pos >= len(data):
+                raise ValueError("truncated protobuf")
+            byte = data[pos]
+            pos += 1
+            if shift == 63 and byte > 1:
+                raise ValueError("invalid varint")
+            value |= (byte & 127) << shift
+            if byte < 128:
+                return value
+        raise ValueError("invalid varint")
+
+    while pos < len(data):
+        tag = varint()
+        number, wire = tag >> 3, tag & 7
+        if not 0 < number < 2**29:
+            raise ValueError("invalid field")
+        if wire == 0:
+            value: int | bytes = varint()
+        elif wire == 2:
+            size = varint()
+            if size > len(data) - pos:
+                raise ValueError("truncated field")
+            value = data[pos:pos + size]
+            pos += size
+        elif wire in (1, 5):
+            size = 8 if wire == 1 else 4
+            if size > len(data) - pos:
+                raise ValueError("truncated field")
+            pos += size
+            continue
+        else:
+            raise ValueError("unsupported wire type")
+        fields.setdefault(number, []).append(value)
+    return fields
+
+
+def _agy_message(value: int | bytes) -> dict[int, list[int | bytes]]:
+    if not isinstance(value, bytes):
+        raise ValueError("expected protobuf message")
+    return _pb_fields(value)
+
+
+_AGY_MODEL_ID = re.compile(rb"(?:gemini|claude|gpt|orchestrator)[a-zA-Z0-9._-]{0,80}")
+
+
+def _agy_model(fields: dict[int, list[int | bytes]], usage: dict[int, list[int | bytes]]) -> Optional[str]:
+    hints = [*fields.get(35, ()), *usage.get(7, ()), *usage.get(11, ()), *usage.get(12, ())]
+    for value in hints:
+        if isinstance(value, bytes) and _AGY_MODEL_ID.fullmatch(value):
+            return value.decode("ascii")
+    return None
+
+
+def agy_prompted(store: Path, cwd: str, marker: str, since: float, until: float) -> Reading:
+    """Recover a missing session ID by its unique prompt marker, never by the window alone."""
+    reading = Reading()
+    _agy(reading, store, cwd, None, since, until, marker.encode("utf-8"))
+    return reading
+
+
+def _agy(reading: Reading, folder: Path, cwd: str, ids: Optional[frozenset[str]],
+         since: float, until: float, marker: Optional[bytes] = None) -> None:
+    try:
+        with _sqlite_open(folder / "conversation_summaries.db") as summaries:
+            if summaries is None:
+                return
+            rows = summaries.execute("select conversation_id, workspace_uris, last_modified_time "
+                                     "from conversation_summaries").fetchall()
+        workspace = Path(cwd).resolve().as_uri().rstrip("/")
+        for sid, uris, modified in rows:
+            if ids is not None and sid not in ids:
+                continue
+            try:
+                paths = json.loads(uris)
+                if (not isinstance(sid, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", sid)
+                        or not isinstance(paths, list) or not all(isinstance(p, str) for p in paths)):
+                    raise ValueError("invalid summary")
+                if workspace not in [p.rstrip("/") for p in paths]:
+                    continue
+                if ids is None:
+                    at = _time(modified) if isinstance(modified, str) else modified
+                    if not isinstance(at, (int, float)):
+                        raise ValueError("invalid summary timestamp")
+                    if at < since:
+                        continue
+                with _sqlite_open(folder / "conversations" / (sid + ".db")) as database:
+                    if database is None:
+                        continue
+                    if marker is not None and not any(
+                            isinstance(payload, bytes) and marker in payload
+                            for payload, in database.execute(
+                                "select step_payload from steps where step_type = 14 order by idx limit 1")):
+                        continue
+                    session = Session(sid)
+                    for kind, raw in database.execute("select step_type, metadata from steps order by idx"):
+                        if not isinstance(raw, bytes):
+                            continue
+                        fields = _pb_fields(raw)
+                        timestamp = _agy_message(fields[1][0])
+                        seconds, nanos = timestamp.get(1, [0])[0], timestamp.get(2, [0])[0]
+                        if not isinstance(seconds, int) or not isinstance(nanos, int) or nanos >= 1_000_000_000:
+                            raise ValueError("invalid timestamp")
+                        moment = seconds + nanos / 1e9
+                        if session.created_at is None or moment < session.created_at:
+                            session.created_at = moment
+                        if kind != 15 or not since <= moment < until:
+                            continue
+                        if not fields.get(9):
+                            session.uncounted += 1
+                            continue
+                        usage = _agy_message(fields[9][0])
+                        values = [usage.get(key, [None])[0] for key in (2, 3, 5)]
+                        if not any(value is not None for value in values) or not all(
+                                value is None or is_count(value) for value in values):
+                            session.uncounted += 1
+                            continue
+                        session.requests += 1
+                        counts = Counts.from_dict(dict(zip(("input", "output", "cache_read"), values)))
+                        if counts.cache_read is None:
+                            counts.cache_read = 0
+                        session.count(_agy_model(fields, usage), counts)
+                    reading.sessions.append(session)
+            except (ValueError, TypeError, KeyError, IndexError):
+                reading.unreadable = True
+    except (sqlite3.Error, OSError, ValueError) as err:
+        reading.fail_database(err)

@@ -81,7 +81,7 @@ def command_line(project: Project, agent_type: AgentType, prompt_file: Path) -> 
         handle.write(messages.RELEASE_FIND_PROMPT)
     adapter = load_adapter(project.main_checkout, agent_type.harness)
     argv = expand(adapter.teamreview, model=agent_type.model, effort=agent_type.effort)
-    return shlex.join(teamreview.with_prompt(argv, prompt_file))
+    return shlex.join(teamreview.with_prompt(argv, prompt_file, harness=agent_type.harness))
 
 
 def _choose(project: Project) -> AgentType:

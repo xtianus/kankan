@@ -212,6 +212,73 @@ def _end_group(proc: subprocess.Popen[bytes]) -> None:
                 pass
 
 
+_AGY_WINDOWS = dict.fromkeys(("5h", "5_hour", "5_hours", "5_hour_window", "five_hour", "session"), "short")
+_AGY_WINDOWS.update(dict.fromkeys(("weekly", "week"), "week"))
+
+_AGY_RESET = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
+                        r"(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})")
+_AGY_FRACTION = re.compile(r"\.([0-9]+)")
+
+
+def _agy_window(bucket: Mapping[str, Any]) -> Optional[str]:
+    for field in ("window", "id", "name"):
+        value = bucket.get(field)
+        if isinstance(value, str):
+            window = _AGY_WINDOWS.get(re.sub(r"[ -]+", "_", value.strip().lower()))
+            if window is not None:
+                return window
+    return None
+
+
+def _agy_reset(value: object) -> Optional[float]:
+    if value is None or value == "":
+        return None
+    if not isinstance(value, str) or not _AGY_RESET.fullmatch(value):
+        raise UsageError("unexpected reset")
+    iso = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
+    iso = _AGY_FRACTION.sub(lambda m: "." + m[1][:6].ljust(6, "0"), iso, count=1)
+    try:
+        return datetime.fromisoformat(iso).timestamp()
+    except (ValueError, OSError, OverflowError):
+        raise UsageError("unexpected reset") from None
+
+
+def parse_agy(answer: str, now: datetime) -> dict[str, Any]:
+    """The most restrictive reported allowance for each Antigravity window."""
+    try:
+        payload = json.loads(answer)
+        if payload["status"] != "SUCCESS":
+            raise ValueError
+        groups = payload["command"]["data"]["groups"]
+    except (ValueError, KeyError, TypeError):
+        raise UsageError("unexpected answer") from None
+    if not isinstance(groups, list):
+        raise UsageError("unexpected usage groups")
+    windows: dict[str, Any] = {"short": None, "week": None}
+    for group in groups:
+        if not isinstance(group, dict) or not isinstance(group.get("buckets"), list):
+            raise UsageError("unexpected usage group")
+        for bucket in group["buckets"]:
+            if not isinstance(bucket, dict):
+                raise UsageError("unexpected usage bucket")
+            name = _agy_window(bucket)
+            if name is None:
+                continue
+            remaining = bucket.get("remaining_fraction")
+            if isinstance(remaining, bool) or not isinstance(remaining, (int, float)) or not 0 <= remaining <= 1:
+                raise UsageError("unexpected usage value")
+            reset = _agy_reset(bucket.get("reset_time"))
+            used = (1 - remaining) * 100
+            current = windows[name]
+            previous = current["resets_at"] if current is not None else None
+            if current is None or used > current["used"] or (
+                    used == current["used"] and reset is not None and (previous is None or reset > previous)):
+                windows[name] = _window_value("5h" if name == "short" else "week", used, reset)
+    if all(value is None for value in windows.values()):
+        raise UsageError("no recognized usage window")
+    return windows
+
+
 def _converse(argv: list[str], lines: list[str], accept: Callable[[str], bool], env: Mapping[str, str], cwd: str,
               deadline: float) -> str:
     """Start ``argv`` in its own session, write ``lines``, keep the input open (none without lines, so that the program
@@ -339,6 +406,17 @@ def read(adapter: Adapter) -> dict[str, Any]:
                                lambda line: (_json_object(line) or {}).get("id") == _CODEX_REQUEST,
                                sandbox.env, work, deadline)
             return parse_codex(answer, clock.now())
+        if protocol == "agy-json":
+            try:
+                result = subprocess.run(command, cwd=work, env=sandbox.env, stdin=subprocess.DEVNULL,
+                                        capture_output=True, text=True, timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                raise UsageError("the program timed out") from None
+            except (OSError, UnicodeError):
+                raise UsageError("cannot read the program output") from None
+            if result.returncode:
+                raise UsageError("the program failed")
+            return parse_agy(result.stdout, clock.now())
         screen = _read_devin_screen(adapter, sandbox.env, work, deadline)
         return parse_devin(screen, clock.now())
     finally:

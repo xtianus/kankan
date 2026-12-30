@@ -637,3 +637,24 @@ def test_refusal_stays_during_progress_and_retick(refusal: str) -> None:
     if refusal == "probes":
         changed = setting_card("impl", "62+", "terra+", "high+")
         assert not evaluate(changed, done.state).state.cards["c1"]["probes"]
+
+
+def test_agy_tree_version_and_effort_order():
+    from kankan import agy_catalog
+    from kankan.adapters import catalog_levels
+    from kankan.model_catalog import offered_types
+
+    adapter = load_adapter(None, "agy")
+    adapter.models, _, _, _ = agy_catalog.parse_all(
+        "gemini-helium-low\tHelium low\n"
+        "gemini-4-hydrogen-low\tHydrogen low\n"
+        "gemini-4-hydrogen-xhigh\tHydrogen xhigh\n"
+        "gemini-4-hydrogen-medium\tHydrogen medium\n"
+    )
+    offered = offered_types(adapter)
+    parts = {item.name: adapter.models[item.model]["levels"] for item in offered}
+    tree = st.Tree.of([item.name for item in offered], parts, catalog_levels(adapter))
+    assert tree.options(()) == st.Options("version", ("4", "noversion"))
+    assert tree.options((("version", "4"),)) == st.Options("effort", ("xhigh", "medium", "low"))
+    name = "agy-gemini4hydrogen-medium"
+    assert tree.complete(tree.path_of(name)) == name

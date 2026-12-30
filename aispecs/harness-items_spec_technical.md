@@ -6,8 +6,8 @@ Implements [harness-items F§1–§5](harness-items_spec_functional.md). It chan
 
 **Implements F§1.**
 
-- `checklists.do_not_use_items` takes only the harnesses of each phase and returns one `do not use <harness> for <phase>` item per harness ([excluded-agents T§1](excluded-agents_spec_technical.md#1-offering-the-items)), with the phases in the order of `_PHASES` and the harnesses in the order received. It has no parameter with types and no check for repeated names, since `boardsettings.serving` never repeats a harness.
-- `normalize.offered_items` passes `boardsettings.serving` of the three phases and does not call `boardsettings.phase_types`. The offered items therefore need no adapter.
+- `checklists.do_not_use_items` takes only the harnesses of each phase and returns one `do not use <harness> for <phase>` item per harness ([excluded-agents T§1](excluded-agents_spec_technical.md#1-offering-the-items)), with the phases in the order of `_PHASES` and the harnesses in the order received. It has no parameter with types and no check for repeated names, since the adapter inventory contains unique harnesses ([disabled-harness-normalization T§1](disabled-harness-normalization_spec_technical.md#1-inventory-and-item-names)).
+- `normalize.offered_items` passes the ordered project adapter inventory for all three phases ([disabled-harness-normalization T§1](disabled-harness-normalization_spec_technical.md#1-inventory-and-item-names)).
 - `Normalizer.offered`, `normalize.wanted_items` and `checklists.ensure_items` are unchanged. [Agent items](excluded-agents_spec_functional.md#3-what-a-tick-means) have no workflow default.
 
 ## 2. Reading the items

@@ -377,3 +377,22 @@ def test_the_reserve_does_not_keep_the_release_from_asking_a_claude_type(project
     reserve_on(project, "claude")
     data, *_ = find(project, "", "", "n")
     assert data["agent_type"] == CLAUDE and harness.call["name"] == "claude"
+
+
+def test_release_discovery_encodes_the_agy_prompt(project, agent_path, tmp_path, monkeypatch):
+    import subprocess
+    from kankan.model_catalog import parse_type
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    adapter = boardsettings.adapters_for(project)
+    agent_type = parse_type("agy-geminihelium-high", adapter)
+    answer = {"test_command": TEST, "prepare_command": PREPARE, "where": "test configuration"}
+    captured = tmp_path / "captured.json"
+    scenario = tmp_path / "release-agy.json"
+    scenario.write_text(json.dumps({"agy": {"stream_response": json.dumps(answer), "stream_prompt": str(captured)}}))
+    monkeypatch.setenv("FAKE_AGENT_SCENARIO", str(scenario))
+    command = releasefind.command_line(project, agent_type, tmp_path / "prompt")
+    result = subprocess.run(shlex.split(command), cwd=project.main_checkout, capture_output=True, timeout=30, text=True)
+    assert result.returncode == 0 and json.loads(result.stdout) == answer
+    assert json.loads(captured.read_text())["message"]["content"] == messages.RELEASE_FIND_PROMPT

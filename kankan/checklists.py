@@ -91,7 +91,7 @@ def option(card: Card, item: str, settings: Settings) -> bool:
 
 
 def do_not_use_items(phase_harnesses: dict[str, list[str]]) -> list[str]:
-    """The ``do not use`` items normalization offers (workflow technical §4.3), from the harnesses serving each phase
+    """The ``do not use`` items normalization offers (workflow technical §4.3), from the supplied harnesses for each phase
     (keys ``analysis``, ``impl``, ``review``; a missing phase has none): one item per harness of each phase. Phases go
     in the order analysis, implementation, review; the phase ``impl`` is named ``implementation`` in the items."""
     return [f"do not use {harness} for {_PHASE_NAMES[phase]}"

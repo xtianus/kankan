@@ -89,7 +89,7 @@ A refused `done` becomes an objection rated `Likelihood: certain` and `Effects: 
 ### 4.5 `kankan-integration`
 
 1. `kankan sync`; resolve conflicts keeping both intents and commit; unresolvable → `kankan block "<reason>"` leaving the merge in progress.
-2. `kankan task --json` again (the policy depends on the merged diff); run the tests of `workflow.tests`; note `git rev-parse HEAD`; when `workflow.verify` is true, `kankan verify --tested <hash>`; when it fails because tests failed (`test_failed: true`), the card is already returned to `Implementation` (or `Blocked`) and the integrator stops without calling `tests-failed` or `done`; a failure seen by the agent itself → `kankan tests-failed --file <summary>`; never edit code to make tests pass.
+2. `kankan task --json` again (the policy depends on the merged diff); run the tests of `workflow.tests`; note `git rev-parse HEAD`; when `workflow.verify` is true, `kankan verify --tested <hash>`; when it fails because tests failed (`test_failed: true`), the card is already returned to `Implementation` (or `Blocked`) and the integrator stops without calling `tests-failed` or `done`; on `cannot_run: true` the card is still the integrator's: prepare the worktree as the project's instructions say and run the same `verify` again, `kankan tests-failed` when the card's change is the cause, `kankan fail` when the command is wrong or the worktree cannot be prepared; a failure seen by the agent itself → `kankan tests-failed --file <summary>`; never edit code to make tests pass.
 3. `kankan integrate --tested <hash>`; on `main_moved` repeat from 1.
 4. `kankan done`.
 5. Never `ask`: an obstacle is a `block`. A branch with no commit beyond the integration branch is blocked with that reason.

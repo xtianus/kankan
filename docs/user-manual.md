@@ -6,7 +6,6 @@ kankan coordinates Claude Code and Codex agents on a shared Trello board. An ana
 
 - Linux, Python ≥ 3.10 with virtual environments, Git ≥ 2.38, tmux ≥ 3.2 and pipx ≥ 1.1; Claude Code and/or Codex CLI installed and logged in. Install both agent CLIs for the workflow where an agent of the other type reviews each implementation.
 - A Trello account, an API key and a token (see [section 3](#3-binding-a-project-to-a-board)).
-- For the Inspector ([section 5.7](#57-inspector-fix-cards)), bubblewrap (`bwrap`) able to create unprivileged sandboxes; see [Bubblewrap for the Inspector](#bubblewrap-for-the-inspector).
 - On systems using systemd, `KillUserProcesses=no` in logind lets tmux sessions survive logout. Enable lingering if agents must start at boot before you log in (see [section 9.1](#91-starting-at-boot)).
 
 ### 1.1 Install the required software
@@ -25,6 +24,8 @@ Log out and back in so the login environment picks up the PATH change ([pipx ins
 curl -fsSL https://claude.ai/install.sh | bash
 curl -fsSL https://chatgpt.com/codex/install.sh | sh
 ```
+
+Antigravity CLI is an optional harness. Install `agy` and sign in with `agy login` to use it with kankan.
 
 Devin CLI is an optional harness: install and sign in to `devin` if you want to use it. kankan knows the Devin harness only on machines where the command is installed.
 
@@ -52,24 +53,6 @@ Run the corresponding login command to sign in or change accounts.
 claude auth login
 codex login
 ```
-
-#### Bubblewrap for the Inspector
-
-The Inspector runs its agent inside a bubblewrap sandbox that shows it only the system's programs and configuration and the files prepared for the inspection: your home folder, your other projects and data folders are not there. kankan does not use an agent type for inspections when the sandbox cannot be created, and `kankan status` shows the inspection waiting with the reason: bubblewrap is not installed, or it cannot create the sandbox on this machine. You need bubblewrap only if you turn the Inspector on. Install it and check that it can create a sandbox:
-
-```bash
-sudo apt install bubblewrap
-bwrap --unshare-user --unshare-pid --ro-bind / / --proc /proc true && echo ok
-```
-
-If the check prints `bwrap: Can't mount proc on /newroot/proc: Operation not permitted`, the machine is usually an LXD or Incus container. The container's `/proc` has files mounted over it, and Linux then refuses the new `/proc` the sandbox needs. Allow nesting for the container on its host, restart it, then repeat the check inside it:
-
-```bash
-lxc config set <container> security.nesting true && lxc restart <container>        # LXD
-incus config set <container> security.nesting=true && incus restart <container>    # Incus
-```
-
-Outside a container, on Ubuntu 23.10 and later, the same check can fail with `Permission denied` when AppArmor restricts unprivileged user namespaces (`sysctl kernel.apparmor_restrict_unprivileged_userns` prints `1`). An AppArmor profile must then allow `bwrap` to create them: ask your administrator.
 
 ### 1.2 Check and configure the login PATH
 
@@ -205,6 +188,8 @@ Devin offers its catalog as types `devin-<name>-<effort>`, for example `devin-sw
 
 You can give models shorter names in the Devin `names` list in `~/.config/kankan/agents.json` or `kankan.tune/agents.json`. Entries have the form `{ "<model UID>": {"name": "jackmodel", "effort": "medium", "maker": "cognition"} }`; effort and maker are optional. Names start with a lowercase letter and contain only lowercase letters and digits. A given name replaces the derived name.
 
+Run `kankan adapter models agy` to list the Antigravity models and their kankan types, such as `agy-geminihelium-low`. Antigravity setting cards ask for family, version, variant and effort. The `agy` adapter's `names` map in `~/.config/kankan/agents.json` or `kankan.tune/agents.json` can rename a model by its Antigravity model ID. Antigravity uses the weekly allowance and the 5-hour allowance when the account reports it. Both free and paid plans consume quota. kankan estimates prompt-cache expiry at five minutes.
+
 The Devin checklist first asks for `free` or `paid`, then `single` or `fusion`, then the model; fusion chooses the sidekick last. Single-option levels are chosen automatically. Free types carry ` (free)` in `kankan up`, `doctor` and `status` (and `free` in `adapter models`). kankan reads the catalog daily. If a type chosen while free stops being free, its setting card gets an error and Devin takes no new work in that phase until you choose another type or name the same type again in `kankan up` to accept its cost. Work already started can finish.
 
 Review prefers a model from a different maker, then a different harness ([which type takes a card](#41-starting-agents)). A Devin partner always receives a brief. Devin prompt-cache expiry is estimated.
@@ -277,7 +262,7 @@ You can ask an agent to add a card for you while you talk with it, for example "
 
 You can also ask an agent to change a card that already exists, for example "that rule must be dropped too, change the card". The agent reads the description with `kankan card read <card>`, changes what you asked and replaces the whole description with `kankan card edit <card> <description>`, then gives you the card's link. `<card>` is the card's ID, short link or link. Only the description changes. A card in `kankan`, `Implementation`, `Review`, `Integration`, `Blocked` or `Done` cannot be edited, also after you rename the list, and neither can a card that an agent instance holds. The last write wins: a change you make on the board between the agent's reading and its edit can be lost without a warning. When the error says that repeating the edit is safe, the description may or may not have been replaced.
 
-The options let you skip individual analysis files, approve them automatically, skip review, or change which tests and team reviews run. `skip all tests` skips agent tests and kankan verification. `skip full test suite and kankan verify` still allows focused tests. Integration still synchronizes and checks the exact commit it will merge. Use `do not use <harness> for <phase>` to choose the agents of a card: a ticked item keeps that harness, whatever its model and effort, from taking the card in that phase. You can tick several of them; the card then goes to a harness that none names. To keep a card on a single harness, tick the items of all the others. A harness enabled after the card was normalized has no item on it, so it may take the card until you add its item, by hand or by moving the card back to `Normalization`, and tick it. A ticked `only use` item on a card from an earlier version still requires the agent it names. The phase names for these options are `analysis`, `implementation` and `review`. When the phase has configured agents but the card's ticked items (or, in implementation, its implementer label) allow none of them, kankan adds `Error` and comments with the reason and the fix. If `do not use` items rule out every agent, untick one of them or enable another agent on the phase's setting card. Otherwise untick or change the conflicting items, remove an incorrect implementer label, or choose the agent that the item or label requires on the phase's setting card when it is still offered. Once an agent matches, the card goes on and kankan removes the `Error` it set. A card whose matching agent is only busy or unavailable for a while waits instead.
+The options let you skip individual analysis files, approve them automatically, skip review, or change which tests and team reviews run. `skip all tests` skips agent tests and kankan verification. `skip full test suite and kankan verify` still allows focused tests. Integration still synchronizes and checks the exact commit it will merge. Use `do not use <harness> for <phase>` to choose the agents of a card: a ticked item keeps that harness, whatever its model and effort, from taking the card in that phase. You can tick several of them; the card then goes to a harness that none names. To keep a card on a single harness, tick the items of all the others. Normalization offers an item for every known harness in every phase, including disabled harnesses. Tick an item before enabling its harness to exclude it from the card. An unticked or missing item allows the harness under the usual assignment rules. If an item is missing on an older card or for a harness added later, add it by hand or normalize the card again. A ticked `only use` item on a card from an earlier version still requires the agent it names. The phase names for these options are `analysis`, `implementation` and `review`. When the phase has configured agents but the card's ticked items (or, in implementation, its implementer label) allow none of them, kankan adds `Error` and comments with the reason and the fix. If `do not use` items rule out every agent, untick one of them or enable another agent on the phase's setting card. Otherwise untick or change the conflicting items, remove an incorrect implementer label, or choose the agent that the item or label requires on the phase's setting card when it is still offered. Once an agent matches, the card goes on and kankan removes the `Error` it set. A card whose matching agent is only busy or unavailable for a while waits instead.
 
 ### 5.2 Approving, reviewing and integrating work
 
@@ -340,6 +325,8 @@ Read the block comment. For a decision, reply on the card and move it to the pha
 
 ### 5.6 Logins, alerts, unrecognized screens and usage limits
 
+For Antigravity, comment `login agy` on the Login card. Follow the posted sign-in link and reply with `code: <code>`. You can also sign in on the host with `agy login` or `agy login --no-browser`.
+
 For Devin, log in on the host terminal with `devin auth login`; on a machine without a browser use `devin auth login --force-manual-token-flow`. Devin login cannot be completed through the board.
 
 When a harness loses its login, its instances retain their cards and wait. Other harnesses can keep working. On the `Login` card, reply `login claude` or `login codex` (or `login` alone when only one harness is concerned) from a board administrator account and follow the sign-in instructions. Anyone who can read the card while the attempt runs could complete it with their own account, so on a board that people you do not trust can read, sign in from a terminal instead. For Claude Code, reply `code: <code>` if the login page displays one. You can sign in directly on the machine with the harness's login command instead. After a successful login kankan restarts the affected instances and archives the `Login` card. Reply `resume` if kankan asks you to retry the current login.
@@ -359,6 +346,8 @@ To avoid waiting for the limit, tick `Reassign to another agent`, which kankan a
 ### 5.7 Inspector fix cards
 
 The Inspector is off by default. Set `inspector_enabled=yes` in `kankan.tune/config.properties` to turn it on. From then on, when kankan puts `Error` on a card in Analysis, Implementation, Review or Integration, it queues an inspection. An agent of another harness than the one that failed studies the error and prepares a fix card. A label you add by hand, a repeated report while the card already has `Error`, and errors on setting cards, control cards and Inspector fix cards start no inspection.
+
+The Inspector runs as your account using Claude Code or Codex with restricted tools and a private home and scratch directory. It receives a copy of the committed files and a brief with known secrets redacted. Its tools may also read files elsewhere on the machine that your account can access. Such content may reach the model provider, the Inspector's logs or the diagnosis it returns.
 
 The Inspector uses one of the Analysis agent types, with the model and effort of `Analysis Agents`. When none can run, it uses an Implementation type, and then any other configured type. It never uses the harness of the agent that failed. One inspection runs at a time per project, independently of the phases' capacity, and the source card keeps following its usual workflow. `kankan status` lists the queued and running inspections and the reason one waits, for example `HOLD` on the source card, no available agent type or a closed destination list.
 
@@ -512,7 +501,7 @@ Save changes in the main checkout. They apply from the next task and the claim c
 
 ### 9.3 Tests and configuration
 
-Set `test_command` to a shell command that runs your project's full suite from the card worktree. By default this verification is the only full run in integration. Setting or clearing the command during integration of a card that requires the full suite prompts the integrator to read its task again and follow the updated test instructions. `doc_globs` defines documentation-only changes. A card that changes no file at all needs no tests either, whatever the test command and the card's options. Set a test timeout long enough for a full run: it counts from the start of the run, not from the time it was asked for. Change shared or local settings in the main checkout. The next operation reads saved changes even before you commit them. A change to a workflow default applies to the next card normalized and to missing checklist items when read.
+Set `test_command` to a shell command that runs your project's full suite from the card worktree. By default this verification is the only full run in integration. Setting or clearing the command during integration of a card that requires the full suite prompts the integrator to read its task again and follow the updated test instructions. `doc_globs` defines documentation-only changes. A card that changes no file at all needs no tests either, whatever the test command and the card's options. Set a test timeout long enough for a full run: it counts from the start of the run, not from the time it was asked for. A new agent worktree has none of the files Git ignores, such as installed packages: say in your project's agent instructions how to prepare it. When the command ends with exit code 126 or 127 (a program is missing or cannot be executed), kankan does not count a test failure: the integrator prepares the worktree and verifies again. Change shared or local settings in the main checkout. The next operation reads saved changes even before you commit them. A change to a workflow default applies to the next card normalized and to missing checklist items when read.
 
 To run the full suite once, at release, instead of on every card, set `workflow.skip-full-test-suite-and-kankan-verify=yes`: cards then run only focused tests, and [`kankan release`](#6-merging-agent-work) runs the full suite before their work reaches your branch. Untick the item on a card that deserves the full suite.
 
@@ -538,7 +527,7 @@ kankan merges adapter settings from the installed defaults, `~/.config/kankan/ag
 
 Use `poll_seconds` for new board activity, `wait_poll_seconds` for replies to a waiting agent, and `settings_poll_seconds` for phase setting cards. The defaults are listed below.
 
-When a board member ticks or unticks an item or comments on a setting card (`Analysis Agents` and the others in the `kankan` list, including `Partner Agents`) or on a control card, kankan opens a fast-poll window on that card and checks it every `fast_poll_seconds` (3 by default) instead of at the usual pace, so a run of changes gets quick feedback. The first change is noticed at the usual pace, and the window then closes `fast_window_seconds` (30 by default) after kankan noticed the last activity, or when the card leaves the `kankan` list. A change noticed later than the window plus the usual pace after it was made opens no window; ticks and comments made by kankan itself never open or extend it, and `fast_window_seconds=0` turns the feature off. `kankan status` lists the open windows with the seconds left.
+When a board member ticks or unticks an item or comments on a setting card (`Analysis Agents` and the others in the `kankan` list, including `Partner Agents`) or on a control card, kankan opens a fast-poll window on that card and checks it every `fast_poll_seconds` (3 by default) instead of at the usual pace, so a run of changes gets quick feedback. The first change is noticed at the usual pace, and the window then closes `fast_window_seconds` (60 by default) after kankan noticed the last activity, or when the card leaves the `kankan` list. A change opens no window if its age when noticed is at least the window duration plus `settings_poll_seconds` and `wait_poll_seconds` (100 seconds with the defaults). Ticks and comments made by kankan itself never open or extend it, and `fast_window_seconds=0` turns the feature off. `kankan status` lists the open windows with the seconds left.
 
 While a card's fast-poll window is open, kankan puts `🔥 ` at the front of that card's title, before any other kankan prefix. It removes it when the window closes: on expiry, when fast polling is disabled, or when the card is moved or archived. Your title edits are preserved, as is any `🔥` you had already written in the title. Editing or removing the `🔥` by hand does not affect fast polling.
 
@@ -574,6 +563,7 @@ Agents run their own commands, which you never need: among them, `kankan partner
 
 Most commands also accept `--json` to print their result as JSON for scripts.
 
+- `kankan adapter models agy [--json]` lists Antigravity catalog models with their kankan types, model IDs and display names.
 - `kankan adapter models devin [--free] [--json]` — list Devin catalog models, optionally only free models or as JSON; in plain text, each line starts with the type name to pass to `kankan up` (blank for models that need a name), with the model IDs aligned in the next column.
 
 ## Appendix B. Configuration reference
@@ -644,7 +634,7 @@ Set values as `key=value` in `kankan.tune/config.properties` or `kankan.tune/con
 | Board polling | `wait_poll_seconds` | seconds, >= 5 | `20` | `config.local.properties` | Seconds between polls of the cards that agents hold and of the replies to waiting agents. |
 | Board polling | `settings_poll_seconds` | seconds, >= 5 | `20` | `config.local.properties` | Seconds between polls of the setting cards. |
 | Board polling | `fast_poll_seconds` | seconds, >= 1 | `3` | `config.local.properties` | Seconds between checks of a setting or control card while its fast-poll window is open. |
-| Board polling | `fast_window_seconds` | seconds, >= 0; 0 turns the fast-poll window off | `30` | `config.local.properties` | Seconds after kankan noticed the last activity at which a fast-poll window closes; 0 turns the window off. |
+| Board polling | `fast_window_seconds` | seconds, >= 0; 0 turns the fast-poll window off | `60` | `config.local.properties` | Seconds after kankan noticed the last activity at which a fast-poll window closes; 0 turns the window off. |
 | Board polling | `trello_timeout` | seconds, decimal, > 0 | `5.0` | `config.local.properties` | Seconds before a request to Trello times out (decimal). |
 | Alerts | `alert_min_interval_minutes` | minutes, >= 0; 0 posts every occurrence | `5` | `config.local.properties` | Minutes between two alerts of the same kind; 0 posts every occurrence. |
 | Attachments | `attachment_max_bytes` | bytes, >= 0 | `26214400` | `config.properties` | Largest attachment kankan downloads for an agent, in bytes; a larger file is not downloaded. |

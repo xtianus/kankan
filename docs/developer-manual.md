@@ -29,6 +29,8 @@ Every Trello read goes through the board reader (`kankan/boardreader.py`); `test
 
 Tests keep a real `devin` off PATH using the filter in [`tests/conftest.py`](../tests/conftest.py). Call `enable_devin(agent_path)` from [`tests/helpers.py`](../tests/helpers.py) to install the fake `devin`, built on [`tests/fakes/fake_agent.py`](../tests/fakes/fake_agent.py); catalog fixtures are [`devin-models.json`](../tests/fixtures/models/devin-models.json) and [`devin-models-full.json`](../tests/fixtures/models/devin-models-full.json).
 
+The test environment also filters real Antigravity CLI installations out of PATH. Use `enable_agy(agent_path)` to install the fake Antigravity CLI and [agy-models.tsv](../tests/fixtures/models/agy-models.tsv) for catalog tests.
+
 ## 2. Agent adapters
 
 The default adapters are in `kankan/adapters_default.json`; the screens they were built from are in `tests/fixtures/screens/` and described in [`adapter-notes.md`](adapter-notes.md).
@@ -92,6 +94,8 @@ The key comes from a Trello *app* (formerly "Power-Up"); one app is enough for k
 4. Get a token: on the same **Trello Auth** tab click the **Token** link next to the API key; the page names your app and lists the access it gets (it never expires). Press **Allow** and copy the token. This token also has the `account` scope, which kankan does not need and which is harmless for the dedicated bot account; for the minimal scope open instead `https://trello.com/1/authorize?expiration=never&scope=read,write&response_type=token&name=kankan&key=<key>` (the URL `kankan init` prints).
 
 Because the bot, a member of your test board ([section 3.1](#31-create-the-board)), owns the token, kankan's comments that mention you, and all comments on the cards you are a card member of, reach you as notifications, and in the live run of [section 3.5](#35-live-run-with-real-agents) you answer questions as a real user would. Trello does not let you reset an API key, so keep the token private; it stays valid until you revoke it from your Trello account settings.
+
+For the optional workspace app that reports open card details, see the [Trello Power-Up chapter](#10-trello-power-up).
 
 ### 3.3 Configure the tests
 
@@ -178,7 +182,7 @@ It prints the paths of the clone (`kankan-e2e`) and of `origin.git`. Run `kankan
   2. Remove the `## agent: review` section before the card is reviewed again, so that the second reviewer works from the default skill alone. Check that it raises neither skipped problem.
   3. The clean second review sends the card on to `Integration`, and possibly to `Done`. Comment as a board member asking to fix the first skipped objection, move the card back to `Implementation` from wherever it is, and check that it is fixed although no report is left to judge.
 - [ ] **Trello action filters.** Tick an approval item and move a phase card using the Trello UI. Read board actions with `updateCheckItemStateOnCard` and `updateCard:idList`, respectively. Compare the returned action identifiers, dates and nested fields to the parser in [Trello client](../kankan/trello.py). Confirm that each UI event triggers one transition and that a move authored by kankan does not appear as a fresh user instruction.
-- [ ] **Fast-poll window.** Set `settings_poll_seconds=30` in the project's `kankan.tune` and run the agents. As a board member, through the Trello UI, untick an item of a harness checklist on `Analysis Agents` and wait several seconds until kankan has changed the list, then tick another item at once. Check that `kankan status` lists a fast-poll window on that card once the first change is noticed (even when that takes more than 30 seconds), that the second change gets its answer within a few seconds, and that the window is gone from `kankan status` 30 seconds after kankan noticed the last change ([fast-poll F§9 test 13](../aispecs/fast-poll_spec_functional.md)). The automated counterpart is `test_live_fast_poll_window_opens_after_a_late_notice` in `tests/live/test_trello_live.py` (`.venv/bin/python -m pytest -q -m trello_live -k fast_poll tests/live/test_trello_live.py`). Compare the actions of the board-wide read (`commentCard,updateCheckItemStateOnCard`) with the parser in [Trello client](../kankan/trello.py) and record the shape in the knowledge base.
+- [ ] **Fast-poll window.** Set `settings_poll_seconds=30` and `fast_window_seconds=30` in the project's `kankan.tune` and run the agents. As a board member, through the Trello UI, untick an item of a harness checklist on `Analysis Agents` and wait several seconds until kankan has changed the list, then tick another item at once. Check that `kankan status` lists a fast-poll window on that card once the first change is noticed (even when that takes more than 30 seconds), that the second change gets its answer within a few seconds, and that the window is gone from `kankan status` 30 seconds after kankan noticed the last change ([fast-poll F§9 test 13](../aispecs/fast-poll_spec_functional.md)). The automated counterpart is `test_live_fast_poll_window_opens_after_a_late_notice` in `tests/live/test_trello_live.py` (`.venv/bin/python -m pytest -q -m trello_live -k fast_poll tests/live/test_trello_live.py`). Compare the actions of the board-wide read (`commentCard,updateCheckItemStateOnCard`) with the parser in [Trello client](../kankan/trello.py) and record the shape in the knowledge base.
 - [ ] **Checklist capacity.** Confirm the real Trello limit on a disposable checklist by creating 200 items and trying one more. Verify that an adapter with 200 model/effort combinations can populate one setting checklist, and an override with 201 combinations is refused before writing it. This checks the boundary enforced by `MAX_COMBINATIONS`.
 - [ ] **Claude model slugs and efforts.** Compare each shipped Claude model slug and allowed effort to the installed CLI. Exercise the configured model check for the offered combinations and confirm accepted combinations actually start with the selected model and effort. Tick a different version on a phase card and verify the next claim starts with it while an existing holder finishes with its original type.
 - [ ] **Migration and list placement.** On a separate disposable version-1 board and bound clone, add user lists around the old workflow lists and stop the v1 seats gracefully. Run `kankan migrate`. Compare list positions and visible Trello ordering before and after the migration, including an optional `Normalization` list, reused lists, newly inserted phase lists and the relative order of user lists. Check that migrated cards preserve their specified order, old lists are archived, and the registry has `board-version: 2`. Rerun init and verify existing list positions stay put.
@@ -303,3 +307,30 @@ The local tests cannot reach GitHub or a clean machine. Check these by hand at t
 - [ ] **14, publishing.** Merge the version into the local `main` and run `deploy/bin/kkghrelease`. It shows the version and the notes, after `y` pushes `main` and the tag, waits and prints the address of the release. The release has its notes and both files. A merge into `main` without `kkghrelease` publishes nothing.
 - [ ] **1, installing.** In a fresh Ubuntu 24.04 container with Claude Code and Codex and no kankan, run the installation command of the [user manual](user-manual.md#2-installation). It ends with the installed version, `kankan --version` in a new login shell prints the latest release, `kankan doctor` finds the skills of both harnesses, and no clone of kankan is left.
 - [ ] **16, refused releases.** Push by hand a tag that does not match the version on `main`, and one on a commit outside `main`. The workflow fails, nothing is published and the installation command still installs the previous release. Delete the tags afterwards. To check that a version the installation script cannot install is not published, do it in a fork, since it needs a broken `main`.
+
+## 10. Trello Power-Up
+
+The optional **kankan** Power-Up uses GitHub Pages for its browser files and Trello’s shared Power-Up data for the card signal. This chapter covers the one-write probe. Automatic refresh, expiry and consumption by the installed CLI are tracked in the [card presence implementation card](https://trello.com/c/yecoQbdR).
+
+Use a disposable Trello board. The board owner creates and enables the Power-Up in the Workspace that owns the board. The separate kankan bot account reads the probe data using its [existing API credentials](#32-api-key-and-token).
+
+### 10.1 GitHub Pages
+
+In `xtianus/kankan`, the static Power-Up files live under [`site/power-up/` on `main`](https://github.com/xtianus/kankan/tree/main/site/power-up). The project website can use `site/index.html`. Under **Settings → Pages → Build and deployment**, set **Source** to **GitHub Actions**. The [Pages workflow](https://github.com/xtianus/kankan/blob/main/.github/workflows/pages.yml) publishes the contents of `site/` when changes land on `main`. It can also be run from the **Actions** tab.
+
+After deployment, confirm that the [iframe connector](https://xtianus.github.io/kankan/power-up/index.html) loads. Keep changes to the Power-Up’s HTML, scripts and icon together under `site/power-up/` so their relative URLs resolve.
+
+### 10.2 Create and enable the Trello app
+
+1. Open [Trello app administration](https://trello.com/apps/admin), choose **New**, and select **My app will use Power-Up capabilities**. Name the app **kankan**, select the disposable board’s Workspace, and fill in the author and contact fields. The private app is available on boards in that Workspace. [Trello app administration](https://developer.atlassian.com/cloud/trello/guides/power-ups/managing-apps/)
+2. Set **Iframe connector URL** to `https://xtianus.github.io/kankan/power-up/index.html`. To edit the URL later, use **Basic Information**.
+3. Leave the **OAuth 2.0** tab unconfigured. The probe uses the signed-in Trello member’s board permissions through the Power-Up client library. It requires no OAuth client ID, secret, callback URL or scopes. [Trello Power-Up storage and permissions](https://developer.atlassian.com/cloud/trello/power-ups/client-library/getting-and-setting-data/#write-permissions)
+4. In **Capabilities**, enable **Card Back Section** and record the full Power-Up ID. On the disposable board, select **Power-Ups → Add Power-Ups** and add **kankan** from the Workspace’s custom apps. [Trello board enablement](https://support.atlassian.com/trello/docs/enabling-power-ups/)
+
+### 10.3 Verify the probe
+
+1. Open an unarchived test card as a signed-in writer and click **Write test timestamp** in the kankan section.
+2. With the bot’s existing credentials, request `GET /1/boards/{id}?cards=open&card_pluginData=true`. Find the test card’s `pluginData` entry for the recorded Power-Up ID. Decode its JSON `value` and check for the Unix timestamp in milliseconds under `presenceProbeAt`. [Trello board API](https://developer.atlassian.com/cloud/trello/rest/api-group-boards/#api-boards-id-get)
+3. If the kankan section is missing, check the board’s Workspace, the app’s capabilities and the connector URL. If the timestamp is missing, check that the viewer can write to the card and the bot can read the board.
+
+See [the Trello knowledge base](../aiknowledge/trello.md#power-up-card-data) for the observed API behavior and the constraints that apply to automatic refresh.
