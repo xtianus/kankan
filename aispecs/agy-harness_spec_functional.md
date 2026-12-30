@@ -112,7 +112,7 @@ kankan checks each effective `agy` model combination before its first use and wh
 
 ## 10. Login, usage limits and the agent's screen
 
-**Login.** kankan detects a logged-out `agy` with `agy login --status`, and stalls only the `agy` harness ([agents F§8](workflowagents_spec_functional.md#8-logged-out-agents-the-login-card)). When `agy` is logged out, the `Login` card offers board login: commenting `login agy` starts `agy login --no-browser`, posts the sign-in URL, and accepts `code: <code>` to complete authentication. A login completed in a terminal (`agy login` or `agy login --no-browser`) is also noticed by the periodic check, and `agy` agents then resume automatically.
+**Login.** kankan detects a logged-out `agy` with `agy login --status`, and stalls only the `agy` harness ([agents F§8](workflowagents_spec_functional.md#8-logged-out-agents-the-login-card)). When `agy` is logged out, the `Login` card offers board login. Commenting `login agy` (or `login` when Antigravity is the only harness that needs it) starts `agy login --no-browser`, posts the sign-in URL, and accepts `code: <code>` to complete authentication. A login completed in a terminal (`agy login` or `agy login --no-browser`) is also noticed by the periodic check, and `agy` agents then resume automatically.
 
 **Usage limits and unknown screens.** kankan recognizes Antigravity's quota and rate-limit messages as usage limits, and handles workspace trust prompts automatically. Any other screen that stops an `agy` agent follows the handling of unrecognized screens ([agents F§5.7](workflowagents_spec_functional.md#57-unrecognized-screens)), so the user is told and no work is lost.
 

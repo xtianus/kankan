@@ -45,12 +45,15 @@ def test_malformed_and_partial_events(tmp_path):
 @pytest.mark.parametrize("status", ["SUCCESS", "ERROR"])
 def test_cli_encodes_prompt_and_handles_nested_result(tmp_path, report, status):
     child = tmp_path / "child.py"
+    events = [
+        {"event": "init", "conversation_id": SESSION},
+        {"event": "result", "result": {"status": status, "response": "the review", "error": "failure"}},
+    ]
     child.write_text('import json, sys\n'
                      'message = json.loads(sys.stdin.readline())\n'
                      'assert message == {"event":"user", "message":{"content":"hello"}}\n'
-                     f'print(json.dumps({{"event":"init", "conversation_id":"{SESSION}"}}))\n'
-                     f'print(json.dumps({{"event":"result", "result":{{"status":"{status}", '
-                     '"response":"the review", "error":"failure"}}}))\n', encoding="utf-8")
+                     f'print({json.dumps(events[0])!r})\nprint({json.dumps(events[1])!r})\n',
+                     encoding="utf-8")
     target = tmp_path / "report.md"
     command = [sys.executable, "-m", "kankan.agy_stream"]
     if report:
@@ -72,7 +75,7 @@ def test_cli_encodes_prompt_and_handles_nested_result(tmp_path, report, status):
 
 def test_teamreview_wraps_stream_command(tmp_path):
     command = ["agy", "--input-format", "stream-json"]
-    wrapped = teamreview.with_prompt(command, tmp_path / "prompt")
+    wrapped = teamreview.with_prompt(command, tmp_path / "prompt", harness="agy")
     assert wrapped[-len(command):] == command
     assert "kankan.agy_stream" in wrapped
     assert "--report" not in wrapped
@@ -82,3 +85,47 @@ def test_prompt_encoding():
     assert json.loads(agy_stream.encode_prompt("hello\nworld")) == {
         "event": "user", "message": {"content": "hello\nworld"}}
     assert not agy_stream.is_agy_stream(["agy", "--input-format"])
+
+
+def test_non_agy_stream_command_keeps_its_protocol(tmp_path):
+    command = ["custom-harness", "--input-format", "stream-json"]
+    wrapped = teamreview.with_prompt(command, tmp_path / "prompt", harness="claude")
+    assert wrapped[4:] == command
+
+
+def test_complete_final_result_without_newline_is_read_after_exit(tmp_path):
+    output = tmp_path / "output"
+    output.write_text(json.dumps({"event": "result", "result": {
+        "conversation_id": SESSION, "status": "SUCCESS", "response": "complete"}}))
+    assert agy_stream.extract_result(output) == ("SUCCESS", "complete", None)
+    assert agy_stream.extract_conversation_id(output, strict=True) is None
+
+
+def test_closed_consumer_stops_the_stream_child(tmp_path):
+    import signal
+
+    marker = tmp_path / "terminated"
+    ready = tmp_path / "ready"
+    child = tmp_path / "child.py"
+    child.write_text(
+        "import signal, sys\nfrom pathlib import Path\n"
+        "def terminated(signum, frame):\n"
+        f"    Path({str(marker)!r}).touch()\n"
+        "    sys.exit(0)\n"
+        "signal.signal(signal.SIGTERM, terminated)\n"
+        f"Path({str(ready)!r}).touch()\n"
+        "print('output', flush=True)\n"
+        "signal.pause()\n"
+    )
+    command = [sys.executable, "-m", "kankan.agy_stream", "--report", str(tmp_path / "report"),
+               "--", sys.executable, str(child)]
+    bridge = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    assert bridge.stdout is not None
+    bridge.stdout.close()
+    try:
+        assert bridge.wait(timeout=10) != 0
+        assert ready.exists() and marker.exists()
+    finally:
+        if bridge.poll() is None:
+            bridge.send_signal(signal.SIGTERM)
+            bridge.wait(timeout=5)

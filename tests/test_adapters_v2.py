@@ -218,7 +218,8 @@ def test_new_keys_are_validated(tmp_path):
 
 def test_shipped_defaults_are_versioned_and_carry_the_new_keys(shipped):
     data = json.loads(resources.files("kankan").joinpath("adapters_default.json").read_text())
-    assert [key for key in data if not key.startswith("_")] == ["claude", "codex", "devin"]
+    assert [key for key in data if not key.startswith("_")] == ["claude", "codex", "devin", "agy"]
+    assert (data["agy"]["optional"], data["agy"]["label_color"]) == (True, "yellow")
     assert (data["devin"]["optional"], data["devin"]["label_color"]) == (True, "purple")
     claude, codex = load_adapter(None, "claude"), load_adapter(None, "codex")
     assert (claude.label_color, codex.label_color) == ("orange", "green")
@@ -1004,7 +1005,7 @@ def test_devin_override_refusals(agent_path, isolated_home, harness, keys):
         load_adapter(None, harness)
     assert error.value.status == Status.CONFIG_ERROR
     if 'models' in keys:
-        assert adapters.NAMED_MODELS_REFUSED in str(error.value)
+        assert adapters.NAMED_MODELS_REFUSED.format(harness=harness) in str(error.value)
 
 
 def test_devin_names_override(agent_path, isolated_home):

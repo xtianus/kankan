@@ -62,10 +62,10 @@ ACTIONABLE = {"verdict": "actionable", "title": "Fix the flaky delivery", "sympt
               "evidence": "e", "prompt": "p", "verification": "v", "responsible": None}
 
 
-def occurrence(project, *, revision=True, deadline=None, status="reserved"):
+def occurrence(project, *, revision=True, deadline=None, status="reserved", harness="codex"):
     """An occurrence with a reserved attempt, pinned at the repository's HEAD."""
     head = gitutil.rev(project.main_checkout, "HEAD")
-    attempt = Attempt(id="a1", agent_type="codex-gpt61terra-medium", harness="codex", model="m", effort="low",
+    attempt = Attempt(id="a1", agent_type="codex-gpt61terra-medium", harness=harness, model="m", effort="low",
                       settings_key="analysis", deadline=deadline if deadline is not None else time.time() + 120,
                       reserved_at=clock.iso(clock.now()), status=status)
 
@@ -193,7 +193,7 @@ def test_stream_json_worker_checks_the_result_status(project, harness, status, e
     harness("import json\n"
             'assert "the brief" in json.loads(prompt)["message"]["content"]\n'
             f"print({json.dumps(event)!r})\n", stream_json=True)
-    occ_id, attempt = occurrence(project)
+    occ_id, attempt = occurrence(project, harness="agy")
     run_worker(project, occ_id, attempt)
     assert attempt_of(project, occ_id).status == expected
 

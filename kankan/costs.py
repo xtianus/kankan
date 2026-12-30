@@ -461,6 +461,14 @@ def _count(readings: Sequence[Reading], leave_out: Callable[[str], bool] = lambd
     return result
 
 
+def find_agy_attempt(directory: Path, record: Mapping[str, Any], store: Path) -> Reading:
+    """An Antigravity attempt whose output log did not identify its conversation."""
+    since, until = float(record["started_at"]), float(record.get("ended_at") or _now())
+    reading = tokenusage.agy_prompted(store, str(record["worktree"]), str(directory / "context.md"), since, until)
+    reading.sessions = _owned("agy", reading, since, until, set())
+    return reading
+
+
 def _attempt_sessions(directory: Path, record: Mapping[str, Any], stores: Sequence[Path]
                       ) -> tuple[set[str], list[Reading]]:
     """The attempt's own sessions, and what could not be read in ``stores`` while looking for them."""
@@ -474,6 +482,11 @@ def _attempt_sessions(directory: Path, record: Mapping[str, Any], stores: Sequen
                                                  float(record["started_at"]))
             ids |= found
             readings.append(reading)
+    if not ids and record.get("harness") == "agy":
+        for store in stores:
+            reading = find_agy_attempt(directory, record, store)
+            ids.update(session.id for session in reading.sessions)
+            readings.append(Reading(unreadable=reading.unreadable, failed=reading.failed))
     return ids, readings
 
 
@@ -486,10 +499,6 @@ def _read_attempt(directory: Path, record: Mapping[str, Any]) -> tuple[_Count, O
     ids, readings = _attempt_sessions(directory, record, [store] if store is not None else [])
     if ids and store is not None:
         readings.append(tokenusage.by_id(harness, store, worktree, ids, since, until))
-    elif harness == "agy" and store is not None:
-        found = tokenusage.agy_prompted(store, worktree, str(directory / "context.md"), since, until)
-        found.sessions = _owned(harness, found, since, until, set())
-        readings.append(found)
     count = _count(readings)
     if count.unreadable:
         return count, "unreadable"
@@ -554,6 +563,8 @@ def count_conversation(paths: Paths, instance: str, task_id: str, conversation: 
     if conversation.get("card") is None:  # recorded by an earlier version
         return
     count, missing = _read_conversation(conversation, session, dropped=dropped)
+    if session is None and conversation["harness"] == "agy" and not count.unreadable and len(count.sessions) == 1:
+        conversation["session"] = count.sessions[0]
     if count.failed:
         conversation.setdefault("unread_since", _now())
         if unread(conversation):
@@ -631,7 +642,7 @@ def _read_round(ledger: Ledger, entry: Mapping[str, Any], until: float) -> _Roun
         result.sessions += count.sessions
         for model, counts in count.usage.items():
             models.setdefault(model, Counts()).add(Counts.from_dict(counts))
-        if harness in tokenusage.SESSION_STORES:  # Devin keeps its own
+        if harness in (*tokenusage.SESSION_STORES, "agy"):  # Devin keeps its own
             result.delete += [{"harness": harness, "store": store, "session": s.id} for s in own]
         mates = [mate for mate in entry["teammates"] if mate["harness"] == harness]
         unmatched = sorted((s for s in own if s.parent is None), key=lambda s: s.created_at or 0.0)

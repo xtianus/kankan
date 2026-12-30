@@ -74,6 +74,7 @@ Checked against `kankan-agents` at `d8ba32e`. Changes since the branch point pub
 - aiknowledge/boardsettings.md
 - aiknowledge/login.md
 - aiknowledge/token-usage.md
+- aiplans/agy-harness_plan.md
 - aispecs/agy-harness_spec_functional.md
 - aispecs/agy-harness_spec_technical.md
 - aispecs/kanban_requirements.md
@@ -92,6 +93,7 @@ Checked against `kankan-agents` at `d8ba32e`. Changes since the branch point pub
 - kankan/modelcheck.py
 - kankan/models_cmd.py
 - kankan/partners.py
+- kankan/releasefind.py
 - kankan/reviewloop.py
 - kankan/teamreview.py
 - kankan/tokenusage.py
@@ -109,10 +111,12 @@ Checked against `kankan-agents` at `d8ba32e`. Changes since the branch point pub
 - tests/test_agy_catalog.py
 - tests/test_agy_stream.py
 - tests/test_costs.py
+- tests/test_costs_report.py
 - tests/test_inspector_run.py
 - tests/test_login.py
 - tests/test_models_cmd.py
 - tests/test_partners.py
+- tests/test_release_find.py
 - tests/test_reviewloop.py
 - tests/test_settingtree.py
 - tests/test_teamreview.py

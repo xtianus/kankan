@@ -22,9 +22,9 @@ def encode_prompt(text: str) -> bytes:
     return (json.dumps({'event': 'user', 'message': {'content': text}}) + '\n').encode()
 
 
-def _parse_events(lines: Iterable[str]) -> Iterator[dict[str, Any]]:
+def _parse_events(lines: Iterable[str], *, finished: bool = False) -> Iterator[dict[str, Any]]:
     for line in lines:
-        if not line.endswith('\n'):
+        if not finished and not line.endswith('\n'):
             continue
         try:
             event = json.loads(line)
@@ -34,10 +34,10 @@ def _parse_events(lines: Iterable[str]) -> Iterator[dict[str, Any]]:
             yield event
 
 
-def _events(output: Path) -> Iterator[dict[str, Any]]:
+def _events(output: Path, *, finished: bool = False) -> Iterator[dict[str, Any]]:
     try:
         with output.open(encoding='utf-8', errors='replace') as stream:
-            yield from _parse_events(stream)
+            yield from _parse_events(stream, finished=finished)
     except OSError:
         return
 
@@ -57,11 +57,11 @@ def extract_conversation_id(output: Path, *, strict: bool = False) -> Optional[s
 
 
 def extract_result(output: Path) -> tuple[Optional[str], Optional[str], Optional[str]]:
-    return _result(list(_events(output)))
+    return _result(list(_events(output, finished=True)))
 
 
 def parse_result(text: str) -> tuple[Optional[str], Optional[str], Optional[str]]:
-    return _result(list(_parse_events(io.StringIO(text))))
+    return _result(list(_parse_events(io.StringIO(text), finished=True)))
 
 
 def _result(events: list[dict[str, Any]]) -> tuple[Optional[str], Optional[str], Optional[str]]:
@@ -81,7 +81,7 @@ def _result(events: list[dict[str, Any]]) -> tuple[Optional[str], Optional[str],
 
 
 def extract_error(output: Path) -> tuple[str, bool]:
-    events = list(_events(output))
+    events = list(_events(output, finished=True))
     _, _, error = _result(events)
     try:
         lines = output.read_text(encoding='utf-8', errors='replace').splitlines()
@@ -119,26 +119,33 @@ def main() -> int:
 
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
-    assert child.stdout is not None
-    with tempfile.NamedTemporaryFile() as output:
-        for line in child.stdout:
-            output.write(line)
-            output.flush()
+    try:
+        assert child.stdout is not None
+        with tempfile.NamedTemporaryFile() as output:
+            for line in child.stdout:
+                output.write(line)
+                output.flush()
+                if args.report:
+                    sys.stdout.buffer.write(line)
+                    sys.stdout.buffer.flush()
+            code = child.wait()
+            path = Path(output.name)
+            status, response, error = extract_result(path)
+            if code or status != 'SUCCESS' or response is None:
+                diagnostic, _ = extract_error(path)
+                print(error or diagnostic or 'agy did not return a successful result', file=sys.stderr)
+                return code or 1
             if args.report:
-                sys.stdout.buffer.write(line)
-                sys.stdout.buffer.flush()
-        code = child.wait()
-        path = Path(output.name)
-        status, response, error = extract_result(path)
-        if code or status != 'SUCCESS' or response is None:
-            diagnostic, _ = extract_error(path)
-            print(error or diagnostic or 'agy did not return a successful result', file=sys.stderr)
-            return code or 1
-        if args.report:
-            Path(args.report).write_text(response, encoding='utf-8')
-        else:
-            sys.stdout.write(response)
-    return 0
+                Path(args.report).write_text(response, encoding='utf-8')
+            else:
+                sys.stdout.write(response)
+        return 0
+    except BrokenPipeError:
+        return 1
+    finally:
+        if child.poll() is None:
+            procutil.terminate_session(child.pid, set(), grace=1.0)
+        child.wait()
 
 
 if __name__ == '__main__':

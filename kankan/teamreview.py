@@ -202,11 +202,11 @@ def facts(project: Project, card_key: str, prompt: bool, *, reserve: bool) -> Fa
                  card_key, prompt, reserves.left_out(project) if reserve else {})
 
 
-def with_prompt(argv: list[str], prompt_file: Path) -> list[str]:
+def with_prompt(argv: list[str], prompt_file: Path, *, harness: str = "") -> list[str]:
     """``argv`` run by the wrapper that gives it ``prompt_file`` on its standard input."""
     from kankan import agy_stream
     import sys
-    if agy_stream.is_agy_stream(argv):
+    if harness == "agy" and agy_stream.is_agy_stream(argv):
         argv = [sys.executable, "-m", "kankan.agy_stream", "--", *argv]
     return ["bash", str(WRAPPER), str(prompt_file.expanduser().resolve()), "--", *argv]
 
@@ -270,7 +270,7 @@ def teammates(project: Project, prompt_file: Path | None = None, *, cwd: Path | 
             adapter = candidates.adapters[agent_type.harness]
             argv = expand(adapter.teamreview, model=agent_type.model, effort=agent_type.effort)
             if prompt_file is not None:
-                argv = with_prompt(argv, prompt_file)
+                argv = with_prompt(argv, prompt_file, harness=agent_type.harness)
             available.append(Teammate(agent_type.name, agent_type.harness, agent_type.model, agent_type.effort, argv,
                                       shlex.join(argv)))
     if not available and skip_reason is None:
@@ -374,7 +374,7 @@ def _recorded(ctx: AgentContext, path: Path, prompt_file: Path | None, review: T
         argv = expand(saved_teamreview(load_adapter(ctx.project.main_checkout, mate.harness)), model=mate.model,
                       effort=mate.effort)
         if prompt_file is not None:
-            argv = with_prompt(argv, prompt_file)
+            argv = with_prompt(argv, prompt_file, harness=mate.harness)
         saved.append(replace(mate, argv=argv, display=shlex.join(argv)))
     return replace(review, teammates=saved)
 

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from collections import Counter
+from typing import cast
 
 from kankan.adapters import ModelDefinition
 
@@ -38,7 +39,7 @@ def validate(raw: object, *, unique: bool = True) -> dict[str, ModelDefinition]:
         if unique and pair in seen:
             raise ValueError(f"{uid}: duplicate type")
         seen.add(pair)
-        result[uid] = value.copy()
+        result[uid] = cast(ModelDefinition, value.copy())
     return result
 
 

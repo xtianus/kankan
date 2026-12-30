@@ -212,8 +212,8 @@ def _end_group(proc: subprocess.Popen[bytes]) -> None:
                 pass
 
 
-_AGY_WINDOWS = {"5h": "short", "5_hour": "short", "five_hour": "short", "session": "short",
-                "weekly": "week", "week": "week"}
+_AGY_WINDOWS = dict.fromkeys(("5h", "5_hour", "5_hours", "5_hour_window", "five_hour", "session"), "short")
+_AGY_WINDOWS.update(dict.fromkeys(("weekly", "week"), "week"))
 
 _AGY_RESET = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
                         r"(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})")

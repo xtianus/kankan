@@ -1185,11 +1185,16 @@ def test_agy_round_ownership_uses_fractional_creation():
     assert [session.id for session in costs._owned("agy", reading, 100.5, 101.0, set())] == ["after"]
 
 
-def test_agy_partner_accounting_uses_its_prompt_marker(paths, world, tmp_path):
+def test_agy_partner_accounting_uses_its_prompt_marker(paths, world, now, tmp_path, agent_path, monkeypatch):
     from pathlib import Path
+    from tests.helpers import enable_agy
     from tests.test_tokenusage import _agy_field
 
-    folder = tmp_path / "agy-store"
+    enable_agy(agent_path)
+    home = tmp_path / "agy-home"
+    world.env["HOME"] = str(home)
+    folder = home / ".gemini" / "antigravity-cli"
+    begin(paths, world, harness="agy")
     (folder / "conversations").mkdir(parents=True)
     directory, record = attempt(paths, world, harness="agy", session_store=str(folder))
     workspace = Path(world.worktree).as_uri()
@@ -1208,3 +1213,13 @@ def test_agy_partner_accounting_uses_its_prompt_marker(paths, world, tmp_path):
     found, missing = costs._read_attempt(directory, record)
     assert missing is None and found.sessions == ["partner"] and found.requests == 1
     assert found.usage == {"gemini-helium-low": {"input": 20, "output": 5, "cache_read": 80, "cache_write": None}}
+
+    ledger = costs.load(paths, CARD)
+    assert costs._read_lead(paths, ledger, ledger["holdings"][0], T0 + 100).sessions == ["lead"]
+    with monkeypatch.context() as patch:
+        patch.setattr(costs, "find_agy_attempt", lambda *args: costs.Reading(unreadable=True, failed=True))
+        assert not partners._delete_attempt_sessions(paths, INSTANCE, f"{ASSIGN}-0")
+        assert not partners.read_attempt(directory).get("session_deleted")
+    assert partners._delete_attempt_sessions(paths, INSTANCE, f"{ASSIGN}-0")
+    assert not (folder / "conversations" / "partner.db").exists()
+    assert (folder / "conversations" / "lead.db").exists()

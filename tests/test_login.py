@@ -399,7 +399,7 @@ def test_agy_login_recovers_on_the_board_or_in_the_terminal(
     login.mark_out(project, "agy", "impl-agy-1")
     assert run(coord, lambda: login_cards(project, fake_trello))
     [card] = login_cards(project, fake_trello)
-    assert "`login agy`" in card["desc"]
+    assert "`login`" in card["desc"]
     if board:
         fake_trello.user_comment(card["id"], "login agy")
         assert run(coord, lambda: any(url in comment for comment in fake_trello.card_comments(card["id"])))

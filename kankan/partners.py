@@ -223,7 +223,7 @@ def instances_with_sessions(paths: Paths) -> list[str]:
     from kankan import reviewloop
     found = {instance for instance, directory, record in every_attempt(paths)
              if record.get("harness") in (*SESSION_STORES, "agy") and not record.get("session_deleted")
-             and session_ids(directory, record)}
+             and (session_ids(directory, record) or (record.get("harness") == "agy" and record.get("session_store")))}
     found.update(folder.name for folder in _entries(root(paths))
                  if any(reviewloop.has_sessions(task) for task in _entries(folder)))
     return sorted(found)
@@ -1002,7 +1002,19 @@ def _delete_attempt_sessions(paths: Paths, instance: str, task_id: str) -> bool:
         deleted = True
         harness, worktree = str(record.get("harness")), str(record.get("worktree") or "")
         lead, store = _lead_session(record), record.get("session_store")
-        for session in session_ids(directory, record):
+        ids = session_ids(directory, record)
+        if harness == "agy" and not ids:
+            from kankan import tokenusage
+            root = Path(store) if store else tokenusage.store(harness, os.environ, worktree)
+            if root is not None:
+                recovered = costs.find_agy_attempt(directory, record, root)
+                if recovered.failed:
+                    clean = False
+                    continue
+                ids = {session.id for session in recovered.sessions}
+        for session in ids:
+            if not owned_session(record, session):
+                continue
             key = (harness, session, worktree, lead, store)
             if key not in results:
                 results[key] = delete_session(harness, session, worktree, lead_session=lead, session_store=store)

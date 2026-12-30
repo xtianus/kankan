@@ -308,7 +308,7 @@ class _Writer:
                          export=str(directory / "export.json"))
         answer = "report.md" if partners.has_placeholder(template, "report") else "output.log"
         from kankan import agy_stream
-        if agy_stream.is_agy_stream(command):
+        if agent_type.harness == "agy" and agy_stream.is_agy_stream(command):
             import sys
             command = [sys.executable, "-m", "kankan.agy_stream", "--report", str(directory / "report.md"), "--", *command]
             answer = "report.md"
@@ -465,6 +465,9 @@ def delete_sessions(paths: Paths, task_folder: Path) -> bool:
         costs.guard(paths, "count_conversation", conversation.get("card"), costs.count_conversation, paths,
                     task_folder.parent.name, task_folder.name, conversation, session,
                     dropped=_is_dropped(data, conversation))
+        if session is None and conversation["harness"] == "agy" and partners.owned_session(
+                conversation, conversation["session"]):
+            session = conversation["session"]
         if costs.unread(conversation):  # card-cost T§5.1: kept until its records can be read
             clean = False
         elif session is None or all(partners.delete_session(
