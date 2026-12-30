@@ -578,7 +578,8 @@ def _converge_locked(project: Project, actor: Actor, card_id: str, value: RefVal
         record = record.evolve(**_SETTLED)
     elif card is not None and not gone and record.stage != "done" and card.list_id == cfg.lists.get(record.stage):
         return []
-    if card is not None and not gone and cfg.normalization and card.list_id == cfg.lists.get("normalization"):
+    if isinstance(actor, InstanceActor) and card is not None and not gone and cfg.normalization \
+            and card.list_id == cfg.lists.get("normalization"):
         from kankan import normalization_reset
         try:
             lifecycle = normalization_reset.read(project.refs, card_id)
