@@ -64,6 +64,7 @@ Run the focused test modules and acceptance-index test first, run the two `rg` s
 - aispecs/version-bump_spec_technical.md
 - aispecs/doctor-version_spec_technical.md
 - docs/developer-manual.md
+- aiknowledge/live-tests.md
 - aiknowledge/testing.md
 - aispecs/v1-board-tests_spec_functional.md
 - aispecs/v1-board-tests_spec_technical.md
