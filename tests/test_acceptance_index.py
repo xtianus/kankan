@@ -532,14 +532,7 @@ ACCEPTANCE = {
             "init:init_takeover_lists_stranded",
             "reconcile:reconcile_fix_moves_stranded_to_analysis",
         ),
-        3: (
-            "board_version:v1_board_refuses_up_with_migrate_step",
-            "status:status_on_a_version_1_board_names_migrate",
-            "stop_start:stop_on_v1_board_stops_seats",
-            "migrate:migrate_refuses_live_seat",
-            "migrate:migrate_full",
-            "migrate:migrate_interrupted_after_each_step_reruns_cleanly",
-        ),
+        3: (),
         4: ("board_version:v3_board_says_upgrade",),
         5: (
             "doctor:doctor_recreates_archived_list_setting_card_instructions",
@@ -560,7 +553,8 @@ ACCEPTANCE = {
             "destroy:destroy_leaves_a_board_bound_to_another_clone_alone",
         ),
         9: (
-            "board_version:version_runs_on_v1_board",
+            "board_version:version_runs_outside_project",
+            "board_version:version_runs_on_newer_board",
             "board_version:exempt_commands_need_no_project",
         ),
         10: (
@@ -608,7 +602,7 @@ ACCEPTANCE = {
         20: (
             "launcher_delivery:attached_user_typing_postpones_writes",
             "agentcmds:late_command_of_previous_task_has_no_effect",
-            "status:adapter_check_file_runs_offline_on_v1_board",
+            "status:adapter_check_file_runs_offline",
         ),
         21: (
             "destroy:destroy_work_at_risk_prints_commands_and_needs_the_discard_phrase",
@@ -630,7 +624,6 @@ ACCEPTANCE = {
             "init:init_prefix_change_adopts_old_titles",
             "doctor:doctor_leaves_list_names_alone",
             "doctor:doctor_recreates_a_deleted_list_and_label_with_new_ids_in_the_config",
-            "migrate:migrate_carries_a_v1_list_prefix_over",
             "destroy_run:bare_list_names_are_not_reported_renamed",
         ),
     },
@@ -1608,6 +1601,7 @@ LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("review-skip", 6): "Skipped review objections",
                ("devin-delivery", 6): "Devin delivery and live prompt delivery",
                ("devin-echo", 7): "Devin delivery and live prompt delivery"}
+RETIRED_CHECKS = {("workflowops", 3)}
 
 @cache
 def _test_functions(module: str) -> set[str]:
@@ -1633,16 +1627,22 @@ def test_acceptance_index_has_every_number() -> None:
 def test_acceptance_index_names_test_functions_or_a_live_check() -> None:
     manual = (ROOT / "docs/developer-manual.md").read_text(encoding="utf-8")
     manual_review = set()
+    retired = set()
     for spec, entries in ACCEPTANCE.items():
         for number, targets in entries.items():
             case = spec, number
             if not targets:
-                manual_review.add(case)
-                assert LIVE_CHECKS[case] in manual, case
+                if case in RETIRED_CHECKS:
+                    retired.add(case)
+                else:
+                    manual_review.add(case)
+                    assert LIVE_CHECKS[case] in manual, case
             for target in targets:
                 module, function = target.split(":", 1)
                 assert f"test_{function}" in _test_functions(module), (case, target)
+    assert retired == RETIRED_CHECKS
     assert manual_review == LIVE_CHECKS.keys()
+    assert RETIRED_CHECKS.isdisjoint(LIVE_CHECKS)
 
 
 def config_reference_rows() -> Iterator[str]:

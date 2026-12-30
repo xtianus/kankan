@@ -1,5 +1,5 @@
 """``kankan status`` and ``kankan adapter check`` of version 0.2 (operations technical §9.1, agents technical §2.4;
-operations functional §10 tests 3, 10 and 20)."""
+operations functional §10 tests 10 and 20)."""
 import json
 import time
 from datetime import datetime, timezone
@@ -12,7 +12,6 @@ from kankan.config import atomic_write_json, save_config
 from kankan.refstore import instance_ref
 from kankan import cli as v2_cli
 from kankan import diag, dispatcher, dispatcherstate, ibranches, instances, instancestate, messages, tune, workflow
-from tests.fixtures.v1_board import build_v1_board
 from tests.helpers import bind_project
 
 OPUS = "claude-opus55-medium"
@@ -170,20 +169,6 @@ def test_status_and_doctor_show_integration_branches(project, fake_trello, capsy
     assert any(text.startswith("26-gone: deleted") for text in details)
 
 
-def test_status_on_a_version_1_board_names_migrate(git_repo, fake_trello, monkeypatch, capsys):
-    """Operations F§10 test 3: `kankan status` in a clone of a version-1 board reports it with "run `kankan
-    migrate`"."""
-    build_v1_board(git_repo, fake_trello, monkeypatch)
-    monkeypatch.chdir(git_repo)
-    code, out, err = run(capsys, ["status"])
-    assert code == 0, err
-    assert "Board: version 1" in out and "run `kankan migrate`" in out
-    assert "teamreview" not in out and "partners" not in out
-    code, out, err = run(capsys, ["status", "--json"])
-    assert code == 0, err
-    assert "teamreview" not in out and "partners" not in out
-
-
 def test_status_reports_a_board_of_another_version(project, fake_trello, capsys):
     """A schema-2 clone whose board says another version: status still runs and states it."""
     from kankan.config import registry_block, write_registry_block
@@ -198,12 +183,9 @@ def test_status_reports_a_board_of_another_version(project, fake_trello, capsys)
 CLAUDE_READY = "╭────╮\n│ > │\n╰────╯\n  ? for shortcuts\n"
 
 
-def test_adapter_check_file_runs_offline_on_v1_board(git_repo, fake_trello, monkeypatch, capsys, tmp_path):
-    """Operations F§10 test 20, agents T§2.4: `adapter check` on a saved screen runs on a version-1 board and offline
-    (no Trello request), needs `--harness`, and an override in `kankan.tune/agents.json` changes the
-    classification."""
-    build_v1_board(git_repo, fake_trello, monkeypatch)
-    monkeypatch.chdir(git_repo)
+def test_adapter_check_file_runs_offline(project, fake_trello, capsys, tmp_path):
+    """Operations F§10 test 20, agents T§2.4: `adapter check` on a saved screen runs offline (no Trello request),
+    needs `--harness`, and an override in `kankan.tune/agents.json` changes the classification."""
     screen = tmp_path / "screen.txt"
     screen.write_text("Working on it... MAGIC-MARKER\n")
     before = len(fake_trello.requests)
@@ -212,9 +194,8 @@ def test_adapter_check_file_runs_offline_on_v1_board(git_repo, fake_trello, monk
     code, out, err = run(capsys, ["adapter", "check", str(screen), "--harness", "claude", "--json"])
     assert code == 0, err
     assert json.loads(out)["data"]["state"] == "unknown"
-    tune_dir = git_repo / "kankan.tune"
-    tune_dir.mkdir(exist_ok=True)
-    (tune_dir / "agents.json").write_text(json.dumps({"claude": {"ready": ["MAGIC-MARKER"]}}))
+    (project.main_checkout / "kankan.tune" / "agents.json").write_text(
+        json.dumps({"claude": {"ready": ["MAGIC-MARKER"]}}))
     code, out, err = run(capsys, ["adapter", "check", str(screen), "--harness", "claude"])
     assert code == 0, err
     assert out.startswith("ready (pattern: MAGIC-MARKER)")

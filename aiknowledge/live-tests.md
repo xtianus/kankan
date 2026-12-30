@@ -24,7 +24,7 @@ The disposable-board purge probe in `tests/live/test_destroy_live.py` has observ
 - Codex runs its commands with the login `PATH`, so the runner links `~/.local/bin/kankan` to the checkout's `.venv/bin/kankan` for the run and removes the link at the end (`--keep` leaves it while the agents run; `--clean-only` removes it later); it stops when `~/.local/bin/kankan` is another installation. While the link exists, every agent on every project runs the checkout as it is.
 - Its cards are named `ke-<timestamp>-<random> <title>`; its run directory is `<temp>/kankan-e2e-<run-id>/`. `--clean` (or `--clean-only`) first kills and removes what earlier runs left: the runner's phase instance, hidden and dispatcher tmux sessions, `ke-`/`kt-` cards, the registry block and `kankan-e2e-ke-*` run directories. On failure, timeout or Ctrl-C it saves pane captures, `log.jsonl` and `kankan status` in `<run dir>/diagnostics/`.
 
-- The [manual release checklist](../docs/developer-manual.md#35-live-run-with-real-agents) adds normalization, action filters, checklist capacity, model/effort checks and migration list placement.
+- The [manual release checklist](../docs/developer-manual.md#35-live-run-with-real-agents) adds normalization, action filters, checklist capacity and model/effort checks.
 - A live test of member activity (such as the fast-poll window) treats the bot as a board member by patching `notify.input_members` to return the bot's ID, because only the bot's credentials are configured and kankan never counts its own account.
 
 ## Publishing
