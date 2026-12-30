@@ -211,7 +211,8 @@ A failed call is logged and left for the next `wait_poll_seconds`; it never dela
 | none, or `not_run`, `stopped`, `cancelled`, `crashed` | a new verification ticket is submitted, and its wait begins: signal `waitingtests`, `success` with `waiting: true` and the fields of [§6](#6-the-kankan-suite-command) |
 | open | the wait is renewed: the same answer |
 | `passed` | first `changed_files` must be empty and `_preconditions` pass again; only then `verifications[tested]` is written, with today's `success` and `skipped: false` |
-| `failed`, `timeout` | today's failure path: `verifications`, `_return_card`, `needs_action` with `test_failed: true` |
+| `failed` with exit code 126 or 127 | the command could not run ([workflow T§10.3](workflow_spec_technical.md#103-verify)): `needs_action` with `cannot_run: true`; the ticket is marked `used`, so the next `verify` submits a new one |
+| any other `failed`, `timeout` | today's failure path: `verifications`, `_return_card`, `needs_action` with `test_failed: true` |
 
 - `kankan verify --tested <hash> [--timeout <seconds>]`: the option is that of `suite wait`.
 - A pass whose worktree changed during the run is discarded with `VERIFY_CHANGED`, as today. A ticket is used for one outcome only (`notified` does not matter here; `used: true` is set with the outcome, or when the pass is discarded). When `_preconditions` refuse after the run, the ticket is kept for the next `verify`.

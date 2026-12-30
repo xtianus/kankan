@@ -78,7 +78,7 @@ The reviewer turns a refused `done` into a problem of the review report ([phase 
 
 The integration skill tells the integrator to:
 1. synchronize the card branch with the integration branch; resolve conflicts on the card branch keeping the intent of both sides, and commit; for a conflict it cannot resolve safely, block the card leaving the merge in progress;
-2. run the permitted tests on the branch tip and have kankan verify that tip when required by the workflow; on a test failure, never edit code to fix it: report the failure with a summary when it saw it itself (a failed verification already sends the card back);
+2. run the permitted tests on the branch tip and have kankan verify that tip when required by the workflow; on a test failure, never edit code to fix it: report the failure with a summary when it saw it itself (a failed verification already sends the card back); when kankan could not run the test command, prepare the worktree and have the tip verified again ([workflow §6.7](workflow_spec_functional.md#67-integration));
 3. have kankan merge that tip; when the integration branch moved meanwhile, repeat from step 1;
 4. declare the card done;
 5. never ask the user: an obstacle is a block.
