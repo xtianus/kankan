@@ -1,0 +1,5 @@
+<!doctype html>
+<title>kankan presence probe</title>
+<script src="https://p.trellocdn.com/power-up.min.js"></script>
+<button id="probe">Write test timestamp</button>
+<script>document.querySelector("#probe").onclick = () => window.TrelloPowerUp.iframe().set("card", "shared", "presenceProbeAt", Date.now());</script>
