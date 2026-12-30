@@ -1652,6 +1652,9 @@ class Launcher:
         card_id = task["card"]
         value = self.project.refs.read(card_ref(card_id))
         record = None
+        from kankan import normalization_reset
+        if normalization_reset.gated(self.project.refs, card_id):
+            return
         unreadable = False
         if value is not None:
             try:
@@ -1672,6 +1675,11 @@ class Launcher:
         try:
             snapshot = self.project.board.snapshot(LIVE if force else max_age(self.setting("wait_poll_seconds")))
             check_registry(self.project.cfg, snapshot.desc)
+            observed = snapshot.cards.get(card_id)
+            if (self.project.cfg.normalization and observed is not None
+                    and observed.list_id == self.project.cfg.lists.get("normalization")
+                    and record.stage != "normalization" and not record.merge):
+                return
             if task.get("after_lock"):
                 activation.finish(self.project, self.held_lease, record, task)  # agents T§6.4: failed steps retried
             raw: Dict[str, Any] = {card_id: value}

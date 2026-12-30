@@ -5,6 +5,7 @@ branch, the user branch) and the paths come from the caller."""
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import shutil
@@ -264,6 +265,47 @@ def expect_checkout(worktree: PathLike, branch: str, head: str) -> None:
     if found != head or gitutil.rev(worktree, "HEAD") != head:
         raise KankanError(Status.NEEDS_RECONCILIATION,
                           f"{branch} moved to {(found or '?')[:12]} instead of {head[:12]}: left for reconciliation")
+
+
+def recovery_identity(worktree: Path) -> tuple[str, str]:
+    """Return the private Git directory and index digest for a journaled recovery move."""
+    private = git_dir(worktree)
+    index = private / "index"
+    digest = hashlib.sha256(index.read_bytes()).hexdigest() if index.exists() else "absent"
+    return str(private.resolve()), digest
+
+
+def preserve_checkout(repo: PathLike, source: Path, destination: Path, branch: Optional[str],
+                      tip: str, identity: tuple[str, str]) -> None:
+    """Move a verified linked checkout to recovery, preserving files, index and merge state.
+
+    The caller journals both paths, branch, tip and recovery_identity before calling and
+    prevents other processes from writing the checkout. A replay accepts a completed move
+    only when its private Git directory and index match the journal.
+    """
+    if source.exists() and destination.exists():
+        raise KankanError(Status.NEEDS_RECONCILIATION, "both recovery worktree paths exist")
+    target = source if source.exists() else destination
+    if not registered_linked(repo, target) or recovery_identity(target) != identity:
+        raise KankanError(Status.NEEDS_RECONCILIATION, f"recovery checkout identity changed: {target}")
+    current = current_branch(target)
+    if current not in (branch, None) or gitutil.rev(target, "HEAD") != tip:
+        raise KankanError(Status.NEEDS_RECONCILIATION, f"recovery checkout changed: {target}")
+    if branch is not None and gitutil.rev(repo, f"refs/heads/{branch}") != tip:
+        raise KankanError(Status.NEEDS_RECONCILIATION, f"recovery branch changed: {branch}")
+    expect_no_operation(target, current, merge_ok=True)
+    if target == source:
+        if current != branch:
+            raise KankanError(Status.NEEDS_RECONCILIATION, f"source checkout changed: {source}")
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        _write(repo, ["worktree", "move", str(source), str(destination)])
+    if branch is not None and current_branch(destination) == branch:
+        # Updating HEAD directly keeps unmerged index entries and MERGE_HEAD intact.
+        _write(destination, ["update-ref", "--no-deref", "HEAD", tip, tip])
+    if (not registered_linked(repo, destination) or recovery_identity(destination) != identity
+            or not detached(destination) or gitutil.rev(destination, "HEAD") != tip
+            or (branch is not None and gitutil.rev(repo, f"refs/heads/{branch}") != tip)):
+        raise KankanError(Status.NEEDS_RECONCILIATION, f"recovery checkout verification failed: {destination}")
 
 
 def _combined_tree(worktree: PathLike) -> str:
