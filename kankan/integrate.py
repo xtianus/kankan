@@ -871,8 +871,11 @@ def _find_request(project: Project, source: str, commit: str, target: str, op_id
     snapshot = project.board.snapshot(LIVE)
     cfg = project.cfg
 
+    from kankan import normalization_reset
+
     def pending(card: Card) -> bool:
-        return not card.closed and cards.list_stage(cfg, card.list_id) not in (None, "done")
+        return (not card.closed and cards.list_stage(cfg, card.list_id) not in (None, "done")
+                and not normalization_reset.ignores_request(project.refs, card.id, card.desc))
     open_cards = [card for card in snapshot.cards.values() if pending(card)]
     if op_id:
         marker = workflow.request_op_line(op_id)

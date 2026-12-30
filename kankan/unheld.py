@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
-from kankan import gitutil
+from kankan import gitutil, normalization_reset
 from kankan.boardreader import LIVE, max_age
 from kankan.config import project_lock
 from kankan.errors import KankanError, Status
@@ -47,7 +47,7 @@ def _live(project: Project, card_id: str) -> tuple[Optional[Card], Optional[RefV
     reassignment is in progress (limit-reassign T§5) is none of the unheld steps' business: nothing is returned."""
     value = project.refs.read(card_ref(card_id))
     record = Record.from_blob(value.meta) if value is not None else None
-    if limit_reassign.gated(record):
+    if limit_reassign.gated(record) or normalization_reset.gated(project.refs, card_id):
         return None, None, None
     return project.board.card(card_id, LIVE), value, record
 
@@ -194,6 +194,10 @@ class Unheld:
             return None
         checklists.ensure_items(project.board, fresh, checklists.USER_COMMANDS, [(checklists.QUESTION_DONE, False)])
         if record is None or value is None:
+            started = normalization_reset.started_op(project.refs, fresh.id, fresh.board_id, fresh.short)
+            if not project.refs.transaction([*cards._verify(self.actor), started]):
+                raise KankanError(Status.NEEDS_RECONCILIATION,
+                                  messages.UNHELD_RECORD_CHANGED.format(card=fresh.id))
             normalize.route_card(project, self.actor, fresh, None, None, "impl")
             return "question_routed"
         empty = None
@@ -204,6 +208,7 @@ class Unheld:
             empty = tip if tip and ahead.strip() == "0" else None
         new = record.evolve(kind="question", stage="impl", analysis=None,
                             branch=None if empty else record.branch, **RELEASED)
+        normalization_reset.clear_ignored_question_items(project, self.actor, fresh.id)
         cards.transition(project, self.actor, fresh, value, new, None, "question")
         if empty and record.branch:
             # after the record no longer names it, and only at the tip checked: a crash in between leaves an empty
@@ -220,7 +225,9 @@ class Unheld:
             if not self._unheld(card):
                 continue
             item = checklists.find(card, checklists.USER_COMMANDS, checklists.QUESTION_DONE)
-            question_kind = (record is not None and record.kind == "question") or (record is None and item is not None)
+            question_kind = (record is not None and record.kind == "question") or (
+                record is None and item is not None
+                and not normalization_reset.is_historical_question_item(self.project.refs, card.id, item.id))
             if self._question(card) or question_kind:
                 found.append(card)
         return found
@@ -236,14 +243,22 @@ class Unheld:
             return None
         item = checklists.find(fresh, checklists.USER_COMMANDS, checklists.QUESTION_DONE)
         labelled = self._question(fresh)
-        is_question = labelled or (record is not None and record.kind == "question") or (record is None and item)
+        active_item = item is not None and not normalization_reset.is_historical_question_item(
+            project.refs, card.id, item.id)
+        is_question = labelled or (record is not None and record.kind == "question") or (record is None and active_item)
         if not is_question:
             return None
+        if labelled:
+            normalization_reset.clear_ignored_question_items(project, self.actor, fresh.id)
         if item is not None and item.state == "complete":
             if record is not None and value is not None:
                 cards.transition(project, self.actor, fresh, value, record.evolve(stage="done", **RELEASED), None,
                                  "question-done")
             else:
+                started = normalization_reset.started_op(project.refs, fresh.id, fresh.board_id, fresh.short)
+                if not project.refs.transaction([*cards._verify(self.actor), started]):
+                    raise KankanError(Status.NEEDS_RECONCILIATION,
+                                      messages.UNHELD_RECORD_CHANGED.format(card=fresh.id))
                 project.trello.move_card(card.id, cfg.lists["done"], "top")
                 labels.clear_kankan_labels(project, fresh)
                 from kankan import costs  # card-cost T§7.1: a finish without a record

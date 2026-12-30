@@ -21,6 +21,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, NamedTuple, Optional, Sequence, Union
 
+from kankan import normalization_controller, normalization_reset
 from kankan import agentreports, attachments, build, clock, faults, gitutil, inspector_dispatch, inspector_publish, procutil
 from kankan.boardreader import LIVE, max_age
 from kankan.config import Paths, atomic_write_json, file_lock, project_lock, read_json
@@ -497,6 +498,7 @@ def instance_views(project: Project, records: Mapping[str, cards.Record], *,
     blocked_after = project.settings.get("screen_blocked_minutes") * 60
     threshold = project.settings.get("start_failure_threshold")
     now = time.time()
+    retiring = normalization_reset.retiring_instances(project.refs)
     for ref, (oid, _kind, _body) in sorted(project.refs.list_raw(INSTANCE_PREFIX).items()):
         name = ref[len(INSTANCE_PREFIX):]
         try:
@@ -516,7 +518,7 @@ def instance_views(project: Project, records: Mapping[str, cards.Record], *,
             gave_up=bool(proc.get("gave_up")),
             blocked=(since is not None and now - since >= blocked_after) or state.worktree_blocked is not None
             or paused, not_starting=paused,
-            stop_requested=state.stop_requested, hint=state.assignment_hint is not None, holds=holds,
+            stop_requested=state.stop_requested or name in retiring, hint=state.assignment_hint is not None, holds=holds,
             assigned=any(records[card_id].held == "assigned" for card_id in holds), restarted=name in restarted,
             short_test_wait=state.state == "waitingtests" and _short_test_wait(project, name, phase, state),
             ref_oid=oid, idle_since=_wall((state.notes or {}).get("idle_since"))))
@@ -683,6 +685,8 @@ def assign(project: Project, card: Card, phase: str, agent_type: AgentType, acto
         fresh = project.board.card(card.id, LIVE)
         if fresh is None or fresh.closed or fresh.list_id != card.list_id:
             return None
+        if normalization_reset.gated(project.refs, card.id):
+            return None
         fresh_ctx = _fresh_context(project, ctx, fresh, {card.id: status})
         record = fresh_ctx.records.get(card.id)
         if fresh_ctx.dependency_input(fresh, record) != decided:
@@ -698,8 +702,9 @@ def assign(project: Project, card: Card, phase: str, agent_type: AgentType, acto
         view = idle_instance(fresh_ctx, phase, agent_type)
         name = view.name if view is not None else instances.next_name(project.refs, phase, agent_type.harness)
         assignment = secrets.token_hex(8)
+        previous = normalization_reset.previous_branch(project.refs, fresh.id)
         base = record or cards.Record(card=fresh.id, short=fresh.short, stage=phase,
-                                      kind=fresh_ctx.kind(fresh, None))
+                                      kind=fresh_ctx.kind(fresh, None), **previous)
         changes: dict[str, Any] = {"holder": name, "holder_type": agent_type.name, "assignment": assignment,
                                    "held": "assigned", "session": None, "cause": None}
         if phase == "impl" and base.kind == "task" and base.claim_order is None:
@@ -1058,7 +1063,13 @@ def _read(cycle: Cycle) -> None:
     check_lists(project, cycle.snapshot)
 
 
+def _normalization_reset(cycle: Cycle) -> None:
+    normalization_controller.run(cycle.project, cycle.actor, cycle.snapshot)
+    cycle.refresh()
+
+
 def _recovery(cycle: Cycle) -> None:
+    _normalization_reset(cycle)
     cycle.report.restarted = recover(cycle.project, cycle.records, cycle.start,
                                      not_starting_instances(cycle.project, cycle.records))
     if fall_back(cycle):
@@ -1279,7 +1290,8 @@ def _unheld(cycle: Cycle) -> None:
 
 def _phase_cards(cycle: Cycle) -> list[Card]:
     phase_lists = {cycle.project.cfg.lists[phase] for phase in instances.PHASES}
-    return [card for card in cycle.snapshot.cards.values() if card.list_id in phase_lists and not card.closed]
+    return [card for card in cycle.snapshot.cards.values() if card.list_id in phase_lists and not card.closed
+            and not normalization_reset.gated(cycle.project.refs, card.id)]
 
 
 def _label_reports(cycle: Cycle) -> None:
@@ -1341,8 +1353,7 @@ def _branch_reports(cycle: Cycle) -> None:
         record = cycle.records.get(card.id)
         if record is not None and record.held:
             continue
-        kind = record.kind if record is not None else "question" if project.cfg.labels["question"] in card.label_ids \
-            else "merge_request" if workflow.MERGE_REQUEST_MARKER.search(card.desc) else "task"
+        kind = Context(project, cycle.snapshot, cycle.records).kind(card, record)
         condition = view.condition(card.short, record, kind)
         if condition is None:
             continue
@@ -1391,7 +1402,7 @@ def _heading_reports(cycle: Cycle) -> None:
     for card in _phase_cards(cycle):
         record = cycle.records.get(card.id)
         if (record is not None and (record.holder or record.kind != "task")) or question in card.label_ids \
-                or workflow.MERGE_REQUEST_MARKER.search(card.desc):
+                or Context(project, cycle.snapshot, cycle.records).kind(card, record) != "task":
             continue
         parsed = cardsections.parse(card.desc, harnesses, types, named)
         if parsed.valid:
@@ -1703,6 +1714,9 @@ def remove_instance(project: Project, actor: cards.DispatcherActor, name: str, t
     no session of this clone for it (one still starting). The dirty check can post an alert outside the project lock.
     Under that lock, recheck the same instance and dispatcher lease before Git removal and ref deletion, fencing
     new occupation until both complete. A busy snapshot lock defers removal. Without ``tmux`` the session check is skipped."""
+    if name in normalization_reset.retiring_instances(project.refs):
+        return False
+
     def removable() -> Optional[RefValue]:
         value = project.refs.read(instance_ref(name))
         if value is None or instances.held_records(project, name) or instances.liveness(project, name) not in (

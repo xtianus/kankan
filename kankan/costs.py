@@ -224,21 +224,26 @@ def _change(paths: Paths, card: str, change: Callable[[Ledger], object], *, crea
 
 def _earlier_work(paths: Paths, card: str, own: Optional[str]) -> Optional[float]:
     """Now, when the audit log shows that an agent worked on the card before its ledger existed (T§3.4)."""
+    found = False
     try:
         with open(paths.kankan_dir / "log.jsonl", encoding="utf-8", errors="replace") as lines:
             for line in lines:
-                if card not in line or '"activated"' not in line:
+                if card not in line or ('"activated"' not in line and '"cost_reset"' not in line):
                     continue
                 try:
                     entry = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(entry, dict) and entry.get("event") == "activated" and entry.get("card") == card \
-                        and (own is None or entry.get("assignment") != own):
-                    return _now()
+                if not isinstance(entry, dict) or entry.get("card") != card:
+                    continue
+                event = entry.get("event")
+                if event == "cost_reset":
+                    found = False
+                elif event == "activated" and (own is None or entry.get("assignment") != own):
+                    found = True
     except FileNotFoundError:
         pass
-    return None
+    return _now() if found else None
 
 
 # ---------------------------------------------------------------------- holdings (T§3.3)
@@ -1075,8 +1080,33 @@ def _settled_for(ledger: Ledger, at: float) -> bool:
         and all(r["state"] == "settled" for r in ledger["rounds"] if r["at"] <= at)
 
 
+def retire_publication(paths: Paths, card: str, *, clear: bool = False) -> None:
+    """Drop pending report output for a reset card, optionally clearing its ledger."""
+    def retire(ledger: Ledger) -> None:
+        for entry in ledger["finishes"]:
+            if entry["state"] in ("due", "attached"):
+                entry["state"] = "dropped"
+
+    try:
+        _change(paths, card, retire)
+    except KankanError as err:
+        if err.status != Status.NEEDS_RECONCILIATION:
+            raise
+        auditlog.append(paths, "cost_failed", operation="retire_publication", card=card, error=err.message)
+    with file_lock(folder(paths) / f"{card}.lock", timeout=LOCK_SECONDS, what="card cost lock"):
+        for intent in (folder(paths) / "finishes").glob(f"{card}-*.json"):
+            intent.unlink(missing_ok=True)
+        if clear:
+            _path(paths, card).unlink(missing_ok=True)
+            _pending_path(paths, card).unlink(missing_ok=True)
+            auditlog.append(paths, "cost_reset", card=card)
+
+
 def _report_card(project: Project, card: str) -> None:
+    from kankan import normalization_reset
     from kankan.refstore import card_ref
+    if normalization_reset.gated(project.refs, card):
+        return
     ledger = load(project.paths, card)
     for index, entry in enumerate(ledger["finishes"] if ledger is not None else []):
         if entry["state"] not in ("due", "attached"):
