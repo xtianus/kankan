@@ -270,7 +270,7 @@ def test_codex_retirement_notice_classified_as_known_and_model_check_disables_bu
 @pytest.mark.parametrize("path", sorted(SCREENS.glob("*.txt")), ids=lambda p: p.stem)
 def test_every_v1_screen_classifies_the_same_with_the_v2_adapters(path):
     state = path.stem.split("__")[0]
-    harnesses = [name for name in ("claude", "codex", "devin") if name in path.stem] or ["claude", "codex"]
+    harnesses = [name for name in ("claude", "codex", "devin", "agy") if name in path.stem] or ["claude", "codex"]
     for harness in harnesses:
         result = classify(load_adapter(None, harness), path.read_text(), 30, NOW, timezone.utc)
         assert result.state == state, (harness, result)
@@ -1506,3 +1506,17 @@ def test_an_override_without_the_unsaved_arguments_is_returned_as_it_is(tmp_path
 @pytest.mark.parametrize("value", ["--ephemeral", [""], [1], [None], {}, ["a\x00b"]])
 def test_invalid_unsaved_teamreview_arguments(tmp_path, shipped, value):
     assert "teamreview_unsaved" in refused(project(tmp_path, {"claude": {"teamreview_unsaved": value}}))
+
+
+def test_agy_screen_classification_and_submitted_prompt():
+    adapter = load_adapter(None, "agy")
+    ready = (SCREENS / "ready__agy_composer.txt").read_text()
+    working = (SCREENS / "working__agy_generating.txt").read_text()
+    trust_screen = (SCREENS / "trust__agy_workspace.txt").read_text()
+    assert classify(adapter, ready).state == "ready"
+    assert classify(adapter, working).state == "working"
+    assert adapters.last_submitted_prompt(adapter, working) == "Implement the task"
+    trust = classify(adapter, trust_screen + "\n? for shortcuts")
+    assert trust.state == "trust"
+    assert trust.answer == ["Enter"]
+    assert adapters.last_submitted_prompt(adapter, "> earlier\n> resume\n> \n") == "resume"

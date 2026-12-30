@@ -45,7 +45,11 @@ sys.exit(inspector_run.worker_main(sys.argv[1]))
     monkeypatch.setattr(inspector_run.build, "command",
                         lambda command, folder: [sys.executable, "-c", worker, folder, str(script)])
 
-    def write(body):
+    def write(body, *, stream_json=False):
+        if stream_json:
+            stream_worker = worker.replace('"{effort}"]', '"{effort}", "--input-format", "stream-json"]')
+            monkeypatch.setattr(inspector_run.build, "command",
+                                lambda command, folder: [sys.executable, "-c", stream_worker, folder, str(script)])
         script.write_text("import sys, time\nprompt = sys.stdin.read()\n" + body)
     return write
 
@@ -181,6 +185,17 @@ def test_a_valid_report_is_done_and_its_result_readable(project, harness):
     assert result["verdict"] == "actionable" and result["title"] == "Fix the flaky delivery"
     assert TOKEN not in json.dumps(result) and TOKEN not in (folder / "transcript.txt").read_text()
     assert "exit status: 0" in (folder / "transcript.txt").read_text()
+
+
+@pytest.mark.parametrize("status,expected", [("SUCCESS", "done"), ("ERROR", "unusable")])
+def test_stream_json_worker_checks_the_result_status(project, harness, status, expected):
+    event = {"event": "result", "result": {"status": status, "response": report_block(ACTIONABLE)}}
+    harness("import json\n"
+            'assert "the brief" in json.loads(prompt)["message"]["content"]\n'
+            f"print({json.dumps(event)!r})\n", stream_json=True)
+    occ_id, attempt = occurrence(project)
+    run_worker(project, occ_id, attempt)
+    assert attempt_of(project, occ_id).status == expected
 
 
 def test_worker_uses_private_login_and_redacts_refreshed_credentials(project, harness, monkeypatch, tmp_path):

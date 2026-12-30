@@ -116,5 +116,6 @@ Checked against `kankan-agents` at `d8ba32e`. Changes since the branch point pub
 - tests/test_reviewloop.py
 - tests/test_settingtree.py
 - tests/test_teamreview.py
+- tests/test_teamreview_loop.py
 - tests/test_tokenusage.py
 - tests/test_usage.py

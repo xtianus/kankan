@@ -204,6 +204,10 @@ def facts(project: Project, card_key: str, prompt: bool, *, reserve: bool) -> Fa
 
 def with_prompt(argv: list[str], prompt_file: Path) -> list[str]:
     """``argv`` run by the wrapper that gives it ``prompt_file`` on its standard input."""
+    from kankan import agy_stream
+    import sys
+    if agy_stream.is_agy_stream(argv):
+        argv = [sys.executable, "-m", "kankan.agy_stream", "--", *argv]
     return ["bash", str(WRAPPER), str(prompt_file.expanduser().resolve()), "--", *argv]
 
 

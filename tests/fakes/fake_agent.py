@@ -77,6 +77,13 @@ def devin_echo_rows(text, width, layout="3000.18"):
 
 
 SCREENS = {
+    "agy": {
+        "ready": "────────────────\n> \n────────────────\n? for shortcuts",
+        "working": "⠋ Generating...\n────────────────\n> \n────────────────\nesc to cancel",
+        "trust": "Do you trust the contents of this project?\n> Yes, I trust this folder\n↑/↓ Navigate · enter Confirm",
+        "limit": "You've hit your usage limit · resets 11pm",
+        "unknown": "Press any key to continue...",
+    },
     "claude": {
         "ready": "────────────────\n❯ ",
         "working": "✶ Working… ({n}s · ↓ 10 tokens · esc to interrupt)",
@@ -148,6 +155,48 @@ def main() -> int:
     if '--version' in sys.argv:
         print(scenario.get('version', 'fake-v1'))
         return 0
+    if agent_type == "agy":
+        if "login" in sys.argv and "--status" in sys.argv:
+            logged_in = bool(scenario.get("logged_in", True))
+            print("Signed in as test@example.invalid (Google OAuth)." if logged_in else
+                  "Error: not signed in; run 'agy login' to sign in")
+            return 0 if logged_in else 1
+        if "login" in sys.argv and "--no-browser" in sys.argv:
+            print("https://accounts.google.com/o/oauth2/auth?test=1", flush=True)
+            print("Paste the authorization code (or full callback URL) and press Enter:", flush=True)
+            sys.stdin.readline()
+            print("Signed in.", flush=True)
+            return 0
+        if "models" in sys.argv:
+            if scenario.get("catalog_fail"):
+                print("not signed in", file=sys.stderr)
+                return 1
+            path = scenario.get("agy_catalog") or os.path.join(
+                os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "fixtures", "models", "agy-models.tsv")
+            with open(path) as handle:
+                sys.stdout.write(handle.read())
+            return 0
+        if "usage" in sys.argv:
+            print(json.dumps(scenario.get("agy_usage", {"status": "SUCCESS", "command": {"data": {"groups": [
+                {"name": "Gemini", "buckets": [{"window": "weekly", "remaining_fraction": 0.75,
+                                                "reset_time": "2030-01-01T00:00:00Z"}]}]}}})))
+            return 0
+        if "conversations" in sys.argv and "clean" in sys.argv:
+            from pathlib import Path
+            (Path.home() / ".gemini" / "antigravity-cli" / "conversations" / (sys.argv[-1] + ".db")).unlink(missing_ok=True)
+            return 0
+        if "--input-format" in sys.argv and "stream-json" in sys.argv:
+            import uuid
+            conversation = sys.argv[sys.argv.index("--resume") + 1] if "--resume" in sys.argv else str(uuid.uuid4())
+            message = json.loads(sys.stdin.readline())
+            if scenario.get("stream_prompt"):
+                with open(scenario["stream_prompt"], "w") as handle:
+                    json.dump(message, handle)
+            print(json.dumps({"event": "init", "conversation_id": conversation}), flush=True)
+            print(json.dumps({"event": "result", "result": {"conversation_id": conversation,
+                  "status": scenario.get("stream_status", "SUCCESS"),
+                  "response": scenario.get("stream_response", "fake agy response")}}), flush=True)
+            return 0
     if agent_type == 'devin' and 'auth' in sys.argv and 'status' in sys.argv:
         # `devin auth status` (devin-harness T§1): exit 0 logged in or not, only the output tells
         logged_in = bool(scenario.get('logged_in', True))

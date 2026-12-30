@@ -17,7 +17,7 @@ from typing import Literal, Mapping, TypedDict, cast
 from kankan.config import atomic_write_json, file_lock
 from kankan.errors import KankanError, Status
 from kankan import messages
-from kankan.adapters import (NAMED_CATALOG, Adapter, ModelDefinition, absent_harness, adapter_types, compact, display,
+from kankan.adapters import (NAMED_CATALOGS, Adapter, ModelDefinition, absent_harness, adapter_types, compact, display,
                              expand, load_adapter, model_name, models_overridden, named_catalog, normalize_models,
                              optional_harness, version_key)
 
@@ -151,7 +151,11 @@ def _tree_ordered(adapter: Adapter) -> list[tuple[str, ModelDefinition]]:
     rows = []
     for slug, model in adapter.models.items():
         levels = model.get("levels") or [""] * 8
-        cost, kind, family, _, variant, speed, effort, sidekick = levels
+        if len(levels) == 4:
+            family, _, variant, effort = levels
+            cost, kind, speed, sidekick = "", "", "", ""
+        else:
+            cost, kind, family, _, variant, speed, effort, sidekick = levels
         version = model.get("version_key") or []
         rows.append(((_COSTS.index(cost) if cost in _COSTS else 2, _KINDS.index(kind) if kind in _KINDS else 2,
                       first(2, family), 0 if version else 1, (*(-part for part in version), 1), first(4, variant),
@@ -266,11 +270,12 @@ def cached(harness: str) -> Catalog | None:
     try:
         data: Catalog = json.loads(cache_path(harness).read_text())
         # Validate cached normalized models through the same strict parser.
-        if data.get('protocol') == NAMED_CATALOG:
-            from kankan import devin_catalog
-            data['models'] = devin_catalog.validate(data['models'])
-            data['colliding'] = devin_catalog.validate(data.get('colliding', {}), unique=False)
-            data['unnamed'] = devin_catalog.validate(data.get('unnamed', {}), unique=False)
+        if data.get('protocol') in NAMED_CATALOGS:
+            from kankan import devin_catalog, agy_catalog
+            parser = agy_catalog if data.get("protocol") == "agy-tsv" else devin_catalog
+            data['models'] = parser.validate(data['models'])
+            data['colliding'] = parser.validate(data.get('colliding', {}), unique=False)
+            data['unnamed'] = parser.validate(data.get('unnamed', {}), unique=False)
             skipped = data.get('skipped', [])
             if not isinstance(skipped, list) or not all(isinstance(item, list) and len(item) == 2 and
                                                         all(isinstance(part, str) for part in item) for item in skipped):
@@ -347,7 +352,7 @@ def refresh(main_checkout: Path | None, harness: str, *, force: bool = False) ->
     adapter = load_adapter(main_checkout, harness)
     if not adapter.models_from or models_overridden(main_checkout, harness):
         return {'version': '', 'source': 'override', 'models': adapter.models}
-    if _protocol(adapter) == NAMED_CATALOG:
+    if _protocol(adapter) in NAMED_CATALOGS:
         return _refresh_named(adapter, harness, force, observed_at)
     if _protocol(adapter) != 'json':
         return cached(harness) or {'version': '', 'source': 'shipped', 'models': adapter.models}
@@ -371,22 +376,23 @@ def _probe_named(adapter: Adapter, timeout: float) -> _Named | None:
     input closed; ``None`` on any failure. The output is never printed."""
     if timeout <= 0:
         return None
-    from kankan import devin_catalog
+    from kankan import devin_catalog, agy_catalog
+    parser = agy_catalog if _protocol(adapter) == "agy-tsv" else devin_catalog
     try:
         proc = subprocess.run(expand(adapter.models_from['command']), capture_output=True, text=True,
                               stdin=subprocess.DEVNULL, timeout=timeout)
         if proc.returncode != 0:
             return None
-        models, skipped, colliding, unnamed = devin_catalog.parse_all(json.loads(proc.stdout))
-        return devin_catalog.validate(models), [list(item) for item in skipped], \
-            devin_catalog.validate(colliding, unique=False), devin_catalog.validate(unnamed, unique=False)
+        models, skipped, colliding, unnamed = parser.parse_all(proc.stdout if _protocol(adapter) == "agy-tsv" else json.loads(proc.stdout))
+        return parser.validate(models), [list(item) for item in skipped], \
+            parser.validate(colliding, unique=False), parser.validate(unnamed, unique=False)
     except (OSError, ValueError, OverflowError, RecursionError, subprocess.TimeoutExpired):
         return None
 
 
-def _named_entry(version: str, found: _Named, observed_at: int) -> Catalog:
+def _named_entry(version: str, found: _Named, observed_at: int, protocol: str) -> Catalog:
     return {'version': version, 'source': 'command', 'models': found[0], 'observed_at': observed_at,
-            'protocol': NAMED_CATALOG, 'skipped': found[1], 'colliding': found[2], 'unnamed': found[3],
+            'protocol': protocol, 'skipped': found[1], 'colliding': found[2], 'unnamed': found[3],
             'ok_at': time.time_ns()}
 
 
@@ -399,8 +405,8 @@ def _refresh_named(adapter: Adapter, harness: str, force: bool, observed_at: int
         return old
     found = _probe_named(adapter, adapter.model_check_timeout_seconds)
     if found is None:
-        return old or {'version': '', 'source': 'shipped', 'models': {}, 'protocol': NAMED_CATALOG}
-    return _save(harness, _named_entry(version, found, observed_at))
+        return old or {'version': '', 'source': 'shipped', 'models': {}, 'protocol': _protocol(adapter)}
+    return _save(harness, _named_entry(version, found, observed_at, _protocol(adapter)))
 
 
 def catalog_age_seconds(harness: str) -> float | None:
@@ -439,11 +445,11 @@ def refresh_for_doctor(main_checkout: Path, harness: str) -> DoctorRefresh | Non
         return None
     observed_at = time.time_ns()
     deadline = _now() + DOCTOR_CATALOG_SECONDS
-    if _protocol(adapter) == NAMED_CATALOG:
+    if _protocol(adapter) in NAMED_CATALOGS:
         found = _probe_named(adapter, deadline - _now())
         version = _probe_version(adapter, deadline - _now())
         if found is not None:
-            _save(harness, _named_entry(version, found, observed_at))
+            _save(harness, _named_entry(version, found, observed_at, _protocol(adapter)))
             return DoctorRefresh('command')
         return DoctorRefresh('kankan-cache' if cached(harness) else 'none')
     models = _probe_catalog(adapter, harness, deadline - _now())

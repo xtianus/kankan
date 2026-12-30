@@ -486,6 +486,10 @@ def _read_attempt(directory: Path, record: Mapping[str, Any]) -> tuple[_Count, O
     ids, readings = _attempt_sessions(directory, record, [store] if store is not None else [])
     if ids and store is not None:
         readings.append(tokenusage.by_id(harness, store, worktree, ids, since, until))
+    elif harness == "agy" and store is not None:
+        found = tokenusage.agy_prompted(store, worktree, str(directory / "context.md"), since, until)
+        found.sessions = _owned(harness, found, since, until, set())
+        readings.append(found)
     count = _count(readings)
     if count.unreadable:
         return count, "unreadable"
@@ -526,8 +530,13 @@ def _read_conversation(conversation: Mapping[str, Any], session: Optional[str], 
     since, readings = float(conversation["created_at"]), list[Reading]()
     ids = {session} if session is not None else set()
     prompt_id = conversation.get("prompt_id")
-    if not ids and prompt_id and store is not None:  # a Devin run that was stopped left no export
-        ids, found = tokenusage.prompted(store, cwd, messages.TEAMREVIEW_PROMPT_ID.format(folder=prompt_id), since)
+    if not ids and prompt_id and store is not None:
+        marker = messages.TEAMREVIEW_PROMPT_ID.format(folder=prompt_id)
+        if harness == "agy":
+            found = tokenusage.agy_prompted(store, cwd, marker, since, _now())
+            found.sessions = _owned(harness, found, since, None, set())
+        else:  # Devin can stop before it leaves an export.
+            ids, found = tokenusage.prompted(store, cwd, marker, since)
         readings.append(found)
     if ids and store is not None:
         readings.append(tokenusage.by_id(harness, store, cwd, ids, since, _now()))
