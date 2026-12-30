@@ -909,3 +909,363 @@ def test_finalization_interruption_after_comment_post_adopts_without_duplicate(g
     comments = project.board.live_comment_inventory(card_id)
     assert len(comments) == 1 and "this card is normalized" in comments[0].text
 
+
+def test_stale_dispatcher_lease_and_unavailable_card_skip_pre_lock_side_effects(
+    git_repo, fake_trello, monkeypatch, tmp_path
+):
+    import pytest
+    from kankan import gitutil, normalization_git, suitewait
+    from kankan.errors import KankanError, Status
+
+    fake = fake_trello
+    project, card, actor = prepare(git_repo, fake, monkeypatch)
+    card_id = card["id"]
+    short = card["shortLink"]
+    step(project, actor)
+    current = normalization_reset.read(project.refs, card_id)
+    assert current is not None and current[0].operation is not None
+    assert current[0].operation.stage == "setting_up" and not current[0].operation.data.get("retired")
+
+    new_actor = dispatcher.occupy_lease(project)
+    calls = []
+    monkeypatch.setattr(normalization_controller, "_retire", lambda *a, **kw: calls.append("retire"))
+    monkeypatch.setattr(suitewait, "retire_card", lambda *a, **kw: calls.append("suite"))
+    with pytest.raises(KankanError) as exc:
+        normalization_controller._card(project, actor, card_id, set())
+    assert exc.value.status == Status.NOT_OWNER
+    assert calls == []
+
+    monkeypatch.undo()
+    ref = f"refs/heads/26kankan-{short}"
+    remote = tmp_path / "origin.git"
+    gitutil.run(git_repo, ["init", "--bare", str(remote)])
+    gitutil.run(git_repo, ["remote", "add", "origin", str(remote)])
+    gitutil.run(git_repo, ["push", "origin", f"HEAD:{ref}"])
+    tip = gitutil.rev(remote, ref)
+    assert tip is not None
+
+    operation = offer(project, new_actor, card_id)
+    _authorize(project, fake, new_actor, card_id, operation)
+    step(project, new_actor)
+    normalization_reset.confirm_remote_branch(project, new_actor, card_id, "origin", ref, tip)
+    current = normalization_reset.read(project.refs, card_id)
+    assert current is not None and current[0].operation is not None
+    assert current[0].operation.stage == "authorized_cleanup"
+    updated = normalization_reset.Operation(
+        current[0].operation.stay_id, current[0].operation.operation_id, "authorized_cleanup",
+        {**current[0].operation.data, "targets": {}},
+    )
+    normalization_controller._write(project, new_actor, normalization_reset.Lifecycle(
+        current[0].card, current[0].board, current[0].short, current[0].started, updated,
+        current[0].ignored_request, current[0].retained_branch, current[0].historical_before,
+        current[0].recovery_checkouts, current[0].ignored_question_items, current[0].remote_confirmations,
+    ), current[1])
+
+    fresh_actor = dispatcher.occupy_lease(project)
+    remote_calls = []
+    real_verify = normalization_git.verify_remote
+    real_delete = normalization_git.delete_remote_inventory
+    monkeypatch.setattr(normalization_git, "verify_remote",
+                        lambda *a, **kw: (remote_calls.append("verify"), real_verify(*a, **kw))[1])
+    monkeypatch.setattr(normalization_git, "delete_remote_inventory",
+                        lambda *a, **kw: (remote_calls.append("delete"), real_delete(*a, **kw))[1])
+    with pytest.raises(KankanError) as exc:
+        normalization_controller._card(project, new_actor, card_id, set())
+    assert exc.value.status == Status.NOT_OWNER
+    assert remote_calls == []
+    assert gitutil.rev(remote, ref) == tip
+
+    fake.state["cards"][card_id]["closed"] = True
+    normalization_controller._card(project, fresh_actor, card_id, set())
+    assert remote_calls == []
+    assert gitutil.rev(remote, ref) == tip
+
+
+def test_preserved_started_card_keeps_started_and_offers_reset_again(git_repo, fake_trello, monkeypatch):
+    from kankan import normalize
+
+    fake = fake_trello
+    project, card, actor = prepare(git_repo, fake, monkeypatch)
+    card_id = card["id"]
+    offer(project, actor, card_id)
+    fake.user_label(card_id, project.cfg.labels["hold"], add=False)
+    preserved = _settle(project, actor, card_id)
+    assert preserved.started is True
+
+    fake.user_move(card_id, project.cfg.lists["impl"])
+    step(project, actor)
+    fake.user_move(card_id, project.cfg.lists["normalization"])
+    normalize.forget_stays(project.paths, [card_id])
+
+    second = offer(project, actor, card_id)
+    assert second.stage == "offered"
+    after = normalization_reset.read(project.refs, card_id)
+    assert after is not None and after[0].started is True
+
+
+def test_checked_accepts_tick_with_equal_offer_activity_timestamp(git_repo, fake_trello, monkeypatch):
+    fake = fake_trello
+    project, card, actor = prepare(git_repo, fake, monkeypatch)
+    card_id = card["id"]
+    operation = offer(project, actor, card_id)
+    member = _authorize(project, fake, actor, card_id, operation)
+    item_id = operation.data["item_id"]
+    for action in fake.state["card_actions"][card_id]:
+        if action["type"] == "updateCheckItemStateOnCard" and action["data"]["checkItem"]["id"] == item_id:
+            action["date"] = operation.data["offer_activity"]
+            expected_id = action["id"]
+            break
+    else:
+        raise AssertionError("tick action not recorded")
+    live = project.board.card(card_id, LIVE)
+    assert live is not None
+    found = normalization_controller._checked(project, live, operation, item_id)
+    assert found is not None and found.id == expected_id and found.member_id == member["id"]
+
+
+def test_converge_defers_started_card_in_normalization_and_mr_ordinary_entry(git_repo, fake_trello, monkeypatch):
+    from kankan import cards, instances
+    from kankan.refstore import card_ref
+
+    fake = fake_trello
+    project = bind_project(git_repo, fake, monkeypatch)
+    card = fake.add_card(project.cfg.lists["impl"], "Held active card")
+    card_id = card["id"]
+    short = card["shortLink"]
+    started_lc = normalization_reset.Lifecycle(card_id, project.cfg.board_id, short, True)
+    unstarted_lc = normalization_reset.Lifecycle(card_id, project.cfg.board_id, short, False)
+
+    mr_record = cards.Record(card=card_id, short=short, stage="normalization", kind="merge_request",
+                             merge_request={"source": "feat"})
+    assert normalization_reset.ordinary_entry(mr_record, started_lc) is False
+    assert normalization_reset.ordinary_entry(mr_record, unstarted_lc) is True
+    assert normalization_reset.ordinary_entry(mr_record, None) is True
+
+    handoff = cards.Record(card=card_id, short=short, stage="normalization", kind="task",
+                           handoff={"from": "question"})
+    assert normalization_reset.ordinary_entry(handoff, started_lc) is True
+    assert normalization_reset.ordinary_entry(handoff.evolve(branch=f"26kankan-{short}"), started_lc) is False
+    assert normalization_reset.ordinary_entry(handoff.evolve(holder="impl-1"), started_lc) is False
+
+    instances.create(project, "impl-codex-1", "codex-gpt62sol-low")
+    lease = instances.occupy(project, "impl-codex-1")
+    try:
+        active = cards.Record(card=card_id, short=short, stage="impl", holder="impl-codex-1",
+                              held="active", assignment="a1", session=lease.session)
+        project.refs.create(card_ref(card_id), project.refs.write_blob(active.to_dict()))
+        ref = project.refs.read(card_ref(card_id))
+        assert ref is not None
+        fake.user_move(card_id, project.cfg.lists["normalization"])
+        events = cards.converge(
+            project, lease.actor(), {card_id: ref}, project.board.snapshot(LIVE),
+            liveness=lambda name: "alive",
+        )
+        assert events == []
+        still = project.refs.read(card_ref(card_id))
+        assert still is not None and cards.Record.from_blob(still.meta).holder == "impl-codex-1"
+    finally:
+        instances.release(project, lease)
+
+
+def test_cleanup_worktree_remove_timeout_and_corrupt_instance_state_in_admit(git_repo, fake_trello, monkeypatch):
+    import subprocess
+    from kankan import cards, gitutil, instancestate
+    from kankan.refstore import card_ref
+
+    fake = fake_trello
+    project, card, actor = prepare(git_repo, fake, monkeypatch)
+    card_id = card["id"]
+    short = card["shortLink"]
+    holder = "impl-corrupt-1"
+    branch = f"26kankan-{short}"
+    checkout = project.paths.worktree_root / holder
+    checkout.parent.mkdir(parents=True, exist_ok=True)
+    gitutil.run(git_repo, ["worktree", "add", "-b", branch, str(checkout)])
+    (checkout / "dirty.txt").write_text("wip", encoding="utf-8")
+    rec = cards.Record(card=card_id, short=short, stage="impl", holder=holder, held="active",
+                       assignment="a1", session="s1", branch=branch)
+    project.refs.create(card_ref(card_id), project.refs.write_blob(rec.to_dict()))
+    state_path = instancestate.instances_dir(project.paths) / f"{holder}.state.json"
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text("{corrupt-json", encoding="utf-8")
+
+    other = fake.add_card(project.cfg.lists["normalization"], "Other started card")
+    assert project.refs.transaction([
+        normalization_reset.started_op(project.refs, other["id"], project.cfg.board_id, other["shortLink"])
+    ])
+
+    step(project, actor)
+    assert normalization_reset.read(project.refs, card_id) is not None
+    assert normalization_reset.read(project.refs, other["id"]) is not None
+
+    operation = offer(project, actor, card_id)
+    _authorize(project, fake, actor, card_id, operation)
+    real_run = gitutil.run
+
+    def timeout_remove(repo, args, *pargs, **kwargs):
+        if args[:3] == ["worktree", "remove", "--force"]:
+            raise subprocess.TimeoutExpired(["git", *args], 15)
+        return real_run(repo, args, *pargs, **kwargs)
+
+    monkeypatch.setattr(gitutil, "run", timeout_remove)
+    for _ in range(4):
+        step(project, actor)
+    current = normalization_reset.read(project.refs, card_id)
+    assert current is not None and current[0].operation is not None
+    assert current[0].operation.stage == "authorized_cleanup"
+    assert any("Timed out removing worktree" in comment.text
+               for comment in project.board.live_comment_inventory(card_id))
+
+
+def test_corrupt_cost_ledger_does_not_deadlock_retire_publication(git_repo, fake_trello, monkeypatch):
+    import json
+    from kankan import costs
+
+    project = bind_project(git_repo, fake_trello, monkeypatch)
+    card_id = "0123456789abcdef01234567"
+    ledger_path = costs._path(project.paths, card_id)
+    pending_path = costs._pending_path(project.paths, card_id)
+    intent_path = costs.folder(project.paths) / "finishes" / f"{card_id}-k1.json"
+    ledger_path.parent.mkdir(parents=True, exist_ok=True)
+    pending_path.parent.mkdir(parents=True, exist_ok=True)
+    intent_path.parent.mkdir(parents=True, exist_ok=True)
+    ledger_path.write_text("{broken", encoding="utf-8")
+    pending_path.write_text("", encoding="utf-8")
+    intent_path.write_text("{}", encoding="utf-8")
+
+    costs.retire_publication(project.paths, card_id, clear=True)
+    assert not ledger_path.exists()
+    assert not pending_path.exists()
+    assert not intent_path.exists()
+    events = [json.loads(line) for line in (project.paths.kankan_dir / "log.jsonl").read_text(encoding="utf-8").splitlines()]
+    assert any(e.get("event") == "cost_failed" and e.get("operation") == "retire_publication"
+               and e.get("card") == card_id for e in events)
+    assert any(e.get("event") == "cost_reset" and e.get("card") == card_id for e in events)
+
+
+def test_leftover_blocked_worktree_captured_and_removed_when_block_cleared(git_repo, fake_trello, monkeypatch):
+    from kankan import blocks, cards, gitutil
+    from kankan.refstore import card_ref
+
+    fake = fake_trello
+    project, card, actor = prepare(git_repo, fake, monkeypatch)
+    card_id = card["id"]
+    short = card["shortLink"]
+    branch = f"26kankan-{short}"
+    base = gitutil.rev(git_repo, "HEAD")
+    gitutil.run(git_repo, ["branch", "other-merge", base])
+    blocked = blocks.blocked_worktree(project.paths, short)
+    blocked.parent.mkdir(parents=True, exist_ok=True)
+    gitutil.run(git_repo, ["worktree", "add", "-b", branch, str(blocked)])
+    merge_head = gitutil.out(blocked, ["rev-parse", "--git-path", "MERGE_HEAD"])
+    from pathlib import Path
+    mh_path = Path(merge_head) if Path(merge_head).is_absolute() else blocked / merge_head
+    mh_path.write_text(f"{base}\n", encoding="utf-8")
+
+    rec = cards.Record(card=card_id, short=short, stage="impl", branch=branch, block=None)
+    project.refs.create(card_ref(card_id), project.refs.write_blob(rec.to_dict()))
+
+    operation = offer(project, actor, card_id)
+    assert operation.data.get("blocked_identity") is not None
+    assert operation.data.get("blocked_branch") == branch
+
+    _authorize(project, fake, actor, card_id, operation)
+    _settle(project, actor, card_id)
+    assert not blocked.exists()
+    assert gitutil.rev(git_repo, f"refs/heads/{branch}") is None
+
+
+def test_suitewait_gated_stays_unsettled_and_cleans_item_without_stale_comment(git_repo, fake_trello, monkeypatch):
+    import time
+    from kankan import suitewait, suitewarden
+    from kankan.config_io import atomic_write_json
+
+    fake = fake_trello
+    project, card, actor = prepare(git_repo, fake, monkeypatch)
+    card_id = card["id"]
+    user_cl = project.trello.create_checklist(card_id, checklists.USER_COMMANDS)
+    stop_item = project.trello.create_check_item(user_cl.id, checklists.STOP_TEST_SUITE, False, card_id=card_id)
+    ticket_dir = suitewarden.ticket_dir(project.paths, "T-0001")
+    ticket_dir.mkdir(parents=True, exist_ok=True)
+    atomic_write_json(ticket_dir / "ticket.json", {
+        "id": "T-0001", "kind": "run", "instance": "impl-1", "session": "s1",
+        "assignment": "a1", "task_id": "t1", "card": card_id, "short": card["shortLink"],
+        "state": "waiting", "reason": None, "warnings": [], "exit_code": None, "seconds": None,
+        "submitted_at": time.time(), "started_at": None, "ended_at": None, "changed_files": [],
+        "estimate": {"at": time.time(), "position": 1, "wait_seconds": 10, "end_seconds": 20},
+        "runner": None, "suite": None, "shared": None, "stop": None, "wait": None,
+        "board": {"base": "Waiting", "item_wanted": True, "item_id": stop_item.id,
+                  "checklist_id": user_cl.id, "comment_id": None, "comment_text": None,
+                  "comment_gone": False, "settled": False},
+    })
+
+    step(project, actor)
+    suitewait.retire_card(project, card_id)
+    mid_ticket = suitewarden.read_ticket(ticket_dir)
+    assert mid_ticket is not None and mid_ticket["state"] == "cancelled"
+    assert mid_ticket["board"]["settled"] is False
+    assert mid_ticket["board"]["reset_retired"] is True
+    offer(project, actor, card_id)
+    live = project.board.card(card_id, LIVE)
+    assert live is not None and checklists.find_by_id(live, stop_item.id) is not None
+
+    fake.user_label(card_id, project.cfg.labels["hold"], add=False)
+    _settle(project, actor, card_id)
+    suitewait.sync_board(project, ticket_dir, waiting=False)
+    after_ticket = suitewarden.read_ticket(ticket_dir)
+    assert after_ticket is not None and after_ticket["board"]["settled"] is True
+    after_card = project.board.card(card_id, LIVE)
+    assert after_card is not None and checklists.find_by_id(after_card, stop_item.id) is None
+    assert not any("cancelled" in c.text for c in project.board.live_comment_inventory(card_id))
+
+
+def test_purge_handles_403_on_notice_comment_deletion(git_repo, fake_trello, monkeypatch):
+    from kankan import normalization_cleanup, notify
+    from kankan.errors import KankanError, Status
+
+    fake = fake_trello
+    project = bind_project(git_repo, fake, monkeypatch)
+    card = fake.add_card(project.cfg.lists["normalization"], "Notice 403")
+    card_id = card["id"]
+    bot_id = notify.kankan_member_id(project)
+    project.trello.comment_once(card_id, "Temporary obstacle", "reset-obstacle-op1-abc123")
+    monkeypatch.setattr(
+        project.trello, "delete_comment",
+        lambda *a, **kw: (_ for _ in ()).throw(KankanError(Status.CONFIG_ERROR, "forbidden", {"status": 403})),
+    )
+    result = normalization_cleanup.purge(project, card_id, card["shortLink"], project.cfg.board_id, bot_id,
+                                         notice_prefix="reset-obstacle-op1-")
+    assert result.complete is False
+    assert len(result.obstacles) == 1 and result.obstacles[0].kind == "comment"
+
+
+def test_departed_parses_iso_and_refresh_log_uses_lte_reset_mark(git_repo, fake_trello, monkeypatch):
+    from kankan.boardreader import BoardReader
+    from kankan.trello import Read
+
+    fake = fake_trello
+    project = bind_project(git_repo, fake, monkeypatch)
+    card = fake.add_card(project.cfg.lists["normalization"], "ISO move")
+    card_id = card["id"]
+    fake.user_move(card_id, project.cfg.lists["impl"])
+    fake.user_move(card_id, project.cfg.lists["normalization"])
+    for action in fake.state["card_actions"][card_id]:
+        if action["type"] == "updateCard":
+            action["date"] = "2026-12-30T12:00:00.000+02:00"
+    live = project.board.card(card_id, LIVE)
+    assert live is not None
+    assert normalization_controller._departed(project, live, "2026-12-30T10:00:00.000Z") is True
+
+    reader = BoardReader(project.paths.kankan_dir, project.trello, project.cfg.board_id)
+    stored = Read({"cursor": "2026-12-30T10:00:00.000Z", "horizon": "origin", "entries": [{"id": "old"}]}, 100.0)
+    monkeypatch.setattr(reader, "_load", lambda key: stored if key == "log" else None)
+    monkeypatch.setattr(reader, "_marks", lambda: {"reset-log": 100.0})
+    fetched = []
+    real_comments = reader.client.read_board_comments
+    monkeypatch.setattr(
+        reader.client, "read_board_comments",
+        lambda *a, **kw: (fetched.append(kw), real_comments(*a, **kw))[1],
+    )
+    reader._refresh_log()
+    assert len(fetched) == 1 and "after" not in fetched[0] and fetched[0].get("limit") is not None
+

@@ -1087,7 +1087,12 @@ def retire_publication(paths: Paths, card: str, *, clear: bool = False) -> None:
             if entry["state"] in ("due", "attached"):
                 entry["state"] = "dropped"
 
-    _change(paths, card, retire)
+    try:
+        _change(paths, card, retire)
+    except KankanError as err:
+        if err.status != Status.NEEDS_RECONCILIATION:
+            raise
+        auditlog.append(paths, "cost_failed", operation="retire_publication", card=card, error=err.message)
     with file_lock(folder(paths) / f"{card}.lock", timeout=LOCK_SECONDS, what="card cost lock"):
         for intent in (folder(paths) / "finishes").glob(f"{card}-*.json"):
             intent.unlink(missing_ok=True)

@@ -578,6 +578,18 @@ def _converge_locked(project: Project, actor: Actor, card_id: str, value: RefVal
         record = record.evolve(**_SETTLED)
     elif card is not None and not gone and record.stage != "done" and card.list_id == cfg.lists.get(record.stage):
         return []
+    if card is not None and not gone and cfg.normalization and card.list_id == cfg.lists.get("normalization"):
+        from kankan import normalization_reset
+        try:
+            lifecycle = normalization_reset.read(project.refs, card_id)
+        except KankanError:
+            return []
+        lifecycle_state = lifecycle[0] if lifecycle is not None else None
+        if not normalization_reset.ordinary_entry(record, lifecycle_state) and (
+            record.held == "active" or record.analysis or record.plan or record.merge
+            or (lifecycle_state is not None and lifecycle_state.started)
+        ):
+            return []
     if record.holder is not None and isinstance(actor, InstanceActor):
         if record.to_dict() != Record.from_blob(value.meta).to_dict():
             _write(project, actor, ref, value, record)

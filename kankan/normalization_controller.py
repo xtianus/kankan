@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
+import subprocess
 from dataclasses import replace
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -111,19 +114,28 @@ def _checked(project: Project, card: Card, operation: Operation, item_id: str) -
         operation.data["offer_activity"], operation.data["prior_actions"], members,
         lambda candidate: _inside(project, candidate) and held in candidate.label_ids,
         exclude_member_ids=[notify.kankan_member_id(project)])
-    if evidence.status != "confirmed":
+    if evidence.status != "confirmed" or not evidence.actions:
         return None
-    boundary = operation.data["offer_activity"]
-    candidates = [action for action in evidence.actions if action.date > boundary]
-    if not candidates:
-        return None
-    return max(candidates, key=lambda action: action.date)
+
+    def sort_key(action: Action) -> tuple[bool, datetime, str]:
+        parsed = checklists._parse_iso(action.date)
+        return (parsed is not None, parsed if parsed is not None else datetime.min.replace(tzinfo=timezone.utc),
+                action.date)
+
+    return max(evidence.actions, key=sort_key)
 
 
 def _departed(project: Project, card: Card, boundary: str) -> bool:
+    boundary_dt = checklists._parse_iso(boundary)
     for move in project.board.list_move_history(card.id):
         before = move.data.get("listBefore")
-        if move.date >= boundary and isinstance(before, dict) and before.get("id") == card.list_id:
+        if not (isinstance(before, dict) and before.get("id") == card.list_id):
+            continue
+        move_dt = checklists._parse_iso(move.date)
+        if move_dt is not None and boundary_dt is not None:
+            if move_dt >= boundary_dt:
+                return True
+        elif move.date >= boundary:
             return True
     return False
 
@@ -196,10 +208,11 @@ def _cleanup(project: Project, actor: cards.DispatcherActor, state: Lifecycle, v
     from kankan import blocks
     blocked = blocks.blocked_worktree(project.paths, card.short)
     blocked_identity = operation.data.get("blocked_identity")
+    blocked_branch = operation.data.get("blocked_branch") or operation.data.get("old_branch")
     if blocked.exists() and (blocked_identity is None
                              or not worktrees.registered_linked(project.paths.repo, blocked)
                              or worktrees.recovery_identity(blocked) != tuple(blocked_identity)
-                             or worktrees.current_branch(blocked) != operation.data.get("old_branch")):
+                             or worktrees.current_branch(blocked) != blocked_branch):
         raise KankanError(Status.NEEDS_RECONCILIATION, f"Cannot verify the blocked checkout at {blocked}.")
     if "targets" not in operation.data:
         # Even a failed inventory retains the already-durable board authorization.
@@ -208,7 +221,10 @@ def _cleanup(project: Project, actor: cards.DispatcherActor, state: Lifecycle, v
         _advance(project, actor, state, value, operation, "authorized_cleanup", targets=targets)
         return
     if blocked.exists():
-        gitutil.run(project.paths.repo, ["worktree", "remove", "--force", str(blocked)], timeout=15)
+        try:
+            gitutil.run(project.paths.repo, ["worktree", "remove", "--force", str(blocked)], timeout=15)
+        except subprocess.TimeoutExpired as err:
+            raise KankanError(Status.NEEDS_RECONCILIATION, f"Timed out removing worktree {blocked}.") from err
     recovery_root = (project.paths.worktree_root / "normalization-recovery").resolve()
     combined: dict[str, dict[str, Any]] = {}
     for entry in state.recovery_checkouts:
@@ -234,7 +250,10 @@ def _cleanup(project: Project, actor: cards.DispatcherActor, state: Lifecycle, v
                     or worktrees.recovery_identity(saved) != tuple(entry["identity"])
                     or not worktrees.detached(saved) or gitutil.rev(saved, "HEAD") != entry["tip"]):
                 raise KankanError(Status.NEEDS_RECONCILIATION, "The saved reset worktree changed.")
-            gitutil.run(project.paths.repo, ["worktree", "remove", "--force", str(saved)], timeout=15)
+            try:
+                gitutil.run(project.paths.repo, ["worktree", "remove", "--force", str(saved)], timeout=15)
+            except subprocess.TimeoutExpired as err:
+                raise KankanError(Status.NEEDS_RECONCILIATION, f"Timed out removing worktree {saved}.") from err
     normalization_git.delete_inventory(project, card.short, operation.data["targets"])
     result = normalization_cleanup.purge(project, card.id, card.short, card.board_id, notify.kankan_member_id(project),
                                          notice_prefix=f"reset-obstacle-{operation.operation_id}-")
@@ -295,7 +314,7 @@ def _complete(project: Project, actor: cards.DispatcherActor, state: Lifecycle, 
     normalize.save(project.paths, entries)
     settled = replace(operation, stage="settled", data={})
     _write(project, actor, replace(
-        state, started=False, operation=settled,
+        state, started=False if fresh_start else state.started, operation=settled,
         retained_branch=None if fresh_start else state.retained_branch,
         historical_before=None if fresh_start else state.historical_before,
         recovery_checkouts=[] if fresh_start else list(state.recovery_checkouts),
@@ -373,14 +392,20 @@ def _admit(project: Project, actor: cards.DispatcherActor, card: Card,
             return
     elif not current[0].started:
         return
-    if record is not None and (cards.reassigning(record) or normalization_reset.ordinary_entry(record)):
+    if record is not None and (cards.reassigning(record)
+                               or normalization_reset.ordinary_entry(record, current[0] if current is not None else None)):
         return
     ident = secrets.token_hex(8)
     holder = record.holder if record is not None else None
     board_labels = project.board.snapshot(LIVE).labels
     integration_labels = ibranches.integration_labels(
         board_labels[label_id].name for label_id in card.label_ids if label_id in board_labels)
-    task_state = instancestate.load_state(project.paths, holder) if holder else None
+    task_state: instancestate.InstanceState | None = None
+    if holder:
+        try:
+            task_state = instancestate.load_state(project.paths, holder)
+        except ValueError:
+            task_state = None
     task = (task_state.task or {}) if task_state is not None else {}
     data: dict[str, Any] = {"holder": holder, "process": instances.read_proc(project, holder) if holder else None,
             "integration_labels": integration_labels, "old_branch": record.branch if record is not None else None,
@@ -388,10 +413,15 @@ def _admit(project: Project, actor: cards.DispatcherActor, card: Card,
                                       and task.get("card") == card.id and task.get("assignment") == record.assignment)}
     from kankan import blocks
     blocked = blocks.blocked_worktree(project.paths, card.short)
-    if (record is not None and (record.block or {}).get("merge") and record.branch
-            and worktrees.registered_linked(project.paths.repo, blocked)
-            and worktrees.current_branch(blocked) == record.branch and worktrees.merge_in_progress(blocked)):
-        data["blocked_identity"] = worktrees.recovery_identity(blocked)
+    if (blocked.exists() and worktrees.registered_linked(project.paths.repo, blocked)
+            and worktrees.merge_in_progress(blocked)):
+        blocked_branch = worktrees.current_branch(blocked)
+        if blocked_branch is not None and (
+            (record is not None and record.branch and blocked_branch == record.branch)
+            or re.fullmatch(rf"[0-9]{{2}}kankan-{re.escape(card.short)}", blocked_branch)
+        ):
+            data["blocked_identity"] = list(worktrees.recovery_identity(blocked))
+            data["blocked_branch"] = blocked_branch
     previous = current[0].retained_branch if current is not None else None
     if record is not None and record.branch:
         previous = {"branch": record.branch, "integration_branch": record.integration_branch,
@@ -415,6 +445,7 @@ def _admit(project: Project, actor: cards.DispatcherActor, card: Card,
 
 
 def _card(project: Project, actor: cards.DispatcherActor, card_id: str, history: set[str]) -> None:
+    cards._check_lease(project, actor)
     current = normalization_reset.read(project.refs, card_id)
     remote_error = None
     remote_checked: str | None = None
@@ -422,18 +453,28 @@ def _card(project: Project, actor: cards.DispatcherActor, card_id: str, history:
         state, value = current
         operation = state.operation
         if operation is not None and operation.stage == "setting_up" and not operation.data.get("retired"):
+            cards._check_lease(project, actor)
             _retire(project, operation)
+            cards._check_lease(project, actor)
             from kankan import suitewait
             suitewait.retire_card(project, card_id)
         if operation is not None and operation.stage == "authorized_cleanup":
-            remote_checked = value.oid
-            try:
-                remote_targets = normalization_git.verify_remote(
-                    project, state.short, confirmed=state.remote_confirmations)
-                if remote_targets and "targets" in operation.data:
-                    normalization_git.delete_remote_inventory(project, state.short, remote_targets)
-            except KankanError as err:
-                remote_error = err
+            pre_card = project.board.card(card_id, LIVE)
+            if pre_card is not None and not pre_card.closed and pre_card.board_id == state.board:
+                remote_checked = value.oid
+                cards._check_lease(project, actor)
+                remote_targets: dict[str, str] = {}
+                try:
+                    remote_targets = normalization_git.verify_remote(
+                        project, state.short, confirmed=state.remote_confirmations)
+                except KankanError as err:
+                    remote_error = err
+                if remote_error is None and remote_targets and "targets" in operation.data:
+                    cards._check_lease(project, actor)
+                    try:
+                        normalization_git.delete_remote_inventory(project, state.short, remote_targets)
+                    except KankanError as err:
+                        remote_error = err
     if current is None or current[0].operation is None:
         old = project.refs.read(card_ref(card_id))
         record = cards.Record.from_blob(old.meta) if old is not None else None
@@ -509,7 +550,7 @@ def _card(project: Project, actor: cards.DispatcherActor, card_id: str, history:
                 last = project.board.card(card_id, LIVE)
                 if (last is None or not _inside(project, last)
                         or project.cfg.labels["hold"] not in last.label_ids
-                        or _departed(project, fresh, operation.data["offer_activity"])):
+                        or _departed(project, last, operation.data["offer_activity"])):
                     _advance(project, actor, state, value, operation, "preserving")
                 elif _item(last, item_id) == (operation.data["checklist_id"], True):
                     defaults = normalize.default_items(project)

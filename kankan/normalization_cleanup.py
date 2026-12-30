@@ -95,7 +95,15 @@ def purge(project: Project, card_id: str, short: str, board_id: str, bot_id: str
     for comment in remaining_comments:
         if _bound_card(project, card_id, short, board_id) is None:
             return CleanupResult(False, ())
-        project.trello.delete_comment(card_id, comment.id)
+        try:
+            project.trello.delete_comment(card_id, comment.id)
+        except KankanError as err:
+            if (err.data or {}).get("status") != 403:
+                raise
+            obstacles.append(Obstacle("comment", comment.id,
+                                      f"{current.url}#comment-{comment.id} by {comment.username or comment.member_id}"))
     if remaining_comments:
         project.board.invalidate_reset(card_id)
+    if obstacles:
+        return CleanupResult(False, tuple(obstacles))
     return CleanupResult(not project.board.live_comment_inventory(card_id), ())

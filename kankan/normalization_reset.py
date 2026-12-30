@@ -187,9 +187,16 @@ def started_op(store: RefStore, card: str, board: str, short: str) -> Op:
     return write_op(store, replace(lifecycle, started=True, operation=None, ignored_question_items=[]), value)
 
 
-def ordinary_entry(record: Record | None) -> bool:
+def ordinary_entry(record: Record | None, lifecycle: Lifecycle | None = None) -> bool:
     """True when a pending handoff or merge request enters Normalization under ordinary rules."""
-    return record is not None and record.stage == "normalization" and bool(record.handoff or record.merge_request)
+    if record is None or record.stage != "normalization" or record.holder is not None or record.held is not None:
+        return False
+    if record.merge_request:
+        return lifecycle is None or not lifecycle.started
+    if record.handoff:
+        return (not record.analysis and not record.plan and not record.branch and not record.merge
+                and record.review_cycle == 0 and record.test_failures == 0)
+    return False
 
 
 def protects_force_start(store: RefStore, card: str) -> bool:

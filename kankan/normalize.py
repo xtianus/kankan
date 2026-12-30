@@ -317,15 +317,15 @@ class Normalizer:
         if normalization_reset.gated(self.project.refs, card.id):
             return
         record = self.records.get(card.id)
-        ordinary = normalization_reset.ordinary_entry(record)
         lifecycle = normalization_reset.read(self.project.refs, card.id)
-        if lifecycle is not None and lifecycle[0].started and not entries.get(card.id, {}).get("commented") \
-                and not ordinary:
-            return
+        ordinary = normalization_reset.ordinary_entry(record, lifecycle[0] if lifecycle is not None else None)
         if lifecycle is not None and lifecycle[0].operation is not None and not ordinary:
             op = lifecycle[0].operation
             if op.stage == "settled" and card.id not in entries:
                 entries[card.id] = record_stay(self.project.paths, card.id, op.stay_id, commented=True)
+        if lifecycle is not None and lifecycle[0].started and not entries.get(card.id, {}).get("commented") \
+                and not ordinary:
+            return
         if record is not None and record.holder is not None:
             return  # step 1: convergence releases it first
         hold = self.project.cfg.labels["hold"] in card.label_ids

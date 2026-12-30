@@ -79,7 +79,7 @@ def _op_id(record: Mapping[str, Any]) -> str:
 
 
 def _sync_comment(project: Project, record: Mapping[str, Any], board: dict[str, Any]) -> None:
-    if board.get("comment_gone") or not board.get("base"):
+    if board.get("comment_gone") or board.get("reset_retired") or not board.get("base"):
         return
     text = comment_text(record)
     if text == board.get("comment_text"):
@@ -176,11 +176,6 @@ def _sync_board_locked(project: Project, directory: Path, waiting: bool) -> None
         board = dict(record.get("board") or {})
         card_id = record.get("card")
         if isinstance(card_id, str) and normalization_reset.gated(project.refs, card_id):
-            if not suitewarden.is_open(record):
-                def retire(current: dict[str, Any]) -> bool:
-                    current["board"] = {**(current.get("board") or {}), "settled": True}
-                    return True
-                suitewarden.change_ticket(directory, retire)
             return
         before = dict(board)
         failed = False
@@ -215,6 +210,14 @@ def retire_card(project: Project, card_id: str) -> None:
             if suitewarden.is_open(ticket):
                 from kankan.errors import Status
                 raise KankanError(Status.NEEDS_RECONCILIATION, "Reset is waiting for the old suite ticket to stop.")
+        if ticket.get("board"):
+            def mark_retired(current: dict[str, Any]) -> bool:
+                board = current.get("board") or {}
+                if not board or board.get("settled") or board.get("reset_retired"):
+                    return False
+                current["board"] = {**board, "reset_retired": True}
+                return True
+            suitewarden.change_ticket(directory, mark_retired)
         sync_board(project, directory, waiting=False)
 
 

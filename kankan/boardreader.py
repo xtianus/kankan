@@ -786,7 +786,7 @@ class BoardReader:
         (400/404) marks the log unsupported."""
         sent_at = time.time()
         stored = self._load("log")
-        if stored is not None and stored.sent_at < self._marks().get("reset-log", 0):
+        if stored is not None and stored.sent_at <= self._marks().get("reset-log", 0):
             stored = None
         log = stored.payload if stored is not None and isinstance(stored.payload, dict) else None
         if log is not None and log.get("unsupported") and sent_at - log.get("checked_at", 0) < LOG_KEEP:
