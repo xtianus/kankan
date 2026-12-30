@@ -823,7 +823,7 @@ def _stranded(project: Project, snap: Snapshot, records: Dict[str, Any], livenes
             continue
         record = records.get(card.id)
         if card.list_id in phase_lists:
-            if record is None and fastpoll_titles.has_instance_prefix(card, journal):  # `✅ ` is no instance's
+            if record is None and fastpoll_titles.has_instance_prefix(card, journal):  # `✅ ` and `🚦 ` are no instance's
                 result.append((card, "another_clone"))
             elif record is not None and record.holder and liveness.get(record.holder, "free") in ("dead", "free") \
                     and not (project.paths.worktree_root / record.holder).exists():
@@ -897,13 +897,14 @@ def _detect(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Dic
                 short=record.short, state=data.get("state"), instance=data.get("instance")),
                                 instance=data.get("instance")))
     journal = fastpoll_titles.view(project)
-    phase_lists = {cfg.lists[phase] for phase in instances.PHASES}
     from kankan import dispatcher
-    prefix_lists = set().union(*dispatcher.stale_prefix_lists(project))
+    phase_lists, rest_lists = dispatcher.stale_prefix_lists(project)
     for card in sorted(snap.cards.values(), key=lambda c: c.pos):
         held = records.get(card.id)
         holder_alive = held is not None and held.holder is not None and liveness.get(held.holder) == "alive"
-        if card.list_id in prefix_lists and fastpoll_titles.has_instance_prefix(card, journal) and not holder_alive:
+        stale = ((card.list_id in phase_lists and fastpoll_titles.has_instance_prefix(card, journal))
+                 or (card.list_id in rest_lists and fastpoll_titles.has_non_normalized_prefix(card, journal)))
+        if stale and not holder_alive:
             issues.append(Issue("stale_prefix", card.id, messages.RECONCILE_STALE_PREFIX.format(short=card.short)))
     for card, why in _stranded(project, snap, records, liveness):
         issues.append(Issue("stranded_card", card.id, messages.RECONCILE_STRANDED.format(

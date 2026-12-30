@@ -234,7 +234,7 @@ The instance state is derived: `working` for `starting` with a task, `working`, 
 
 ### 6.2 The dispatch cycle
 
-The step `reserve_reports` comments on the cards that wait because of a usage reserve ([usage-reserve T§9](usage-reserve_spec_technical.md#9-the-comment)); it runs after `force_start` and before `idle`.
+The step `reserve_reports` comments on the cards that wait because of a usage reserve ([usage-reserve T§9](usage-reserve_spec_technical.md#9-the-comment)); it runs after `waiting_prefix` and before `idle`.
 
 [suite warden T§8](suitewarden_spec_technical.md#8-the-comment-and-the-item) adds the step `suite_tickets` after `stale_prefixes`.
 
@@ -242,7 +242,9 @@ The step `reserve_reports` comments on the cards that wait because of a usage re
 
 [global-pause T§3](global-pause_spec_technical.md#3-the-dispatcher-step) adds the step `global_commands` after `control_cards`, before implementer-label handling, inspections and dispatch.
 
-[force-start T§4](force-start_spec_technical.md#4-the-step-force_start) adds the step `force_start` after `dependency_reports` and before `reserve_reports` and `idle`.
+[force-start T§4](force-start_spec_technical.md#4-the-step-force_start) adds the step `force_start` after `dependency_reports` and before `waiting_prefix`, `reserve_reports` and `idle`.
+
+[waiting-prefix T§3–§4](waiting-prefix_spec_technical.md#4-the-dispatcher-step-waiting_prefix) adds the step `waiting_prefix` right after `force_start` and before `reserve_reports`, observing qualifying waits and non-qualifying cards in `dispatch` (`waitingprefix.Watch`) and keeping the `🚦 ` prefix in line; `_stale_prefixes` also refreshes the cycle snapshot when it removes prefixes so `Normalizer._strip_outside` sees the updated titles in the same cycle.
 
 Every `wait_poll_seconds` (new cards are seen with `poll_seconds` freshness; held cards with `wait_poll_seconds`), one cycle:
 1. read the configuration, settings, live board snapshot, card records, instance refs and instance liveness. Check the registry, board version and workflow lists before recovery or assignment;

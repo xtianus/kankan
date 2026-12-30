@@ -536,6 +536,22 @@ def test_takeover_with_nothing_stranded_asks_nothing(git_repo, env, tmp_path):
     assert not any("Take over" in q for q in asked.asked)
 
 
+def test_stranded_ignores_waiting_prefix_and_reports_instance_prefixes(git_repo, env):
+    from kankan.boardreader import LIVE
+    fake, board = env
+    cfg, _, _ = run(git_repo, board)
+    waiting = fake.add_card(cfg.lists["analysis"], "\U0001F6A6 Waiting card")
+    waiting_norm = fake.add_card(cfg.lists["impl"], "\u2705 \U0001F6A6 Waiting normalized")
+    held = fake.add_card(cfg.lists["impl"], "\U0001F477 Being implemented")
+    held_waiting = fake.add_card(cfg.lists["review"], "\U0001F477 \U0001F6A6 Both")
+    project = Project.open(git_repo)
+    text = "\n".join(init.stranded(project.paths, cfg, project.board.snapshot(LIVE)))
+    assert waiting["shortLink"] not in text
+    assert waiting_norm["shortLink"] not in text
+    assert held["shortLink"] in text
+    assert held_waiting["shortLink"] in text
+
+
 def test_cli_init_needs_a_url_and_reports(git_repo, env, monkeypatch, capsys):
     from kankan import cli
     fake, board = env

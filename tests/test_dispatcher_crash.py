@@ -387,6 +387,16 @@ def test_dependency_reads_happen_outside_the_project_lock(project, fake, monkeyp
             finally:
                 reading.pop("card", None)
         monkeypatch.setattr(unheld.Unheld, method, bound)
+    from kankan import fastpoll_titles
+    real_mutate = fastpoll_titles.mutate_workflow_title
+
+    def mutate(project, card_id, *args, **kwargs):
+        reading["card"] = card_id
+        try:
+            return real_mutate(project, card_id, *args, **kwargs)
+        finally:
+            reading.pop("card", None)
+    monkeypatch.setattr(fastpoll_titles, "mutate_workflow_title", mutate)
     report = dispatcher.cycle(project, dispatcher.occupy_lease(project), start=Starts())
     assert impl["id"] in {a.card for a in report.assignments}
     assert under_lock == []

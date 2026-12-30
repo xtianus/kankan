@@ -8,7 +8,7 @@ import pytest
 
 from kankan.boardreader import LIVE
 from kankan.refstore import card_ref
-from kankan import boardsettings, checklists, dispatcher, forcestart, labels, messages
+from kankan import boardsettings, checklists, dispatcher, forcestart, labels, messages, usage
 from kankan.cards import Record
 from kankan.config import save_config
 from kankan.model_catalog import parse_type
@@ -1119,3 +1119,207 @@ def test_a_question_goes_to_a_working_free_type(project, fake, types):
         return usage_choose(project, types, ident, {}, [CLAUDE, FREE], views=views, room=2)
     assert pick(question) == FREE
     assert pick(task) == CLAUDE
+
+
+# ---------------------------------------------------------------------- waiting_for_turn (waiting-prefix T§3)
+
+def is_waiting(ctx, card_id, phase="impl"):
+    shown = ctx.snapshot.cards[card_id]
+    decision = dispatcher.decide(shown, phase, ctx)
+    return dispatcher.waiting_for_turn(shown, phase, ctx, decision)
+
+
+@pytest.mark.parametrize("phase", ["analysis", "impl", "review", "integration"])
+@pytest.mark.parametrize("views", [
+    "busy",
+    "max_waitinguser",
+    "waitingtests",
+    "blocked_idle",
+], ids=["busy", "max waitinguser", "waitingtests", "blocked idle"])
+def test_waiting_for_turn_missing_slot_in_all_phases(project, fake, types, phase, views):
+    """waiting-prefix T§3: missing slots qualify in all four phases, including `integration`, `waitingtests` and
+    blocked idle instances filling the maximum."""
+    ident = card(project, fake, phase)
+    if views == "busy":
+        inst = [view(f"{phase}-claude-1", CLAUDE, "working")]
+        room = 3
+    elif views == "max_waitinguser":
+        inst = [view(f"{phase}-claude-1", CLAUDE, "waitinguser")]
+        room = 1
+    elif views == "waitingtests":
+        inst = [view(f"{phase}-claude-1", CLAUDE, "waitingtests", short_test_wait=True)]
+        room = 3
+    else:
+        inst = [view(f"{phase}-claude-1", CLAUDE, "idle", blocked=True)]
+        room = 1
+    ctx = forced_ctx(project, types, phase, views=inst, maxima={(phase, "claude"): room})
+    assert is_waiting(ctx, ident, phase) is True
+
+
+@pytest.mark.parametrize("phase", ["analysis", "impl", "review", "integration"])
+def test_waiting_for_turn_usage_reserve_in_all_phases(project, fake, types, phase):
+    ident = card(project, fake, phase)
+    ctx = forced_ctx(project, types, phase, reserved={"claude": held()})
+    assert is_waiting(ctx, ident, phase) is True
+
+
+def test_waiting_for_turn_overlap_and_dependency(project, fake, types):
+    from kankan import overlap
+    from kankan.deps import DepStatus, Target
+
+    dep_card = card(project, fake, "impl")
+    ctx = replace(forced_ctx(project, types), _deps={dep_card: DepStatus((Target("abcdefgh", "Blocker", "waiting"),))})
+    assert is_waiting(ctx, dep_card, "impl") is True
+    # Dependency wait keeps qualifying even when the harness is paused or logged out.
+    ctx_paused = replace(ctx, paused={"claude": None}, logged_out={"claude"})
+    assert is_waiting(ctx_paused, dep_card, "impl") is True
+    # Pending check and dependency problem also qualify.
+    for state, problems in (("pending", ()), ("problem", ("missing",))):
+        ctx_state = replace(forced_ctx(project, types),
+                            _deps={dep_card: DepStatus((Target("abcdefgh", "Blocker", state, problems),))})
+        assert is_waiting(ctx_state, dep_card, "impl") is True
+
+    # Completed analysis waiting on a dependency qualifies.
+    ana_card = card(project, fake, "analysis")
+    ana_rec = Record(card=ana_card, short=fake.state["cards"][ana_card]["shortLink"], stage="analysis",
+                     analysis={"step": "complete", "selected": {}, "files": {}})
+    ctx_ana = replace(forced_ctx(project, types, "analysis"),
+                      records={ana_card: ana_rec},
+                      _deps={ana_card: DepStatus((Target("abcdefgh", "Blocker", "waiting"),))},
+                      paused={"claude": None})
+    assert is_waiting(ctx_ana, ana_card, "analysis") is True
+
+    # File overlap in `impl` qualifies (even with idle implementer and paused harness), but not in `review`.
+    ov_card = card(project, fake, "impl")
+    wait = overlap.Wait(card_id="blocker", short_link="Blk12345", shared=("a.py",))
+    ctx_ov = replace(forced_ctx(project, types, "impl"), overlaps={ov_card: wait}, paused={"claude": None})
+    assert is_waiting(ctx_ov, ov_card, "impl") is True
+    ov_review = card(project, fake, "review")
+    ctx_ov_rev = replace(forced_ctx(project, types, "review"), overlaps={ov_review: wait})
+    assert is_waiting(ctx_ov_rev, ov_review, "review") is False
+
+
+def test_waiting_for_turn_force_start_ticked_cases(project, fake, types):
+    from kankan import overlap
+    from kankan.deps import DepStatus, Target
+
+    # Integration with busy integrator and Force start ticked still waits for its turn.
+    int_card = card(project, fake, "integration", force=True)
+    ctx_int = forced_ctx(project, types, "integration", views=[view("integration-claude-1", CLAUDE)])
+    assert is_waiting(ctx_int, int_card, "integration") is True
+
+    # Implementation with Force start ticked and dependency or overlap still waits for its turn.
+    dep_card = card(project, fake, "impl", force=True)
+    ctx_dep = replace(forced_ctx(project, types), _deps={dep_card: DepStatus((Target("abcdefgh", "B", "waiting"),))})
+    assert is_waiting(ctx_dep, dep_card, "impl") is True
+
+    ov_card = card(project, fake, "impl", force=True)
+    ctx_ov = replace(forced_ctx(project, types),
+                     overlaps={ov_card: overlap.Wait("blocker", "Blk12345", ("a.py",))})
+    assert is_waiting(ctx_ov, ov_card, "impl") is True
+
+    # Implementation with Force start ticked and used-up allowance does NOT wait for its turn.
+    used_card = card(project, fake, "impl", force=True)
+    ctx_used = forced_ctx(project, types, views=[BUSY_CLAUDE], allowances={"claude": allow(0, 4, 50)})
+    assert is_waiting(ctx_used, used_card, "impl") is False
+
+    # Implementation with Force start ticked and room + available allowance is assigned directly.
+    free_card = card(project, fake, "impl", force=True)
+    ctx_free = forced_ctx(project, types, views=[BUSY_CLAUDE], allowances={"claude": allow(50, 4, 50)})
+    assert is_waiting(ctx_free, free_card, "impl") is False
+
+
+@pytest.mark.parametrize("kwargs, card_kwargs, expected", [
+    ({}, {}, False),  # taken at once
+    (dict(logged_out=["claude"]), {}, False),
+    (dict(paused={"claude": None}), {}, False),
+    (dict(views=[view("impl-claude-1", CLAUDE, "limited")]), {}, False),
+    (dict(views=[view("impl-claude-1", CLAUDE, not_starting=True)]), {}, False),
+    (dict(check=lambda t: "timeout"), {}, False),
+    (dict(views=[BUSY_CLAUDE], allowances={"claude": allow(0, 4, 50)}), {}, False),
+    (dict(stale=["claude"]), {}, False),  # READING_USAGE
+    (dict(unserved=["impl"]), {}, False),  # disabled phase
+    (dict(phase_types={"impl": [CLAUDE]}), dict(ticks=["do not use claude for implementation"]), False),
+    (dict(phase_types={"impl": [CLAUDE]}), dict(labels=[CODEX]), False),
+    (dict(phase_types={"impl": [CLAUDE, CODEX]}),
+     dict(ticks=[f"only use {CLAUDE} for implementation", f"only use {CODEX} for implementation"]), False),
+    # Mixed busy/reserved + unavailable harness still qualifies.
+    (dict(phase_types=EITHER, views=[BUSY_CLAUDE], logged_out=["codex"]), {}, True),
+    (dict(phase_types=EITHER, views=[BUSY_CLAUDE], paused={"codex": None}), {}, True),
+    (dict(phase_types=EITHER, reserved={"claude": held()}, logged_out=["codex"]), {}, True),
+    (dict(phase_types=EITHER, reserved={"claude": held()}, paused={"codex": None}), {}, True),
+    # Window whose reset time has passed counts as available (via usage.allowance / usage._window).
+    (dict(views=[BUSY_CLAUDE], allowances={"claude": usage.allowance(
+        {"at": NOW, "short": {"name": "5h", "used": 100, "resets_at": NOW - 60},
+         "week": {"name": "week", "used": 50, "resets_at": NOW + 3600}}, NOW)}), {}, True),
+])
+def test_waiting_for_turn_unavailable_mixed_reading_restrictions_and_disabled(project, fake, types, kwargs,
+                                                                            card_kwargs, expected):
+    ident = card(project, fake, **card_kwargs)
+    unserved = kwargs.pop("unserved", None) if "unserved" in kwargs else None
+    ctx = forced_ctx(project, types, **kwargs)
+    if unserved is not None:
+        ctx = replace(ctx, unserved=unserved)
+    assert is_waiting(ctx, ident, "impl") is expected
+
+
+def test_waiting_for_turn_model_check_limit_is_false(project, fake, types):
+    ident = card(project, fake)
+    ctx = replace(forced_ctx(project, types), check_limits={"claude": "Claude Code monthly spend limit"})
+    assert is_waiting(ctx, ident, "impl") is False
+
+
+@pytest.mark.parametrize("reason", ["hold", "description", "headings", "ilabel", "branch", "reassigning",
+                                    "approval", "question_input", "control_card"])
+def test_waiting_for_turn_higher_precedence_reasons_win_over_dep_and_overlap(project, fake, types, reason):
+    from kankan import overlap
+    from kankan.deps import DepStatus, Target
+
+    ident = card(project, fake, "impl")
+    short = fake.state["cards"][ident]["shortLink"]
+    records = {}
+    extra = {}
+    if reason == "hold":
+        fake.user_label(ident, project.cfg.labels["hold"])
+    elif reason == "description":
+        fake.state["cards"][ident]["desc"] = ""
+    elif reason == "headings":
+        fake.state["cards"][ident]["desc"] = "Do it.\n\n## agent: nobody-knows\nx\n"
+    elif reason == "ilabel":
+        l1 = fake.add_label(project.cfg.board_id, "integration: one")["id"]
+        l2 = fake.add_label(project.cfg.board_id, "integration: two")["id"]
+        fake.user_label(ident, l1)
+        fake.user_label(ident, l2)
+    elif reason == "branch":
+        records[ident] = Record(card=ident, short=short, stage="impl", branch="26kankan-doesnotexist",
+                                integration_branch="kankan-agents")
+    elif reason == "reassigning":
+        records[ident] = Record(card=ident, short=short, stage="impl", limit_reassign={"state": "accepted"})
+    elif reason == "approval":
+        records[ident] = Record(card=ident, short=short, stage="impl",
+                                plan={"path": "p.md", "revised": True, "revised_approved": False,
+                                      "revised_at": "2026-01-01T00:00:00Z"})
+    elif reason == "question_input":
+        fake.user_label(ident, project.cfg.labels["question"])
+        records[ident] = Record(card=ident, short=short, stage="impl", kind="question",
+                                qa_reassigned={"at": "2026-01-01T00:00:00Z", "answered": True})
+    elif reason == "control_card":
+        extra["control_cards"] = frozenset({ident})
+    # Rule 6 (DEPENDENCY) precedes rule 8 (branch); rule 10 (approval / question_input) follows rule 9 (OVERLAPS).
+    if reason in ("approval", "question_input"):
+        deps_map = {}
+        ov_map = {}
+    elif reason == "branch":
+        deps_map = {}
+        ov_map = {ident: overlap.Wait("blocker", "Blk12345", ("a.py",))}
+    else:
+        deps_map = {ident: DepStatus((Target("abcdefgh", "Blocker", "waiting"),))}
+        ov_map = {ident: overlap.Wait("blocker", "Blk12345", ("a.py",))}
+    ctx = replace(
+        forced_ctx(project, types, views=[BUSY_CLAUDE]),
+        records=records,
+        overlaps=ov_map,
+        _deps=deps_map,
+        **extra,
+    )
+    assert is_waiting(ctx, ident, "impl") is False
