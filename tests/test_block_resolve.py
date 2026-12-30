@@ -138,6 +138,15 @@ def test_block_with_merge_creates_blocked_worktree_and_resolve_done(project, fak
     from tests.agent_helpers import write_record
     write_record(project, card["id"], record.evolve(review_cycle=2, test_failures=1))
     monkeypatch.chdir(project.paths.repo)
+    def crash_before_resolved(*args):
+        raise faults.SimulatedCrash("blocked worktree removed")
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(integrate, "_resolved", crash_before_resolved)
+        with pytest.raises(faults.SimulatedCrash, match="blocked worktree removed"):
+            cli.main(["resolve", short, "--done"])
+    assert not blocked.exists()
+    assert fake.card_list(card["id"]) == project.cfg.lists["blocked"]
     data = cli_ok(["resolve", short, "--done"])
     assert data["stage"] == "integration" and not blocked.exists()
     record = record_of(project, card["id"])

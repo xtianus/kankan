@@ -52,9 +52,12 @@ Run the focused test modules and acceptance-index test first, run the two `rg` s
 - tests/test_status.py
 - tests/test_stop_start.py
 - tests/test_acceptance_index.py
+- tests/test_block_resolve.py
 - aispecs/workflowops_spec_functional.md
 - aispecs/workflowops_spec_technical.md
 - aispecs/too-many-lists_spec_technical.md
+- aispecs/up-short-syntax_spec_technical.md
+- aispecs/status-settings_spec_technical.md
 - docs/developer-manual.md
 - aiknowledge/testing.md
 - aispecs/v1-board-tests_spec_functional.md

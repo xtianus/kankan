@@ -1,6 +1,6 @@
 # Removing version-1 board tests — technical specification
 
-Implements the [functional specification](v1-board-tests_spec_functional.md). Updates test coverage linked to [operations T§3](workflowops_spec_technical.md#3-migration), [operations F§10](workflowops_spec_functional.md#10-acceptance-tests) (tests 3, 9, 20 and 25) and [too-many-lists T§6](too-many-lists_spec_technical.md#6-test-strategy). No runtime module under `kankan/` or packaging file (`pyproject.toml`, `kankan/VERSION`) is modified.
+Implements the [functional specification](v1-board-tests_spec_functional.md). Updates test coverage linked to [operations T§3](workflowops_spec_technical.md#3-board-version-and-kankan-migrate), [operations F§10](workflowops_spec_functional.md#10-acceptance-tests) (tests 3, 9, 20 and 25) and [too-many-lists T§6](too-many-lists_spec_technical.md#6-test-strategy). No runtime module under `kankan/` or packaging file (`pyproject.toml`, `kankan/VERSION`) is modified.
 
 ## 1. Files deleted
 

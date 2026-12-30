@@ -136,6 +136,11 @@ def test_v3_board_says_upgrade(v2_project, fake_trello, recorder, capsys):
     set_registry(fake_trello, v2_project.cfg.board_id, **{"board-version": "3"})
     code, _, err = run(capsys, ["up"])
     assert code == 40 and err == f"{UP_START}config_error: {REFUSED_V3}\n"
+    code, out, err = run(capsys, ["--json", "up", "analysis=claude-opus55-high"])
+    assert err == UP_START
+    envelope = json.loads(out)
+    assert code == 40 and envelope["ok"] is False and envelope["status"] == "config_error"
+    assert envelope["message"] == REFUSED_V3 and envelope["data"] == {"board_version": 3}
     _, out, _ = run(capsys, ["--json", "start"])
     assert json.loads(out)["data"] == {"board_version": 3}
     assert recorder.calls == []
@@ -256,6 +261,18 @@ def test_version_runs_outside_project(tmp_path, recorder, monkeypatch, capsys):
 
 
 def test_help_describes_the_installed_version(v3_board, recorder, capsys):
+    with pytest.raises(SystemExit) as stop:
+        v2_cli.main(["--help"])
+    assert stop.value.code == 0
+    assert f"kankan {__version__}, the phase workflow." in capsys.readouterr().out
+    assert recorder.calls == []
+
+
+def test_help_runs_outside_project(tmp_path, recorder, monkeypatch, capsys):
+    def refuse(cwd):
+        raise AssertionError("`--help` opened the project")
+    monkeypatch.setattr(Project, "open", staticmethod(refuse))
+    monkeypatch.chdir(tmp_path)
     with pytest.raises(SystemExit) as stop:
         v2_cli.main(["--help"])
     assert stop.value.code == 0
