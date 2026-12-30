@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from kankan import gitutil
+from kankan import gitutil, normalization_reset
 from kankan.boardreader import LIVE
 from kankan.config import check_registry, project_lock
 from kankan.errors import KankanError, Status
@@ -399,9 +399,11 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
                 state.main_moved_count = 0
                 state.policy_seen, state.verify_seen, state.synced_with = None, None, None
                 state.verifications = {}
+            started = normalization_reset.started_op(project.refs, card_id, fresh.board_id, fresh.short)
             instancestate.update_state(project.paths, instance, put)
             oid = project.refs.write_blob(new.to_dict())
-            if not project.refs.transaction([*cards._verify(lease.actor()), Update(card_ref(card_id), oid, value.oid)]):
+            if not project.refs.transaction([*cards._verify(lease.actor()), Update(card_ref(card_id), oid, value.oid),
+                                             started]):
                 instancestate.update_state(project.paths, instance, _forget_task(ident))
                 project.log("activation_failed", instance=instance, card=card_id, status="already_claimed")
                 return None

@@ -13,7 +13,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
-from kankan import gitutil
+from kankan import gitutil, normalization_reset
 from kankan.boardreader import LIVE, max_age
 from kankan.config import project_lock
 from kankan.errors import KankanError, Status
@@ -47,7 +47,7 @@ def _live(project: Project, card_id: str) -> tuple[Optional[Card], Optional[RefV
     reassignment is in progress (limit-reassign T§5) is none of the unheld steps' business: nothing is returned."""
     value = project.refs.read(card_ref(card_id))
     record = Record.from_blob(value.meta) if value is not None else None
-    if limit_reassign.gated(record):
+    if limit_reassign.gated(record) or normalization_reset.gated(project.refs, card_id):
         return None, None, None
     return project.board.card(card_id, LIVE), value, record
 
@@ -244,6 +244,10 @@ class Unheld:
                 cards.transition(project, self.actor, fresh, value, record.evolve(stage="done", **RELEASED), None,
                                  "question-done")
             else:
+                started = normalization_reset.started_op(project.refs, fresh.id, fresh.board_id, fresh.short)
+                if not project.refs.transaction([*cards._verify(self.actor), started]):
+                    raise KankanError(Status.NEEDS_RECONCILIATION,
+                                      messages.UNHELD_RECORD_CHANGED.format(card=fresh.id))
                 project.trello.move_card(card.id, cfg.lists["done"], "top")
                 labels.clear_kankan_labels(project, fresh)
                 from kankan import costs  # card-cost T§7.1: a finish without a record

@@ -255,7 +255,11 @@ class Context:
             return record.kind
         if self.project.cfg.labels["question"] in card.label_ids:
             return "question"
-        return "merge_request" if MERGE_REQUEST_MARKER.search(card.desc) else "task"
+        from kankan import normalization_reset
+        if MERGE_REQUEST_MARKER.search(card.desc) and not normalization_reset.ignores_request(
+                self.project.refs, card.id, card.desc):
+            return "merge_request"
+        return "task"
 
     def dependency_applies(self, card: Card, record: Optional[Record]) -> bool:
         return card.id not in self.control_cards and self.kind(card, record) == "task"

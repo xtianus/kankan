@@ -1090,7 +1090,8 @@ class TrelloClient:
     def delete_comment(self, card_id: str, comment_id: str) -> None:
         status, _ = self._request("DELETE", f"/1/cards/{card_id}/actions/{comment_id}/comments")
         if status not in (200, 404):
-            raise KankanError(Status.TRELLO_ERROR, f"Trello delete comment: HTTP {status}")
+            raise KankanError(Status.TRELLO_ERROR, f"Trello delete comment: HTTP {status}",
+                              {"status": status})
 
     @_reports("board")
     def unarchive_list(self, list_id: str) -> None:
@@ -1510,4 +1511,5 @@ class TrelloClient:
         """F5: delete an attachment of a card; one already gone (404) counts as deleted."""
         status, _ = self._request("DELETE", f"/1/cards/{card_id}/attachments/{attachment_id}")
         if status not in (200, 404):
-            raise KankanError(Status.TRELLO_ERROR, f"Trello delete attachment: HTTP {status}")
+            raise KankanError(Status.TRELLO_ERROR, f"Trello delete attachment: HTTP {status}",
+                              {"status": status})

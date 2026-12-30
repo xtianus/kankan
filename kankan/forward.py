@@ -81,7 +81,9 @@ def poll(launcher: Launcher) -> None:
     pending = state.pending_forward
     if pending and pending.get("card") == card_id and pending.get("task_id") == task["id"]:
         return
-    cursor = state.comment_cursor.get(card_id) or ""
+    from kankan import normalization_reset
+    boundary = normalization_reset.historical_boundary(project.refs, card_id)
+    cursor = max(state.comment_cursor.get(card_id) or "", boundary)
     fresh = max_age(launcher.setting("wait_poll_seconds"))
     try:
         new, newest = project.board.new_comments(card_id, cursor, fresh)

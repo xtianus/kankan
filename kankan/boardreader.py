@@ -252,6 +252,18 @@ class BoardReader:
             _write_cache_file(self.state_dir / MARKS, {"format": FORMAT, "board_id": self.board_id, "marks": marks})
 
     # ------------------------------------------------------------------ reads
+    def invalidate_reset(self, card_id: str) -> None:
+        """Invalidate the card, its thread, and the incremental board comment log after reset."""
+        if self.state_dir is None:
+            return
+        with file_lock(self.state_dir / STORE_LOCK, what="board cache store lock"):
+            now = time.time()
+            marks = self._marks()
+            for key in ("board", "log", "reset-log", f"card:{card_id}", f"thread:{card_id}"):
+                marks[key] = max(now, marks.get(key, now))
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            _write_cache_file(self.state_dir / MARKS, {"format": FORMAT, "board_id": self.board_id, "marks": marks})
+
     def _usable(self, read: Optional[Read], key: str, not_before: float, marks: Dict[str, float]) -> bool:
         return read is not None and read.sent_at >= not_before and read.sent_at > marks.get(key, float("-inf"))
 
@@ -557,6 +569,10 @@ class BoardReader:
         read = self._read_units([key], fresh, "threads", lambda: _Fetched([(key, self.client.read_comments(card_id))]))
         return [decode_comment(raw) for raw in read[key].payload]
 
+    def live_comment_inventory(self, card_id: str) -> List[Comment]:
+        """Read the complete paginated action list for a reset cleanup."""
+        return self._m2_thread(card_id, LIVE)
+
     def thread(self, card_id: str, fresh: Freshness) -> List[Comment]:
         """Every comment of the card, oldest first by date: from the thread unit, otherwise read with the card (C1
         with the nested comments, which also fills the card unit), or with M2 alone once the board refused that
@@ -770,6 +786,8 @@ class BoardReader:
         (400/404) marks the log unsupported."""
         sent_at = time.time()
         stored = self._load("log")
+        if stored is not None and stored.sent_at < self._marks().get("reset-log", 0):
+            stored = None
         log = stored.payload if stored is not None and isinstance(stored.payload, dict) else None
         if log is not None and log.get("unsupported") and sent_at - log.get("checked_at", 0) < LOG_KEEP:
             return Read(log, sent_at)  # M7 refused: probed again once a day

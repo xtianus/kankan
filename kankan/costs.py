@@ -1075,8 +1075,25 @@ def _settled_for(ledger: Ledger, at: float) -> bool:
         and all(r["state"] == "settled" for r in ledger["rounds"] if r["at"] <= at)
 
 
+def retire_publication(paths: Paths, card: str, *, clear: bool = False) -> None:
+    """Drop pending report output for a reset card, optionally clearing its ledger."""
+    def retire(ledger: Ledger) -> None:
+        for entry in ledger["finishes"]:
+            if entry["state"] in ("due", "attached"):
+                entry["state"] = "dropped"
+
+    _change(paths, card, retire)
+    if clear:
+        with file_lock(folder(paths) / f"{card}.lock", timeout=LOCK_SECONDS, what="card cost lock"):
+            _path(paths, card).unlink(missing_ok=True)
+            _pending_path(paths, card).unlink(missing_ok=True)
+
+
 def _report_card(project: Project, card: str) -> None:
+    from kankan import normalization_reset
     from kankan.refstore import card_ref
+    if normalization_reset.gated(project.refs, card):
+        return
     ledger = load(project.paths, card)
     for index, entry in enumerate(ledger["finishes"] if ledger is not None else []):
         if entry["state"] not in ("due", "attached"):

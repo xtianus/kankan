@@ -326,6 +326,9 @@ def transition(project: Project, actor: Actor, card: Card, expect: Optional[RefV
         record = replace(new, target_list=target, from_list=fresh.list_id, pending_comment=pending, nonce=None)
         oid = project.refs.write_blob(record.to_dict())
         ops = [*_verify(actor), Update(ref, oid, expect.oid) if expect else Create(ref, oid), *extra_ops]
+        if kind in {"analysis-complete", "question", "question-done"}:
+            from kankan import normalization_reset
+            ops.append(normalization_reset.started_op(project.refs, fresh.id, fresh.board_id, fresh.short))
         if not project.refs.transaction(ops):
             _diagnose(project, actor, card, expect, extra_ops)
         faults.point("v2_transition_after_tx")

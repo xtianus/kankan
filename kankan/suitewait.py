@@ -14,7 +14,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
-from kankan import checklists, clock, messages, partners, suitewarden, trello
+from kankan import checklists, clock, messages, normalization_reset, partners, suitewarden, trello
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError
 
@@ -168,6 +168,14 @@ def sync_board(project: Project, directory: Path, waiting: bool) -> None:
             return
         record = suitewarden.read_ticket(directory) or record
         board = dict(record.get("board") or {})
+        card_id = record.get("card")
+        if isinstance(card_id, str) and normalization_reset.gated(project.refs, card_id):
+            if not suitewarden.is_open(record):
+                def retire(current: dict[str, Any]) -> bool:
+                    current["board"] = {**(current.get("board") or {}), "settled": True}
+                    return True
+                suitewarden.change_ticket(directory, retire)
+            return
         before = dict(board)
         failed = False
         for part in (lambda: _sync_item(project, directory, record, board, waiting and suitewarden.is_open(record)),

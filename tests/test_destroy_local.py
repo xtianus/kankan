@@ -307,7 +307,8 @@ def test_refs_listed(kproject):
     repo = kproject.paths.repo
     oid = git(repo, "rev-parse", "HEAD")
     refs = ["refs/agent-cards/" + "a" * 24, f"refs/agent-instances/{IMPL}", "refs/agent-integration/26-cmsfix",
-            "refs/agent-integration/team/x", "refs/agent-dispatcher", "refs/agent-seats/claude-1"]
+            "refs/agent-integration/team/x", "refs/agent-dispatcher", "refs/agent-seats/claude-1",
+            "refs/agent-normalization/" + "b" * 24]
     for ref in refs:
         git(repo, "update-ref", ref, oid)
     git(repo, "update-ref", "refs/agent-other/x", oid)

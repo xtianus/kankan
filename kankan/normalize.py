@@ -17,14 +17,14 @@ of the list. The identifier is random text (a number in the entries of earlier v
 from __future__ import annotations
 
 import secrets
-from typing import TYPE_CHECKING, Any, Mapping, Optional
+from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence
 
 from kankan.boardreader import LIVE
 from kankan.config import Paths, atomic_write_json, project_lock, read_json
 from kankan.errors import KankanError
 from kankan.refstore import RefValue, card_ref
-from kankan.trello import Card, Snapshot
-from kankan import fastpoll_titles
+from kankan.trello import Card, Comment, Snapshot
+from kankan import fastpoll_titles, normalization_reset
 from kankan import adapters, cards, checklists, inspector_publish, messages, notify, prefix, workflow
 from kankan.cards import Record
 
@@ -48,14 +48,61 @@ def save(paths: Paths, data: Mapping[str, Mapping[str, Any]]) -> None:
     atomic_write_json(paths.kankan_dir / FILE, dict(data))
 
 
+def stay_op_id(card_id: str, stay: str) -> str:
+    """The comment op-id of an ordinary normalization stay."""
+    return f"normalized-{card_id}-{stay}"
+
+
+def record_stay(paths: Paths, card_id: str, stay: str, *, commented: bool = False) -> dict[str, Any]:
+    """Write or update ``card_id``'s ordinary stay entry in ``normalization.json``."""
+    current = load(paths)
+    entry: dict[str, Any] = {"stay": stay, "commented": commented}
+    current[card_id] = entry
+    save(paths, current)
+    return entry
+
+
+def forget_stays(paths: Paths, card_ids: Sequence[str]) -> None:
+    """Remove these cards' ordinary stay entries from ``normalization.json``."""
+    if not card_ids:
+        return
+    current = load(paths)
+    changed = False
+    for card_id in card_ids:
+        if current.pop(card_id, None) is not None:
+            changed = True
+    if changed:
+        save(paths, current)
+
+
 def notifying(project: Project, card_id: str, text: str) -> str:
     """A notifying comment (workflow T§20.1): the mentions due on a card without members, then the text."""
     mentions = notify.mention(project, card_id)
     return f"{mentions} {text}" if mentions else text
 
 
-def merge_request(card: Card, record: Optional[Record]) -> bool:
-    return (record is not None and record.kind == "merge_request") or bool(workflow.MERGE_REQUEST_MARKER.search(card.desc))
+def comment_notifying_once(project: Project, card_id: str, text: str, op_id: str) -> Comment:
+    """Post a notifying comment once per ``op_id`` (evaluating mentions only when absent)."""
+    return project.trello.comment_once(card_id, lambda: notifying(project, card_id, text), op_id)
+
+
+def reset_offer_text(removed_integration_labels: Sequence[str] = ()) -> str:
+    """The offer comment for a returned started card (normalization-reset F§1, T§3), naming any removed
+    ``integration:`` labels when the card has an existing branch."""
+    text = messages.NORMALIZATION_RESET_OFFER
+    unique = sorted({name for name in removed_integration_labels if name})
+    if not unique:
+        return text
+    if len(unique) == 1:
+        note = messages.NORMALIZATION_RESET_RESTORE_LABEL.format(label=f"`{unique[0]}`")
+    else:
+        note = messages.NORMALIZATION_RESET_RESTORE_LABELS.format(labels=", ".join(f"`{name}`" for name in unique))
+    return f"{text}\n\n{note}"
+
+
+def merge_request(card: Card, record: Optional[Record], *, ignore_marker: bool = False) -> bool:
+    return (record is not None and record.kind == "merge_request") or (
+        not ignore_marker and bool(workflow.MERGE_REQUEST_MARKER.search(card.desc)))
 
 
 def offered_items(project: Project) -> list[str]:
@@ -66,15 +113,139 @@ def offered_items(project: Project) -> list[str]:
     return checklists.do_not_use_items({phase: ordered for phase in ("analysis", "impl", "review")})
 
 
-def wanted_items(project: Project, card: Card, record: Optional[Record], offered: list[str]) -> list[tuple[str, bool]]:
+def wanted_items(project: Project, card: Card, record: Optional[Record], offered: list[str], *,
+                 ignore_marker: bool = False) -> list[tuple[str, bool]]:
     """The `Workflow` items normalization adds when missing, each with the value the option has without it (the tick of
     the item under its former name, else the workflow default), except the two phase skips of a merge request, ticked;
     the `do not use` items unticked (they have no default)."""
     settings = project.settings
-    mr = merge_request(card, record)
+    ignore_marker = ignore_marker or normalization_reset.ignores_request(project.refs, card.id, card.desc)
+    mr = merge_request(card, record, ignore_marker=ignore_marker)
     fixed = [(item, True if mr and item in MERGE_REQUEST_TICKED else checklists.option(card, item, settings))
              for item in checklists.WORKFLOW_ITEMS]
     return fixed + [(item, False) for item in offered]
+
+
+def default_items(project: Project, offered: Optional[list[str]] = None) -> list[tuple[str, bool]]:
+    """The `Workflow` items and their configured defaults for a new ordinary task card (never reading existing ticks,
+    former item names, or merge-request overrides). ``offered`` defaults to ``offered_items(project)``."""
+    settings = project.settings
+    items = offered_items(project) if offered is None else offered
+    fixed = [(item, settings.workflow_default(item)) for item in checklists.WORKFLOW_ITEMS]
+    return fixed + [(item, False) for item in items]
+
+
+def ensure_hold(project: Project, card_id: str) -> Optional[Card]:
+    """Re-read ``card_id`` live and add ``HOLD`` if absent; returns the live card or None when gone."""
+    fresh = project.board.card(card_id, LIVE)
+    if fresh is None:
+        return None
+    hold_id = project.cfg.labels["hold"]
+    if hold_id not in fresh.label_ids:
+        project.trello.add_label(card_id, hold_id)
+        fresh = project.board.card(card_id, LIVE)
+    return fresh
+
+
+def ensure_prefix(project: Project, card_id: str, *,
+                  live_check: Optional[Callable[[Card], bool]] = None) -> Optional[Card]:
+    """Ensure the card's effective workflow title starts with ``NORMALIZED`` (preserving any fast-poll indicator)."""
+    return fastpoll_titles.mutate_workflow_title(
+        project, card_id, lambda eff: NORMALIZED + prefix.plain_title(eff), live_check=live_check)
+
+
+def strip_prefix(project: Project, card_id: str, *,
+                 live_check: Optional[Callable[[Card], bool]] = None) -> Optional[Card]:
+    """Remove a leading ``NORMALIZED`` prefix if present (preserving any fast-poll indicator)."""
+    return fastpoll_titles.mutate_workflow_title(
+        project, card_id, lambda eff: prefix.plain_title(eff) if eff.startswith(NORMALIZED) else None,
+        live_check=live_check)
+
+
+def prepare_card(project: Project, card_id: str, record: Optional[Record], *,
+                 offered: Optional[list[str]] = None,
+                 items: Optional[Sequence[tuple[str, bool]]] = None,
+                 ignore_marker: bool = False,
+                 accept: Optional[Callable[[Card], bool]] = None,
+                 recheck_hold: bool = True) -> Optional[Card]:
+    """Apply ordinary normalization's idempotent board setup under the caller's project lock: ``HOLD``, missing
+    ``Workflow`` items (existing ticks untouched), card members, and the ``✅ `` title prefix. Does not post a comment
+    or write ``normalization.json``. ``items`` overrides ``wanted_items`` (e.g. frozen defaults on reset finalization).
+    With ``recheck_hold``, re-reads live at the end and restores ``HOLD`` if removed during setup (normalization-reset
+    T§3). Returns the live card after setup, or None when gone or refused by ``accept``."""
+    hold_id = project.cfg.labels["hold"]
+    fresh = project.board.card(card_id, LIVE)
+    if fresh is None or (accept is not None and not accept(fresh)):
+        return None
+    if hold_id not in fresh.label_ids:
+        project.trello.add_label(card_id, hold_id)
+        fresh = project.board.card(card_id, LIVE)
+        if fresh is None or (accept is not None and not accept(fresh)):
+            return None
+    wanted = list(items) if items is not None else wanted_items(
+        project, fresh, record, offered_items(project) if offered is None else offered, ignore_marker=ignore_marker)
+    if not checklists.ensure_items(project.board, fresh, checklists.WORKFLOW, wanted, accept=accept):
+        return None
+    notify.ensure_members(project, card_id)
+    updated = ensure_prefix(project, card_id, live_check=accept)
+    if updated is None:
+        return None
+    if not recheck_hold:
+        return updated
+    fresh = project.board.card(card_id, LIVE)
+    if fresh is None or (accept is not None and not accept(fresh)):
+        return None
+    if hold_id not in fresh.label_ids:
+        project.trello.add_label(card_id, hold_id)
+        fresh = project.board.card(card_id, LIVE)
+    return fresh
+
+
+def route_stage(project: Project, card: Card, record: Optional[Record], *, ignore_marker: bool = False) -> str:
+    """The destination stage of a normalized card whose ``HOLD`` was removed (workflow T§6)."""
+    if merge_request(card, record, ignore_marker=ignore_marker):
+        return "impl"
+    if checklists.option(card, "skip analysis phase", project.settings):
+        return "impl"
+    return "analysis"
+
+
+def route_normalized(project: Project, actor: cards.DispatcherActor, card_id: str, *,
+                     ignore_marker: bool = False,
+                     accept: Optional[Callable[[Card], bool]] = None) -> Optional[str]:
+    """Route a normalized card out of ``Normalization`` under the caller's project lock (workflow T§6): live-check
+    that it is open, still in ``Normalization``, without ``HOLD`` or a holder, and still normalized; add
+    ``Question done`` when sending a ``question`` card directly to ``impl`` via ``skip analysis phase``; strip
+    ``NORMALIZED``; route via ``route_card``; and forget its ordinary stay entry. Returns the stage, or None when
+    the card is no longer eligible to route."""
+    cfg = project.cfg
+
+    def eligible(candidate: Card) -> bool:
+        return (not candidate.closed and candidate.list_id == cfg.lists.get("normalization")
+                and cfg.labels["hold"] not in candidate.label_ids
+                and fastpoll_titles.effective_name(candidate, fastpoll_titles.view(project)).startswith(NORMALIZED)
+                and (accept is None or accept(candidate)))
+
+    fresh = project.board.card(card_id, LIVE)
+    if fresh is None or not eligible(fresh):
+        return None
+    value = project.refs.read(card_ref(card_id))
+    record = Record.from_blob(value.meta) if value is not None else None
+    if record is not None and record.holder is not None:
+        return None
+    ignore_marker = ignore_marker or normalization_reset.ignores_request(project.refs, fresh.id, fresh.desc)
+    mr = merge_request(fresh, record, ignore_marker=ignore_marker)
+    stage = route_stage(project, fresh, record, ignore_marker=ignore_marker)
+    if not mr and stage == "impl" and cfg.labels["question"] in fresh.label_ids:
+        if not checklists.ensure_items(project.board, fresh, checklists.USER_COMMANDS,
+                                       [(checklists.QUESTION_DONE, False)], accept=eligible):
+            return None
+    stripped = strip_prefix(project, card_id, live_check=eligible)
+    if stripped is None:
+        return None
+    route_card(project, actor, stripped, value, record, stage)
+    forget_stays(project.paths, [card_id])
+    return stage
 
 
 class Normalizer:
@@ -133,17 +304,15 @@ class Normalizer:
 
     def _forget(self, card_ids: list[str]) -> None:
         """The stays of these cards are over: their entries go."""
-        if card_ids:
-            current = load(self.project.paths)
-            for card_id in card_ids:
-                current.pop(card_id, None)
-            save(self.project.paths, current)
+        forget_stays(self.project.paths, card_ids)
 
     def _left(self, card_id: str, list_id: Optional[str]) -> bool:
         card = self.snapshot.cards.get(card_id)
         return card is None or card.closed or card.list_id != list_id
 
     def _one(self, card: Card, entries: dict[str, dict[str, Any]]) -> None:
+        if normalization_reset.gated(self.project.refs, card.id):
+            return
         record = self.records.get(card.id)
         if record is not None and record.holder is not None:
             return  # step 1: convergence releases it first
@@ -163,10 +332,7 @@ class Normalizer:
         if entry is not None and isinstance(entry.get("stay"), (int, str)):
             return str(entry["stay"])
         stay = secrets.token_hex(4)
-        entries[card_id] = {"stay": stay, "commented": False}
-        current = load(self.project.paths)
-        current[card_id] = entries[card_id]
-        save(self.project.paths, current)
+        entries[card_id] = record_stay(self.project.paths, card_id, stay, commented=False)
         return stay
 
     def normalize(self, card: Card, entries: dict[str, dict[str, Any]]) -> None:
@@ -187,15 +353,10 @@ class Normalizer:
             checklists.ensure_items(project.board, fresh, checklists.WORKFLOW,
                                     wanted_items(project, fresh, record, self.offered))
             notify.ensure_members(project, card.id)
-            fastpoll_titles.mutate_workflow_title(
-                project, card.id, lambda eff: NORMALIZED + prefix.plain_title(eff))
+            ensure_prefix(project, card.id)
             if not entries[card.id].get("commented"):
-                project.trello.comment_once(card.id, notifying(project, card.id, messages.NORMALIZED),
-                                            f"normalized-{card.id}-{stay}")
-                entries[card.id]["commented"] = True
-                current = load(project.paths)
-                current[card.id] = entries[card.id]
-                save(project.paths, current)
+                comment_notifying_once(project, card.id, messages.NORMALIZED, stay_op_id(card.id, stay))
+                entries[card.id] = record_stay(project.paths, card.id, stay, commented=True)
         project.log("card_normalized", card=card.id, stay=stay)
         self.done.append((card.id, "normalized"))
 
@@ -208,29 +369,10 @@ class Normalizer:
         bottom (`Question done` added first on a `question` card); otherwise `Analysis` bottom. A card with a record
         moves by a dispatcher transition; one without moves as it is (no record is created)."""
         project = self.project
-        cfg = project.cfg
         with project_lock(project.paths):
-            fresh = project.board.card(card.id, LIVE)
-            if fresh is None or fresh.closed or fresh.list_id != cfg.lists.get("normalization") \
-                    or cfg.labels["hold"] in fresh.label_ids or not self._normalized(fresh):
-                return
-            value = project.refs.read(card_ref(card.id))
-            record = Record.from_blob(value.meta) if value is not None else None
-            if record is not None and record.holder is not None:
-                return
-            if merge_request(fresh, record):
-                stage = "impl"
-            elif checklists.option(fresh, "skip analysis phase", project.settings):
-                stage = "impl"
-                if cfg.labels["question"] in fresh.label_ids:
-                    checklists.ensure_items(project.board, fresh, checklists.USER_COMMANDS,
-                                            [(checklists.QUESTION_DONE, False)])
-            else:
-                stage = "analysis"
-            fresh = fastpoll_titles.mutate_workflow_title(
-                project, card.id, lambda eff: prefix.plain_title(eff) if eff.startswith(NORMALIZED) else None) or fresh
-            route_card(project, self.actor, fresh, value, record, stage)
-            self._forget([card.id])  # kankan ended the stay: a return before the next board read is a new one
+            stage = route_normalized(project, self.actor, card.id)
+        if stage is None:
+            return
         project.log("card_routed", card=card.id, stage=stage)
         self.done.append((card.id, f"routed:{stage}"))
 
