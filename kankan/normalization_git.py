@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 import re
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kankan import gitutil, ibranches, worktrees
@@ -29,8 +31,9 @@ def _remote_heads(project: Project, short: str) -> dict[str, str]:
     remotes = gitutil.run(repo, ["remote"], timeout=10).stdout.splitlines()
     if _REMOTE not in remotes:
         return {}
-    result = gitutil.run(repo, ["ls-remote", "--heads", _REMOTE, f"refs/heads/*kankan-{short}"],
-                         check=False, timeout=30)
+    result = gitutil.run(repo, ["-c", "credential.helper=", "ls-remote", "--heads", _REMOTE,
+                               f"refs/heads/*kankan-{short}"], check=False, timeout=30,
+                         env={**os.environ, "GIT_TERMINAL_PROMPT": "0", "GIT_ASKPASS": "/bin/false"})
     if result.returncode:
         raise _blocked("Could not verify card branches on origin.")
     pattern = _pattern(short)
@@ -42,21 +45,31 @@ def _remote_heads(project: Project, short: str) -> dict[str, str]:
     return heads
 
 
-def inventory(project: Project, short: str) -> dict[str, str]:
-    """Freeze local targets; independently published remote heads require reconciliation."""
-    pattern = _pattern(short)
+def verify_remote(project: Project, short: str) -> None:
+    """Independently published remote heads require reconciliation."""
     remote = _remote_heads(project, short)
     if remote:
-        raise _blocked("Resolve the unverified card branches on origin before reset: " + ", ".join(sorted(remote)))
-    local = {ref: row[0] for ref, row in project.refs.list_raw(_HEADS).items() if pattern.fullmatch(ref)}
-    _validate(project, short, local)
+        descriptions = ", ".join(f"{ref} at {oid}" for ref, oid in sorted(remote.items()))
+        raise _blocked("Resolve the unverified card branches on origin before reset: " + descriptions)
+
+
+def inventory(project: Project, short: str, *, remote_verified: bool = False,
+              verified_checkout: Path | None = None) -> dict[str, str]:
+    """Freeze local targets after the publication remote has been checked."""
+    pattern = _pattern(short)
+    if not remote_verified:
+        verify_remote(project, short)
+    refs = gitutil.out(project.paths.repo, ["for-each-ref", "--format=%(refname) %(objectname)", _HEADS])
+    local = dict(line.split(" ", 1) for line in refs.splitlines() if pattern.fullmatch(line.split(" ", 1)[0]))
+    _validate(project, short, local, verified_checkout)
     return local
 
 
-def _validate(project: Project, short: str, targets: dict[str, str]) -> None:
+def _validate(project: Project, short: str, targets: dict[str, str], verified_checkout: Path | None = None) -> None:
     pattern = _pattern(short)
     protected = {project.cfg.user_branch, project.cfg.integration_branch, *ibranches.owned(project.refs)}
-    checked_out = {entry.get("branch") for entry in worktrees.worktree_list(project.paths.repo)}
+    checked_out = {entry.get("branch") for entry in worktrees.worktree_list(project.paths.repo)
+                   if verified_checkout is None or entry.get("worktree") != str(verified_checkout)}
     for ref, oid in targets.items():
         branch = ref.removeprefix(_HEADS)
         if not pattern.fullmatch(ref) or branch in protected or not re.fullmatch(r"[a-f0-9]{40}|[a-f0-9]{64}", oid):

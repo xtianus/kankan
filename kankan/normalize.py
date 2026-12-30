@@ -313,6 +313,13 @@ class Normalizer:
     def _one(self, card: Card, entries: dict[str, dict[str, Any]]) -> None:
         if normalization_reset.gated(self.project.refs, card.id):
             return
+        lifecycle = normalization_reset.read(self.project.refs, card.id)
+        if lifecycle is not None and lifecycle[0].started and not entries.get(card.id, {}).get("commented"):
+            return
+        if lifecycle is not None and lifecycle[0].operation is not None:
+            op = lifecycle[0].operation
+            if op.stage == "settled" and card.id not in entries:
+                entries[card.id] = record_stay(self.project.paths, card.id, op.stay_id, commented=True)
         record = self.records.get(card.id)
         if record is not None and record.holder is not None:
             return  # step 1: convergence releases it first

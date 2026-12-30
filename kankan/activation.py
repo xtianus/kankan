@@ -337,6 +337,8 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
         notify.kankan_member_id(project)  # Resolve the account before taking the project lock.
     failure: Optional[Failure] = None
     with project_lock(project.paths):
+        if normalization_reset.gated(project.refs, card_id):
+            return None
         fresh = project.board.card(card_id, LIVE)
         value, record = _read(project, card_id)
         if record is None or value is None or not _mine(record, instance, assignment):
@@ -533,6 +535,16 @@ def finish(project: Project, lease: Lease, record: Record, task: dict[str, Any],
     phases ``phase_label``, listed for every task and merge request card, phase-labels T§2), ``claim`` (the claim
     comment, op-id ``claim-<assignment>``, idempotent) and ``force_start`` (force-start T§5, independent of ``claim``).
     The steps left are written back to the task (here and in the instance state) and returned."""
+    with project_lock(project.paths):
+        _, current = _read(project, record.card)
+        if (normalization_reset.gated(project.refs, record.card) or current is None
+                or current.assignment != record.assignment or current.session != lease.session):
+            return []
+        return _finish_bound(project, lease, record, task, activated)
+
+
+def _finish_bound(project: Project, lease: Lease, record: Record, task: dict[str, Any],
+                  activated: Optional[Activated]) -> list[str]:
     pending = [step for step in task.get("after_lock") or [] if step in AFTER_LOCK_STEPS]
     done: list[str] = []
     for step in pending:

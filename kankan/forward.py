@@ -88,7 +88,7 @@ def poll(launcher: Launcher) -> None:
     try:
         new, newest = project.board.new_comments(card_id, cursor, fresh)
         wanted = notify.answers(project, new, fresh, recheck=True) if new else []
-        attachment_cursor = state.attachment_cursor.get(card_id) or cursor
+        attachment_cursor = max(state.attachment_cursor.get(card_id) or cursor, boundary)
         added, attachment_newest = new_attachments(launcher, card_id, attachment_cursor, fresh)
     except KankanError as err:
         launcher.log("comments_failed", error=err.message)
@@ -120,14 +120,16 @@ def has_new_input(launcher: Launcher, record: Record) -> bool:
             card = project.board.card(card_id, LIVE)
             if card is not None and unheld._ticked(card, waiting[0]):
                 return True
-        cursor = launcher.load().comment_cursor.get(card_id) or ""
+        from kankan import normalization_reset
+        boundary = normalization_reset.historical_boundary(project.refs, card_id)
+        cursor = max(launcher.load().comment_cursor.get(card_id) or "", boundary)
         fresh = max_age(launcher.setting("wait_poll_seconds"))
         new, _ = project.board.new_comments(card_id, cursor, fresh)
         if new and notify.answers(project, new, fresh):
             return True
         card = project.board.card(card_id, fresh)
         members = notify.input_members(project, fresh)
-        after = launcher.load().attachment_cursor.get(card_id) or cursor
+        after = max(launcher.load().attachment_cursor.get(card_id) or cursor, boundary)
         return card is not None and any(att.member_id in members and (att.date or "") > after
                                         for att in card.attachment_items)
     except KankanError as err:

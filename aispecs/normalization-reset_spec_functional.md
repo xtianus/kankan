@@ -1,4 +1,4 @@
-# Normalization resets card state (not implemented)
+# Normalization resets card state
 
 Card [eahXtxJI](https://trello.com/c/eahXtxJI). Changes [workflow F§4.2–§4.3](workflow_spec_functional.md#42-labels), [F§5.1](workflow_spec_functional.md#51-normalization), [F§8](workflow_spec_functional.md#8-implementation-order-and-overlapping-cards), [F§9.8.1](workflow_spec_functional.md#981-the-label), [F§10](workflow_spec_functional.md#10-branches-and-worktrees), [F§12](workflow_spec_functional.md#12-hold) and [F§13.1](workflow_spec_functional.md#131-cards-moved-by-the-user). [renormalize F§2–§5](renormalize_spec_functional.md#2-entering-normalization) still governs ordinary normalization and detection of a return.
 

@@ -64,7 +64,7 @@ def purge(project: Project, card_id: str, short: str, board_id: str, bot_id: str
             try:
                 project.trello.delete_comment(card_id, comment.id)
             except KankanError as err:
-                if (err.data or {}).get("status") not in (401, 403):
+                if (err.data or {}).get("status") != 403:
                     raise
                 obstacles.append(Obstacle("comment", comment.id,
                                           f"{card.url}#comment-{comment.id} by {comment.username or comment.member_id}"))
@@ -76,7 +76,7 @@ def purge(project: Project, card_id: str, short: str, board_id: str, bot_id: str
             try:
                 project.trello.delete_attachment(card_id, item.id)
             except KankanError as err:
-                if (err.data or {}).get("status") not in (401, 403):
+                if (err.data or {}).get("status") != 403:
                     raise
                 obstacles.append(Obstacle("attachment", item.id, item.name))
     finally:

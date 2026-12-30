@@ -1083,8 +1083,10 @@ def retire_publication(paths: Paths, card: str, *, clear: bool = False) -> None:
                 entry["state"] = "dropped"
 
     _change(paths, card, retire)
-    if clear:
-        with file_lock(folder(paths) / f"{card}.lock", timeout=LOCK_SECONDS, what="card cost lock"):
+    with file_lock(folder(paths) / f"{card}.lock", timeout=LOCK_SECONDS, what="card cost lock"):
+        for intent in (folder(paths) / "finishes").glob(f"{card}-*.json"):
+            intent.unlink(missing_ok=True)
+        if clear:
             _path(paths, card).unlink(missing_ok=True)
             _pending_path(paths, card).unlink(missing_ok=True)
 

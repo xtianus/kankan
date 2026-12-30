@@ -1588,6 +1588,22 @@ ACCEPTANCE = {
         20: ("force_start:integration_offers_an_idle_reserved_integrator",
              "force_start:integration_offers_nothing_while_the_reserved_integrator_works"),
     },
+    "normalization-reset": {
+        1: ("normalization_reset:reset_fences_held_record_and_preserves_dirty_checkout",),
+        2: ("normalization_reset:unhold_preserves_comments_and_ticks",),
+        3: ("normalization_reset:authorized_reset_restores_defaults_and_removes_comments",
+            "normalization_cleanup:purge_deletes_bot_attachments_and_preserves_user_attachments"),
+        4: ("normalization_reset:cleanup_resumes_after_manual_departure",
+            "normalization_reset:unhold_preserves_comments_and_ticks"),
+        5: ("normalization_cleanup:purge_reports_refused_comment_then_continues_after_author_removes_it",
+            "normalization_reset:unknown_remote_card_branch_stops_inventory",
+            "normalization_reset:lost_stay_file_keeps_settled_reset_epoch"),
+        6: ("normalization_reset:new_card_does_not_get_a_reset_offer",
+            "normalization_reset:legacy_return_from_done_with_missing_history_stays_held"),
+        7: ("normalization_reset:preserve_offer_names_removed_integration_label",),
+        8: ("normalization_reset:authorized_reset_restores_defaults_and_removes_comments",),
+        9: ("normalization_reset:reset_merge_request_uses_task_defaults_and_routing",),
+    },
 }
 
 SECTIONS = {'agy-harness': 12, 'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
@@ -1599,7 +1615,7 @@ SECTIONS = {'agy-harness': 12, 'release': 8, 'workflow': 15, 'workflowagents': 1
             'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4,
             'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'release-install': 7, 'renormalize': 6, 'usage-reserve': 8,
             'branch-check': 5, 'teamreview-loop': 9, 'force-start': 7, 'card-cost': 8,
-            'question-slots': 4, 'disabled-harness-normalization': 4}
+            'question-slots': 4, 'disabled-harness-normalization': 4, 'normalization-reset': 4}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",

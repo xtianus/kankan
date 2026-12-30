@@ -1065,8 +1065,7 @@ def _read(cycle: Cycle) -> None:
 
 def _normalization_reset(cycle: Cycle) -> None:
     normalization_controller.run(cycle.project, cycle.actor, cycle.snapshot)
-    if cycle.project.cfg.normalization:
-        cycle.refresh()
+    cycle.refresh()
 
 
 def _recovery(cycle: Cycle) -> None:
@@ -1291,7 +1290,8 @@ def _unheld(cycle: Cycle) -> None:
 
 def _phase_cards(cycle: Cycle) -> list[Card]:
     phase_lists = {cycle.project.cfg.lists[phase] for phase in instances.PHASES}
-    return [card for card in cycle.snapshot.cards.values() if card.list_id in phase_lists and not card.closed]
+    return [card for card in cycle.snapshot.cards.values() if card.list_id in phase_lists and not card.closed
+            and not normalization_reset.gated(cycle.project.refs, card.id)]
 
 
 def _label_reports(cycle: Cycle) -> None:
@@ -1353,8 +1353,7 @@ def _branch_reports(cycle: Cycle) -> None:
         record = cycle.records.get(card.id)
         if record is not None and record.held:
             continue
-        kind = record.kind if record is not None else "question" if project.cfg.labels["question"] in card.label_ids \
-            else "merge_request" if workflow.MERGE_REQUEST_MARKER.search(card.desc) else "task"
+        kind = Context(project, cycle.snapshot, cycle.records).kind(card, record)
         condition = view.condition(card.short, record, kind)
         if condition is None:
             continue
@@ -1403,7 +1402,7 @@ def _heading_reports(cycle: Cycle) -> None:
     for card in _phase_cards(cycle):
         record = cycle.records.get(card.id)
         if (record is not None and (record.holder or record.kind != "task")) or question in card.label_ids \
-                or workflow.MERGE_REQUEST_MARKER.search(card.desc):
+                or Context(project, cycle.snapshot, cycle.records).kind(card, record) != "task":
             continue
         parsed = cardsections.parse(card.desc, harnesses, types, named)
         if parsed.valid:
@@ -1715,6 +1714,9 @@ def remove_instance(project: Project, actor: cards.DispatcherActor, name: str, t
     no session of this clone for it (one still starting). The dirty check can post an alert outside the project lock.
     Under that lock, recheck the same instance and dispatcher lease before Git removal and ref deletion, fencing
     new occupation until both complete. A busy snapshot lock defers removal. Without ``tmux`` the session check is skipped."""
+    if name in normalization_reset.retiring_instances(project.refs):
+        return False
+
     def removable() -> Optional[RefValue]:
         value = project.refs.read(instance_ref(name))
         if value is None or instances.held_records(project, name) or instances.liveness(project, name) not in (

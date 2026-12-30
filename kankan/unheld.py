@@ -194,6 +194,10 @@ class Unheld:
             return None
         checklists.ensure_items(project.board, fresh, checklists.USER_COMMANDS, [(checklists.QUESTION_DONE, False)])
         if record is None or value is None:
+            started = normalization_reset.started_op(project.refs, fresh.id, fresh.board_id, fresh.short)
+            if not project.refs.transaction([*cards._verify(self.actor), started]):
+                raise KankanError(Status.NEEDS_RECONCILIATION,
+                                  messages.UNHELD_RECORD_CHANGED.format(card=fresh.id))
             normalize.route_card(project, self.actor, fresh, None, None, "impl")
             return "question_routed"
         empty = None

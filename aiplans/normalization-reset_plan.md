@@ -48,8 +48,10 @@ Checked against `kankan-agents` at `e288d5e` (0.3.64). Use the current normaliza
 - `kankan/destroy.py`
 - `kankan/dispatcher.py`
 - `kankan/forward.py`
+- `kankan/instances.py`
 - `kankan/integrate.py`
 - `kankan/labels.py`
+- `kankan/launcher.py`
 - `kankan/messages.py`
 - `kankan/normalization_cleanup.py`
 - `kankan/normalization_controller.py`
@@ -57,6 +59,7 @@ Checked against `kankan-agents` at `e288d5e` (0.3.64). Use the current normaliza
 - `kankan/normalization_reset.py`
 - `kankan/normalize.py`
 - `kankan/refstore.py`
+- `kankan/skills/kankan-implementation/SKILL.md`
 - `kankan/suitewait.py`
 - `kankan/trello.py`
 - `kankan/unheld.py`

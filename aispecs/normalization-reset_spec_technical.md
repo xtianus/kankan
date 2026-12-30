@@ -1,4 +1,4 @@
-# Normalization resets card state — technical specification (not implemented)
+# Normalization resets card state — technical specification
 
 Implements [normalization-reset F§1–§4](normalization-reset_spec_functional.md). Extends [workflow T§3](workflow_spec_technical.md#3-persistent-state), [T§6](workflow_spec_technical.md#6-normalization), [T§14](workflow_spec_technical.md#14-merge-requests), [T§17](workflow_spec_technical.md#17-branches-and-worktrees), [T§19](workflow_spec_technical.md#19-hold-and-user-moves), and [renormalize T§1–§3](renormalize_spec_technical.md#1-when-a-card-is-normalized).
 

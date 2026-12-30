@@ -320,6 +320,9 @@ def context(name: str, *, project: Optional[Project] = None, key: Optional[str] 
     phase, harness, _ = instances.parse_name(instance)
     lease = Lease(instance=instance, phase=phase, harness=harness, type=str(ref.meta.get("type") or task.get("type")),
                   session=session, ref_oid=ref.oid, fd=-1)
+    from kankan import normalization_reset
+    if normalization_reset.gated(project.refs, str(task["card"])):
+        raise _not_owner(task)
     value, record = _read_record(project, str(task["card"]))
     if value is not None and record is not None and _bound(record, instance, session, task):
         return _partners_checked(name, AgentContext(project, instance, session, lease, task, value, record))
@@ -372,6 +375,10 @@ def _remember(ctx: AgentContext, key: str, value: RefValue) -> None:
 def _still_bound(ctx: AgentContext) -> tuple[RefValue, Record]:
     """Under the project lock: the card's record as it is now, still the binding's (``not_owner`` otherwise). A rerun
     gets the record its first run started from."""
+    from kankan import normalization_reset
+    if normalization_reset.gated(ctx.project.refs, ctx.card_id):
+        raise _not_owner(ctx.task)
+    instances.verify_owner(ctx.project, ctx.instance, ctx.session)
     if ctx.rerun:
         return ctx.value, ctx.record
     value, record = _read_record(ctx.project, ctx.card_id)
@@ -1260,11 +1267,12 @@ def thread(project: Project, comments: Iterable[Comment], *, historical_before: 
     return result
 
 
-def _reviews(project: Project, card: Card, inputs: list[dict[str, Any]], comments: list[dict[str, Any]]
-             ) -> list[dict[str, Any]]:
+def _reviews(project: Project, card: Card, inputs: list[dict[str, Any]], comments: list[dict[str, Any]],
+             historical_before: str = "") -> list[dict[str, Any]]:
     """The review reports kankan attached (``review_<n>.md``), oldest first, with the type of their header line."""
     me = notify.kankan_member_id(project)
-    mine = {att.id for att in card.attachment_items if att.is_upload and att.member_id == me}
+    mine = {att.id for att in card.attachment_items if att.is_upload and att.member_id == me
+            and (not historical_before or (att.date or "") > historical_before)}
     found = []
     for entry in inputs:
         matched = activation.REVIEW_NAME.fullmatch(str(entry.get("name") or ""))
@@ -1412,7 +1420,7 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
         "files": [{"artifact": artifact, "path": file.get("path"), "commit": file.get("commit"),
                    "approved": bool(progress.approved.get(artifact))}
                   for artifact, file in progress.files.items()],
-        "reviews": _reviews(project, card, inputs, active_comments),
+        "reviews": _reviews(project, card, inputs, active_comments, boundary),
         "review_cycle": record.review_cycle, "test_failures": record.test_failures,
         "implementer_type": _implementer_type(project, card, record),
         "handoff": _handoff([comment for comment in comments_raw if comment.date > boundary], record),

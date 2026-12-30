@@ -303,6 +303,9 @@ def transition(project: Project, actor: Actor, card: Card, expect: Optional[RefV
     target = stage_list(cfg, new.stage)
     ref = card_ref(card.id)
     with project_lock(project.paths):
+        from kankan import normalization_reset
+        if normalization_reset.gated(project.refs, card.id):
+            raise KankanError(Status.INELIGIBLE, f"Normalization reset is in progress for {card.short}.")
         fresh = project.board.card(card.id, LIVE)
         current = project.refs.read(ref)
         if current is not None and (expect is None or current.oid != expect.oid):
@@ -327,7 +330,6 @@ def transition(project: Project, actor: Actor, card: Card, expect: Optional[RefV
         oid = project.refs.write_blob(record.to_dict())
         ops = [*_verify(actor), Update(ref, oid, expect.oid) if expect else Create(ref, oid), *extra_ops]
         if kind in {"analysis-complete", "question", "question-done"}:
-            from kankan import normalization_reset
             ops.append(normalization_reset.started_op(project.refs, fresh.id, fresh.board_id, fresh.short))
         if not project.refs.transaction(ops):
             _diagnose(project, actor, card, expect, extra_ops)
