@@ -12,7 +12,8 @@ Delete `tests/test_migrate.py`, `tests/fixtures/v1_board.py`, `tests/fixtures/v1
 
 Apply the per-file removals, unused-import/parameter cleanups, docstring updates and version-3 re-targets of T§2:
 
-- `tests/test_board_version.py`: replace `v1_board`/`REFUSED_V1` with `v3_board`/`REFUSED_V3`, remove the two v1-specific refusal tests, rename and re-target the CLI gate tests to `v3_board` (updating `test_adapter_check_of_a_directory_is_not_a_saved_screen` to `REFUSED_V3`), add `test_version_runs_outside_project` (with `pytest.raises(SystemExit)` and `recorder.calls == []`), and update the module docstring.
+- `tests/test_board_version.py`: replace `v1_board`/`REFUSED_V1` with `v3_board`/`REFUSED_V3`, remove the two v1-specific refusal tests, rename and re-target the CLI gate tests to `v3_board` (updating `test_adapter_check_of_a_directory_is_not_a_saved_screen` to `REFUSED_V3`), add `test_version_runs_outside_project` and `test_help_runs_outside_project` (with `pytest.raises(SystemExit)` and `recorder.calls == []`), retain the generic `--json up` refusal assertions in `test_v3_board_says_upgrade`, and update the module docstring.
+- `tests/test_block_resolve.py`: preserve the blocked-merge `resolve --done` interruption-before-`integrate._resolved` and retry assertions from the deleted `tests/test_migrate.py::test_blocked_merge_worktree_follows_v2_settings` in `test_block_with_merge_creates_blocked_worktree_and_resolve_done`.
 - `tests/test_config.py`: remove `read_v1` tests and `build_v1_board`/`read_v1`/`config` imports, simplify `test_a_configuration_of_another_version_names_the_board_version` and `test_check_registry_reads_the_board_version` to newer board/schema versions only (removing dead v1 branches), and update the docstring.
 - `tests/test_destroy.py` and `tests/test_destroy_gate.py`: remove `test_destroy_on_a_version_1_board`, unused `Path` and `messages` imports, the `v1_config`/`v1_seat_lists` helpers and all version-1 clone/seat-list tests; update docstrings and section heading.
 - `tests/test_dispatcher_crash.py`: rename `test_schema_1_configuration_stops_the_dispatcher_with_fatal_exit` to `test_newer_schema_configuration_stops_the_dispatcher_with_fatal_exit` with `schema=3`, and narrow `test_board_of_another_version_stops_the_dispatcher_with_a1` to `board-version: "3"`.
@@ -55,9 +56,11 @@ Run the focused test modules and acceptance-index test first, run the two `rg` s
 - tests/test_block_resolve.py
 - aispecs/workflowops_spec_functional.md
 - aispecs/workflowops_spec_technical.md
+- aispecs/too-many-lists_spec_functional.md
 - aispecs/too-many-lists_spec_technical.md
 - aispecs/up-short-syntax_spec_technical.md
 - aispecs/status-settings_spec_technical.md
+- aispecs/version-bump_spec_functional.md
 - docs/developer-manual.md
 - aiknowledge/testing.md
 - aispecs/v1-board-tests_spec_functional.md
