@@ -4,7 +4,7 @@ Card [`U2hD3ZtS`](https://trello.com/c/U2hD3ZtS). The companion technical specif
 
 ## 1. Purpose and scope
 
-With the default polling intervals, kankan notices new cards within about a minute and replies or card changes within about 20 seconds. **Turbo mode** halves all four Trello board polling intervals so kankan reacts twice as fast while a user is actively working on the board, without shortening timeouts (such as the fast-poll window) or local harness checks.
+With the default polling intervals, kankan notices new cards within about a minute and replies or card changes within about 20 seconds. **Turbo mode** reduces all four Trello board polling intervals to one third (rounded down to whole seconds, minimum 1 second) so kankan reacts roughly three times as fast while a user is actively working on the board, without shortening timeouts (such as the fast-poll window) or local harness checks.
 
 Turbo mode is on by default. To stay within Trello's rate limits without manual tuning:
 - as soon as Trello returns a rate limit on any request, kankan turns turbo mode off automatically and comments the reason on the `Global Commands` card;
@@ -13,7 +13,7 @@ Turbo mode is on by default. To stay within Trello's rate limits without manual 
 It changes:
 - [global-pause F§2](global-pause_spec_functional.md#2-the-global-commands-card): a new item on `Global Commands` and its description (updating its default reaction-time wording);
 - [operations F§2.1](workflowops_spec_functional.md#21-kankan-init), [F§2.5](workflowops_spec_functional.md#25-workflow-customization), [F§4](workflowops_spec_functional.md#4-kankan-doctor), [F§6](workflowops_spec_functional.md#6-board-reader), [F§8](workflowops_spec_functional.md#8-errors-and-recovery) and [F§9.1](workflowops_spec_functional.md#91-user-commands): two new settings under `Board polling`, `Global Commands` card description in `init`/`doctor`, effective reaction times while turbo mode is active, HTTP 429 handling, and what `kankan status` shows;
-- [fast-poll F§3, F§4, F§6 and F§7](fast-poll_spec_functional.md#4-what-a-window-changes): effective fast-poll interval while turbo mode is active (default 1.5 s instead of 3 s);
+- [fast-poll F§3, F§4, F§6 and F§7](fast-poll_spec_functional.md#4-what-a-window-changes): effective fast-poll interval while turbo mode is active (default 1 s instead of 3 s);
 - [trello-power-up F§2–§3](trello-power-up_spec_functional.md#2-one-write-probe): optional passive board-presence signal from the kankan Power-Up;
 - [`aispecs/kanban_requirements.md`](kanban_requirements.md) (updated with the implementation for board-level Power-Up data and activity reads);
 - the [user manual](../docs/user-manual.md) and [developer manual](../docs/developer-manual.md#10-trello-power-up).
@@ -29,7 +29,7 @@ Two settings are added to the `Board polling` section of `kankan.tune` ([operati
 
 **How `turbo_mode` interacts with `Global Commands`.** kankan keeps a remembered board choice (default: enabled, changed to disabled by a user untick or a Trello rate limit) separately from the `turbo_mode` ceiling:
 - When `turbo_mode=yes` (the default), turbo mode is permitted and the `Enable turbo mode` item on `Global Commands` controls the board choice. When kankan first creates the item (on a new board or after an upgrade), it is created ticked.
-- When `turbo_mode=no`, turbo mode is disabled even on an existing board: kankan immediately stops halving polling intervals and keeps `Enable turbo mode` unticked and inactive (`🔴`), preserving the remembered board choice. If a board is first initialized while `turbo_mode=no`, the item is created unticked (`🔴`) and the initial remembered board choice is enabled.
+- When `turbo_mode=no`, turbo mode is disabled even on an existing board: kankan immediately returns polling intervals to their configured values and keeps `Enable turbo mode` unticked and inactive (`🔴`), preserving the remembered board choice. If a board is first initialized while `turbo_mode=no`, the item is created unticked (`🔴`) and the initial remembered board choice is enabled.
 - While `turbo_mode=no`, if a board member ticks `Enable turbo mode`, kankan unticks it and posts at most **one** plain comment (no mention) on `Global Commands` per distinct user tick, naming the properties file that sets `turbo_mode=no`. Retries of a failed untick, subsequent polls before the untick lands, and restarts never post a duplicate comment for the same tick; a later deliberate tick after kankan unticked the item receives a new comment. A rejected tick while `turbo_mode=no` does not change the remembered board choice (changing a disabled board choice to enabled requires switching `turbo_mode` to `yes` first).
 - When `turbo_mode` changes from `no` back to `yes`, kankan restores the remembered board choice onto the checkbox:
   - if the remembered choice is disabled (manually unticked or disabled by a Trello rate limit), the item stays unticked (`🔴`);
@@ -41,7 +41,7 @@ A change to either setting applies from kankan's next cycle without restarting k
 
 `kankan init` creates the `Global Commands` card with its updated description, and the `Commands` checklist gets the new item once kankan runs (just as for the other `Global Commands` items, [global-pause F§2](global-pause_spec_functional.md#2-the-global-commands-card)). The item is created **first** in `Commands`, before the per-harness `pause` and `reserve` items. Its text carries a coloured indicator showing whether turbo mode is **currently active**:
 
-- ☑ `Enable turbo mode 🟢` — enabled and currently active (board polling intervals are halved);
+- ☑ `Enable turbo mode 🟢` — enabled and currently active (board polling intervals are reduced to one third);
 - ☑ `Enable turbo mode 🔴` — enabled by the user, currently paused due to user inactivity (board polling is at normal intervals and resumes automatically on the next user interaction);
 - ☐ `Enable turbo mode 🔴` — disabled (unticked by the user, automatically disabled by a Trello rate limit, or disabled by `turbo_mode=no`).
 
@@ -60,20 +60,20 @@ A change to either setting applies from kankan's next cycle without restarting k
 
 ## 4. What turbo mode changes
 
-While turbo mode is **active** (`Enable turbo mode 🟢`), kankan halves the four Trello **Board polling** intervals, with a **1-second floor**:
+While turbo mode is **active** (`Enable turbo mode 🟢`), kankan reduces the four Trello **Board polling** intervals to **one third of their configured value, rounded down to whole seconds, with a 1-second minimum**:
 
-| Setting | Default | Effective in turbo mode (default) | Effective minimum (at current setting minimum) |
+| Setting | Default | Effective in turbo mode (default) | Effective minimum |
 |---|---|---|---|
-| `poll_seconds` | 60 s | 30 s | 2.5 s (setting min 5 s) |
-| `wait_poll_seconds` | 20 s | 10 s | 2.5 s (setting min 5 s) |
-| `settings_poll_seconds` | 20 s | 10 s | 2.5 s (setting min 5 s) |
-| `fast_poll_seconds` | 3 s | 1.5 s | 1 s (setting min 1 s; floor 1 s) |
+| `poll_seconds` | 60 s | 20 s | 1 s (setting min 5 s) |
+| `wait_poll_seconds` | 20 s | 6 s | 1 s (setting min 5 s) |
+| `settings_poll_seconds` | 20 s | 6 s | 1 s (setting min 5 s) |
+| `fast_poll_seconds` | 3 s | 1 s | 1 s (setting min 1 s) |
 
-For any configured value `V` of these four settings, the effective polling interval while turbo mode is active is `max(1, V / 2)` seconds. Both the polling schedules (new cards, waiting-agent replies, held-card checks, setting-card checks, fast-poll checks, dispatcher cycles) and the corresponding board reaction freshness windows use the halved values.
+For any configured value `V` of these four settings, the effective polling interval while turbo mode is active is `max(1, floor(V / 3))` seconds (for example `20` s becomes `6` s, `10` s becomes `3` s, `5` s becomes `1` s, and `1` s stays `1` s). Both the polling schedules (new cards, waiting-agent replies, held-card checks, setting-card checks, fast-poll checks, dispatcher cycles) and the corresponding board reaction freshness windows use the reduced values.
 
 **Interaction with open fast-poll windows.**
-- The fast-poll window duration (`fast_window_seconds`, 60 s default) and the fast-poll late-activity threshold (`fast_window_seconds + settings_poll_seconds + wait_poll_seconds`, using the configured values, [fast-poll F§3](fast-poll_spec_functional.md#3-opening-and-keeping-the-window-open)) are **not** halved.
-- If turbo mode activates, pauses or disables while a fast-poll window is already open, the window keeps its remaining duration while its check interval switches between the halved and configured `fast_poll_seconds`.
+- The fast-poll window duration (`fast_window_seconds`, 60 s default) and the fast-poll late-activity threshold (`fast_window_seconds + settings_poll_seconds + wait_poll_seconds`, using the configured values, [fast-poll F§3](fast-poll_spec_functional.md#3-opening-and-keeping-the-window-open)) are **not** reduced.
+- If turbo mode activates, pauses or disables while a fast-poll window is already open, the window keeps its remaining duration while its check interval switches between the reduced and configured `fast_poll_seconds`.
 
 **Not affected by turbo mode:**
 - all timeouts and durations, including `fast_window_seconds`, `trello_timeout`, the 10-second setting-card settle delay, `idle_ready_minutes`, `idle_exit_minutes`, `screen_blocked_minutes`, `ready_settle_seconds`, `harness_ready_seconds`, `write_quiet_seconds`, `teamreview_timeout_minutes`, `partner_timeout_minutes`, `login_attempt_minutes`, `login_probe_seconds`, `alert_min_interval_minutes`, `test_timeout`, and the suite-warden turn durations;
@@ -85,7 +85,7 @@ State changes take effect across all running processes of the project (dispatche
 ## 5. Automatic disable on Trello rate limit
 
 **Trigger.** As soon as Trello returns a rate-limit response (HTTP 429) to **any** request made by kankan for the project (from the dispatcher, any launcher, or any kankan command other than `kankan destroy`) — even if kankan's subsequent retry succeeds — and the remembered board choice is enabled (whether turbo mode is currently active `🟢` or paused for inactivity `🔴`, with `turbo_mode=yes`):
-1. kankan disables turbo mode immediately across all processes of the project, returning all polling intervals to their configured (non-halved) values right away, and durably records the disable event with a pending board untick and notification.
+1. kankan disables turbo mode immediately across all processes of the project, returning all polling intervals to their configured values right away, and durably records the disable event with a pending board untick and notification.
 2. Once the dispatcher runs (and after waiting out any `Retry-After` requested by Trello), kankan unticks `Enable turbo mode`, updates its text to `Enable turbo mode 🔴`, and posts **one** notifying comment on `Global Commands` explaining why turbo mode was disabled.
 
 **Comment content and security.** The comment includes:
@@ -134,11 +134,11 @@ kankan combines two sources of user activity and uses the most recent qualifying
 - **Start and enabling:** When `Enable turbo mode` is first created ticked (when kankan runs on a new board or after an upgrade) or when the user ticks it, the last activity time is set to that moment, so turbo mode starts active (`🟢`) for a full `turbo_idle_minutes` window.
 - **Event time vs. observation time:** Board-action recency is judged by the action's own timestamp, not merely when kankan happened to notice it. An old action posted while kankan was stopped that is already at least `turbo_idle_minutes` old never briefly wakes turbo mode.
 - **Pausing on inactivity:** Once `turbo_idle_minutes` have elapsed since the latest qualifying user activity, turbo mode pauses automatically:
-  - board polling returns to the normal (non-halved) intervals;
+  - board polling returns to the configured (normal) intervals;
   - `Enable turbo mode` remains **ticked**, and its text changes to `Enable turbo mode 🔴`;
   - no comment is posted.
 - **Resuming on user interaction:** When kankan observes a qualifying user activity younger than `turbo_idle_minutes` (a non-kankan board action or a fresh Power-Up board/card-open timestamp), within one normal poll:
-  - turbo mode becomes active again (polling intervals are halved);
+  - turbo mode becomes active again (polling intervals are reduced to one third);
   - `Enable turbo mode` text changes back to `Enable turbo mode 🟢`;
   - no comment is posted.
 - **Restarts and startup reconciliation:** The last activity time persists across restarts. When kankan starts again, it reconciles against the latest available board activity (including recent actions or Power-Up opens that occurred while kankan was stopped):
@@ -172,8 +172,8 @@ When kankan is stopped, `kankan status` recomputes active vs. idle-paused elapse
 
 ## 9. Acceptance tests
 
-1. **Default enabled on new board and upgrade:** On a fresh `kankan init`, `Global Commands` is created with the updated description (and no items yet); once kankan starts (`kankan up`), `Enable turbo mode 🟢` appears ticked at the top of `Commands` and effective polling intervals are halved (`poll_seconds` 30 s, `wait_poll_seconds` 10 s, `settings_poll_seconds` 10 s, `fast_poll_seconds` 1.5 s), while `fast_window_seconds` stays 60 s and `login_poll_minutes` stays 2 min. Upgrading an existing board and starting kankan adds the ticked item automatically; `kankan doctor` updates the card description and both properties files (and writes nothing in report-only mode). Invalid values of `turbo_mode` or `turbo_idle_minutes` fall back to defaults and are reported by `kankan doctor` and `kankan status`.
-2. **Minimum floor, timeouts and open fast-poll windows:** With `fast_poll_seconds=1` and turbo mode active, the fast-poll interval stays 1 s (never 0.5 s); with `poll_seconds=5`, it becomes 2.5 s. With `fast_window_seconds=60`, a fast-poll window still lasts 60 s after noticed activity, and its late-activity threshold still uses the configured polling intervals. If turbo mode pauses or disables while a fast-poll window is open, the window keeps its remaining duration while its check interval returns to the non-halved `fast_poll_seconds`.
+1. **Default enabled on new board and upgrade:** On a fresh `kankan init`, `Global Commands` is created with the updated description (and no items yet); once kankan starts (`kankan up`), `Enable turbo mode 🟢` appears ticked at the top of `Commands` and effective polling intervals are reduced to one third, floored with a 1 s minimum (`poll_seconds` 20 s, `wait_poll_seconds` 6 s, `settings_poll_seconds` 6 s, `fast_poll_seconds` 1 s), while `fast_window_seconds` stays 60 s and `login_poll_minutes` stays 2 min. Upgrading an existing board and starting kankan adds the ticked item automatically; `kankan doctor` updates the card description and both properties files (and writes nothing in report-only mode). Invalid values of `turbo_mode` or `turbo_idle_minutes` fall back to defaults and are reported by `kankan doctor` and `kankan status`.
+2. **Minimum floor, timeouts and open fast-poll windows:** With `fast_poll_seconds=1` or `fast_poll_seconds=2` and turbo mode active, the fast-poll interval stays 1 s; with `poll_seconds=5`, it becomes 1 s; with `poll_seconds=10`, it becomes 3 s. With `fast_window_seconds=60`, a fast-poll window still lasts 60 s after noticed activity, and its late-activity threshold still uses the configured polling intervals. If turbo mode pauses or disables while a fast-poll window is open, the window keeps its remaining duration while its check interval returns to the configured `fast_poll_seconds`.
 3. **Manual toggle on `Global Commands`:** Unticking `Enable turbo mode 🟢` turns turbo mode off within one cycle (`Enable turbo mode 🔴`, unticked; normal polling intervals restored; survives restart). Ticking it again turns turbo mode back on (`Enable turbo mode 🟢`, active).
 4. **Config live ceiling (`turbo_mode=no`) and restoration:** With `Enable turbo mode 🟢` ticked and recent user activity, setting `turbo_mode=no` in `kankan.tune/config.local.properties` disables turbo mode on the next cycle and unticks the item (`Enable turbo mode 🔴`). Ticking the item on the board while `turbo_mode=no` causes kankan to untick it and post one plain comment (no mention) naming `kankan.tune/config.local.properties`; failed untick retries, subsequent polls and restarts do not duplicate that comment, while a second deliberate tick after unticking posts one new comment. Changing `turbo_mode` back to `yes` (or removing the line) while still within `turbo_idle_minutes` restores `☑ Enable turbo mode 🟢`; changing it back after more than `turbo_idle_minutes` of inactivity restores `☑ Enable turbo mode 🔴` (ticked and paused).
 5. **Config ceiling respects prior user untick / rate-limit disable and fresh boards:** If the user had manually unticked `Enable turbo mode` (or a rate limit had disabled it), setting `turbo_mode=no` and later back to `yes` leaves `Enable turbo mode 🔴` unticked (and a rejected tick while `turbo_mode=no` does not change that remembered disabled choice). On a board started with `turbo_mode=no`, the item is created unticked (`🔴`), and later changing `turbo_mode` to `yes` enables it.
@@ -198,7 +198,7 @@ When kankan is stopped, `kankan status` recomputes active vs. idle-paused elapse
 - Allowing the Power-Up to tick or untick `Enable turbo mode` directly via Trello OAuth / REST API authorization.
 - Tracking arbitrary mouse or keyboard events on `trello.com` (impossible from a cross-origin Power-Up iframe).
 - Automatically re-enabling turbo mode after a Trello rate limit without user action.
-- Halving non-Trello intervals (`login_poll_minutes`, background harness usage refresh) or any timeouts (`fast_window_seconds`, `trello_timeout`, etc.).
+- Shortening non-Trello intervals (`login_poll_minutes`, background harness usage refresh) or any timeouts (`fast_window_seconds`, `trello_timeout`, etc.).
 - Per-phase or per-card turbo mode settings.
 
 ## 11. Decisions
@@ -212,7 +212,7 @@ When kankan is stopped, `kankan status` recomputes active vs. idle-paused elapse
 | Both kankan-side inactivity detection (board actions) and optional Power-Up passive board/card-open presence signal (shared board-level timestamp without OAuth, read by kankan) | Investigation & User, 2026-12-30 (Q1) |
 | Keep `Enable turbo mode` ticked during inactivity pause, and show live active/inactive state via `🟢` / `🔴` icon on the item text (and in `kankan status`) | User, 2026-12-30 (Q2) |
 | `turbo_mode` in `kankan.tune` acts as a live ceiling/override (`no` disables even on an existing board; `yes` lets `Global Commands` control it, defaulting to ticked) | User, 2026-12-30 (Q3) |
-| Halve only the four Trello `Board polling` settings (`poll_seconds`, `wait_poll_seconds`, `settings_poll_seconds`, `fast_poll_seconds`) with a 1 s floor; leave local harness checks and all timeouts unchanged | User, 2026-12-30 (Q4) |
+| Reduce the four Trello `Board polling` settings (`poll_seconds`, `wait_poll_seconds`, `settings_poll_seconds`, `fast_poll_seconds`) to one third, floored to whole seconds with a 1 s minimum (`max(1, floor(V / 3))`); leave local harness checks and all timeouts unchanged | User, 2026-12-30 (Q4 & functional review) |
 | Trigger auto-disable on the first HTTP 429 response from Trello (even if a retry succeeds), stay disabled until user re-ticks, and post a notifying comment mentioning admins | User, 2026-12-30 (Q5) |
 | Place `Enable turbo mode` first in `Commands` on `Global Commands`, and preserve remembered board choice separately from `turbo_mode=no` → `yes` config flips (evaluating inactivity on restore) | Proposed in this specification |
 | Power-Up updates timestamp only on user-driven board/card opens (throttled to at most once per 30 s, never on an unattended background timer), with clock-skew clamping | Proposed in this specification |
