@@ -1,5 +1,5 @@
 """The schema-2 test fixtures (plan Task 7): ``bind_project`` with the minimal v2 ``Config``/``Project``, the fake
-agent's instance scenarios, retirement notice and ``{turn}`` lookup, the version-1 board fixture and the v2 wrapper."""
+agent's instance scenarios, retirement notice and ``{turn}`` lookup, and the v2 wrapper."""
 import json
 import os
 import subprocess
@@ -133,10 +133,10 @@ def test_config_round_trip_and_refusals(git_repo, fake_trello, monkeypatch):
     assert load_config(project.paths) == cfg and set(json.loads(path.read_text())) == CONFIG_KEYS
     raw["credentials_keys"] = None
     assert Config.from_dict(raw).credentials_keys is None
-    for change in ({"schema": None}, {"schema": 1}, {"lists": {**raw["lists"], "review": None}},
+    for change in ({"schema": 3}, {"lists": {**raw["lists"], "review": None}},
                    {"labels": {k: v for k, v in raw["labels"].items() if k != "question"}},
                    {"normalization": "yes"}, {"lists": {**raw["lists"], "normalization": raw["lists"]["done"]}}):
-        bad = {k: v for k, v in {**raw, **change}.items() if v is not None or k != "schema"}
+        bad = {**raw, **change}
         path.write_text(json.dumps(bad))
         with pytest.raises(KankanError) as err:
             load_config(project.paths)
@@ -267,59 +267,3 @@ def test_v2_wrapper_runs_v2_commands(git_repo, tmp_path):
     assert data["ok"] is True and data["data"]["skill"] == "kankan-review"  # a v0.2-only command
     result = subprocess.run(["kankan", "--help"], capture_output=True, text=True, cwd=git_repo, env=env, timeout=60)
     assert "usage: kankan" in result.stdout
-
-
-# ---------------------------------------------------------------------- the version-1 board
-
-def test_v1_board_fixture(git_repo, fake_trello, monkeypatch):
-    from kankan.refstore import card_ref, seat_ref
-    from tests.fixtures.v1_board import build_v1_board
-    board = build_v1_board(git_repo, fake_trello, monkeypatch)
-    project, cfg = board.project, board.project.cfg
-    assert "schema" not in json.loads((project.paths.kankan_dir / "config.json").read_text())
-    names = board_lists(fake_trello, cfg.board_id)
-    assert names == ["kk: Backlog", "kk: Done", "kk: Blocked", "kk: Q&A",
-                     *[f"kk: {seat} · {suffix}" for seat in ("claude-1", "codex-1")
-                       for suffix in ("In Progress", "Implemented", "Review")], "kk: kankan"]
-    assert "board-version" not in registry_block(fake_trello.state["boards"][cfg.board_id]["desc"])
-    settings = [card["name"] for card in fake_trello.state["cards"].values() if card["idList"] == cfg.settings_list]
-    assert {"Implementation Agents", "Review Agents", "Q&A Agents", "Instructions", "Alerts"} <= set(settings)
-    assert set(cfg.seats) == set(board.seats) == {"claude-1", "codex-1", "claude-qa"}
-    # the cards, where their records say
-    lists = {role: fake_trello.state["cards"][card_id]["idList"] for role, card_id in board.cards.items()}
-    backlog = sorted((card for card in fake_trello.state["cards"].values() if card["idList"] == cfg.backlog),
-                     key=lambda card: card["pos"])
-    assert [card["id"] for card in backlog] == [board.cards["backlog_1"], board.cards["backlog_2"]]
-    assert lists["qa"] == cfg.qa_list and lists["done"] == cfg.done
-    assert project.refs.read(card_ref(board.cards["done"])) is None
-    expected = {"implemented": ("implemented", None, cfg.seats["claude-1"].implemented),
-                "in_progress": ("impl", "codex-1", cfg.seats["codex-1"].in_progress),
-                "review": ("review", "claude-1", cfg.seats["claude-1"].review),
-                "blocked": ("parked", None, cfg.blocked)}
-    for role, (phase, owner, list_id) in expected.items():
-        meta = project.refs.read(card_ref(board.cards[role])).meta
-        assert (meta["phase"], meta.get("owner"), meta["schema"], lists[role]) == (phase, owner, 1, list_id), role
-        assert meta["branch"] == board.branches[role]
-        assert gitutil.out(git_repo, ["rev-parse", f"{board.branches[role]}~1"]) == \
-            gitutil.out(git_repo, ["rev-parse", "kankan-agents"])
-    assert project.refs.read(card_ref(board.cards["implemented"])).meta["implementer_type"] == "claude"
-    assert project.refs.read(card_ref(board.cards["blocked"])).meta["cause"] == "block"
-    # quiescent: seat refs, state files and worktrees left behind by stopped seats, no flock held
-    for seat in ("claude-1", "codex-1"):
-        assert project.refs.read(seat_ref(seat)) is not None
-        assert project.paths.seat_worktree(seat).is_dir()
-        assert json.loads((project.paths.seats_dir / f"{seat}.state.json").read_text())["stop_requested"] is False
-
-
-def test_v1_board_fixture_without_seat_refs_or_held_cards(git_repo, fake_trello, monkeypatch):
-    from kankan.refstore import card_ref, seat_ref
-    from tests.fixtures.v1_board import build_v1_board
-    board = build_v1_board(git_repo, fake_trello, monkeypatch, seat_refs=False, held=False)
-    project, cfg = board.project, board.project.cfg
-    assert all(project.refs.read(seat_ref(seat)) is None for seat in ("claude-1", "codex-1"))
-    # no record has an owner (operations technical §3 step 1), the cards stay in the seats' lists
-    for role, list_id in (("in_progress", cfg.seats["codex-1"].in_progress), ("review", cfg.seats["claude-1"].review)):
-        assert project.refs.read(card_ref(board.cards[role])) is None
-        assert fake_trello.state["cards"][board.cards[role]]["idList"] == list_id
-        assert gitutil.out(git_repo, ["rev-parse", "--verify", board.branches[role]])
-    assert project.refs.read(card_ref(board.cards["implemented"])) is not None

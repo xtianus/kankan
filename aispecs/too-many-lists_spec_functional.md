@@ -41,7 +41,7 @@ Agents and running instances never create lists, so they are not affected.
 
 1. `kankan init` on a board where Trello refuses to create a list with `BOARD_TOO_MANY_LISTS` exits with status 14 and a message starting with `Too many lists in board` that names the list and mentions archived lists; the message contains neither `refused the credentials` nor `--reauth`. Once the board accepts new lists, running `init` again creates the missing lists without duplicating the ones created before.
 2. `kankan doctor` repairing a deleted workflow list on such a board exits with status 14 and the same message; `doctor --no-fix` on that board reports the missing list as today, without the error.
-3. `kankan migrate` of a version-1 board whose second list creation is refused with `BOARD_TOO_MANY_LISTS` exits with status 14 before moving any card or writing the new board version; run again once the board has room, it reuses the list already created and completes.
+3. Retired: the version-1 board checks are no longer required (see [v1-board-tests F§1](v1-board-tests_spec_functional.md#1-goal-and-scope)).
 4. Unchanged behaviour for other refusals: an invalid token gives `Trello refused the credentials (401) …` with status `config_error`; `init` on a board the account cannot read (401) gives the same message as today; a 403 for another reason while `init` creates a list gives `Trello refused the credentials (403) …` with status `config_error`; `kankan destroy` on a board it cannot read still offers only local cleanup.
 
 ## 6. Out of scope
