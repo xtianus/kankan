@@ -43,15 +43,33 @@ def _started(project: Project, card: Card, record: cards.Record | None,
         return True
     phases = {project.cfg.lists[key] for key in ("analysis", "impl", "review", "integration")}
     done = project.cfg.lists["done"]
+    tracked = phases | {done}
     uncertain = False
-    for move in project.board.list_move_history(card.id):
+    last_list: str | None = None
+    last_user_only = False
+    for move in reversed(project.board.list_move_history(card.id)):
         before, after = move.data.get("listBefore"), move.data.get("listAfter")
         if not isinstance(before, dict) or not isinstance(after, dict):
+            last_list = None
+            last_user_only = False
             continue
-        if before.get("id") in phases and after.get("id") in phases | {done} and move.member_id == bot_id:
+        before_id, after_id = before.get("id"), after.get("id")
+        if not isinstance(before_id, str) or not isinstance(after_id, str):
+            last_list = None
+            last_user_only = False
+            continue
+        if before_id in phases and after_id in tracked and move.member_id == bot_id:
             return True
-        if before.get("id") == done or after.get("id") == done:
+        if before_id == done or after_id == done:
             uncertain = True
+        if before_id in tracked and (before_id != last_list or not last_user_only):
+            uncertain = True
+        if after_id in tracked:
+            from_safe = before_id not in tracked or (before_id == last_list and last_user_only)
+            last_user_only = move.member_id != bot_id and after_id != done and from_safe
+        else:
+            last_user_only = True
+        last_list = after_id
     if uncertain:
         from kankan import integrate
         targets = {project.cfg.integration_branch, *ibranches.owned(project.refs)}
@@ -112,7 +130,9 @@ def _departed(project: Project, card: Card, boundary: str) -> bool:
 
 def _remove_labels(project: Project, card: Card, keep_question: bool) -> None:
     targets = labels.reset_label_ids(project, card, include_exempt=not keep_question)
-    labels.clear_reset_labels(project, card, label_ids=[item for item in targets if item != project.cfg.labels["hold"]])
+    if keep_question:
+        targets = [item for item in targets if item != project.cfg.labels["hold"]]
+    labels.clear_reset_labels(project, card, label_ids=targets)
 
 
 def _setup(project: Project, actor: cards.DispatcherActor, state: Lifecycle, value: RefValue,
@@ -189,15 +209,30 @@ def _cleanup(project: Project, actor: cards.DispatcherActor, state: Lifecycle, v
         return
     if blocked.exists():
         gitutil.run(project.paths.repo, ["worktree", "remove", "--force", str(blocked)], timeout=15)
-    recovery = operation.data.get("recovery")
-    if recovery is not None:
-        saved = project.paths.worktree_root / "normalization-recovery" / f"{card.short}-{operation.operation_id}"
-        if saved != Path(recovery["destination"]):
+    recovery_root = (project.paths.worktree_root / "normalization-recovery").resolve()
+    combined: dict[str, dict[str, Any]] = {}
+    for entry in state.recovery_checkouts:
+        combined[entry["destination"]] = entry
+    current_recovery = operation.data.get("recovery")
+    if current_recovery is not None:
+        expected_dest = project.paths.worktree_root / "normalization-recovery" / f"{card.short}-{operation.operation_id}"
+        if Path(current_recovery["destination"]) != expected_dest:
             raise KankanError(Status.NEEDS_RECONCILIATION, "Reset recovery path does not match the journal.")
-        if saved.exists():
+        cur_entry = {"destination": current_recovery["destination"], "tip": current_recovery["tip"],
+                     "identity": list(current_recovery["identity"])}
+        prior = combined.get(cur_entry["destination"])
+        if prior is not None and (prior["tip"] != cur_entry["tip"] or prior["identity"] != cur_entry["identity"]):
+            raise KankanError(Status.NEEDS_RECONCILIATION, "The saved reset worktree journal conflicts.")
+        combined[cur_entry["destination"]] = cur_entry
+    for entry in combined.values():
+        saved = Path(entry["destination"])
+        if (not saved.is_absolute() or ".." in saved.parts or saved.parent.resolve() != recovery_root
+                or not saved.name.startswith(f"{card.short}-")):
+            raise KankanError(Status.NEEDS_RECONCILIATION, "Reset recovery path does not match the journal.")
+        if saved.exists() or saved.is_symlink():
             if (not worktrees.registered_linked(project.paths.repo, saved)
-                    or worktrees.recovery_identity(saved) != tuple(recovery["identity"])
-                    or not worktrees.detached(saved) or gitutil.rev(saved, "HEAD") != recovery["tip"]):
+                    or worktrees.recovery_identity(saved) != tuple(entry["identity"])
+                    or not worktrees.detached(saved) or gitutil.rev(saved, "HEAD") != entry["tip"]):
                 raise KankanError(Status.NEEDS_RECONCILIATION, "The saved reset worktree changed.")
             gitutil.run(project.paths.repo, ["worktree", "remove", "--force", str(saved)], timeout=15)
     normalization_git.delete_inventory(project, card.short, operation.data["targets"])
@@ -216,12 +251,19 @@ def _cleanup(project: Project, actor: cards.DispatcherActor, state: Lifecycle, v
     fresh = project.board.card(card.id, LIVE)
     if fresh is None or fresh.closed or fresh.board_id != state.board:
         return
+    ignored_questions = sorted({
+        found.id
+        for checklist in fresh.checklists
+        if checklist.name == checklists.USER_COMMANDS
+        for found in checklist.items
+        if found.name.strip() == checklists.QUESTION_DONE and found.id != item_id
+    })
     item = checklists.find_by_id(fresh, item_id)
     if item is not None:
         project.trello.delete_check_item(item[0].id, item_id, card_id=card.id)
     _remove_labels(project, fresh, keep_question=False)
     costs.retire_publication(project.paths, card.id, clear=True)
-    _advance(project, actor, state, value, operation, "finalizing")
+    _advance(project, actor, state, value, operation, "finalizing", ignored_question_items=ignored_questions)
 
 
 def _complete(project: Project, actor: cards.DispatcherActor, state: Lifecycle, value: RefValue,
@@ -252,9 +294,14 @@ def _complete(project: Project, actor: cards.DispatcherActor, state: Lifecycle, 
         entries.pop(card.id, None)
     normalize.save(project.paths, entries)
     settled = replace(operation, stage="settled", data={})
-    _write(project, actor, replace(state, started=False, operation=settled,
-                                   retained_branch=None if fresh_start else state.retained_branch,
-                                   historical_before=None if fresh_start else state.historical_before), value)
+    _write(project, actor, replace(
+        state, started=False, operation=settled,
+        retained_branch=None if fresh_start else state.retained_branch,
+        historical_before=None if fresh_start else state.historical_before,
+        recovery_checkouts=[] if fresh_start else list(state.recovery_checkouts),
+        ignored_question_items=(list(operation.data.get("ignored_question_items", []))
+                                if fresh_start else list(state.ignored_question_items)),
+        remote_confirmations=[] if fresh_start else list(state.remote_confirmations)), value)
 
 
 def _retire(project: Project, operation: Operation) -> None:
@@ -303,7 +350,7 @@ def _checkout_data(project: Project, holder: str, card: Card, ident: str, data: 
         raise KankanError(Status.NEEDS_RECONCILIATION, f"Cannot verify the worktree tip of {holder}.")
     destination = project.paths.worktree_root / "normalization-recovery" / f"{card.short}-{ident}"
     return {"source": str(source), "destination": str(destination), "branch": branch,
-            "tip": tip, "identity": worktrees.recovery_identity(source)}
+            "tip": tip, "identity": list(worktrees.recovery_identity(source))}
 
 
 def _admit(project: Project, actor: cards.DispatcherActor, card: Card,
@@ -326,8 +373,7 @@ def _admit(project: Project, actor: cards.DispatcherActor, card: Card,
             return
     elif not current[0].started:
         return
-    if record is not None and (cards.reassigning(record)
-                               or (record.stage == "normalization" and (record.handoff or record.merge_request))):
+    if record is not None and (cards.reassigning(record) or normalization_reset.ordinary_entry(record)):
         return
     ident = secrets.token_hex(8)
     holder = record.holder if record is not None else None
@@ -350,9 +396,13 @@ def _admit(project: Project, actor: cards.DispatcherActor, card: Card,
     if record is not None and record.branch:
         previous = {"branch": record.branch, "integration_branch": record.integration_branch,
                     "label_snapshot": record.label_snapshot}
-    state = Lifecycle(card.id, card.board_id, card.short, True, Operation(ident, ident, "setting_up", data),
-                      normalization_reset.request_marker(card.desc), previous,
-                      max([card.last_activity, *(item.date for item in project.board.live_comment_inventory(card.id))]))
+    state = Lifecycle(
+        card.id, card.board_id, card.short, True, Operation(ident, ident, "setting_up", data),
+        normalization_reset.request_marker(card.desc), previous,
+        max([card.last_activity, *(item.date for item in project.board.live_comment_inventory(card.id))]),
+        recovery_checkouts=list(current[0].recovery_checkouts) if current is not None else [],
+        ignored_question_items=list(current[0].ignored_question_items) if current is not None else [],
+        remote_confirmations=list(current[0].remote_confirmations) if current is not None else [])
     extra: list[Op] = [Delete(card_ref(card.id), value.oid)] if value is not None else []
     if holder:
         lease_ref = instance_ref(holder)
@@ -378,7 +428,10 @@ def _card(project: Project, actor: cards.DispatcherActor, card_id: str, history:
         if operation is not None and operation.stage == "authorized_cleanup":
             remote_checked = value.oid
             try:
-                normalization_git.verify_remote(project, state.short)
+                remote_targets = normalization_git.verify_remote(
+                    project, state.short, confirmed=state.remote_confirmations)
+                if remote_targets and "targets" in operation.data:
+                    normalization_git.delete_remote_inventory(project, state.short, remote_targets)
             except KankanError as err:
                 remote_error = err
     if current is None or current[0].operation is None:
@@ -426,14 +479,22 @@ def _card(project: Project, actor: cards.DispatcherActor, card_id: str, history:
                 _preserve_checkout(project, operation)
                 costs.retire_publication(project.paths, fresh.id)
 
-                def forget(state: dispatcherstate.DispatcherState) -> None:
-                    for entries in (state.label_causes, state.ilabel_reported, state.branch_reported,
-                                    state.overlap_reported, state.dependency_details, state.dependency_waits,
-                                    state.convergence_failures, state.agents_reported, state.reserve_reported):
+                def forget(dstate: dispatcherstate.DispatcherState) -> None:
+                    for entries in (dstate.label_causes, dstate.ilabel_reported, dstate.branch_reported,
+                                    dstate.overlap_reported, dstate.dependency_details, dstate.dependency_waits,
+                                    dstate.convergence_failures, dstate.agents_reported, dstate.reserve_reported):
                         entries.pop(fresh.id, None)
 
                 dispatcherstate.update(project.paths, forget)
-                _advance(project, actor, state, value, operation, "setting_up", retired=True)
+                checkouts = list(state.recovery_checkouts)
+                recovery = operation.data.get("recovery")
+                if recovery is not None:
+                    entry = {"destination": recovery["destination"], "tip": recovery["tip"],
+                             "identity": list(recovery["identity"])}
+                    checkouts = [item for item in checkouts if item["destination"] != entry["destination"]]
+                    checkouts.append(entry)
+                new = replace(operation, stage="setting_up", data={**operation.data, "retired": True})
+                _write(project, actor, replace(state, operation=new, recovery_checkouts=checkouts), value)
                 return
             if _inside(project, fresh):
                 _setup(project, actor, state, value, operation, fresh)

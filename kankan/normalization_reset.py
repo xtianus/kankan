@@ -7,15 +7,22 @@ in the same transaction as the card transition and the acting lease.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, replace
-from typing import Any, Literal
+from dataclasses import asdict, dataclass, field, replace
+import re
+from typing import TYPE_CHECKING, Any, Literal
 
 from kankan.errors import KankanError, Status
 from kankan.refstore import NORMALIZATION_PREFIX, Create, Op, RefStore, RefValue, Update, normalization_ref, validate_card_id, validate_short_link
 
+if TYPE_CHECKING:
+    from kankan import cards
+    from kankan.cards import Record
+    from kankan.project import Project
+
 Stage = Literal["setting_up", "offered", "preserving", "authorized_cleanup", "finalizing", "settled"]
 _STAGES = frozenset(("setting_up", "offered", "preserving", "authorized_cleanup", "finalizing", "settled"))
 _VERSION = 1
+_OID_RE = re.compile(r"^[a-f0-9]{40}$|^[a-f0-9]{64}$")
 
 
 @dataclass(frozen=True)
@@ -38,6 +45,9 @@ class Lifecycle:
     ignored_request: str | None = None
     retained_branch: dict[str, Any] | None = None
     historical_before: str | None = None
+    recovery_checkouts: list[dict[str, Any]] = field(default_factory=list)
+    ignored_question_items: list[str] = field(default_factory=list)
+    remote_confirmations: list[dict[str, str]] = field(default_factory=list)
 
     def to_blob(self) -> dict[str, Any]:
         return {"schema": 2, "version": _VERSION, **asdict(self)}
@@ -101,7 +111,40 @@ class Lifecycle:
             historical_before = blob.get("historical_before")
             if historical_before is not None and not isinstance(historical_before, str):
                 raise ValueError("invalid historical boundary")
-            return cls(card, board, short, started, operation, ignored_request, retained_branch, historical_before)
+            raw_checkouts = blob.get("recovery_checkouts", [])
+            if not isinstance(raw_checkouts, list):
+                raise ValueError("invalid recovery checkouts")
+            recovery_checkouts: list[dict[str, Any]] = []
+            for entry in raw_checkouts:
+                if not isinstance(entry, dict):
+                    raise ValueError("invalid recovery checkout")
+                dest, tip, identity = entry.get("destination"), entry.get("tip"), entry.get("identity")
+                if (not isinstance(dest, str) or not dest
+                        or not isinstance(tip, str) or not _OID_RE.fullmatch(tip)
+                        or not isinstance(identity, (list, tuple)) or len(identity) != 2
+                        or not all(isinstance(part, str) and part for part in identity)):
+                    raise ValueError("invalid recovery checkout")
+                recovery_checkouts.append({"destination": dest, "tip": tip, "identity": [identity[0], identity[1]]})
+            raw_ignored = blob.get("ignored_question_items", [])
+            if not isinstance(raw_ignored, list) or not all(isinstance(item, str) and item for item in raw_ignored):
+                raise ValueError("invalid ignored question items")
+            ignored_question_items = list(raw_ignored)
+            raw_confirmations = blob.get("remote_confirmations", [])
+            if not isinstance(raw_confirmations, list):
+                raise ValueError("invalid remote confirmations")
+            ref_pattern = re.compile(rf"refs/heads/[0-9]{{2}}kankan-{re.escape(short)}")
+            remote_confirmations: list[dict[str, str]] = []
+            for entry in raw_confirmations:
+                if not isinstance(entry, dict):
+                    raise ValueError("invalid remote confirmation")
+                remote, ref, tip = entry.get("remote"), entry.get("ref"), entry.get("tip")
+                if (not isinstance(remote, str) or not remote
+                        or not isinstance(ref, str) or not ref_pattern.fullmatch(ref)
+                        or not isinstance(tip, str) or not _OID_RE.fullmatch(tip)):
+                    raise ValueError("invalid remote confirmation")
+                remote_confirmations.append({"remote": remote, "ref": ref, "tip": tip})
+            return cls(card, board, short, started, operation, ignored_request, retained_branch, historical_before,
+                       recovery_checkouts, ignored_question_items, remote_confirmations)
         except (KeyError, TypeError, ValueError, KankanError) as err:
             raise KankanError(Status.NEEDS_RECONCILIATION,
                               f"malformed normalization lifecycle for {card}: {err}",
@@ -141,7 +184,62 @@ def started_op(store: RefStore, card: str, board: str, short: str) -> Op:
     operation = lifecycle.operation
     if operation is not None and operation.stage != "settled":
         raise KankanError(Status.INELIGIBLE, f"Normalization reset is in progress for {card}.")
-    return write_op(store, replace(lifecycle, started=True, operation=None), value)
+    return write_op(store, replace(lifecycle, started=True, operation=None, ignored_question_items=[]), value)
+
+
+def ordinary_entry(record: Record | None) -> bool:
+    """True when a pending handoff or merge request enters Normalization under ordinary rules."""
+    return record is not None and record.stage == "normalization" and bool(record.handoff or record.merge_request)
+
+
+def protects_force_start(store: RefStore, card: str) -> bool:
+    """Keep `Force start` intact while a return operation owns the card (including settled in Normalization)."""
+    current = read(store, card)
+    return current is not None and current[0].operation is not None
+
+
+def is_historical_question_item(store: RefStore, card: str, item_id: str) -> bool:
+    """True when a retained `Question done` item predates the card's last destructive reset."""
+    current = read(store, card)
+    return current is not None and item_id in current[0].ignored_question_items
+
+
+def clear_ignored_question_items(project: Project, actor: cards.DispatcherActor, card_id: str) -> None:
+    """Clear historical `Question done` item IDs once the card is treated as a question again."""
+    current = read(project.refs, card_id)
+    if current is None or not current[0].ignored_question_items:
+        return
+    from kankan import cards as cards_mod
+    op = write_op(project.refs, replace(current[0], ignored_question_items=[]), current[1])
+    if not project.refs.transaction([*cards_mod._verify(actor), op]):
+        raise KankanError(Status.NEEDS_RECONCILIATION, f"Normalization history changed for {card_id}.")
+
+
+def confirm_remote_branch(project: Project, actor: cards.DispatcherActor, card_id: str, remote: str, ref: str,
+                          tip: str) -> None:
+    """Record explicit ownership confirmation for a remote card branch and exact tip."""
+    validate_card_id(card_id)
+    current = read(project.refs, card_id)
+    if current is None:
+        raise KankanError(Status.NEEDS_RECONCILIATION, f"No normalization lifecycle for {card_id}.")
+    state, value = current
+    from kankan import cards as cards_mod, ibranches, normalization_git
+    remote_clean = normalization_git.strip_credentials(remote)
+    if not remote_clean:
+        raise KankanError(Status.USAGE_ERROR, f"Invalid remote for {card_id}: {remote!r}")
+    ref_pattern = re.compile(rf"refs/heads/[0-9]{{2}}kankan-{re.escape(state.short)}")
+    protected = {project.cfg.user_branch, project.cfg.integration_branch, *ibranches.owned(project.refs)}
+    branch = ref.removeprefix("refs/heads/") if isinstance(ref, str) else ""
+    if not isinstance(ref, str) or not ref_pattern.fullmatch(ref) or branch in protected:
+        raise KankanError(Status.NEEDS_RECONCILIATION, f"Reset cannot confirm the remote card branch {ref}.")
+    if not isinstance(tip, str) or not _OID_RE.fullmatch(tip):
+        raise KankanError(Status.USAGE_ERROR, f"Invalid commit OID for {ref}: {tip!r}")
+    confirmations = [entry for entry in state.remote_confirmations
+                     if not (entry["remote"] == remote_clean and entry["ref"] == ref)]
+    confirmations.append({"remote": remote_clean, "ref": ref, "tip": tip})
+    op = write_op(project.refs, replace(state, remote_confirmations=confirmations), value)
+    if not project.refs.transaction([*cards_mod._verify(actor), op]):
+        raise KankanError(Status.NEEDS_RECONCILIATION, f"Normalization history changed for {card_id}.")
 
 
 def gated(store: RefStore, card: str) -> bool:

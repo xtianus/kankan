@@ -236,13 +236,16 @@ def route_normalized(project: Project, actor: cards.DispatcherActor, card_id: st
     ignore_marker = ignore_marker or normalization_reset.ignores_request(project.refs, fresh.id, fresh.desc)
     mr = merge_request(fresh, record, ignore_marker=ignore_marker)
     stage = route_stage(project, fresh, record, ignore_marker=ignore_marker)
-    if not mr and stage == "impl" and cfg.labels["question"] in fresh.label_ids:
+    question_to_impl = not mr and stage == "impl" and cfg.labels["question"] in fresh.label_ids
+    if question_to_impl:
         if not checklists.ensure_items(project.board, fresh, checklists.USER_COMMANDS,
                                        [(checklists.QUESTION_DONE, False)], accept=eligible):
             return None
     stripped = strip_prefix(project, card_id, live_check=eligible)
     if stripped is None:
         return None
+    if question_to_impl:
+        normalization_reset.clear_ignored_question_items(project, actor, fresh.id)
     route_card(project, actor, stripped, value, record, stage)
     forget_stays(project.paths, [card_id])
     return stage
@@ -313,14 +316,16 @@ class Normalizer:
     def _one(self, card: Card, entries: dict[str, dict[str, Any]]) -> None:
         if normalization_reset.gated(self.project.refs, card.id):
             return
+        record = self.records.get(card.id)
+        ordinary = normalization_reset.ordinary_entry(record)
         lifecycle = normalization_reset.read(self.project.refs, card.id)
-        if lifecycle is not None and lifecycle[0].started and not entries.get(card.id, {}).get("commented"):
+        if lifecycle is not None and lifecycle[0].started and not entries.get(card.id, {}).get("commented") \
+                and not ordinary:
             return
-        if lifecycle is not None and lifecycle[0].operation is not None:
+        if lifecycle is not None and lifecycle[0].operation is not None and not ordinary:
             op = lifecycle[0].operation
             if op.stage == "settled" and card.id not in entries:
                 entries[card.id] = record_stay(self.project.paths, card.id, op.stay_id, commented=True)
-        record = self.records.get(card.id)
         if record is not None and record.holder is not None:
             return  # step 1: convergence releases it first
         hold = self.project.cfg.labels["hold"] in card.label_ids

@@ -208,6 +208,7 @@ class Unheld:
             empty = tip if tip and ahead.strip() == "0" else None
         new = record.evolve(kind="question", stage="impl", analysis=None,
                             branch=None if empty else record.branch, **RELEASED)
+        normalization_reset.clear_ignored_question_items(project, self.actor, fresh.id)
         cards.transition(project, self.actor, fresh, value, new, None, "question")
         if empty and record.branch:
             # after the record no longer names it, and only at the tip checked: a crash in between leaves an empty
@@ -224,7 +225,9 @@ class Unheld:
             if not self._unheld(card):
                 continue
             item = checklists.find(card, checklists.USER_COMMANDS, checklists.QUESTION_DONE)
-            question_kind = (record is not None and record.kind == "question") or (record is None and item is not None)
+            question_kind = (record is not None and record.kind == "question") or (
+                record is None and item is not None
+                and not normalization_reset.is_historical_question_item(self.project.refs, card.id, item.id))
             if self._question(card) or question_kind:
                 found.append(card)
         return found
@@ -240,9 +243,13 @@ class Unheld:
             return None
         item = checklists.find(fresh, checklists.USER_COMMANDS, checklists.QUESTION_DONE)
         labelled = self._question(fresh)
-        is_question = labelled or (record is not None and record.kind == "question") or (record is None and item)
+        active_item = item is not None and not normalization_reset.is_historical_question_item(
+            project.refs, card.id, item.id)
+        is_question = labelled or (record is not None and record.kind == "question") or (record is None and active_item)
         if not is_question:
             return None
+        if labelled:
+            normalization_reset.clear_ignored_question_items(project, self.actor, fresh.id)
         if item is not None and item.state == "complete":
             if record is not None and value is not None:
                 cards.transition(project, self.actor, fresh, value, record.evolve(stage="done", **RELEASED), None,

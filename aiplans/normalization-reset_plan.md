@@ -47,6 +47,7 @@ Checked against `kankan-agents` at `e288d5e` (0.3.64). Use the current normaliza
 - `kankan/costs.py`
 - `kankan/destroy.py`
 - `kankan/dispatcher.py`
+- `kankan/forcestart.py`
 - `kankan/forward.py`
 - `kankan/instances.py`
 - `kankan/integrate.py`
