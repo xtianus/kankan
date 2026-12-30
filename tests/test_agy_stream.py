@@ -73,6 +73,24 @@ def test_cli_encodes_prompt_and_handles_nested_result(tmp_path, report, status):
         assert not target.exists()
 
 
+@pytest.mark.parametrize("report", [False, True])
+def test_cli_rejects_empty_success_response(tmp_path, report):
+    child = tmp_path / "child.py"
+    child.write_text('import json, sys\n'
+                     'sys.stdin.readline()\n'
+                     'print(json.dumps({"event": "result", "result": {"status": "SUCCESS", "response": ""}}))\n',
+                     encoding="utf-8")
+    target = tmp_path / "report.md"
+    command = [sys.executable, "-m", "kankan.agy_stream"]
+    if report:
+        command.extend(["--report", str(target)])
+    command.extend(["--", sys.executable, str(child)])
+    result = subprocess.run(command, input="hello", text=True, capture_output=True)
+    assert result.returncode != 0
+    assert not target.exists()
+    assert result.stderr.strip() == "agy did not return a successful result"
+
+
 def test_teamreview_wraps_stream_command(tmp_path):
     command = ["agy", "--input-format", "stream-json"]
     wrapped = teamreview.with_prompt(command, tmp_path / "prompt", harness="agy")

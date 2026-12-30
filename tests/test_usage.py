@@ -636,6 +636,16 @@ def test_agy_weekly_allowance_with_no_short_window():
                                                "resets_at": stamp(2027, 1, 5, 21, 30, 10)}}
 
 
+@pytest.mark.parametrize("reset_time, expected", [
+    ("2027-01-05T21:30:10.5Z", datetime(2027, 1, 5, 21, 30, 10, 500000, tzinfo=timezone.utc).timestamp()),
+    ("2027-01-05T21:30:10.123456789Z", datetime(2027, 1, 5, 21, 30, 10, 123456, tzinfo=timezone.utc).timestamp()),
+])
+def test_agy_reset_accepts_fractional_seconds_of_any_length(reset_time, expected):
+    windows = usage.parse_agy(agy_answer([{"window": "weekly", "remaining_fraction": 0.5,
+                                         "reset_time": reset_time}]), NOW)
+    assert windows["week"]["resets_at"] == expected
+
+
 def test_agy_chooses_lowest_allowance_and_latest_tied_reset():
     windows = usage.parse_agy(agy_answer(
         [{"window": "weekly", "remaining_fraction": 0.5},

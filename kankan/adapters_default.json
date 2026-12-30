@@ -837,6 +837,7 @@
       "(session|weekly|usage|rate)[ -]?limit[^.:;!?\\n]{0,30}(reached|exceeded)",
       "(reached|exceeded)[^.:;!?\\n]{0,40}(session|weekly|usage|rate)[ -]?limit",
       "\u25b2[^\\S\\r\\n]+quota exhausted[^\\S\\r\\n]*$",
+      "quota exhausted",
       "workspace is out of credits",
       "out of[^.:;!?\\n]{0,30}usage"
     ],

@@ -955,6 +955,7 @@ def test_partner_keys_survive_an_adapter_copy(shipped):
     ("codex", "ERROR: You've hit your usage limit. Try again later.\n", "usage_limit"),
     ("codex", "error: your access token has expired; please sign in again\n", "logged_out"),
     ("codex", "Traceback (most recent call last):\nValueError: boom\n", None),
+    ("agy", "quota exhausted", "usage_limit"),
 ])
 def test_partner_failure_classifies_non_interactive_output(shipped, harness, output, failure):
     assert adapters.partner_failure(load_adapter(None, harness), output) == failure

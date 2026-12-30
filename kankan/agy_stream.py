@@ -131,7 +131,7 @@ def main() -> int:
             code = child.wait()
             path = Path(output.name)
             status, response, error = extract_result(path)
-            if code or status != 'SUCCESS' or response is None:
+            if code or status != 'SUCCESS' or not response:
                 diagnostic, _ = extract_error(path)
                 print(error or diagnostic or 'agy did not return a successful result', file=sys.stderr)
                 return code or 1

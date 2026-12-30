@@ -217,6 +217,7 @@ _AGY_WINDOWS.update(dict.fromkeys(("weekly", "week"), "week"))
 
 _AGY_RESET = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
                         r"(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})")
+_AGY_FRACTION = re.compile(r"\.([0-9]+)")
 
 
 def _agy_window(bucket: Mapping[str, Any]) -> Optional[str]:
@@ -235,6 +236,7 @@ def _agy_reset(value: object) -> Optional[float]:
     if not isinstance(value, str) or not _AGY_RESET.fullmatch(value):
         raise UsageError("unexpected reset")
     iso = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
+    iso = _AGY_FRACTION.sub(lambda m: "." + m[1][:6].ljust(6, "0"), iso, count=1)
     try:
         return datetime.fromisoformat(iso).timestamp()
     except (ValueError, OSError, OverflowError):
