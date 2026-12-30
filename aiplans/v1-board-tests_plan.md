@@ -59,6 +59,7 @@ Run the focused test modules and acceptance-index test first, run the two `rg` s
 - aispecs/too-many-lists_spec_functional.md
 - aispecs/too-many-lists_spec_technical.md
 - aispecs/up-short-syntax_spec_technical.md
+- aispecs/status-settings_spec_functional.md
 - aispecs/status-settings_spec_technical.md
 - aispecs/version-bump_spec_functional.md
 - aispecs/version-bump_spec_technical.md
