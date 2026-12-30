@@ -123,12 +123,16 @@ def test_closed_consumer_stops_the_stream_child(tmp_path):
     import os
     import signal
     import time
+    import uuid
 
     from kankan import procutil
 
     marker = tmp_path / "terminated"
     ready = tmp_path / "ready"
     child = tmp_path / "child.py"
+    marker_var = "KANKAN_TEST_STREAM_CLEANUP"
+    marker_value = uuid.uuid4().hex
+    env_entry = f"{marker_var}={marker_value}"
     child.write_text(
         "import json, os, signal, sys\nfrom pathlib import Path\n"
         "from kankan import procutil\n"
@@ -163,18 +167,21 @@ def test_closed_consumer_stops_the_stream_child(tmp_path):
     def live_children():
         directory = str(tmp_path)
         own_pids = {os.getpid(), os.getppid()}
+        with_env = set(procutil.pids_with_env(env_entry))
         candidates = [(pid, procutil.start_time(pid))
                       for pid in procutil.pids_with_cwd_under(directory)
-                      if pid not in own_pids]
-        # Recheck the directory after capturing start times in case a PID was reused.
+                      if pid not in own_pids and pid in with_env]
+        # Recheck directory and env marker after capturing start times in case a PID was reused.
         in_directory = set(procutil.pids_with_cwd_under(directory))
+        still_with_env = set(procutil.pids_with_env(env_entry))
         return [(pid, started) for pid, started in candidates
-                if pid in in_directory and started is not None
-                and procutil.alive(pid, started)]
+                if pid in in_directory and pid in still_with_env
+                and started is not None and procutil.alive(pid, started)]
 
     command = [sys.executable, "-m", "kankan.agy_stream", "--report", str(tmp_path / "report"),
                "--", sys.executable, str(child)]
-    bridge = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, cwd=tmp_path)
+    bridge = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, cwd=tmp_path,
+                              env={**os.environ, marker_var: marker_value})
     try:
         assert bridge.stdout is not None
         bridge.stdout.close()
