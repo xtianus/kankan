@@ -1,0 +1,57 @@
+# Normalization resets card state — implementation plan
+
+Implements the approved [functional specification](../aispecs/normalization-reset_spec_functional.md) and its [technical specification](../aispecs/normalization-reset_spec_technical.md). Work through the stages against the integration branch at implementation time.
+
+## Steps
+
+1. **Persist entry and started history.** Add `kankan/normalization_reset.py` and the lifecycle ref in `kankan/refstore.py`. Register cleanup in `kankan/destroy.py`. Mark committed activation and genuine automatic phase exits via `activation.py`, `cards.py` and dispatcher routing. Handle upgraded records, cold history and same-stay repair as specified in T§1. Cover activation versus unsent assignment, ordinary routing versus automatic phase exits, legacy Done, missing legacy evidence, copy isolation and crash recovery in `test_normalization_reset.py` and cover ref validation and teardown in `test_refstore.py` and `test_destroy_local.py`.
+2. **Fence the old run and preserve unfinished work.** Run reset admission and recovery before generic convergence or takeover. Wire the dispatch, launcher, command, report and suite boundaries in T§2 and reuse the instance and process retirement helpers. Keep branch-target provenance available to the existing branch checks. In `test_normalization_reset.py`, `test_dispatcher_crash.py` and `test_worktrees.py`, exercise active, assigned, stopped and stale holders, same-card suite cancellation, a dirty task with an unchanged branch tip, a detached question, an unfinished merge and an integration that already advanced. Verify former agents cannot publish and a retired checkout cannot be reused early.
+3. **Implement temporary command and preserve path.** In `normalize.py`, `checklists.py`, `labels.py`, `messages.py` and the controller, connect hold/setup, exact item-ID tracking, live check evidence, marker-backed notification and one-shot preserve/authorize transitions. Use `workflow.py`, `integrate.py` and activation to suppress resurrection of a superseded merge request. Add fake-board cases for timeouts, an early unhold, an early or late tick, interruption while clearing an early tick, ambiguity, manual move, retained ticks and preserved branch-target errors. Retest `test_normalize.py`, `test_question_cards.py`, `test_integration_branches.py` and `test_limit_reassign.py`.
+4. **Implement authorized cleanup.** Use verified checkout removal, expected-tip local/remote deletion, fresh paginated comments, bot-owned attachments, cache invalidation, default restoration and finalization from T§4. Exercise cancellation of pending publishers before the final inventory. Extend the fake for deletion/permission behavior, use real temporary repositories and a bare remote, and add cases for changing tips, recorded remote-only copies, unverified legacy refs, uncertain deletion, foreign worktrees, author-assisted deletion, overwritten defaults versus retained ticks, retired output that races finalization, and interruption before the final fresh comment. Check M15 on a disposable board as specified in T§5, then record the observed contract in `aispecs/kanban_requirements.md`.
+5. **Finish and verify.** Register F§4 in `tests/test_acceptance_index.py`, update the user manual's Normalization section and durable workflow notes, remove the proposal marks once implemented, and increment `kankan/VERSION` for the installed changes. Use this worktree's own environment for mypy and tests as described in [developer manual §1](../docs/developer-manual.md#1-setup-and-tests). Run focused tests during each step. Run the full parallel suite for the finished implementation. Submit it through the suite warden when the task selects it.
+
+## Affected files
+
+- `aiknowledge/workflow.md`
+- `aiplans/normalization-reset_plan.md`
+- `aispecs/kanban_requirements.md`
+- `aispecs/normalization-reset_spec_functional.md`
+- `aispecs/normalization-reset_spec_technical.md`
+- `docs/user-manual.md`
+- `kankan/VERSION`
+- `kankan/activation.py`
+- `kankan/agentcmds.py`
+- `kankan/attachments.py`
+- `kankan/boardreader.py`
+- `kankan/cards.py`
+- `kankan/checklists.py`
+- `kankan/costs.py`
+- `kankan/destroy.py`
+- `kankan/diag.py`
+- `kankan/dispatcher.py`
+- `kankan/dispatcherstate.py`
+- `kankan/forward.py`
+- `kankan/ibranches.py`
+- `kankan/instances.py`
+- `kankan/integrate.py`
+- `kankan/labels.py`
+- `kankan/launcher.py`
+- `kankan/limit_reassign.py`
+- `kankan/messages.py`
+- `kankan/normalization_reset.py`
+- `kankan/normalize.py`
+- `kankan/refstore.py`
+- `kankan/suitewait.py`
+- `kankan/trello.py`
+- `kankan/unheld.py`
+- `kankan/workflow.py`
+- `kankan/worktrees.py`
+- `tests/fakes/fake_trello.py`
+- `tests/live/test_trello_live.py`
+- `tests/test_acceptance_index.py`
+- `tests/test_destroy_local.py`
+- `tests/test_dispatcher_crash.py`
+- `tests/test_normalization_reset.py`
+- `tests/test_normalize.py`
+- `tests/test_refstore.py`
+- `tests/test_worktrees.py`
