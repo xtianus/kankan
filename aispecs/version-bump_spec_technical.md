@@ -26,5 +26,5 @@ No test pins the literal `0.3.0`, which the next commit would break: tests compa
 
 - F§4 check 1: the existing `--version` test of `test_board_version.py` and the wheel test of `test_packaging.py`, which also compares the installed metadata. The implementer runs `kankan --version` of the worktree's `.venv` once, to see the number itself.
 - Check 2: the help text contains the description with `__version__`.
-- Check 3: the version-1 stop test and the invalid-adapter test of `test_doctor.py` compare the complete new texts.
+- Check 3: the invalid-adapter test of `test_doctor.py` compares the complete new text. Retired: the version-1 stop test is no longer required (see [v1-board-tests F§3](v1-board-tests_spec_functional.md#3-changes-to-existing-acceptance-tests)).
 - Check 4: no new test. Schemas and `BOARD_VERSION` are unchanged, and `test_config.py` pins the latter to 2.
