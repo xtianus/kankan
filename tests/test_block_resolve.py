@@ -102,11 +102,14 @@ def assert_blocked_merge(project, fake, card, agent, before, tip_before):
     assert not (instancestate.instances_dir(project.paths) / f"{agent.instance}.block").exists()
 
 
-def test_block_with_merge_creates_blocked_worktree_and_resolve_done(project, fake, agents, tmux_server, monkeypatch):
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_block_with_merge_creates_blocked_worktree_and_resolve_done(project, fake, agents, tmux_server, monkeypatch,
+                                                                    interrupt):
     """Workflow F§15 test 13: a block with a merge in progress leaves the same state in `blocked-<shortLink>`, the
     instance free and the integration branch untouched; `kankan resolve` shows the conflicts and opens the session
     ``<hidden><project>-resolve-<shortLink>``; `--done` refuses an unfinished merge, then removes the worktree and
-    moves the card to the bottom of `Integration` with its counters reset."""
+    moves the card to the bottom of `Integration` with its counters reset, both with the blocked worktree still
+    present and after a crash just after it is removed."""
     card, agent = conflicted(project, fake, agents)
     partly_resolved(agent.worktree)
     before = state_of(agent.worktree)
@@ -138,6 +141,16 @@ def test_block_with_merge_creates_blocked_worktree_and_resolve_done(project, fak
     from tests.agent_helpers import write_record
     write_record(project, card["id"], record.evolve(review_cycle=2, test_failures=1))
     monkeypatch.chdir(project.paths.repo)
+    if interrupt:
+        def crash_before_resolved(*args):
+            raise faults.SimulatedCrash("blocked worktree removed")
+
+        with monkeypatch.context() as interrupted:
+            interrupted.setattr(integrate, "_resolved", crash_before_resolved)
+            with pytest.raises(faults.SimulatedCrash, match="blocked worktree removed"):
+                cli.main(["resolve", short, "--done"])
+        assert not blocked.exists()
+        assert fake.card_list(card["id"]) == project.cfg.lists["blocked"]
     data = cli_ok(["resolve", short, "--done"])
     assert data["stage"] == "integration" and not blocked.exists()
     record = record_of(project, card["id"])

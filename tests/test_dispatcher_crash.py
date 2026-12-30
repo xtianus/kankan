@@ -301,24 +301,22 @@ def test_stop_requested_ends_the_dispatcher(project):
     assert dispatcher.main(str(project.paths.repo)) == 0
 
 
-def test_schema_1_configuration_stops_the_dispatcher_with_fatal_exit(project, capsys):
+def test_newer_schema_configuration_stops_the_dispatcher_with_fatal_exit(project, capsys):
     """Review fix 1: `Project.open` refusing a configuration of another version is a fatal start error (exit 3,
     not restarted), not an uncaught error the supervisor would restart."""
     import json
     path = project.paths.kankan_dir / "config.json"
     data = json.loads(path.read_text())
-    data["schema"] = 1
+    data["schema"] = 3
     path.write_text(json.dumps(data))
     assert dispatcher.main(str(project.paths.repo)) == dispatcher.FATAL_EXIT
     assert "config_error" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("version", ["1", "3", None])
-def test_board_of_another_version_stops_the_dispatcher_with_a1(project, fake, version):
+def test_board_of_another_version_stops_the_dispatcher_with_a1(project, fake):
     from kankan.config import registry_block, write_registry_block
     board = fake.state["boards"][project.cfg.board_id]
-    block = {**registry_block(board["desc"]), "board-version": version}
-    board["desc"] = write_registry_block(board["desc"], {k: v for k, v in block.items() if v is not None})
+    board["desc"] = write_registry_block(board["desc"], {**registry_block(board["desc"]), "board-version": "3"})
     assert dispatcher.main(str(project.paths.repo)) == dispatcher.FATAL_EXIT
     alerts = [card for card in fake.state["cards"].values() if card["name"] == "Alerts"]
     assert alerts and any("version" in comment for comment in fake.card_comments(alerts[0]["id"]))

@@ -25,5 +25,5 @@ JSON reports `settings.teamreview` and `settings.partners` each as an array of t
 
 1. Copy both populated lines into a subsequent up invocation. The same types are selected for each setting independently.
 2. Apply a board override and clear the other card. After kankan applies both changes, status shows the override and an empty assignment even when the saved lists differ. With both empty, both assignments remain visible.
-3. With unavailable harness definitions, neither line offers a clearing assignment. Existing diagnostics, phase and instance output and the migration notice for older boards remain unchanged.
+3. With unavailable harness definitions, neither line offers a clearing assignment. Existing diagnostics and phase and instance output remain unchanged. Retired: the migration notice check for older boards is no longer required (see [v1-board-tests F§1](v1-board-tests_spec_functional.md#1-goal-and-scope)).
 4. Remove one of two selected types from the catalog. Only that setting shows unavailable and JSON null. Repeat with the only selected partner’s harness absent. Verify that an applied deselection instead yields an empty assignment and JSON array.
