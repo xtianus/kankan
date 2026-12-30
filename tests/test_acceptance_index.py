@@ -12,6 +12,21 @@ from kankan import tune
 ROOT = Path(__file__).resolve().parents[1]
 # Targets are module stems and test names without the test_ prefix.
 ACCEPTANCE = {
+    "agy-harness": {
+        1: ("agy_board:absent_agy_has_no_checklist_and_cannot_be_selected",),
+        2: ("agy_board:installed_agy_has_disabled_switch_and_seeded_choice",),
+        3: ("agy_board:free_catalog_choice_tree_on_implementation_card",),
+        4: ("agy_board:catalog_addition_and_withdrawal_updates_choice_tree",),
+        5: ("agy_board:unread_agy_catalog_refuses_a_type", "models_cmd:agy_catalog_has_no_cost_and_free_excludes_it"),
+        6: ("agy_catalog:catalog_cache_names_and_selection_survive_reload", "agy_board:saved_agy_selection_follows_alias_and_invalid_alias_is_isolated"),
+        7: ("agy_board:review_prefers_a_different_maker_for_agy_implementers",),
+        8: ("teamreview:analysis_teamreview_reads_the_agy_response", "teamreview_loop:agy_review_loop_continues_the_reported_conversation"),
+        9: ("partners:agy_partner_receives_brief_and_keeps_its_conversation",),
+        10: ("agy_board:agy_allowance_and_global_commands",),
+        11: ("tokenusage:agy_sqlite_usage_and_fractional_creation", "costs:agy_partner_accounting_uses_its_prompt_marker", "costs_report:finished_card_counts_and_cleans_up_an_agy_teammate"),
+        12: ("login:agy_login_recovers_on_the_board_or_in_the_terminal",),
+        13: ("agy_board:agy_model_check_uses_private_home_and_version_key",),
+    },
     "question-slots": {
         1: ("choose_type:a_question_takes_a_free_slot_beside_a_working_instance",
             "dispatcher_cycle:a_question_starts_a_third_instance_beside_a_waiting_and_a_working_one"),
@@ -1575,7 +1590,7 @@ ACCEPTANCE = {
     },
 }
 
-SECTIONS = {'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
+SECTIONS = {'agy-harness': 12, 'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
             'claude-model-checks': 3, 'fast-poll': 9, 'setting-tree': 8, 'setting-confirmation': 4,
             'reconcile-fix': 5, 'resume-prompt': 5, 'devin-harness': 12, 'partner-continue': 7, 'thorough-review': 6,
             'partner-tests': 7, 'inspector': 4, 'devin-delivery': 5, 'devin-echo': 5, 'fast-poll-indicator': 3, 'skip-affected-files': 3,

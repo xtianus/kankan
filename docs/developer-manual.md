@@ -29,6 +29,8 @@ Every Trello read goes through the board reader (`kankan/boardreader.py`); `test
 
 Tests keep a real `devin` off PATH using the filter in [`tests/conftest.py`](../tests/conftest.py). Call `enable_devin(agent_path)` from [`tests/helpers.py`](../tests/helpers.py) to install the fake `devin`, built on [`tests/fakes/fake_agent.py`](../tests/fakes/fake_agent.py); catalog fixtures are [`devin-models.json`](../tests/fixtures/models/devin-models.json) and [`devin-models-full.json`](../tests/fixtures/models/devin-models-full.json).
 
+The test environment also filters real Antigravity CLI installations out of PATH. Use `enable_agy(agent_path)` to install the fake Antigravity CLI and [agy-models.tsv](../tests/fixtures/models/agy-models.tsv) for catalog tests.
+
 ## 2. Agent adapters
 
 The default adapters are in `kankan/adapters_default.json`; the screens they were built from are in `tests/fixtures/screens/` and described in [`adapter-notes.md`](adapter-notes.md).

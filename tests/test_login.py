@@ -373,3 +373,39 @@ def test_a_repeated_login_comment_does_not_look_up_whom_to_mention(project, fake
     assert len(first) > len(second) == 1
     [text] = fake_trello.card_comments(card_id)
     assert text.count("@boardowner") == 1
+
+
+@pytest.mark.parametrize("board", [True, False])
+def test_agy_login_recovers_on_the_board_or_in_the_terminal(
+        board, coord, project, fake_trello, agent_path, tmp_path):
+    agy = agent_path / "agy"
+    signed_in = tmp_path / "signed-in"
+    url = "https://accounts.google.com/o/oauth2/auth?client_id=fixture"
+    agy.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  "login --status")\n'
+        f'    if [ -f "{signed_in}" ]; then echo "Signed in as fixture (Google OAuth)."; exit 0; fi\n'
+        '    echo "Error: not signed in; run agy login to sign in" >&2; exit 1 ;;\n'
+        '  "login --no-browser")\n'
+        f'    echo "{url}"\n'
+        '    echo "Paste the authorization code (or full callback URL) and press Enter:"\n'
+        '    read -r code\n'
+        f'    [ "$code" = fixture-code ] && touch "{signed_in}" ;;\n'
+        '  *) exit 2 ;;\n'
+        'esac\n'
+    )
+    agy.chmod(0o755)
+    login.mark_out(project, "agy", "impl-agy-1")
+    assert run(coord, lambda: login_cards(project, fake_trello))
+    [card] = login_cards(project, fake_trello)
+    assert "`login`" in card["desc"]
+    if board:
+        fake_trello.user_comment(card["id"], "login agy")
+        assert run(coord, lambda: any(url in comment for comment in fake_trello.card_comments(card["id"])))
+        fake_trello.user_comment(card["id"], "code: fixture-code")
+    else:
+        signed_in.touch()
+        coord.next_check = {}
+    assert run(coord, lambda: login.out(project.paths) == [])
+    assert signed_in.exists()

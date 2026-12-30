@@ -622,3 +622,55 @@ def test_the_names_of_the_windows_are_left_out_of_comparisons():
 def test_codex_window_of_another_length_is_named_by_its_hours():
     two = {"usedPercent": 1, "windowDurationMins": 120, "resetsAt": None}
     assert usage.parse_codex(codex_answer(primary=two, secondary=None), NOW)["short"]["name"] == "2h"
+
+
+def agy_answer(*groups):
+    return json.dumps({"status": "SUCCESS", "command": {
+        "data": {"groups": [{"buckets": buckets} for buckets in groups]}}}, indent=2)
+
+
+def test_agy_weekly_allowance_with_no_short_window():
+    windows = usage.parse_agy(agy_answer([{"window": "weekly", "remaining_fraction": 0.75,
+                                         "reset_time": "2027-01-05T21:30:10Z"}]), NOW)
+    assert windows == {"short": None, "week": {"name": "week", "used": 25.0,
+                                               "resets_at": stamp(2027, 1, 5, 21, 30, 10)}}
+
+
+@pytest.mark.parametrize("reset_time, expected", [
+    ("2027-01-05T21:30:10.5Z", datetime(2027, 1, 5, 21, 30, 10, 500000, tzinfo=timezone.utc).timestamp()),
+    ("2027-01-05T21:30:10.123456789Z", datetime(2027, 1, 5, 21, 30, 10, 123456, tzinfo=timezone.utc).timestamp()),
+])
+def test_agy_reset_accepts_fractional_seconds_of_any_length(reset_time, expected):
+    windows = usage.parse_agy(agy_answer([{"window": "weekly", "remaining_fraction": 0.5,
+                                         "reset_time": reset_time}]), NOW)
+    assert windows["week"]["resets_at"] == expected
+
+
+def test_agy_chooses_lowest_allowance_and_latest_tied_reset():
+    windows = usage.parse_agy(agy_answer(
+        [{"window": "weekly", "remaining_fraction": 0.5},
+         {"window": "session", "remaining_fraction": 0.75, "reset_time": "2026-12-24T11:00:00Z"}],
+        [{"window": "weekly", "remaining_fraction": 0.25},
+         {"window": "five_hour", "remaining_fraction": 0.75, "reset_time": "2026-12-24T12:00:00Z"},
+         {"window": "monthly", "remaining_fraction": "unrecognized"}]), NOW)
+    assert windows == {"short": {"name": "5h", "used": 25.0, "resets_at": stamp(2026, 12, 24, 12)},
+                       "week": {"name": "week", "used": 75.0, "resets_at": None}}
+
+
+@pytest.mark.parametrize("changes", [{"remaining_fraction": value} for value in [
+    True, None, "0.5", float("nan"), float("inf"), -0.5, 1.5,
+]] + [{"reset_time": value} for value in [False, "tomorrow", "2026-12-24T10:00:00"]])
+def test_agy_rejects_malformed_recognized_bucket_even_with_a_valid_group(changes):
+    bucket = {"window": "weekly", "remaining_fraction": 0.5}
+    with pytest.raises(usage.UsageError):
+        usage.parse_agy(agy_answer([bucket], [bucket | changes]), NOW)
+
+
+def test_agy_read_collects_all_lines():
+    from dataclasses import replace
+
+    answer = agy_answer([{"window": "weekly", "remaining_fraction": 0.5}])
+    script = f"import sys; assert not sys.stdin.read(); print({answer!r})"
+    adapter = replace(load_adapter(None, "agy"), model_check_home={},
+                      usage={"protocol": "agy-json", "command": [sys.executable, "-c", script]})
+    assert usage.read(adapter) == usage.parse_agy(answer, NOW)

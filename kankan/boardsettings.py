@@ -30,7 +30,7 @@ from kankan.refstore import INTEGRATION_PREFIX
 from kankan.trello import Card, Checklist, SettingsRead, marker
 from kankan import boardconfig, fastpoll_titles, messages, notify, settingtree
 from kankan.adapters import (Adapter, absent_harness, adapter_types, expand, installed, load_adapter, named_catalog,
-                             optional_harness)
+                             optional_harness, catalog_levels)
 from kankan.boardconfig import KEYS, OPTIONAL_KEYS, PARTNERS, PHASES, TEAMREVIEW, CardSpec, SettingsState
 from kankan.model_catalog import AgentType, offered_types, parse_type
 
@@ -113,7 +113,7 @@ def specs(project: Project, state: SettingsState, adapters: Mapping[str, Adapter
             adapter = adapters.get(harness)
             if adapter is not None and named_catalog(adapter):
                 found[harness] = {t.name: tuple(adapter.models[t.model].get("levels", ())) for t in offered_types(adapter)}
-        return {"parts": found, "levels": {harness: settingtree.DEVIN_LEVELS for harness in found}}
+        return {"parts": found, "levels": {harness: catalog_levels(adapters[harness]) for harness in found}}
 
     result: dict[str, CardSpec] = {}
     for phase in PHASES:

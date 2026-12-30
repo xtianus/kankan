@@ -492,3 +492,65 @@ def test_devin_prompted_looks_at_the_first_user_messages_only(tmp_path):
     devin(tmp_path, "stale", user("/t/context.md"), active=BASE - 10)
     devin(tmp_path, "elsewhere", user("/t/context.md"), cwd="/elsewhere")
     assert tokenusage.prompted(tmp_path, CWD, "/t/context.md", SINCE) == ({"briefed"}, Reading())
+
+
+def _agy_varint(value):
+    result = bytearray()
+    while value >= 128:
+        result.append((value & 127) | 128)
+        value >>= 7
+    return bytes(result + bytes([value]))
+
+
+def _agy_field(number, value):
+    if isinstance(value, bytes):
+        return _agy_varint(number * 8 + 2) + _agy_varint(len(value)) + value
+    return _agy_varint(number * 8) + _agy_varint(value)
+
+
+def test_agy_sqlite_usage_and_fractional_creation(tmp_path):
+    import json
+    import sqlite3
+    from kankan import tokenusage
+
+    folder = tmp_path / "store"
+    (folder / "conversations").mkdir(parents=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    with sqlite3.connect(folder / "conversation_summaries.db") as db:
+        db.execute("create table conversation_summaries (conversation_id text, workspace_uris text, last_modified_time text)")
+        db.execute("insert into conversation_summaries values (?, ?, ?)",
+                   ("abc", json.dumps([workspace.as_uri()]), "2027-01-01 00:00:00+00:00"))
+        db.execute("insert into conversation_summaries values (?, ?, ?)",
+                   ("missing", json.dumps([workspace.as_uri()]), "2027-01-01 00:00:00+00:00"))
+    stamp = lambda sec, ns: _agy_field(1, _agy_field(1, sec) + _agy_field(2, ns))
+    usage = _agy_field(2, 20) + _agy_field(3, 5) + _agy_field(5, 80)
+    with sqlite3.connect(folder / "conversations" / "abc.db") as db:
+        db.execute("create table steps (idx integer, step_type integer, metadata blob)")
+        db.execute("insert into steps values (0, 1, ?)", (stamp(100, 500000000),))
+        db.execute("insert into steps values (1, 15, ?)", (stamp(101, 250000000) + _agy_field(9, usage),))
+    reading = tokenusage.sessions("agy", folder, str(workspace), 100.0, 102.0)
+    assert not reading.unreadable
+    assert len(reading.sessions) == 1
+    session = reading.sessions[0]
+    assert session.created_at == 100.5 and session.requests == 1
+    assert session.models["unknown"].as_dict() == {
+        "input": 20, "cache_write": None, "cache_read": 80, "output": 5}
+    assert not tokenusage.sessions("agy", folder, str(workspace), 100, 100.5).sessions
+    assert tokenusage.by_id("agy", folder, str(workspace), ["abc"], 101.25, 101.26).sessions[0].requests == 1
+
+
+def test_agy_malformed_protobuf_is_unreadable(tmp_path):
+    import json
+    import sqlite3
+    from kankan import tokenusage
+
+    (tmp_path / "conversations").mkdir()
+    with sqlite3.connect(tmp_path / "conversation_summaries.db") as db:
+        db.execute("create table conversation_summaries (conversation_id text, workspace_uris text, last_modified_time text)")
+        db.execute("insert into conversation_summaries values (?, ?, ?)",
+                   ("abc", json.dumps([tmp_path.as_uri()]), "2027-01-01 00:00:00+00:00"))
+    with sqlite3.connect(tmp_path / "conversations" / "abc.db") as db:
+        db.execute("create table steps (idx integer, step_type integer, metadata blob)")
+        db.execute("insert into steps values (0, 15, ?)", (b"\x0a\x7f",))
+    assert tokenusage.sessions("agy", tmp_path, str(tmp_path), 0, 2000000000).unreadable

@@ -218,7 +218,8 @@ def test_new_keys_are_validated(tmp_path):
 
 def test_shipped_defaults_are_versioned_and_carry_the_new_keys(shipped):
     data = json.loads(resources.files("kankan").joinpath("adapters_default.json").read_text())
-    assert [key for key in data if not key.startswith("_")] == ["claude", "codex", "devin"]
+    assert [key for key in data if not key.startswith("_")] == ["claude", "codex", "devin", "agy"]
+    assert (data["agy"]["optional"], data["agy"]["label_color"]) == (True, "yellow")
     assert (data["devin"]["optional"], data["devin"]["label_color"]) == (True, "purple")
     claude, codex = load_adapter(None, "claude"), load_adapter(None, "codex")
     assert (claude.label_color, codex.label_color) == ("orange", "green")
@@ -270,7 +271,7 @@ def test_codex_retirement_notice_classified_as_known_and_model_check_disables_bu
 @pytest.mark.parametrize("path", sorted(SCREENS.glob("*.txt")), ids=lambda p: p.stem)
 def test_every_v1_screen_classifies_the_same_with_the_v2_adapters(path):
     state = path.stem.split("__")[0]
-    harnesses = [name for name in ("claude", "codex", "devin") if name in path.stem] or ["claude", "codex"]
+    harnesses = [name for name in ("claude", "codex", "devin", "agy") if name in path.stem] or ["claude", "codex"]
     for harness in harnesses:
         result = classify(load_adapter(None, harness), path.read_text(), 30, NOW, timezone.utc)
         assert result.state == state, (harness, result)
@@ -954,6 +955,7 @@ def test_partner_keys_survive_an_adapter_copy(shipped):
     ("codex", "ERROR: You've hit your usage limit. Try again later.\n", "usage_limit"),
     ("codex", "error: your access token has expired; please sign in again\n", "logged_out"),
     ("codex", "Traceback (most recent call last):\nValueError: boom\n", None),
+    ("agy", "quota exhausted", "usage_limit"),
 ])
 def test_partner_failure_classifies_non_interactive_output(shipped, harness, output, failure):
     assert adapters.partner_failure(load_adapter(None, harness), output) == failure
@@ -1004,7 +1006,7 @@ def test_devin_override_refusals(agent_path, isolated_home, harness, keys):
         load_adapter(None, harness)
     assert error.value.status == Status.CONFIG_ERROR
     if 'models' in keys:
-        assert adapters.NAMED_MODELS_REFUSED in str(error.value)
+        assert adapters.NAMED_MODELS_REFUSED.format(harness=harness) in str(error.value)
 
 
 def test_devin_names_override(agent_path, isolated_home):
@@ -1506,3 +1508,17 @@ def test_an_override_without_the_unsaved_arguments_is_returned_as_it_is(tmp_path
 @pytest.mark.parametrize("value", ["--ephemeral", [""], [1], [None], {}, ["a\x00b"]])
 def test_invalid_unsaved_teamreview_arguments(tmp_path, shipped, value):
     assert "teamreview_unsaved" in refused(project(tmp_path, {"claude": {"teamreview_unsaved": value}}))
+
+
+def test_agy_screen_classification_and_submitted_prompt():
+    adapter = load_adapter(None, "agy")
+    ready = (SCREENS / "ready__agy_composer.txt").read_text()
+    working = (SCREENS / "working__agy_generating.txt").read_text()
+    trust_screen = (SCREENS / "trust__agy_workspace.txt").read_text()
+    assert classify(adapter, ready).state == "ready"
+    assert classify(adapter, working).state == "working"
+    assert adapters.last_submitted_prompt(adapter, working) == "Implement the task"
+    trust = classify(adapter, trust_screen + "\n? for shortcuts")
+    assert trust.state == "trust"
+    assert trust.answer == ["Enter"]
+    assert adapters.last_submitted_prompt(adapter, "> earlier\n> resume\n> \n") == "resume"

@@ -38,6 +38,8 @@
 
 - Optional harnesses are filtered by `adapter_types(installed_only=True)` when their command is absent. [`devin_catalog.py`](../kankan/devin_catalog.py) parses and names Devin models; [`models_cmd.py`](../kankan/models_cmd.py) lists the catalog. Reviewer preference uses the model's maker (a fusion model's is its lead's); team review asks every ticked teammate, whatever the caller's harness or model.
 
+- Antigravity uses the `agy-tsv` catalog and `agy-json` usage protocols. Team review, partners and Inspector use stream JSON for prompts and responses. The initial event identifies the conversation, and the final event reports the status and response. [Antigravity technical specification](../aispecs/agy-harness_spec_technical.md)
+
 ## Installation, update and releases
 
 - Users install a GitHub release with `deploy/bin/install.sh` (a pipx installation of the release's wheel, keeping the previous environment aside until the new one works) and update with `kankan update`. `deploy/` is outside the `kankan` package, so the wheel does not contain it. `kankan update` refuses when `pipx` would install into another folder than the one the running kankan is in (`sys.prefix`), as with a `PIPX_HOME` that is no longer set. [Release-install technical §§1–3](../aispecs/release-install_spec_technical.md#1-parts)
