@@ -58,6 +58,7 @@ Create the worktree's own `.venv` first ([developer manual §1](../docs/develope
 - `tests/test_card_add.py`
 - `tests/test_choose_type.py`
 - `tests/test_deps.py`
+- `tests/test_dispatcher_crash.py`
 - `tests/test_dispatcher_cycle.py`
 - `tests/test_init.py`
 - `tests/test_launcher_delivery.py`
