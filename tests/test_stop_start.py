@@ -1,7 +1,6 @@
 """`kankan stop` and `kankan start` of version 0.2 (agents technical §7.3, §7.4; operations functional §10): the
 immediate stop keeps cards, records and refs and comments on held cards; the graceful stop stops the dispatcher
 first, waits for the instances and refuses other code; `start` restores what `stop` stopped."""
-import json
 import subprocess
 import sys
 
