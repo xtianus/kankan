@@ -254,4 +254,4 @@ Reads `dispatcher.state.json`, the instance states and process records, the reco
 **Implements F§10.**
 - **Unit:** properties layout maintenance (adding a key, a changed default, user lines kept, value line placement), resolution order and invalid values, `init` question defaults, reconcile classification, destroy refusals, status reasons.
 - **Integration** with the fake Trello and real Git/tmux: every active acceptance test of F§10 (test 3 is retired); ownership tests 11–16 with parallel processes and fault points at every transaction boundary; the hook test pushing to a bare remote; `airesumer.sh` session matching with both prefixes.
-- **Migration:** retired — version-1 board migration tests were removed ([v1-board-tests F§3](v1-board-tests_spec_functional.md#3-changes-to-existing-acceptance-tests)).
+- **Migration:** retired — version-1 board migration tests were removed ([v1-board-tests F§1](v1-board-tests_spec_functional.md#1-goal-and-scope)).
