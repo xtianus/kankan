@@ -282,6 +282,27 @@ def test_integration_journey_and_failed_verify_returns_card(project, fake, agent
     assert "@boardowner" not in failed[0]  # the card goes back to Implementation: routine
 
 
+def test_verify_whose_command_cannot_run_keeps_the_card(git_repo, fake_trello, monkeypatch, tmp_path):
+    """Workflow T§10.3: a missing program is no test failure; once it is there, the same `verify` passes."""
+    tool = tmp_path / "tool"
+    project = make_project(git_repo, fake_trello, monkeypatch, test_command=f"setsid -w '{tool}'")
+    agents = Agents(project, fake_trello, monkeypatch)
+    try:
+        card, agent = integrator(project, fake_trello, agents, {"src/a.py": "a\n"})
+        agent.ok("sync")
+        for exit_code in (127, 126):  # missing, then there but not executable
+            code, envelope = agent.run("verify", "--tested", head(agent))
+            assert code == 14 and envelope["data"]["cannot_run"] is True and envelope["data"]["exit_code"] == exit_code
+            record = record_of(project, card["id"])
+            assert record.stage == "integration" and record.test_failures == 0
+            assert not comments_with(fake_trello, card["id"], "tests failed")
+            tool.write_text("#!/bin/sh\nexit 0\n")
+        tool.chmod(0o755)
+        assert agent.ok("verify", "--tested", head(agent))["ok"] is True
+    finally:
+        agents.release_all()
+
+
 def test_docs_only_and_skip_options(git_repo, fake_trello, monkeypatch):
     """Workflow F§15 tests 10, 43; skills F§9 test 10: a documentation-only card and the test skips integrate without
     a test run, the trailer naming why (`docs-only`, `skipped-all`, `skipped-full-suite`)."""

@@ -555,8 +555,8 @@ def test_suite_warden_integration_partners_and_teamreview():
     integration = skill_text("kankan-integration")
     assert "on `waiting: true`, end your turn" in integration
     assert "run the same `kankan verify` command again" in integration
-    assert ("Two obstacles are a `kankan fail` instead: a broken phase check (see Phase check) and, when "
-            "`workflow.suite_warden` is true, a test run the user stopped (step 3).") in integration
+    assert ("Three obstacles are a `kankan fail` instead: a broken phase check (see Phase check), a test command that "
+            "cannot run (step 3) and, when `workflow.suite_warden` is true, a test run the user stopped (step 3).") in integration
     partners = skill_text("kankan-partners")
     assert "`test runs: <p> by partners, <w> by the suite warden, <s> taken over`" in partners
     assert "Such a run needs no snapshot." in partners
@@ -601,6 +601,9 @@ def test_review_turns_a_refused_done_into_a_highly_rated_objection():
 def test_integration_synchronizes_again_and_returns_implementation_work():
     text = skill_text("kankan-integration")
     assert "commit, and run `kankan sync --json` again" in text
+    for words in ("prepare the worktree for the project's tests as its instructions say", "If it reports `cannot_run: true`",
+                  "prepare the worktree without changing tracked files and run the same `kankan verify` command again"):
+        assert words in text, words
     section = text.split("## Phase check\n", 1)[1].split("\n## ", 1)[0]
     for words in ("in a new commit and start again from step 1", "`kankan tests-failed --file <path> --json`",
                   "`kankan fail \"<reason>\" --json`"):
