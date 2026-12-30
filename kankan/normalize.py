@@ -21,7 +21,7 @@ from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence
 
 from kankan.boardreader import LIVE
 from kankan.config import Paths, atomic_write_json, project_lock, read_json
-from kankan.errors import KankanError
+from kankan.errors import KankanError, Status
 from kankan.refstore import RefValue, card_ref
 from kankan.trello import Card, Comment, Snapshot
 from kankan import fastpoll_titles, normalization_reset
@@ -354,6 +354,11 @@ class Normalizer:
             record = Record.from_blob(value.meta) if value is not None else None
             if record is not None and record.holder is not None:
                 return
+            if normalization_reset.read(project.refs, fresh.id) is None:
+                lifecycle = normalization_reset.Lifecycle(fresh.id, fresh.board_id, fresh.short, False)
+                op = normalization_reset.write_op(project.refs, lifecycle, None)
+                if not project.refs.transaction([*cards._verify(self.actor), op]):
+                    raise KankanError(Status.NEEDS_RECONCILIATION, f"Normalization history changed for {fresh.short}.")
             stay = self._stay(card.id, entries)
             if cfg.labels["hold"] not in fresh.label_ids:
                 project.trello.add_label(card.id, cfg.labels["hold"])

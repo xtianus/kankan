@@ -9,7 +9,7 @@ from dataclasses import replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from kankan import (blocks, cards, checklists, costs, dispatcherstate, gitutil, ibranches, instances, instancestate, messages,
+from kankan import (cards, checklists, costs, dispatcherstate, gitutil, ibranches, instances, instancestate, messages,
                     labels, normalization_cleanup, normalization_git, normalization_reset, normalize, notify, procutil, worktrees)
 from kankan.boardreader import LIVE
 from kankan.config import project_lock
@@ -173,6 +173,7 @@ def _obstacle(project: Project, card_id: str, operation: Operation, detail: str)
 def _cleanup(project: Project, actor: cards.DispatcherActor, state: Lifecycle, value: RefValue,
              operation: Operation, card: Card) -> None:
     _hold(project, card)
+    from kankan import blocks
     blocked = blocks.blocked_worktree(project.paths, card.short)
     blocked_identity = operation.data.get("blocked_identity")
     if blocked.exists() and (blocked_identity is None
@@ -335,10 +336,11 @@ def _admit(project: Project, actor: cards.DispatcherActor, card: Card,
         board_labels[label_id].name for label_id in card.label_ids if label_id in board_labels)
     task_state = instancestate.load_state(project.paths, holder) if holder else None
     task = (task_state.task or {}) if task_state is not None else {}
-    data = {"holder": holder, "process": instances.read_proc(project, holder) if holder else None,
+    data: dict[str, Any] = {"holder": holder, "process": instances.read_proc(project, holder) if holder else None,
             "integration_labels": integration_labels, "old_branch": record.branch if record is not None else None,
             "detached_question": bool(record is not None and record.kind == "question"
                                       and task.get("card") == card.id and task.get("assignment") == record.assignment)}
+    from kankan import blocks
     blocked = blocks.blocked_worktree(project.paths, card.short)
     if (record is not None and (record.block or {}).get("merge") and record.branch
             and worktrees.registered_linked(project.paths.repo, blocked)
