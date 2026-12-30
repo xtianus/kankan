@@ -1,6 +1,6 @@
 # Implementation plan for turbo mode
 
-Implement [turbo-mode F](../aispecs/turbo-mode_spec_functional.md) and [turbo-mode T](../aispecs/turbo-mode_spec_technical.md) (card `U2hD3ZtS`). Run the focused tests named in each step while working, then `.venv/bin/mypy` and the full parallel suite (`setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`) at the end.
+Implement [turbo-mode F](../aispecs/turbo-mode_spec_functional.md) and [turbo-mode T](../aispecs/turbo-mode_spec_technical.md) (card `U2hD3ZtS`). Checked against `kankan-agents` at `1b72c72` (`kankan/VERSION` is `0.3.71`; no new polling callers or conflicts affect the plan). Run the focused tests named in each step while working, then `.venv/bin/mypy` and the full parallel suite (`setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`, or via `kankan suite submit` when `workflow.suite_warden` is true) at the end.
 
 1. **Settings and messages (T§1, T§6.3, T§7).**
    - In [kankan/tune.py](../kankan/tune.py), add `turbo_mode` (`yes`/`no`, default `yes`, `local=True`) and `turbo_idle_minutes` (`int`, `>= 0`, default `30`, `local=True`) under `"Board polling"` right after `fast_window_seconds`.
