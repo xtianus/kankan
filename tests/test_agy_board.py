@@ -313,6 +313,26 @@ def test_a_new_phase_card_has_the_agy3p_checklist_after_the_one_of_agy(project, 
     assert order.index("agy3p") == order.index("agy") + 1
 
 
+def test_an_agy_checklist_added_later_goes_above_the_one_of_agy3p(project, fake_trello, agent_path, isolated_home):
+    """F§3: an invalid Gemini name leaves only `agy` out; once it is corrected, its checklist is not the last."""
+    enable_agy(agent_path)
+    config = isolated_home / ".config" / "kankan" / "agents.json"
+    valid = config.read_text()
+    data = json.loads(valid)
+    data.setdefault("agy", {})["names"] = {"gemini-helium-low": {"name": "Not Valid"}}
+    config.write_text(json.dumps(data))
+    up(project, AGENTS)
+    cards = [setting_card(project, fake_trello, title)["id"] for title in TITLES]
+    before = [checklist_order(fake_trello, card_id) for card_id in cards]
+    assert all("agy3p" in order and "agy" not in order for order in before)
+    config.write_text(valid)
+    settings_setup.ensure(project)
+    for card_id, order in zip(cards, before):
+        at = order.index("agy3p")
+        assert checklist_order(fake_trello, card_id) == [*order[:at], "agy", *order[at:]]
+        assert items(fake_trello, card_id, "agy") == [("agy enabled", False)]
+
+
 def test_an_account_with_gemini_only_never_mentions_agy3p(
         project, fake_trello, agent_path, tmp_path, monkeypatch):
     """F§8 test 2, first half."""

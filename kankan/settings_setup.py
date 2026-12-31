@@ -12,8 +12,9 @@ from contextlib import nullcontext
 from typing import (TYPE_CHECKING, Any, Callable, Collection, ContextManager, Iterable, Literal, Mapping, Optional,
                     Sequence, Union)
 
-from kankan.adapters import Adapter, program
+from kankan.adapters import Adapter, program, program_harnesses
 from kankan.boardreader import LIVE
+from kankan.checklists import position_above
 from kankan.config import FileLockTimeout, file_lock, project_lock
 from kankan.errors import KankanError, Status
 from kankan.trello import Card, CheckItem, Checklist
@@ -174,7 +175,8 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
         new = creating or not checklists
         if existing is not None and not checklists:
             progress(messages.SETTINGS_PROGRESS_CHECKLIST.format(harness=harness, title=spec.title))
-        checklist = checklists[0] if checklists else project.trello.create_checklist(card.id, harness)
+        checklist = checklists[0] if checklists else project.trello.create_checklist(
+            card.id, harness, pos=_creation_position(card, harness))
         target = wanted.get(harness)
         tree = spec.tree(harness)
         texts, synced = _sync_checklist(project, card.id, checklist, tree, current.get(harness),
@@ -246,6 +248,15 @@ def _creation_order(harnesses: Iterable[str]) -> list[str]:
             order.remove(main)
             order.insert(order.index(harness), main)
     return order
+
+
+def _creation_position(card: Card, harness: str) -> Optional[float]:
+    """Where a missing checklist is created: directly above those the card already has for the harnesses inheriting
+    ``harness`` (agy-quota-groups F§3), otherwise None, the bottom of the card."""
+    if program(harness) != harness:
+        return None
+    above = (position_above(card, other) for other in program_harnesses(harness)[1:])
+    return min((pos for pos in above if pos is not None), default=None)
 
 
 def _help(spec: CardSpec) -> str:
