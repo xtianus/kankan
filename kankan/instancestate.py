@@ -66,6 +66,24 @@ class TaskActivity(TypedDict):
     at: float
 
 
+class AgyRecovery(TypedDict):
+    """The quota stall of an Antigravity agent (agy-quota-resume T§2); times are ISO texts with their zone."""
+    card: str
+    assignment: str
+    pid: int  # the agent process that reported the quota
+    start: int | None
+    token: str | None  # the reset as the report states it
+    missing: bool  # the newest report states no reset
+    observed_at: str
+    reset_at: str | None
+    attempted: str | None  # the reset of the newest `resume`
+    not_before: str | None
+    previous: str  # the launcher state before the stall
+    declined: bool  # the user deleted the reassignment offer
+    released: bool  # a restarted agent got its prompt back after the reset
+    reason: str | None  # why recovery waits, a key of ``messages.QUOTA_RECOVERY_REASONS``
+
+
 @dataclass
 class InstanceState:
     """The fields of agents technical §4.6, plus ``convergence_failures``: convergence counts the failed moves of a
@@ -122,6 +140,7 @@ class InstanceState:
     # limit-reassign T§1, T§4: the usage-limit episode of the harness process (id, pid, start, card, assignment,
     # after_resume) and, after a reassignment, the retirement of the old conversation and worktree (``retire``)
     limit_episode: dict[str, Any] | None = None
+    agy_recovery: AgyRecovery | None = None  # agy-quota-resume T§2
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "InstanceState":

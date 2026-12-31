@@ -2,6 +2,7 @@
 holding its instance's lease without an agent process (agents technical §12: timer-heavy cases run in-process with
 ``virtual_time``)."""
 
+import re
 import time
 from types import SimpleNamespace
 
@@ -185,6 +186,115 @@ class DraftTmux(FakeTmux):
         for key in keys:
             if key == "Enter":
                 self.enter()
+
+
+class AgyTmux(FakeTmux):
+    """An Antigravity pane as observed (agy-quota-resume T§3): the transcript, the composer between two rules, the quota
+    menu below it and the footer, which shows ``? for shortcuts`` only on an empty composer. ``guarded_input`` evaluates
+    the guard on the pane as tmux does and applies the input. ``answer`` is called with each submitted text and sets
+    the reaction; ``before_input`` runs between kankan's last capture and the guard; ``outcomes`` overrides the next
+    results: ``lost`` (applied, reported uncertain) or ``failed`` (not applied, reported uncertain). ``mangle`` changes
+    the drawn screen (an unknown layout) and ``stride`` the rows one `Down` moves."""
+
+    RULE = "─" * 60
+    LOWER = "─" * 40 + " ctx 34% " + "─" * 11
+    OPTIONS = (("Upgrade to AI Ultra", "You can upgrade to a Google AI Ultra plan to receive higher rate limits."),
+               ("Add AI credits", "Purchase top-up credits in your browser"),
+               ("Switch model", "Continue with another available model (/model)"),
+               ("Not now", "Wait until quota resets {reset}"))
+
+    def __init__(self):
+        super().__init__("agy")
+        self.transcript = []
+        self.draft = ""
+        self.mode = "ready"
+        self.menu = None  # the selected option while the quota menu is open
+        self.reset = "3:16 AM"
+        self.clients = 0
+        self.inputs = []  # the keys and texts the guard let through
+        self.outcomes = []
+        self.before_input = None
+        self.answer = None
+        self.ignore_keys = False
+        self.mangle = None
+        self.stride = 1
+        self.render()
+
+    def render(self):
+        lines = [*self.transcript, "", self.RULE, *(["> " + self.draft] if self.draft else [">"]), self.LOWER]
+        self.cursor = (2 + len(self.draft), len(lines) - 2)
+        if self.menu is not None:
+            lines += ["Antigravity CLI  quota limit reached", "Quota limit reached  (Google AI Pro)", ""]
+            for index, (name, detail) in enumerate(self.OPTIONS):
+                lines += [("> " if index == self.menu else "  ") + name, "  " + detail.format(reset=self.reset)]
+            lines += ["", "Keyboard: ↑/↓ Navigate  enter Select  esc Close", "", " " * 30 + "Gemini Neon · high"]
+        else:
+            footer = "esc to cancel" if self.mode == "working" else "" if self.draft else "? for shortcuts"
+            lines.append(f"{footer:<30}Gemini Neon · high")
+        self.text = "\n".join(lines)
+        if self.mangle is not None:
+            self.text = self.mangle(self.text)
+
+    def exhaust(self, reset="3:16 AM", menu=True):
+        """The quota ends the turn: the notice in the transcript, and the menu."""
+        self.reset, self.mode, self.menu = reset, "ready", 0 if menu else None
+        self.transcript += ["", f"⚠  You've reached your Google AI Pro quota limit. Resets {reset}.",
+                            "You can upgrade to a Google AI Ultra plan to receive higher rate limits.", "Upgrade to AI Ultra:"]
+        self.render()
+
+    def work(self):
+        self.mode = "working"
+        self.render()
+
+    def finish(self, *rows):
+        self.mode = "ready"
+        self.transcript += rows
+        self.render()
+
+    def submit(self, text):
+        self.transcript += ["", self.RULE, "> " + text]
+        self.mode = "working"
+        self.render()
+        if self.answer is not None:
+            self.answer(text)
+
+    def paste(self, pane, text, submit_key="Enter", submit_delay_seconds=0):
+        super().paste(pane, text, submit_key, submit_delay_seconds)
+        self.submit(text)
+
+    def watchers(self, pane):
+        return self.clients, int(self.activity or 0)
+
+    def guarded_input(self, pane, *, checks, activity, cursor=None, text=None, key=None):
+        if self.before_input is not None:
+            self.before_input()
+        rows = self.text.split("\n")
+        seen = [next((n for n, row in enumerate(rows, 1) if re.search(pattern, row.rstrip())), 0)
+                for pattern, _ in checks]
+        if self.clients or int(self.activity or 0) != activity or (cursor is not None and cursor != self.cursor) \
+                or seen != [row for _, row in checks]:
+            return "withheld"
+        outcome = self.outcomes.pop(0) if self.outcomes else "sent"
+        if outcome == "failed":
+            return "uncertain"
+        self.inputs.append(text or key)
+        if not self.ignore_keys:
+            self.apply(text, key)
+        return "uncertain" if outcome == "lost" else outcome
+
+    def apply(self, text, key):
+        if text is not None:
+            self.draft += text
+        elif self.menu is not None and key == "Down":
+            self.menu = (self.menu + self.stride) % len(self.OPTIONS)
+        elif self.menu is not None and key == "Enter":
+            assert self.menu == 3, "kankan confirmed an option other than `Not now`"
+            self.menu = None
+        elif key == "Enter":
+            text, self.draft = self.draft, ""
+            self.submit(text)
+            return
+        self.render()
 
 
 def make_launcher(project, name, *, harness="claude", agent_type="claude-opus55-medium", state="idle", tmux=None):

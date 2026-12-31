@@ -1,5 +1,6 @@
 """Reassigning a card whose holder is stalled by a usage limit (limit-reassign F§5), in-process with a fake tmux, the
 fake board, real Git worktrees and virtual time."""
+import dataclasses
 import subprocess
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -13,13 +14,14 @@ from kankan.cards import Record
 from kankan.config import save_config
 from kankan.errors import KankanError
 from kankan.refstore import card_ref
-from tests.helpers import bind_project, enable_agy
+from tests.helpers import bind_project, enable_agy, enable_devin
 from tests.launcher_fakes import FakeTmux, make_launcher, release
 from tests.launcher_fakes import run_steps as launcher_steps
 
 CLAUDE = "claude-opus55-medium"
 IMPL_CLAUDE = "impl: claude-opus55-medium"  # the implementer label (workflow T§8.1)
 CODEX = "codex-gpt61sol-high"
+DEVIN = "devin-swe21-medium"
 ITEM = limit_reassign.ITEM
 RESUMED = "  ⎿  You've hit your session limit · resets 11pm\n❯ go on\n✶ Working… (3s · esc to interrupt)"
 
@@ -1961,3 +1963,44 @@ def test_agy_quota_menu_stalls_and_offers_reassignment_without_input(
     assert launcher.tmux.paste_calls == pastes
     assert launcher.tmux.keys == keys
     assert launcher.tmux.sent_keys() == raw_keys
+
+
+@pytest.mark.parametrize("harness, holder", [("claude", CLAUDE), ("codex", CODEX), ("devin", DEVIN)])
+def test_other_harnesses_get_no_automatic_quota_recovery(project, fake, launchers, monkeypatch, agent_path,
+                                                         virtual_time, harness, holder):
+    """agy-quota-resume F§3 test 8: past the reset nothing is typed or recorded for Claude Code, Codex and Devin,
+    a long pending stop is still reported and the retirement marker of a reassignment has no deadline."""
+    if harness == "devin":
+        enable_devin(agent_path)
+        project.cfg.agents = {"phases": {"impl": [{"type": DEVIN, "max": 3}, {"type": CLAUDE, "max": 3}]}}
+        save_config(project.paths, project.cfg)
+    launcher = launchers(f"impl-{harness}-1", harness=harness, agent_type=holder)
+    launcher.adapter = dataclasses.replace(launcher.adapter, status=None)  # no status pipe on the fake pane
+    card = held(project, fake, launcher, holder_type=holder)
+    guarded = []
+    launcher.tmux.watchers = lambda pane: guarded.append("watchers")
+    launcher.tmux.guarded_input = lambda pane, **kwargs: guarded.append(kwargs)
+    stall(launcher)
+    pastes, keys, raw_keys = list(launcher.tmux.paste_calls), list(launcher.tmux.keys), launcher.tmux.sent_keys()
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "stop_requested", True))
+    run_steps(launcher, 2)
+    later = clock.now() + timedelta(days=2)  # any reset on the screen has passed
+    monkeypatch.setattr(clock, "now", lambda: later)
+    clock.sleep(31 * 60)
+    run_steps(launcher, 8)
+    assert launcher.state == "limited"
+    assert len(comments_with(fake, card["id"], f"kankan instance recover {launcher.instance} --kill")) == 1
+    assert instancestate.load_state(project.paths, launcher.instance).agy_recovery is None
+    assert guarded == []
+    assert (launcher.tmux.paste_calls, launcher.tmux.keys, launcher.tmux.sent_keys()) == (pastes, keys, raw_keys)
+
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "stop_requested", False))
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    assert launcher.task is None and launcher.state == "limited"
+    marker = limit_reassign.episode(launcher)["retire"]
+    assert "due" not in marker
+    later += timedelta(days=2)
+    run_steps(launcher, 8)
+    assert launcher.state == "limited" and limit_reassign.episode(launcher)["retire"] == marker
+    assert guarded == [] and launcher.tmux.paste_calls == pastes

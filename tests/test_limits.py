@@ -175,12 +175,26 @@ def test_agy_quota_notice_stalls_beyond_inactivity_and_recovers(
     assert launcher.tmux.keys == keys
     assert launcher.tmux.sent_keys() == raw_keys
 
+    # a bare echo of `resume` shows no progress: the stall, its label and the offer stay (agy-quota-resume F§2)
     position = screen.index("─" * 10)
     launcher.tmux.show(screen[:position] + "> resume\n" + screen[position:])
     for _ in range(12):
         run_steps(launcher, 1)
         limit_reassign.converge(project)
+    assert launcher.state == "limited"
+    assert [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")] == [
+        labels.resume_label_name(reset)]
+    assert offers() == [(checklists.USER_COMMANDS, "incomplete")]
+    assert launcher.tmux.paste_calls == pastes
+    assert launcher.tmux.sent_keys() == raw_keys
+
+    # the user's own `resume` with the agent working on it ends the stall
+    launcher.tmux.show((Path(__file__).parent / "fixtures/screens/working__agy_quota_resume_echo.txt").read_text())
+    for _ in range(12):
+        run_steps(launcher, 1)
+        limit_reassign.converge(project)
     assert launcher.state == "working"
+    assert instancestate.load_state(project.paths, launcher.instance).agy_recovery is None
     assert record_of(project, card["id"]).holder == launcher.instance
     assert not [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
     assert offers() == []

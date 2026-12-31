@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from kankan.errors import KankanError, Status
-from kankan import adapters, model_catalog
+from kankan import adapters, agy_quota_resume, model_catalog
 from kankan.adapters import adapter_types, classify, expand, load_adapter, parse_resume, saved_teamreview, tail
 
 SCREENS = Path(__file__).parent / "fixtures" / "screens"
@@ -1523,6 +1523,29 @@ def test_agy_screen_classification_and_submitted_prompt():
     assert trust.state == "trust"
     assert trust.answer == ["Enter"]
     assert adapters.last_submitted_prompt(adapter, "> earlier\n> resume\n> \n") == "resume"
+
+
+@pytest.mark.parametrize("fixture, row, reset", [
+    ("limit__agy_quota_dialog", "  Wait until quota resets 10:16 PM", "10:16 PM"),
+    ("limit__agy_quota_limit", "⚠ You've reached your Google AI Pro quota limit. Resets 3:16 AM.", "3:16 AM"),
+])
+def test_agy_quota_classification_names_the_row_that_states_the_reset(shipped, fixture, row, reset):
+    """agy-quota-resume T§1: the row of the blocking limit, without the menu and footer text joined to it."""
+    adapter = load_adapter(None, "agy")
+    result = classify(adapter, (SCREENS / f"{fixture}.txt").read_text())
+    assert (result.state, result.limit_row) == ("limit", row)
+    assert adapters.limit_line(adapter, row)
+    assert agy_quota_resume.reset_token(result.limit_row) == reset
+
+
+def test_agy_resume_echo_is_told_from_a_draft_of_the_same_text(shipped):
+    """agy-quota-resume T§4, on the live captures: a submitted `resume` is the last prompt, a draft is not."""
+    adapter = load_adapter(None, "agy")
+    echo = (SCREENS / "working__agy_quota_resume_echo.txt").read_text()
+    draft = (SCREENS / "unknown__agy_quota_resume_draft.txt").read_text()
+    assert adapters.last_submitted_prompt(adapter, echo) == "resume"
+    assert adapters.last_submitted_prompt(adapter, draft) != "resume"
+    assert classify(adapter, echo).limit_row is None and classify(adapter, draft).limit_row is None
 
 
 @pytest.mark.parametrize("hour, expected_day", [(20, 30), (23, 31)])

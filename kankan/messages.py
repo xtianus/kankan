@@ -1702,6 +1702,18 @@ STATUS_CHANNEL_LAST = "(status: {status} {age}s ago)"
 STATUS_GAVE_UP = "(given up: `kankan up` starts it again)"
 STATUS_STOP_REQUESTED = "(stop requested)"
 STATUS_BLOCKED = "      blocked: {kind} since {since}"
+STATUS_QUOTA_RECOVERY = "      quota: resumes by itself after {reset}"
+STATUS_QUOTA_WAITING = "      quota: {reason}"
+# agy-quota-resume F§2: what the recovery of a stalled Antigravity instance waits for
+QUOTA_RECOVERY_REASONS = {
+    "attached": "resumes by itself once every user detached from its terminal",
+    "draft": "resumes by itself once the text in its composer is sent or cleared",
+    "suspension": "the card was put on `HOLD` or moved, continue it in its terminal to suspend it",
+    "unknown_reset": "the reset time is unknown, resume it in its terminal or reassign the card when offered",
+    "screen": "its screen is not recognized, resume it in its terminal or reassign the card when offered",
+    "menu": "the quota menu did not react as expected, close it in its terminal with `Not now`",
+    "delivery": "it is uncertain whether `resume` was received, continue it in its terminal",
+}
 STATUS_DEPENDENCY_DETAIL = "      {short}  {title}  {detail}"
 STATUS_DEPENDENCY_ELSEWHERE = ("      dependency {dependency} was integrated into {branch}, not yet into {target}: merge "
                                "it with a merge request when this card needs its work")

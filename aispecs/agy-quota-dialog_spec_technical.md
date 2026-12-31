@@ -16,7 +16,7 @@ In `kankan/adapters_default.json`, extend the `agy` entry as follows.
 
 `_classify_limit` uses the latest matching row. The warning has two prompt-shaped lines below it in the capture, so the existing stale-limit rule would discard it on its own. The menu's reset row has neither prompt below it and gives `limit_reset_text` the reset directly. From the quota heading, the menu row falls outside the eight-row reset window. With the existing `agy.limit_reset` patterns, `parse_resume` interprets the stated reset in the supplied or server timezone and rolls an elapsed clock time to the next day.
 
-The change is confined to the shipped `agy` rules. Reuse the shared freshness, reset and reassignment logic ([limit-reassign T§1](limit-reassign_spec_technical.md#1-state-and-offer)). Keep `known` empty for the quota menu so the launcher handles it through `track_limit` and the existing held-card poll without sending input to the selected upgrade option. The board effects use the existing `Resume` label and `User Commands` reassignment item.
+The change is confined to the shipped `agy` rules. Reuse the shared freshness, reset and reassignment logic ([limit-reassign T§1](limit-reassign_spec_technical.md#1-state-and-offer)). Keep `known` empty for the quota menu so the launcher handles it through `track_limit` and the existing held-card poll, without ever confirming the selected upgrade option. After the reset the launcher moves to `Not now` and confirms only that ([agy-quota-resume T§4](agy-quota-resume_spec_technical.md#4-input-and-confirmation)). The board effects use the existing `Resume` label and `User Commands` reassignment item.
 
 ## 3. Regression coverage
 

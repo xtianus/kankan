@@ -289,4 +289,15 @@ The records that `kankan/tokenusage.py` reads for [card-cost technical §2](../a
 - **Interactive screen (tmux, 120×35).** Workspace trust prompt: `Do you trust the contents of this project?` with `> Yes, I trust this folder` pre-selected and footer `↑/↓ Navigate · enter Confirm` (no `? for shortcuts`; `Enter` confirms). Ready screen: composer line `>` between two horizontal rules and footer `? for shortcuts` on the left, model label on the right. Working screen: composer `>` stays visible while the footer changes to `esc to cancel` and a spinner line shows `Generating...`; the submitted prompt is echoed above as `> <prompt>`. Skills are read from `~/.gemini/config/skills/`.
 - **Quota dialog.** The captured Google AI Pro screen shows `⚠ You've reached your Google AI Pro quota limit. Resets 10:16 PM.` above the composer and `Quota limit reached  (Google AI Pro)` above a menu with `> Upgrade to AI Ultra` selected. The last option reads `Wait until quota resets 10:16 PM`. The [captured screen](../tests/fixtures/screens/limit__agy_quota_dialog.txt) preserves the menu and footer.
 - **Quota notice without a menu.** The Inspector captured `⚠ You've reached your Google AI Pro quota limit. Resets 3:16 AM.` with two upgrade lines and an Error ID above an empty composer. The [fixture](../tests/fixtures/screens/limit__agy_quota_limit.txt) preserves the warning, both upgrade lines, the composer and the footer. Its Error ID is an invented placeholder.
-- **Not observed yet.** The transition after pressing Esc in the quota menu and multi-group / 5-hour bucket `agy usage --json` output on a paid plan.
+- **Not observed yet.** The transition after pressing Esc in the quota menu.
+
+## Antigravity CLI 1.6.7 (2026-12-31)
+
+Observed in a disposable session on tmux 3.4.
+
+- **Screen contract.** Antigravity draws in the alternate screen, without scrollback. The composer is a `>` row between two horizontal rules; the lower rule can carry the context used (`── ctx 34% ──`). `? for shortcuts` is directly below only while the composer is empty. A draft hides that footer, and a working turn replaces it with `esc to cancel`. A submitted prompt is echoed as `> <text>` below a rule in the transcript.
+- **Transcript tail.** The last status row of an interrupted turn disappears at the next submission, so a captured tail is not a stable anchor for telling new output from old.
+- **tmux activity.** `session_activity` does not change on `send-keys` or `paste-buffer`, so it tells what a user did at the terminal apart from what kankan typed.
+- **Continuation.** A turn interrupted with Escape continues its own task after `resume` is pasted and submitted.
+- **Usage buckets.** `agy usage --json` lists two groups, Gemini models and Claude and GPT models, each with a weekly and a `5h` bucket.
+- **Not observed yet.** A recovery from a real quota stop, end to end: the menu closed through `Not now` after the reset, followed by `resume`. The `agy_quota_*` events of the launcher log show it at the first one.
