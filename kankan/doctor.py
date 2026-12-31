@@ -207,7 +207,8 @@ def check_skills(main_checkout: Optional[Path], fix: bool) -> Check:
     ``--force``; a real file or folder in the way is a manual step."""
     from kankan import skill_install
     try:
-        loaded = [adapters.load_adapter(main_checkout, harness) for harness in adapters.adapter_types(main_checkout)]
+        loaded = [adapters.load_adapter(main_checkout, harness, names=False)  # agy-quota-groups T§2: no model needed
+                  for harness in adapters.adapter_types(main_checkout)]
     except KankanError as err:
         return Check("skills", SKIPPED, err.message)
     wrong = _skill_state(loaded)

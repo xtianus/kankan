@@ -29,8 +29,8 @@ from kankan.modelcheck import CheckSandbox, PolledCommand, check_sandbox, classi
 from kankan.refstore import INTEGRATION_PREFIX
 from kankan.trello import Card, Checklist, SettingsRead, marker
 from kankan import boardconfig, fastpoll_titles, messages, notify, settingtree
-from kankan.adapters import (Adapter, absent_harness, adapter_types, expand, installed, load_adapter, named_catalog,
-                             optional_harness, catalog_levels, catalog_unread, program)
+from kankan.adapters import (Adapter, absent_harness, adapter_types, expand, installed, lacks_models, load_adapter,
+                             named_catalog, optional_harness, catalog_levels, catalog_unread, program)
 from kankan.boardconfig import KEYS, OPTIONAL_KEYS, PARTNERS, PHASES, TEAMREVIEW, CardSpec, SettingsState
 from kankan.model_catalog import AgentType, moved_type, offered_types, parse_type
 
@@ -1201,19 +1201,13 @@ def _missing_programs(project: Project, state: SettingsState, adapters: Mapping[
             return not installed(adapter)
         if not absent_harness(project.main_checkout, harness):
             return False
-        return not _without_models(project, harness) or not catalog_unread(harness)
+        return not lacks_models(project.main_checkout, harness) or not catalog_unread(harness)
 
     values = {key: boardconfig.in_force(state, spec) for key, spec in specs(project, state, adapters).items()}
     gone = {harness for harness in {h for by_harness in values.values() for h, name in by_harness.items() if name}
             if missing(harness)}
     return {key: {harness: name for harness, name in by_harness.items() if name and harness in gone}
             for key, by_harness in values.items()}
-
-
-def _without_models(project: Project, harness: str) -> bool:
-    """Whether the program of the absent ``harness`` is installed, so that only its models are missing
-    (agy-quota-groups T§2)."""
-    return program(harness) != harness and not absent_harness(project.main_checkout, program(harness))
 
 
 def record_installed(project: Project) -> None:
@@ -1239,7 +1233,7 @@ def record_installed(project: Project) -> None:
     def comment(harness: str, name: str) -> tuple[str, str]:
         # numbered by time: a program removed again later is told again
         ident = boardconfig.fingerprint([harness, name, "not-installed", time.time_ns()])
-        if _without_models(project, harness):
+        if lacks_models(project.main_checkout, harness):
             return ident, messages.SETTINGS_NO_MODELS.format(type=name, harness=harness)
         return ident, messages.SETTINGS_NOT_INSTALLED.format(type=name, harness=harness,
                                                              program=_program(project, harness))

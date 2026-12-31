@@ -40,6 +40,7 @@ Follow the [functional specification](../aispecs/agy-quota-groups_spec_functiona
 - `kankan/agy_quota_resume.py`
 - `kankan/boardconfig.py`
 - `kankan/boardsettings.py`
+- `kankan/cli.py`
 - `kankan/costs.py`
 - `kankan/dispatcher.py`
 - `kankan/doctor.py`

@@ -12,7 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Collection, Iterable, Literal, Mapping, Optional
 
 from kankan import boardsettings, clock, fastpoll_titles, globalcommands, inspector, inspectorstate, login, messages
-from kankan.adapters import program, program_harnesses
+from kankan.adapters import adapter_types, program, program_harnesses
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError
 from kankan.inspectorstate import (CREATE_CREATED, CREATE_NONE, CREATE_PREPARED, CREATE_SENDING, CREATE_UNCERTAIN,
@@ -79,8 +79,11 @@ def choose(project: Project, ctx: Context, exclude_harness: Optional[str],
     by a usage limit (``dispatcher._limited``), not ``blocked`` (a harness whose Inspector run just met a logout or a
     usage limit)."""
     from kankan.dispatcher import _limited
-    reason = WAIT_NO_CANDIDATE.format(harness=" and ".join(program_harnesses(exclude_harness))) if exclude_harness \
-        else WAIT_NO_CANDIDATE_ANY
+    reason = WAIT_NO_CANDIDATE_ANY
+    if exclude_harness:
+        known = adapter_types(project.main_checkout)
+        reason = WAIT_NO_CANDIDATE.format(harness=" and ".join(
+            h for h in program_harnesses(exclude_harness) if h == exclude_harness or h in known))
     excluded = program(exclude_harness) if exclude_harness else None
     for tier in tiers(project):
         eligible: dict[str, Candidate] = {}

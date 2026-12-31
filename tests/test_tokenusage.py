@@ -579,3 +579,10 @@ def test_agy3p_reads_the_store_of_agy(tmp_path):
     for reading in (tokenusage.sessions("agy3p", folder, str(workspace), 100.0, 102.0),
                     tokenusage.by_id("agy3p", folder, str(workspace), ["abc"], 100.0, 102.0)):
         assert not reading.unreadable and [(s.id, s.requests) for s in reading.sessions] == [("abc", 1)]
+
+
+@pytest.mark.parametrize("model", ["gemini-helium-low", "gemma-4-high", "claude-opus-5-5-high", "gpt-oss-120b"])
+def test_agy_recognizes_the_model_ids_of_both_quotas(model):
+    from kankan import tokenusage
+
+    assert tokenusage._agy_model({35: [model.encode()]}, {}) == model

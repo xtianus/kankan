@@ -1147,6 +1147,16 @@ def test_a_sign_out_waits_while_only_the_same_program_is_left(project, fake, can
     assert len(worker.launched) == 1 and only(project).wait == "agy logout"
 
 
+def test_the_wait_of_a_gemini_only_account_does_not_name_agy3p(project, candidates, worker, agent_path):
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path, catalog="tests/fixtures/models/agy-gemini-models.tsv")
+    candidates["analysis"] = [AGY]
+    ctx = workflow.Context(project=project, snapshot=None, records={})
+    chosen, reason = inspector_dispatch.choose(project, ctx, "agy", lambda t: True)
+    assert chosen is None and reason == "no available agent type in another harness than agy"
+
+
 def test_an_occurrence_saved_without_blocked_login_reads_as_false():
     data = {"id": "o", "card_id": "c", "cause": "x", "at": "2027-01-01T00:00:00Z", "seq": 1,
             "blocked_harness": "agy"}

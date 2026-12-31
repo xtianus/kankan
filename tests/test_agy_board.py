@@ -513,3 +513,58 @@ def test_exhausted_antigravity_group_leaves_the_other_available(project, fake_tr
     reset = datetime.fromtimestamp(NOW + 3 * 3600).strftime("%Y-%m-%d %H:%M")
     assert usage_choose(project, types, waiting, allowances, [names[exhausted]]) == (
         f"{exhausted} allowance used up, resets {reset}")
+
+
+def override(isolated_home, data):
+    config = isolated_home / ".config" / "kankan" / "agents.json"
+    config.parent.mkdir(parents=True, exist_ok=True)
+    config.write_text(json.dumps(data))
+
+
+def test_agy3p_with_its_own_missing_command_is_reported_as_not_installed(
+        project, fake_trello, agent_path, isolated_home, monkeypatch):
+    """F§3: the program is missing, not the models, also when only the command of `agy3p` was changed."""
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    enable_agy(agent_path)
+    up(project, with_phase("impl", OPUS))
+    judge(project, fake_trello)
+    impl = setting_card(project, fake_trello, "Implementation Agents")["id"]
+    monkeypatch.delenv("KANKAN_SKIP_PREFLIGHT")
+    command = adapters.load_adapter(None, "agy3p").command
+    override(isolated_home, {"agy3p": {"command": ["agy-of-nobody", *command[1:]]}})
+    boardsettings.record_installed(project)
+    comments = fake_trello.card_comments(impl)
+    text = messages.SETTINGS_NOT_INSTALLED.format(type=OPUS, harness="agy3p", program="agy-of-nobody")
+    assert len([c for c in comments if c.startswith(text)]) == 1
+    assert not [c for c in comments if "offers no Claude or GPT model" in c]
+
+
+def test_an_invalid_family_list_does_not_show_agy3p_to_a_gemini_only_account(agent_path, isolated_home):
+    enable_agy(agent_path, catalog=GEMINI_ONLY)
+    override(isolated_home, {"agy": {"model_families": "gemini"}})
+    assert "agy3p" not in adapters.adapter_types(None)
+
+
+@pytest.mark.parametrize("harness", ["agy", "agy3p"])
+def test_an_invalid_name_does_not_stop_the_skills(project, agent_path, isolated_home, monkeypatch, capsys, harness):
+    """T§2: the skills belong to the program, so they need no model names."""
+    from kankan import cli, doctor
+
+    enable_agy(agent_path)
+    override(isolated_home, {harness: {"names": "not a list"}})
+    with pytest.raises(KankanError):
+        adapters.load_adapter(project.main_checkout, harness)
+    monkeypatch.chdir(project.main_checkout)
+    assert cli.main(["skill", "install"]) == 0
+    assert doctor.check_skills(project.main_checkout, False).status == doctor.OK
+
+
+def test_up_refuses_the_old_name_and_gives_the_new_one(project, agent_path, monkeypatch, capsys):
+    """F§8 test 9."""
+    from kankan import cli
+
+    enable_agy(agent_path)
+    monkeypatch.chdir(project.main_checkout)
+    assert cli.main(["up", "--json", "claude-opus55-medium", "review=agy-opus55-high:1"]) != 0
+    result = json.loads(capsys.readouterr().out)
+    assert result["status"] == "usage_error" and f"`{OPUS}`" in result["message"]

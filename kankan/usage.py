@@ -218,6 +218,8 @@ _AGY_WINDOWS.update(dict.fromkeys(("weekly", "week"), "week"))
 _AGY_RESET = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
                         r"(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})")
 _AGY_FRACTION = re.compile(r"\.([0-9]+)")
+_AGY_GROUP_ID = re.compile(r"(gemini|3p)[ _-]")
+_AGY_GROUP_WORDS = {"gemini": re.compile(r"\bgemini\b"), "3p": re.compile(r"\b(?:claude|gpt)\b")}
 
 
 def _agy_window(bucket: Mapping[str, Any]) -> Optional[str]:
@@ -262,21 +264,13 @@ def parse_agy(answer: str, now: datetime) -> dict[str, Any]:
     for group in groups:
         if not isinstance(group, dict) or not isinstance(group.get("buckets"), list):
             raise UsageError("unexpected usage group")
-        prefixes = {bucket.get("id", "").lower().split("-", 1)[0] for bucket in group["buckets"]
+        prefixes = {found[1] for bucket in group["buckets"]
                     if isinstance(bucket, dict) and isinstance(bucket.get("id"), str)
-                    and bucket["id"].lower().startswith(("gemini-", "3p-"))}
+                    and (found := _AGY_GROUP_ID.match(bucket["id"].strip().lower()))}
         group_name = group.get("name")
         group_name = group_name.lower() if isinstance(group_name, str) else ""
-        if len(prefixes) == 1:
-            targets = prefixes
-        elif prefixes:
-            targets = {"gemini", "3p"}
-        elif re.search(r"\bgemini\b", group_name):
-            targets = {"gemini"}
-        elif re.search(r"\b(?:claude|gpt)\b", group_name):
-            targets = {"3p"}
-        else:
-            targets = {"gemini", "3p"}
+        named = {key for key, words in _AGY_GROUP_WORDS.items() if words.search(group_name)}
+        targets = prefixes or named or {"gemini", "3p"}
         for bucket in group["buckets"]:
             if not isinstance(bucket, dict):
                 raise UsageError("unexpected usage bucket")

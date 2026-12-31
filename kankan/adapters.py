@@ -407,9 +407,10 @@ def _has_models(harness: str, entry: Mapping[str, Any]) -> bool:
     """Whether an inheriting harness has a model in the last catalog read; every other harness counts as having one."""
     if harness not in _parents():
         return True
-    families = entry.get("model_families")
-    return any(_in_families(families if isinstance(families, list) else [], True, uid)
-               for uid in _catalog_uids(harness) or ())
+    families = entry.get("model_families", [])
+    if not isinstance(families, list):
+        return False  # invalid: no model can be told to be of its group
+    return any(_in_families(families, True, uid) for uid in _catalog_uids(harness) or ())
 
 
 def _in_families(families: Collection[object], inherits: bool, uid: str) -> bool:
@@ -442,6 +443,12 @@ def absent_harness(main_checkout: Path | None, harness: str) -> bool:
         harness not in adapter_types(main_checkout)
 
 
+def lacks_models(main_checkout: Path | None, harness: str) -> bool:
+    """Whether the absent ``harness`` inherits its adapter and its own command is installed, so that only the models are
+    missing (agy-quota-groups T§2)."""
+    return harness in _parents() and _entry_installed(_merged(_overrides(main_checkout)).get(harness))
+
+
 def catalog_unread(harness: str) -> bool:
     """Whether the catalog of ``harness``'s program was never read, or cannot be read back."""
     return _catalog_uids(harness) is None
@@ -451,7 +458,7 @@ def absent_reason(main_checkout: Path | None, harness: str) -> str | None:
     """Why ``harness`` has an adapter but cannot be used (agy-quota-groups F§3); ``None`` when it can."""
     if not absent_harness(main_checkout, harness):
         return None
-    if harness not in _parents() or not _entry_installed(_merged(_overrides(main_checkout)).get(harness)):
+    if not lacks_models(main_checkout, harness):
         return messages.HARNESS_NOT_INSTALLED.format(harness=harness)
     if catalog_unread(harness):
         return messages.DEVIN_CATALOG_UNREAD.format(harness=program(harness))

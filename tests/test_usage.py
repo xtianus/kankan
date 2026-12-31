@@ -827,3 +827,14 @@ def test_agy_invalid_cached_group_window_is_empty():
     entry = usage.entry_of(data, adapter)
     assert entry["short"] is None and entry["week"] is None
     assert usage.allowance(entry, NOW.timestamp()) is None
+
+
+@pytest.mark.parametrize("groups, gemini, third", [
+    ([{"name": "Gemini and Claude", "buckets": [{"window": "5h", "remaining_fraction": 0.4}]}], 60, 60),
+    ([{"buckets": [{"id": "gemini_5h", "remaining_fraction": 0.4}]},
+      {"buckets": [{"id": "3P 5h", "remaining_fraction": 0.9}]}], 60, 10),
+])
+def test_agy_groups_naming_both_quotas_or_with_other_separators(groups, gemini, third):
+    result = usage.parse_agy(json.dumps({"status": "SUCCESS", "command": {"data": {"groups": groups}}}), NOW)
+    assert result["groups"]["gemini"]["short"]["used"] == pytest.approx(gemini)
+    assert result["groups"]["3p"]["short"]["used"] == pytest.approx(third)

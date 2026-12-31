@@ -632,7 +632,7 @@ def _agy_message(value: int | bytes) -> dict[int, list[int | bytes]]:
     return _pb_fields(value)
 
 
-_AGY_MODEL_ID = re.compile(rb"(?:gemini|claude|gpt|orchestrator)[a-zA-Z0-9._-]{0,80}")
+_AGY_MODEL_ID = re.compile(rb"(?:gemini|gemma|claude|gpt|orchestrator)[a-zA-Z0-9._-]{0,80}")
 
 
 def _agy_model(fields: dict[int, list[int | bytes]], usage: dict[int, list[int | bytes]]) -> Optional[str]:
