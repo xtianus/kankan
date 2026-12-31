@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import pytest
 
 from kankan import agy_quota_resume as recovery
-from kankan import boardsettings, clock, instancestate, login, qa_answer
+from kankan import boardsettings, clock, instancestate, login, messages, qa_answer
 from kankan import launcher as launcher_mod
 from kankan.cards import Record
 from kankan.config import save_config
@@ -978,3 +978,116 @@ def test_a_refused_reassignment_stops_blocking_the_inputs(project, fake, launche
     assert len(comments_with(fake, stalled["id"], "reassigning it needs an agent type other than")) == 1
     assert record_of(project, stalled).holder == launcher.instance
     assert launcher.tmux.inputs == FULL and launcher.state == "working"
+
+
+def test_a_quota_after_progress_in_an_outage_is_a_new_stall(project, launcher, stalled, wall, monkeypatch):
+    """F§3 tests 3 and 4: the submitted turn worked while the board was down and its output scrolled the `resume`
+    echo away: the next notice is a new stall, not the answer still awaited."""
+    tmux = launcher.tmux
+    wall(3, 17)
+    inputs_until(launcher, 6)
+    with monkeypatch.context() as patch:
+        take_board_down(project, launcher, patch)
+        run_steps(launcher, 15)
+        tmux.transcript = ["The output of the turn."]
+        tmux.exhaust("8:16 AM")
+        run_steps(launcher, 3)
+        assert reset_at(project, launcher) == "2026-12-31 08:16"
+    run_steps(launcher, 20)
+    assert tmux.inputs == FULL and launcher.state == "limited"
+    wall(8, 17)
+    run_steps(launcher, 60)
+    assert tmux.inputs == FULL * 2 and launcher.state == "working"
+
+
+def test_a_question_with_a_further_turn_queued_opens_a_recovery(project, fake, launcher, wall):
+    """F§3 test 1: only the card's first prompt makes a notice an older turn's: a queued turn of a started question
+    card does not."""
+    card = question_card(project, fake)
+    with_question_done(project, card)
+    held(project, fake, launcher, kind="question", card=card)
+    launcher.tmux.exhaust()
+    launcher.queue_turn("next")
+    run_steps(launcher, 8)
+    assert launcher.state == "limited" and reset_at(project, launcher) == "2026-12-31 03:16"
+    wall(3, 17)
+    run_steps(launcher, 60)
+    assert launcher.tmux.inputs == FULL
+
+
+@pytest.mark.parametrize("case", ["undone", "standing", "waiting"])
+def test_a_hold_on_a_held_replacement(project, fake, launcher, wall, restart, case):
+    """F§3 test 5: an undone `HOLD` gives the replacement its prompt back, once; a standing one is delivered in its
+    place; a replacement that was waiting for the user has no prompt to get back."""
+    card = held(project, fake, launcher)
+    if case == "waiting":
+        go_waiting(project, launcher)
+    launcher.tmux.exhaust()
+    run_steps(launcher, 8)
+    new = restart(launcher)
+    run_steps(new, 6)
+    assert new.agy.hold and new.state == "limited"
+    put_hold(project, fake, new, card)
+    run_steps(new, 12)
+    assert new.suspend_pending()
+    if case != "standing":
+        fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
+        run_steps(new, 12)
+        assert not new.suspend_pending()
+    assert new.tmux.pastes == []
+    wall(3, 17)
+    run_steps(new, 30)
+    suspension = messages.SUSPEND_REQUEST.format(reason=messages.SUSPEND_REASONS["hold"])
+    assert new.tmux.pastes == {"undone": [PROMPT], "standing": [suspension], "waiting": []}[case]
+    assert new.tmux.inputs == [] and new.state == ("waiting_human" if case == "waiting" else
+                                                   "suspending" if case == "standing" else "working")
+
+
+def test_a_hold_undone_while_logged_out_leaves_no_suspension(project, fake, launcher, stalled, wall):
+    """F§3 tests 3 and 5: the `HOLD` of a stall is removed before the login returns: only the task's prompt follows
+    the reset."""
+    put_hold(project, fake, launcher, stalled)
+    run_steps(launcher, 12)
+    assert launcher.suspend_pending()
+    login.mark_out(project, "agy", launcher.instance)
+    launcher.tmux.show("Error: not signed in; run 'agy login' to sign in")
+    run_steps(launcher, 8)
+    assert launcher.state == "logged_out"
+    fake.user_label(stalled["id"], project.cfg.labels["hold"], add=False)
+    run_steps(launcher, 12)
+    assert not launcher.suspend_pending()
+    login.recover(project, "agy", "terminal", force=True)
+    launcher.tmux = AgyTmux()
+    run_steps(launcher, 10)
+    assert launcher.state == "limited" and launcher.tmux.pastes == []
+    wall(3, 17)
+    run_steps(launcher, 30)
+    assert launcher.tmux.pastes == [PROMPT] and launcher.tmux.inputs == [] and launcher.state == "working"
+
+
+def test_a_url_is_text_of_the_composer(project, launcher, stalled, wall):
+    """F§3 test 2: a draft that is only a URL is a draft, and a submitted `resume` with a URL is another prompt."""
+    tmux = launcher.tmux
+    tmux.draft = "https://example.com/page"
+    tmux.render()
+    assert not recovery.parse(tmux.text).composer.empty
+    wall(3, 17)
+    run_steps(launcher, 40)
+    assert tmux.inputs == [] and reason(project, launcher) == "draft"
+    tmux.draft, tmux.transcript = "", [tmux.RULE, "> resume https://example.com"]
+    tmux.render()
+    assert recovery.parse(tmux.text).echoes() == []
+    tmux.transcript = [tmux.RULE, "> resume"]
+    tmux.render()
+    assert len(recovery.parse(tmux.text).echoes()) == 1
+
+
+def test_a_restart_drops_the_previous_agents_reason(project, launcher, stalled, wall, restart):
+    """F§3 test 6: what the old agent's screen blocked says nothing about its replacement."""
+    launcher.tmux.stride = 0
+    wall(3, 17)
+    run_steps(launcher, 40)
+    assert reason(project, launcher) == "menu"
+    new = restart(launcher, prepare=lambda tmux: tmux.show("unknown"))
+    run_steps(new, 3)
+    assert new.state == "starting" and reason(project, new) is None

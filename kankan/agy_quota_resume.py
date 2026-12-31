@@ -12,19 +12,19 @@ from __future__ import annotations
 
 import dataclasses
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Optional
 
 from kankan import clock, messages
-from kankan.adapters import Classification, clean, limit_line, parse_resume, reset_zone
+from kankan.adapters import Classification, clean, limit_line, parse_resume, plain, reset_zone
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError
 
 if TYPE_CHECKING:
     from kankan.cards import Record
     from kankan.instancestate import AgyRecovery, InstanceState
-    from kankan.launcher import Launcher
+    from kankan.launcher import Launcher, Write
 
 HARNESS = "agy"
 PROMPT = "resume"
@@ -116,7 +116,7 @@ def _menu(rows: list[str]) -> Optional[tuple[int, Optional[Composer]]]:
 
 
 def parse(text: str) -> Screen:
-    rows = clean(text).split("\n")
+    rows = plain(text).split("\n")
     menu = _menu(rows)
     if menu is not None:
         return Screen(tuple(rows), menu[1], selected=menu[0])
@@ -231,6 +231,7 @@ class Attempt:
     work_since: Optional[float] = None
     ready_since: Optional[float] = None
     lost_since: Optional[float] = None  # neither working nor ready since then
+    unsent: list[Write] = field(default_factory=list)  # a held replacement's prompt, dropped for a suspension
     worked: bool = False
 
 
@@ -301,7 +302,8 @@ def observe(launcher: Launcher, cls: Classification) -> None:
         return
     if launcher.completion_pending():
         return
-    if record is None and launcher.unstarted():
+    if record is None and launcher.unstarted() and (
+            launcher.unsent_pending is not None or any(write.initial for write in launcher.writes)):
         return  # an older turn's notice: this card's prompt has started no turn
     if attempt.worked:
         record = None  # the turn went on before this report, for example during an outage: a new stall
@@ -309,7 +311,7 @@ def observe(launcher: Launcher, cls: Classification) -> None:
     token = reset_token(cls.limit_row)
     from kankan.limit_reassign import agent_identity
     pid, start = agent_identity(launcher)
-    if attempt.phase == "submit":
+    if attempt.phase == "submit" and not attempt.worked:
         if not _answered_by_limit(launcher):
             return  # still the old notice: the echo is not drawn yet
         launcher.log("agy_quota_repeated", card=launcher.task["card"])
@@ -458,7 +460,11 @@ def started(launcher: Launcher) -> None:
     if current(launcher) is None:
         clear(launcher)
         return
-    launcher.agy.hold = launcher.reconcile is None and open_record(launcher) is not None
+    record = open_record(launcher)
+    launcher.agy.hold = launcher.reconcile is None and record is not None
+    if record is not None and record["reason"] is not None:
+        record["reason"] = None  # it was about the previous agent's screen
+        _save(launcher, record)
 
 
 def relogin(launcher: Launcher) -> bool:

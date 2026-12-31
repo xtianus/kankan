@@ -989,8 +989,13 @@ def _compile(pattern: str) -> re.Pattern[str]:
         raise KankanError(Status.CONFIG_ERROR, f"invalid adapter pattern {pattern!r}: {err}")
 
 
+def plain(screen: str) -> str:
+    """``screen`` without terminal sequences, with its URLs: for the text of a composer."""
+    return _CSI.sub("", _OSC.sub("", screen))
+
+
 def clean(screen: str) -> str:
-    return _URL.sub("", _CSI.sub("", _OSC.sub("", screen)))
+    return _URL.sub("", plain(screen))
 
 
 def tail(screen: str, lines: int) -> str:

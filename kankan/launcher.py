@@ -1752,13 +1752,15 @@ class Launcher:
             self.unsent_writes = []
         if self.load().suspension_logged is not None:
             # agy-quota-resume T§2: a stalled agent did not get the request, which would keep its recovery waiting
-            recovering = self.state == "limited" and agy_quota_resume.holds(self)
+            recovering = self.state in ("limited", "logged_out") and agy_quota_resume.holds(self)
 
             def cancel_suspension(state: InstanceState) -> None:
                 state.suspension_logged = None
                 if self.harness == "devin" or recovering:
                     state.suspend_requested = None
             self.update(cancel_suspension)
+            if recovering and self.state == "limited" and self.agy.hold and not self.writes:
+                self.writes, self.agy.unsent = self.agy.unsent, []
             delivery = self.delivery
             if delivery and delivery.get("suspension_withheld") and devindelivery.composer(
                     self, delivery.get("text")) == "draft":
@@ -1902,6 +1904,8 @@ class Launcher:
                 self.end_task(clear_prefix=True, worked=False)
             return
         if self.writes and not devin_delivery:  # Devin reconciles a write before suspending
+            if self.agy.hold:
+                self.agy.unsent = list(self.writes)  # sent after all when the change is undone before the reset
             self.writes.clear()
             self.reset_delivery()
         if not devin_delivery and self.state in ("waiting_human", "waiting_tests") and self.release_waiting(reason):
