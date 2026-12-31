@@ -2,9 +2,22 @@
 
 Card [XiCMWEE5](https://trello.com/c/XiCMWEE5). Follow the [functional specification](../aispecs/agy-quota-resume_spec_functional.md) and [technical specification](../aispecs/agy-quota-resume_spec_technical.md).
 
+## 0. Findings of the plan check
+
+Checked against `kankan-agents` at `e43a8bf` (kankan 0.3.74, with the menu-free quota notice and turbo polling) and against Antigravity 1.6.7 in a disposable session on tmux 3.4. The design stands. These findings complete or simplify it, and the implementation amends the technical specification accordingly.
+
+- **Continuation observed.** A turn interrupted with Escape continued its own task after `resume` was pasted and submitted. The quota was not exhausted, so the continuation after a real quota stop is not observed.
+- **Screen contract.** Antigravity draws in the alternate screen without scrollback. The composer is a `>` row between two rules, with `? for shortcuts` directly below only while it is empty. A draft hides that footer, and a working turn replaces it with `esc to cancel`. A submitted prompt is echoed as `> <text>` below a rule in the transcript. The last status row of an interrupted turn disappears at the next submission, so a captured transcript tail is not a stable anchor.
+- **Menu closed.** `tests/fixtures/screens/limit__agy_quota_limit.txt` is a real capture of the notice above an empty composer. It supplies the menu-closed fixture.
+- **tmux activity.** `session_activity` does not change on `send-keys` or `paste-buffer`, so it serves as the baseline of the users' own activity.
+- **No surviving pane across a launcher restart.** The launcher always starts a new agent, and the old one dies with its launcher. Pending input evidence therefore stays in memory. Only the report, its deadline, the attempted reset, the state before the stall and a decline are persisted.
+- **Observation before the board check.** The report is read on every poll, also during a board outage, so its first sight dates it.
+- **Same clock time after an attempt.** A response below a new `resume` echo is fresh. When it repeats the clock time that expired within the last hour, it is an unchanged expired estimate and counts as unknown. Otherwise it is the next occurrence.
+- **Live acceptance.** The quota stop itself cannot be produced on demand without using up the account's five-hour allowance. The live checks above are done here. The end-to-end recovery is verified at the first real quota stop, from the launcher log, and the specification says so until then.
+
 ## 1. Capture live recovery evidence
 
-Use the existing test-board procedure in the [developer manual](../docs/developer-manual.md#35-live-run-with-real-agents) with a disposable Antigravity assignment and the supported installed CLI. At an actual quota stop, capture the whole visible menu, confirm the effect of Down and `Not now`, and capture the resulting composer, including the warning if it remains. After the reported reset, submit exactly `resume` and verify progress on the same held task. Record the version, selection marker on each menu row, post-dismissal layout, whether the tmux history capture retains the submitted echo, and evidence of progress. Enable repeat attempts with an identical clock token only when a real post-resume limit capture demonstrates how to distinguish that fresh response from a redraw. Capture another rejected response when available. Keep the existing menu capture and add sanitized fixtures for the observed composer and responses in `tests/fixtures/screens/`. Complete this feature’s live acceptance when the controlled run establishes the terminal and continuation contract.
+Use the existing test-board procedure in the [developer manual](../docs/developer-manual.md#35-live-run-with-real-agents) with a disposable Antigravity assignment and the supported installed CLI. At an actual quota stop, capture the whole visible menu, confirm the effect of Down and `Not now`, and capture the resulting composer, including the warning if it remains. After the reported reset, submit exactly `resume` and verify progress on the same held task. Record the version, selection marker on each menu row, post-dismissal layout, whether the tmux history capture retains the submitted echo, and evidence of progress. Enable repeat attempts with an identical clock token only when a real post-resume limit capture demonstrates how to distinguish that fresh response from a redraw. Capture another rejected response when available. Keep the existing menu capture and add sanitized fixtures for the observed composer and responses in `tests/fixtures/screens/`. See §0 for what is already captured and what waits for a real quota stop.
 
 ## 2. Parse the blocked pane and persist the deadline
 
@@ -20,7 +33,7 @@ Insert the recovery tick in `kankan/launcher.py` within the held-card loop and c
 
 ## 5. Document and verify
 
-Remove the two proposal-title suffixes once implemented. Add the narrow Antigravity amendments to the linked specs, including the existing user-facing stop and usage recovery wording, and update the status and manual-recovery description in `docs/user-manual.md`. Record the live C1 pre-input use in `aispecs/kanban_requirements.md`. Raise `kankan/VERSION` in the same implementation change. Use the worktree's own `.venv` and run mypy, focused tests and the configured full suite according to the current card workflow. Complete the documented live check in §1 against the implementation on the test board before marking the feature ready.
+Remove the two proposal-title suffixes once implemented. Add the narrow Antigravity amendments to the linked specs, including the existing user-facing stop and usage recovery wording, and update the status and manual-recovery description in `docs/user-manual.md`. Record the live C1 pre-input use in `aispecs/kanban_requirements.md`. Raise `kankan/VERSION` in the same implementation change. Use the worktree's own `.venv` and run mypy, focused tests and the configured full suite according to the current card workflow. Record in the specification which part of the live check is still open (§0).
 
 ## Affected files
 
@@ -41,6 +54,7 @@ Remove the two proposal-title suffixes once implemented. Add the narrow Antigrav
 - `aispecs/workflowagents_spec_technical.md`
 - `aispecs/workflowops_spec_functional.md`
 - `aispecs/workflowops_spec_technical.md`
+- `docs/adapter-notes.md`
 - `docs/user-manual.md`
 - `kankan/VERSION`
 - `kankan/adapters.py`
