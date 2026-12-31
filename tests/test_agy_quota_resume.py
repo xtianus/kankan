@@ -168,6 +168,7 @@ def restart(project, monkeypatch):
             prepare(launcher.tmux)
 
         def spawn():
+            recovery.new_process(launcher)  # as the real ``spawn_agent``
             # an identity of its own, as a replacement's: a pid above the kernel's limit
             launcher.agent = SimpleNamespace(poll=lambda: None, pid=5_000_000)
             launcher.fresh_agent = launcher.settled = True
@@ -1089,5 +1090,76 @@ def test_a_restart_drops_the_previous_agents_reason(project, launcher, stalled, 
     run_steps(launcher, 40)
     assert reason(project, launcher) == "menu"
     new = restart(launcher, prepare=lambda tmux: tmux.show("unknown"))
+    run_steps(new, 3)
+    assert new.state == "starting" and reason(project, new) is None
+
+
+
+def test_a_new_report_keeps_a_held_replacements_dropped_prompt(project, fake, launcher, stalled, wall, restart):
+    """F§3 test 5: the replacement meets the quota with a later reset while `HOLD` has its prompt set aside: undoing
+    the `HOLD` still gives the prompt back."""
+    new = restart(launcher)
+    run_steps(new, 6)
+    put_hold(project, fake, new, stalled)
+    run_steps(new, 12)
+    assert new.suspend_pending() and new.writes == []
+    new.tmux.exhaust("8:16 AM")
+    run_steps(new, 8)
+    assert reset_at(project, new) == "2026-12-31 08:16"
+    fake.user_label(stalled["id"], project.cfg.labels["hold"], add=False)
+    run_steps(new, 12)
+    assert [write.text for write in new.writes] == [PROMPT] and not new.suspend_pending()
+    wall(8, 17)
+    run_steps(new, 30)
+    assert new.tmux.inputs == CLOSE
+
+
+@pytest.mark.parametrize("undone", ["during-the-logout", "after-the-login"])
+def test_a_hold_on_a_replacement_that_started_logged_out(project, fake, launcher, stalled, wall, restart, undone):
+    """F§3 tests 3 and 5: a `HOLD` added while the replacement is logged out and removed again, before or after the
+    login, leaves the task's prompt to be sent once at the reset."""
+    new = restart(launcher, prepare=lambda tmux: tmux.show("unknown"))
+    login.mark_out(project, "agy", new.instance)
+    new.tmux.show("Error: not signed in; run 'agy login' to sign in")
+    run_steps(new, 8)
+    assert new.state == "logged_out" and new.prev_state == "starting"
+    put_hold(project, fake, new, stalled)
+    run_steps(new, 12)
+    assert new.suspend_pending()
+    if undone == "during-the-logout":
+        fake.user_label(stalled["id"], project.cfg.labels["hold"], add=False)
+        run_steps(new, 12)
+        assert not new.suspend_pending()
+    assert new.tmux.pastes == []
+    new.tmux = AgyTmux()
+    login.recover(project, "agy", "terminal", force=True)
+    run_steps(new, 12)
+    assert new.state == "limited" and new.tmux.pastes == []
+    if undone == "after-the-login":
+        fake.user_label(stalled["id"], project.cfg.labels["hold"], add=False)
+        run_steps(new, 12)
+        assert not new.suspend_pending()
+    wall(3, 17)
+    run_steps(new, 30)
+    assert new.tmux.pastes == [PROMPT] and new.tmux.inputs == [] and new.state == "working"
+
+
+def test_a_login_drops_the_reason_of_the_agent_before_it(project, launcher, stalled, wall, restart):
+    """F§3 test 6: the agent restarted by the login has no failed menu to report."""
+    new = restart(launcher)
+    run_steps(new, 6)
+    new.tmux.exhaust()
+    new.tmux.stride = 0
+    run_steps(new, 8)  # the notice is dated before the clock moves on
+    wall(3, 17)
+    run_steps(new, 40)
+    assert reason(project, new) == "menu"
+    login.mark_out(project, "agy", new.instance)
+    new.tmux.show("Error: not signed in; run 'agy login' to sign in")
+    run_steps(new, 8)
+    assert new.state == "logged_out"
+    new.tmux = AgyTmux()
+    new.tmux.show("unknown")
+    login.recover(project, "agy", "terminal", force=True)
     run_steps(new, 3)
     assert new.state == "starting" and reason(project, new) is None

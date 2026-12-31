@@ -1759,7 +1759,7 @@ class Launcher:
                 if self.harness == "devin" or recovering:
                     state.suspend_requested = None
             self.update(cancel_suspension)
-            if recovering and self.state == "limited" and self.agy.hold and not self.writes:
+            if recovering and self.agy.hold and not self.writes:
                 self.writes, self.agy.unsent = self.agy.unsent, []
             delivery = self.delivery
             if delivery and delivery.get("suspension_withheld") and devindelivery.composer(

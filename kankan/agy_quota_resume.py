@@ -237,7 +237,7 @@ class Attempt:
 
 def new_process(launcher: Launcher) -> None:
     """The agent process changed: nothing seen on the old pane counts."""
-    launcher.agy = Attempt(hold=launcher.agy.hold, polled=launcher.agy.polled)
+    launcher.agy = Attempt(hold=launcher.agy.hold, polled=launcher.agy.polled, unsent=launcher.agy.unsent)
 
 
 def current(launcher: Launcher) -> Optional[AgyRecovery]:
@@ -326,7 +326,7 @@ def observe(launcher: Launcher, cls: Classification) -> None:
         if known is not None and _relative(token) and _relative(known) and found is not None and old is not None \
                 and abs(found - old) < 2 * PRECISION:
             return  # the same countdown, redrawn
-    launcher.agy = Attempt(hold=attempt.hold, polled=now)
+    launcher.agy = Attempt(hold=attempt.hold, polled=now, unsent=attempt.unsent)
     reset = resolve(token, now, late=late) if token is not None else None
     attempted = _time(record["attempted"]) if record is not None else None
     earlier = attempted or (_time(record["reset_at"]) if record is not None else None)
@@ -453,6 +453,13 @@ def waited(launcher: Launcher, state: InstanceState, assignment: Optional[str]) 
                                                      and signal.get("task_id") == task.get("id"))
 
 
+def _forget_reason(launcher: Launcher, record: AgyRecovery) -> None:
+    """A new agent: the reason was about the previous one's screen."""
+    if record["reason"] is not None:
+        record["reason"] = None
+        _save(launcher, record)
+
+
 def started(launcher: Launcher) -> None:
     """After ``resume_held``: the prompt of a card still stalled waits for the deadline (``hold``)."""
     if launcher.harness != HARNESS:
@@ -462,9 +469,8 @@ def started(launcher: Launcher) -> None:
         return
     record = open_record(launcher)
     launcher.agy.hold = launcher.reconcile is None and record is not None
-    if record is not None and record["reason"] is not None:
-        record["reason"] = None  # it was about the previous agent's screen
-        _save(launcher, record)
+    if record is not None:
+        _forget_reason(launcher, record)
 
 
 def relogin(launcher: Launcher) -> bool:
@@ -473,6 +479,7 @@ def relogin(launcher: Launcher) -> bool:
     if record is None or launcher.reconcile is not None:
         return False
     launcher.agy.hold = True
+    _forget_reason(launcher, record)
     if record["previous"] == "waiting_human":
         if launcher.prev_state != "starting":  # else ``resume_held`` decided the writes, new input included
             launcher.writes = []
