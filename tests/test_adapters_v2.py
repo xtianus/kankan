@@ -1622,10 +1622,12 @@ def test_agy_captured_quota_notice_freshness_and_prose(shipped):
     stale = screen[:position] + "> resume\n" + screen[position:]
     fresh = "> resume\n" + screen
     prose = screen.replace("⚠ ", "The agent quoted ⚠ ", 1)
-    assert classify(adapter, stale).state == "ready"
-    result = classify(adapter, fresh)
+    zone = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 31, 2, tzinfo=zone)
+    assert classify(adapter, stale, now=now, tz=zone).state == "ready"
+    result = classify(adapter, fresh, now=now, tz=zone)
     assert (result.state, result.limit_resumes) == ("limit", 0)
-    assert classify(adapter, prose).state == "ready"
+    assert classify(adapter, prose, now=now, tz=zone).state == "ready"
     assert adapters.partner_failure(adapter, prose) is None
 
 
@@ -1634,17 +1636,23 @@ def test_agy_warning_prefix_stays_on_its_row(shipped, warning):
     adapter = load_adapter(None, "agy")
     diagnostic = "  You've reached your Google AI Pro quota limit. Resets 3:16 AM."
     text = f"{warning}\n{diagnostic}"
-    matches = [re.search(pattern, text, re.IGNORECASE | re.MULTILINE) for pattern in adapter.limit_lines]
+    matches = [re.search(pattern, text, adapters._FLAGS) for pattern in adapter.limit_lines]
     diagnostic_start = len(warning) + 1
     assert any(match and match.start() == diagnostic_start for match in matches)
     assert all(not match or match.start() >= diagnostic_start for match in matches)
 
 
-@pytest.mark.parametrize("harness", ["agy", "claude", "codex", "devin"])
-def test_agy_warning_prefix_is_specific_to_agy(shipped, harness):
+@pytest.mark.parametrize("harness, lead_in", [
+    ("agy", ""),
+    ("claude", "one two three "),
+    ("codex", "one two three "),
+    ("devin", ""),
+])
+def test_agy_warning_prefix_is_specific_to_agy(shipped, harness, lead_in):
     prefix = load_adapter(None, harness).limit_line_prefix
-    assert re.fullmatch(prefix, "  ")
-    # Without a trailing space, the other harnesses' generic lead-in words
-    # cannot consume the marker.
+    assert re.fullmatch(prefix, f"  {lead_in}")
     for warning in ("⚠", "⚠️"):
         assert bool(re.fullmatch(prefix, f"  {warning}")) == (harness == "agy")
+        # Use the entire generic word allowance so it cannot hide a rule
+        # that consumes the warning marker separately.
+        assert bool(re.fullmatch(prefix, f"  {warning} {lead_in}")) == (harness == "agy")
