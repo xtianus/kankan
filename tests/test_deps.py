@@ -1,26 +1,38 @@
 """Dependency evaluation classification and graph regressions."""
+import json
 from collections import Counter
 from types import SimpleNamespace
 
 import pytest
 
+from kankan import fastpoll_titles
 from kankan.deps import Evaluator
 from kankan.errors import KankanError, Status
 from kankan.trello import Attachment, Card, Snapshot
 
 
-def card(short, place="work", *, board="board", closed=False, links=()):
+def card(short, place="work", *, board="board", closed=False, links=(), name=None, sent_at=None):
     urls = [f"https://trello.com/c/{link}" for link in links]
     items = [Attachment(str(i), "", "", url, None, None, "member", False, i)
              for i, url in enumerate(urls)]
-    return Card(short, short, board, short, "description", "", place, 0, [], urls, closed, "",
-                attachment_items=items)
+    return Card(short, short, board, short if name is None else name, "description", "", place, 0, [], urls,
+                closed, "", attachment_items=items, sent_at=sent_at)
 
 
 def evaluator(cards=(), fetch=None, applies=None):
     project = SimpleNamespace(cfg=SimpleNamespace(lists={"impl": "work", "done": "done"}))
     snapshot = Snapshot("board", "", cards={c.id: c for c in cards})
     return Evaluator(project, snapshot, {"member"}, fetch=fetch, applies=applies)
+
+
+def journal_project(tmp_path, entries=None):
+    path = tmp_path / "fast-poll-titles.json"
+    path.write_text(json.dumps({"entries": entries or {}}), encoding="utf-8")
+    return SimpleNamespace(
+        cfg=SimpleNamespace(lists={"impl": "work", "done": "done"}),
+        paths=SimpleNamespace(kankan_dir=tmp_path),
+        log=lambda *args, **kwargs: None,
+    )
 
 
 @pytest.mark.parametrize(("place", "closed", "state", "codes"), [
@@ -112,3 +124,120 @@ def test_non_task_target_ends_graph_and_unknown_author_is_ignored():
     assert len(result.targets) == 1
     assert result.targets[0].state == "waiting"
     assert not result.targets[0].cycle
+
+
+def test_titles_omit_prefixes_without_project_paths():
+    snaps = [
+        card("SNAPNM01", name="✅ Norm Title"),
+        card("SNAPUS01", name="🔥 User Fire"),
+        card("SNAPWK01", name="👷 Work Title"),
+        card("SNAPWT01", name="🚦 Wait Title"),
+        card("SNAPWF01", name="🚦 🔥 Wait User Fire"),
+        card("SNAPST01", name="👷 🚦 Stacked"),
+    ]
+    fetched = {
+        "FTCHUS01": card("FTCHUS01", name="🔥 Fetched User Fire", closed=True),
+        "FTCHWT01": card("FTCHWT01", name="🚦 Fetched Wait", closed=True),
+    }
+    view = evaluator(snaps, fetch=fetched.get)
+    links = [c.short for c in snaps] + list(fetched)
+    result = view.evaluate(card("SOURCE01", links=links))
+    titles = {t.short: t.title for t in result.targets}
+    assert titles == {
+        "SNAPNM01": "Norm Title",
+        "SNAPUS01": "🔥 User Fire",
+        "SNAPWK01": "Work Title",
+        "SNAPWT01": "Wait Title",
+        "SNAPWF01": "🔥 Wait User Fire",
+        "SNAPST01": "Stacked",
+        "FTCHUS01": "🔥 Fetched User Fire",
+        "FTCHWT01": "Fetched Wait",
+    }
+
+
+def test_snapshot_target_titles_use_lazy_cached_journal(tmp_path, monkeypatch):
+    project = journal_project(tmp_path, {
+        "SNAPOW01": {"state": "owned", "confirmed_source_fires": 0},
+        "SNAPMX01": {"state": "owned", "confirmed_source_fires": 1},
+    })
+    snaps = [
+        card("SNAPWT01", name="🚦 Wait"),
+        card("SNAPWK01", name="👷 Work"),
+        card("SNAPOW01", name="🔥 🚦 Owned Title", sent_at=100.0),
+        card("SNAPUS01", name="🔥 User Title", sent_at=100.0),
+        card("SNAPMX01", name="🔥 🚦 🔥 Mixed Title", sent_at=100.0),
+    ]
+    snapshot = Snapshot("board", "", cards={c.id: c for c in snaps})
+    calls = 0
+    real_view = fastpoll_titles.view
+
+    def counting_view(proj):
+        nonlocal calls
+        calls += 1
+        return real_view(proj)
+
+    monkeypatch.setattr(fastpoll_titles, "view", counting_view)
+    view = Evaluator(project, snapshot, {"member"}, fetch=lambda short: None)
+
+    missing = view.evaluate(card("SOURCE00", links=["MISSNG01"]))
+    assert missing.targets[0].title is None
+    assert calls == 0
+
+    first = view.evaluate(card("SOURCE01", links=[c.short for c in snaps]))
+    assert {t.short: t.title for t in first.targets} == {
+        "SNAPWT01": "Wait",
+        "SNAPWK01": "Work",
+        "SNAPOW01": "Owned Title",
+        "SNAPUS01": "🔥 User Title",
+        "SNAPMX01": "🔥 Mixed Title",
+    }
+    assert calls == 1
+
+    second = view.evaluate(card("SOURCE02", links=["SNAPOW01", "SNAPUS01"]))
+    assert {t.short: t.title for t in second.targets} == {
+        "SNAPOW01": "Owned Title",
+        "SNAPUS01": "🔥 User Title",
+    }
+    assert calls == 1
+
+
+def test_fetched_target_titles_read_fresh_journal_after_fetch(tmp_path, monkeypatch):
+    project = journal_project(tmp_path, {})
+    snap_target = card("SNAPWT01", name="🚦 Snap Wait", sent_at=100.0)
+    snapshot = Snapshot("board", "", cards={snap_target.id: snap_target})
+    events = []
+    real_view = fastpoll_titles.view
+
+    def recording_view(proj):
+        events.append("view")
+        return real_view(proj)
+
+    def fetch(short):
+        events.append(f"fetch:{short}")
+        if short == "FTCHOW01":
+            (tmp_path / "fast-poll-titles.json").write_text(
+                json.dumps({"entries": {"FTCHOW01": {"state": "owned", "confirmed_source_fires": 0}}}),
+                encoding="utf-8",
+            )
+            return card(short, name="🔥 🚦 Fetched Owned", sent_at=100.0)
+        if short == "FTCHUS01":
+            return card(short, name="🔥 Fetched User", sent_at=100.0)
+        if short == "FTCHWT01":
+            return card(short, name="🚦 Fetched Wait", closed=True, sent_at=100.0)
+        return None
+
+    monkeypatch.setattr(fastpoll_titles, "view", recording_view)
+    view = Evaluator(project, snapshot, {"member"}, fetch=fetch)
+
+    snap_result = view.evaluate(card("SOURCE01", links=["SNAPWT01"]))
+    assert [t.title for t in snap_result.targets] == ["Snap Wait"]
+    assert events == ["view"]
+
+    fetch_result = view.evaluate(card("SOURCE02", links=["FTCHOW01", "FTCHUS01", "FTCHWT01"]))
+    assert {t.short: t.title for t in fetch_result.targets} == {
+        "FTCHOW01": "Fetched Owned",
+        "FTCHUS01": "🔥 Fetched User",
+        "FTCHWT01": "Fetched Wait",
+    }
+    assert events.count("view") == 4
+    assert events.index("fetch:FTCHOW01") < events.index("view", 1)

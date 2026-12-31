@@ -304,6 +304,9 @@ def transition(project: Project, actor: Actor, card: Card, expect: Optional[RefV
     target = stage_list(cfg, new.stage)
     ref = card_ref(card.id)
     with project_lock(project.paths):
+        from kankan import normalization_reset
+        if normalization_reset.gated(project.refs, card.id):
+            raise KankanError(Status.INELIGIBLE, f"Normalization reset is in progress for {card.short}.")
         fresh = project.board.card(card.id, LIVE)
         current = project.refs.read(ref)
         if current is not None and (expect is None or current.oid != expect.oid):
@@ -327,6 +330,8 @@ def transition(project: Project, actor: Actor, card: Card, expect: Optional[RefV
         record = replace(new, target_list=target, from_list=fresh.list_id, pending_comment=pending, nonce=None)
         oid = project.refs.write_blob(record.to_dict())
         ops = [*_verify(actor), Update(ref, oid, expect.oid) if expect else Create(ref, oid), *extra_ops]
+        if kind in {"analysis-complete", "question", "question-done"}:
+            ops.append(normalization_reset.started_op(project.refs, fresh.id, fresh.board_id, fresh.short))
         if not project.refs.transaction(ops):
             _diagnose(project, actor, card, expect, extra_ops)
         faults.point("v2_transition_after_tx")
@@ -574,6 +579,19 @@ def _converge_locked(project: Project, actor: Actor, card_id: str, value: RefVal
         record = record.evolve(**_SETTLED)
     elif card is not None and not gone and record.stage != "done" and card.list_id == cfg.lists.get(record.stage):
         return []
+    if isinstance(actor, InstanceActor) and card is not None and not gone and cfg.normalization \
+            and card.list_id == cfg.lists.get("normalization"):
+        from kankan import normalization_reset
+        try:
+            lifecycle = normalization_reset.read(project.refs, card_id)
+        except KankanError:
+            return []
+        lifecycle_state = lifecycle[0] if lifecycle is not None else None
+        if not normalization_reset.ordinary_entry(record, lifecycle_state) and (
+            record.held == "active" or record.analysis or record.plan or record.merge
+            or (lifecycle_state is not None and lifecycle_state.started)
+        ):
+            return []
     if record.holder is not None and isinstance(actor, InstanceActor):
         if record.to_dict() != Record.from_blob(value.meta).to_dict():
             _write(project, actor, ref, value, record)

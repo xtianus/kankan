@@ -350,10 +350,33 @@ def test_cycle_runs_the_steps_in_order(project):
     assert report.steps == ["read", "recovery", "limit_reassign", "convergence", "stale_prefixes", "suite_tickets",
                             "normalization", "unheld", "control_cards", "global_commands", "label_reports", "branch_reports", "heading_reports",
                             "repairs", "resume_gc", "settings", "implementer_labels", "agent_reports", "inspector", "obsolete_instances", "dispatch",
-                            "overlap_reports", "dependency_reports", "force_start", "reserve_reports",
+                            "overlap_reports", "dependency_reports", "force_start", "waiting_prefix", "reserve_reports",
                             "costs", "idle"]
     assert report.errors == {}
     assert dispatcherstate.load(project.paths).cycle == 1
+
+
+def test_stale_prefixes_preserves_waiting_prefix_in_phase_lists(project, fake):
+    """waiting-prefix T§5: in phase lists, stale instance prefixes and `✅ ` are removed while `🚦 ` stays."""
+    waiting = fake.add_card(project.cfg.lists["impl"], "\U0001F6A6 Waiting")
+    stacked_inst = fake.add_card(project.cfg.lists["impl"], "\U0001F477 \U0001F6A6 Inst")
+    stacked_norm = fake.add_card(project.cfg.lists["impl"], "\u2705 \U0001F6A6 Norm")
+    stale_only = fake.add_card(project.cfg.lists["impl"], "\U0001F477 Stale")
+    removed = dispatcher.remove_stale_prefixes(project, project.board.snapshot(LIVE), lambda card_id: False)
+    assert set(removed) == {stacked_inst["id"], stacked_norm["id"], stale_only["id"]}
+    assert name_of(fake, waiting) == "\U0001F6A6 Waiting"
+    assert name_of(fake, stacked_inst) == "\U0001F6A6 Inst"
+    assert name_of(fake, stacked_norm) == "\U0001F6A6 Norm"
+    assert name_of(fake, stale_only) == "Stale"
+
+
+def test_stale_prefixes_refreshes_snapshot_so_done_waiting_and_normalized_clears_in_one_cycle(project, fake):
+    """waiting-prefix T§5: `🚦 ✅ F` in `Done` becomes `✅ F` in `stale_prefixes`, and `cycle.refresh()` lets
+    `normalization` remove `✅ ` in the same cycle."""
+    card = fake.add_card(project.cfg.lists["done"], "\U0001F6A6 \u2705 F")
+    report = run(project)
+    assert report.errors == {}
+    assert name_of(fake, card) == "F"
 
 
 def test_automatic_repairs(project, fake):

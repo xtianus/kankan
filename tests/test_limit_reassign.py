@@ -1,7 +1,8 @@
 """Reassigning a card whose holder is stalled by a usage limit (limit-reassign F§5), in-process with a fake tmux, the
 fake board, real Git worktrees and virtual time."""
 import subprocess
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -12,7 +13,7 @@ from kankan.cards import Record
 from kankan.config import save_config
 from kankan.errors import KankanError
 from kankan.refstore import card_ref
-from tests.helpers import bind_project
+from tests.helpers import bind_project, enable_agy
 from tests.launcher_fakes import FakeTmux, make_launcher, release
 from tests.launcher_fakes import run_steps as launcher_steps
 
@@ -59,11 +60,11 @@ def launchers(project):
         release(project, launcher)
 
 
-def held(project, fake, launcher, stage="impl", title="Task", kind="task"):
+def held(project, fake, launcher, stage="impl", title="Task", kind="task", holder_type=CLAUDE):
     """A card ``launcher`` holds and works on (its card branch checked out by the activation)."""
     card = fake.add_card(project.cfg.lists[stage], title)
     record = Record(card=card["id"], short=card["shortLink"], stage=stage, kind=kind, holder=launcher.instance,
-                    holder_type=CLAUDE, assignment=card["id"][-16:].rjust(16, "0"), held="assigned")
+                    holder_type=holder_type, assignment=card["id"][-16:].rjust(16, "0"), held="assigned")
     project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
     launcher.tmux.on_paste = lambda text: launcher.tmux.show("working") \
         if text.startswith("Run the current kankan task") else None
@@ -1928,3 +1929,35 @@ def test_releasing_a_stalled_agent_ends_its_holding_without_a_tail(project, fake
     [holding] = costs.load(project.paths, card["id"])["holdings"]
     assert holding["state"] != "open"
     assert holding["until"] == holding["ended_at"]
+
+
+def test_agy_quota_menu_stalls_and_offers_reassignment_without_input(
+        project, fake, launchers, monkeypatch, agent_path):
+    enable_agy(agent_path)
+    agent_type = "agy-geminihelium-high"
+    fixed_now = datetime(2026, 12, 30, 20, tzinfo=timezone.utc)
+    monkeypatch.setattr(clock, "now", lambda: fixed_now)
+    launcher = launchers("analysis-agy-1", harness="agy", agent_type=agent_type)
+    card = held(project, fake, launcher, stage="analysis", holder_type=agent_type)
+    screen = (Path(__file__).parent / "fixtures/screens/limit__agy_quota_dialog.txt").read_text()
+    pastes = list(launcher.tmux.paste_calls)
+    keys = list(launcher.tmux.keys)
+    raw_keys = launcher.tmux.sent_keys()
+    launcher.tmux.show(screen)
+    run_steps(launcher, 8)
+    # Advance beyond the unknown-screen timeout with the menu still visible.
+    clock.sleep((launcher.setting("screen_blocked_minutes") + 1) * 60)
+    run_steps(launcher, 8)
+    assert launcher.state == "limited"
+    assert instancestate.load_state(project.paths, launcher.instance).state == "stalled"
+    local_now = fixed_now.astimezone()
+    reset = local_now.replace(hour=22, minute=16, second=0, microsecond=0)
+    if reset <= local_now:
+        reset += timedelta(days=1)
+    assert [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")] == [
+        labels.resume_label_name(reset)]
+    assert [item["state"] for item in offer_items(fake, card["id"])] == ["incomplete"]
+    assert "Error" not in label_names(fake, card["id"])
+    assert launcher.tmux.paste_calls == pastes
+    assert launcher.tmux.keys == keys
+    assert launcher.tmux.sent_keys() == raw_keys

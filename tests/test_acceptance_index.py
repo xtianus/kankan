@@ -532,14 +532,7 @@ ACCEPTANCE = {
             "init:init_takeover_lists_stranded",
             "reconcile:reconcile_fix_moves_stranded_to_analysis",
         ),
-        3: (
-            "board_version:v1_board_refuses_up_with_migrate_step",
-            "status:status_on_a_version_1_board_names_migrate",
-            "stop_start:stop_on_v1_board_stops_seats",
-            "migrate:migrate_refuses_live_seat",
-            "migrate:migrate_full",
-            "migrate:migrate_interrupted_after_each_step_reruns_cleanly",
-        ),
+        3: (),
         4: ("board_version:v3_board_says_upgrade",),
         5: (
             "doctor:doctor_recreates_archived_list_setting_card_instructions",
@@ -560,7 +553,8 @@ ACCEPTANCE = {
             "destroy:destroy_leaves_a_board_bound_to_another_clone_alone",
         ),
         9: (
-            "board_version:version_runs_on_v1_board",
+            "board_version:version_runs_outside_project",
+            "board_version:version_runs_on_newer_board",
             "board_version:exempt_commands_need_no_project",
         ),
         10: (
@@ -608,7 +602,7 @@ ACCEPTANCE = {
         20: (
             "launcher_delivery:attached_user_typing_postpones_writes",
             "agentcmds:late_command_of_previous_task_has_no_effect",
-            "status:adapter_check_file_runs_offline_on_v1_board",
+            "status:adapter_check_file_runs_offline",
         ),
         21: (
             "destroy:destroy_work_at_risk_prints_commands_and_needs_the_discard_phrase",
@@ -630,7 +624,6 @@ ACCEPTANCE = {
             "init:init_prefix_change_adopts_old_titles",
             "doctor:doctor_leaves_list_names_alone",
             "doctor:doctor_recreates_a_deleted_list_and_label_with_new_ids_in_the_config",
-            "migrate:migrate_carries_a_v1_list_prefix_over",
             "destroy_run:bare_list_names_are_not_reported_renamed",
         ),
     },
@@ -1640,6 +1633,63 @@ ACCEPTANCE = {
              "turbo:transient_write_failure_recovers_indicator"),
         16: ("turbo:status_text_and_json_all_states_precedence_rounding_order",),
     },
+    "waiting-prefix": {
+        1: ("waiting_prefix:slot_wait_gets_waiting_prefix_and_replaced_on_start",),
+        2: ("waiting_prefix:integration_slot_wait_gets_prefix_without_force_start",),
+        3: ("waiting_prefix:usage_reserve_wait_gets_prefix_until_force_start",),
+        4: ("waiting_prefix:forced_card_still_waiting_for_slot_dependency_overlap_or_used_up",),
+        5: ("waiting_prefix:overlapping_card_gets_prefix_even_with_idle_implementer",),
+        6: ("waiting_prefix:dependency_wait_in_analysis_and_impl_and_transition",),
+        7: ("waiting_prefix:card_taken_immediately_never_gets_waiting_prefix",),
+        8: ("waiting_prefix:non_qualifying_cards_never_get_waiting_prefix_and_hold_toggles_it",),
+        9: ("waiting_prefix:unavailable_harnesses_vs_dependency_overlap_and_mixed",),
+        10: ("waiting_prefix:reading_harness_usage_leaves_waiting_prefix_unchanged",),
+        11: ("waiting_prefix:question_merge_request_and_control_cards",),
+        12: ("waiting_prefix:manual_removal_deduplication_user_prefix_and_stale_replacement",),
+        13: ("waiting_prefix:leaving_phase_to_blocked_done_or_normalization",
+             "reconcile:reconcile_reports_and_removes_waiting_prefix_in_blocked_and_done",
+             "dispatcher_cycle:stale_prefixes_refreshes_snapshot_so_done_waiting_and_normalized_clears_in_one_cycle"),
+        14: ("waiting_prefix:waiting_prefix_in_analysis_left_alone_by_stale_cleanup",
+             "reconcile:reconcile_ignores_waiting_prefix_in_phase_lists"),
+        15: ("waiting_prefix:user_list_kankan_list_and_archived_cards_untouched",
+             "reconcile:reconcile_reports_and_removes_waiting_prefix_in_blocked_and_done"),
+        16: ("waiting_prefix:startup_keeps_waiting_prefix_until_activated_or_returned",),
+        17: ("waiting_prefix:waiting_card_moved_between_phase_lists",),
+        18: ("waiting_prefix:user_fire_and_owned_fast_poll_fire_composition",),
+        19: ("waiting_prefix:waiting_prefix_omitted_from_status_overlap_and_dependency_comments",
+             "deps:snapshot_target_titles_use_lazy_cached_journal",
+             "deps:fetched_target_titles_read_fresh_journal_after_fetch"),
+        20: ("waiting_prefix:trello_rename_failure_continues_and_retries",),
+    },
+    "normalization-reset": {
+        1: ("normalization_reset:reset_fences_held_record_and_preserves_dirty_checkout",),
+        2: ("normalization_reset:unhold_preserves_comments_and_ticks",
+            "normalization_reset:force_start_survives_setup_offer_and_preserve_in_dispatcher_cycle"),
+        3: ("normalization_reset:authorized_reset_restores_defaults_and_removes_comments",
+            "normalization_reset:second_destructive_reset_removes_prior_recovery_worktree_after_preserve",
+            "normalization_reset:retained_question_done_does_not_reroute_after_destructive_reset",
+            "normalization_reset:destructive_reset_removes_old_hold_before_fresh_hold_and_recovers_if_interrupted",
+            "normalization_reset:fresh_cost_ledger_ignores_pre_reset_activation_and_keeps_audit_log",
+            "normalization_cleanup:purge_deletes_bot_attachments_and_preserves_user_attachments"),
+        4: ("normalization_reset:cleanup_resumes_after_manual_departure",
+            "normalization_reset:unhold_preserves_comments_and_ticks"),
+        5: ("normalization_cleanup:purge_reports_refused_comment_then_continues_after_author_removes_it",
+            "normalization_reset:unknown_remote_card_branch_stops_inventory",
+            "normalization_reset:confirmed_remote_branch_deletion_timeout_and_uncertain_push",
+            "normalization_reset:remote_delete_timeout_with_branch_still_present_raises_obstacle",
+            "normalization_reset:destructive_reset_removes_old_hold_before_fresh_hold_and_recovers_if_interrupted",
+            "normalization_reset:setup_interruption_during_tracked_item_creation_avoids_duplicates",
+            "normalization_reset:finalization_interruption_after_comment_post_adopts_without_duplicate",
+            "normalization_reset:lost_stay_file_keeps_settled_reset_epoch"),
+        6: ("normalization_reset:new_card_does_not_get_a_reset_offer",
+            "normalization_reset:question_handoff_normalizes_and_routes_in_dispatcher_cycle",
+            "normalization_reset:legacy_return_from_done_with_missing_history_stays_held",
+            "normalization_reset:prior_phase_return_with_missing_history_holds_and_user_only_move_normalizes"),
+        7: ("normalization_reset:preserve_offer_names_removed_integration_label",),
+        8: ("normalization_reset:authorized_reset_restores_defaults_and_removes_comments",
+            "normalization_reset:reset_restores_all_default_edge_cases_and_updated_defaults"),
+        9: ("normalization_reset:reset_merge_request_uses_task_defaults_and_routing",),
+    },
 }
 
 SECTIONS = {'agy-harness': 12, 'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
@@ -1651,7 +1701,8 @@ SECTIONS = {'agy-harness': 12, 'release': 8, 'workflow': 15, 'workflowagents': 1
             'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4,
             'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'release-install': 7, 'renormalize': 6, 'usage-reserve': 8,
             'branch-check': 5, 'teamreview-loop': 9, 'force-start': 7, 'card-cost': 8,
-            'question-slots': 4, 'disabled-harness-normalization': 4, 'turbo-mode': 9}
+            'question-slots': 4, 'disabled-harness-normalization': 4, 'turbo-mode': 9,
+            'waiting-prefix': 6, 'normalization-reset': 4}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
@@ -1660,6 +1711,7 @@ LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
                ("review-skip", 6): "Skipped review objections",
                ("devin-delivery", 6): "Devin delivery and live prompt delivery",
                ("devin-echo", 7): "Devin delivery and live prompt delivery"}
+RETIRED_CHECKS = {("workflowops", 3)}
 
 @cache
 def _test_functions(module: str) -> set[str]:
@@ -1685,16 +1737,22 @@ def test_acceptance_index_has_every_number() -> None:
 def test_acceptance_index_names_test_functions_or_a_live_check() -> None:
     manual = (ROOT / "docs/developer-manual.md").read_text(encoding="utf-8")
     manual_review = set()
+    retired = set()
     for spec, entries in ACCEPTANCE.items():
         for number, targets in entries.items():
             case = spec, number
             if not targets:
-                manual_review.add(case)
-                assert LIVE_CHECKS[case] in manual, case
+                if case in RETIRED_CHECKS:
+                    retired.add(case)
+                else:
+                    manual_review.add(case)
+                    assert LIVE_CHECKS[case] in manual, case
             for target in targets:
                 module, function = target.split(":", 1)
                 assert f"test_{function}" in _test_functions(module), (case, target)
+    assert retired == RETIRED_CHECKS
     assert manual_review == LIVE_CHECKS.keys()
+    assert RETIRED_CHECKS.isdisjoint(LIVE_CHECKS)
 
 
 def config_reference_rows() -> Iterator[str]:

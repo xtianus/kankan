@@ -815,6 +815,45 @@ SECTIONS_INVALID = ("kankan: this card is not started: {problems} (valid targets
 NORMALIZED = ("kankan: this card is normalized. Tick or untick the items you want in the `Workflow` checklist, then "
               "remove the `HOLD` label to send the card on.")
 
+# normalization-reset F§1–§3, T§3–§4
+NORMALIZATION_RESET_ITEM = "Reset card"
+NORMALIZATION_RESET_OFFER = (
+    f"kankan: To start over, tick `{NORMALIZATION_RESET_ITEM}` in `User Commands` while `HOLD` is on. Keep `HOLD` on "
+    "until the card shows the fresh normalization comment. Reset permanently deletes all comments, kankan attachments "
+    "and this card's branches, removes its kankan labels, and restores the checkboxes to their defaults. To keep the "
+    f"comments, attachments, branches and ticks, leave `{NORMALIZATION_RESET_ITEM}` unticked and remove `HOLD`."
+)
+NORMALIZATION_RESET_RESTORE_LABEL = (
+    "To keep the existing branch, restore the removed label {label} while `HOLD` is on."
+)
+NORMALIZATION_RESET_RESTORE_LABELS = (
+    "To keep the existing branch, restore the removed integration labels {labels} while `HOLD` is on."
+)
+NORMALIZATION_RESET_AMBIGUOUS = (
+    f"kankan: `{NORMALIZATION_RESET_ITEM}` was not run because the card was unheld or moved before kankan could "
+    "confirm whether the tick happened while `HOLD` was on in `Normalization`. Existing comments, attachments, "
+    f"branches and ticks were preserved, and the `{NORMALIZATION_RESET_ITEM}` item was removed. To start over, "
+    f"return the card to `Normalization` and leave `HOLD` on after ticking `{NORMALIZATION_RESET_ITEM}` until the "
+    "fresh normalization comment appears."
+)
+NORMALIZATION_RESET_OBSTACLE = (
+    "kankan: Reset could not finish yet; the card stays on `HOLD` until this is resolved: {details}"
+)
+NORMALIZATION_RESET_COMMENT_REFUSED = (
+    "Cannot delete comment {comment} by {author}: Trello refused deletion; ask its author to remove it."
+)
+NORMALIZATION_RESET_REMOTE_UNKNOWN = (
+    "Cannot confirm kankan published remote branch `{ref}` on `{remote}` at `{tip}`: remove it or confirm ownership "
+    "for this card before reset can continue."
+)
+NORMALIZATION_RESET_REF_CHANGED = (
+    "Branch `{ref}` moved from `{expected}` to `{found}` while reset was running; inspect it before reset can "
+    "continue."
+)
+NORMALIZATION_RESET_CARD_UNAVAILABLE = (
+    "The card is inaccessible or moved to another board; return it to this board to resume reset."
+)
+
 # workflow technical §7.5, §11: the dispatcher's work on unheld cards
 UNHELD_RECORD_CHANGED = "the record of card {card} changed meanwhile; the next cycle reads it again"
 ANALYSIS_SUMMARY = "kankan: analysis complete.\n{lines}"

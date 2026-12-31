@@ -1,9 +1,6 @@
 """`kankan stop` and `kankan start` of version 0.2 (agents technical §7.3, §7.4; operations functional §10): the
 immediate stop keeps cards, records and refs and comments on held cards; the graceful stop stops the dispatcher
-first, waits for the instances and refuses other code; a clone still of version 1 has its seats stopped; `start`
-restores what `stop` stopped."""
-import json
-import os
+first, waits for the instances and refuses other code; `start` restores what `stop` stopped."""
 import subprocess
 import sys
 
@@ -254,65 +251,6 @@ def test_start_announces_up_once(project, monkeypatch):
     assert lines[0] == "kankan up: checking the agent configuration..."
     assert lines.count(lines[0]) == 1
     assert "updating the setting cards on the board..." in lines
-
-
-# ---------------------------------------------------------------------- a clone still of version 1
-
-def test_stop_on_v1_board_stops_seats(git_repo, fake_trello, monkeypatch, tmux_server, capsys):
-    """Agents T§7.3: `stop` is exempt from the board-version refusal; in a clone still configured by version 1 it
-    stops the version-1 seats, gracefully (their stop request obeyed) or immediately (their processes ended)."""
-    from kankan import cli
-    from tests.fixtures.v1_board import build_v1_board
-    from tests.fixtures.v1_board import hold as hold_v1
-    monkeypatch.setenv("KANKAN_TMUX_SOCKET", tmux_server.socket)
-    monkeypatch.setattr(instances, "KILL_GRACE", 0.5)
-    board = build_v1_board(git_repo, fake_trello, monkeypatch, held=False)
-    v1 = board.project
-    monkeypatch.chdir(git_repo)
-    obeying = hold_v1(v1, "claude-1")
-    assert cli.main(["stop", "--graceful", "--yes"]) == 0
-    assert obeying.wait(timeout=20) == 0
-    out = capsys.readouterr().out
-    assert "claude-1" in out
-    assert "the board is of version 1: run `kankan migrate`, then `kankan up` to start the agents\n" in out
-    stubborn = hold_v1(v1, "codex-1", mode="stubborn")
-    repo = str(git_repo)
-    tmux_server.new_session("kk-proj-codex-1", repo, ["sleep", "600"])
-    tmux_server.set_option("kk-proj-codex-1", "@kankan_repo", repo)
-    assert cli.main(["stop", "--yes"]) == 0
-    assert stubborn.wait(timeout=20) is not None
-    assert not tmux_server.has_session("kk-proj-codex-1")
-    state = json.loads((v1.paths.seats_dir / "codex-1.state.json").read_text())
-    assert state["stop_requested"] is True
-    assert os.path.exists(v1.paths.kankan_dir / "config.json")  # the clone is still version 1's
-
-
-def test_stop_graceful_on_v1_board_refuses_other_code(git_repo, fake_trello, monkeypatch, tmux_server, capsys):
-    """Agents T§7.3 step 2 on a version-1 clone: a seat whose current launcher's seat file (``kankan-agent.json``,
-    same session as the seat ref) names another kankan makes `--graceful` a usage error; nothing is changed."""
-    from kankan.refstore import RefStore, seat_ref
-    from kankan import cli
-    from tests.fixtures.v1_board import build_v1_board
-    from tests.fixtures.v1_board import hold as hold_v1
-    monkeypatch.setenv("KANKAN_TMUX_SOCKET", tmux_server.socket)
-    board = build_v1_board(git_repo, fake_trello, monkeypatch, held=False)
-    v1 = board.project
-    monkeypatch.chdir(git_repo)
-    holder = hold_v1(v1, "claude-1")
-    try:
-        session = RefStore(git_repo, "kankan-agents", schema=1).read(seat_ref("claude-1")).meta["session"]
-        gitdir = instances._worktree_gitdir(v1.paths.seat_worktree("claude-1"))
-        (gitdir / instances.AGENT_FILE).write_text(json.dumps({
-            "seat": "claude-1", "session": session, "code": "0" * 12, "version": "0.1.1", "package": "/old/kankan"}))
-        assert cli.main(["stop", "--graceful", "--yes"]) == Status.USAGE_ERROR.exit_code
-        err = capsys.readouterr().err
-        assert "claude-1 runs kankan 0.1.1 from /old/kankan" in err
-        assert holder.poll() is None
-        state = v1.paths.seats_dir / "claude-1.state.json"
-        assert not (state.exists() and json.loads(state.read_text()).get("stop_requested"))
-    finally:
-        holder.kill()
-        holder.wait()
 
 
 def test_stop_immediate_ends_the_partners_of_every_instance(project, fake_trello, holders, tmux_server):

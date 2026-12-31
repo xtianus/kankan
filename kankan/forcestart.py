@@ -7,7 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Collection, Mapping
 
-from kankan import checklists
+from kankan import checklists, normalization_reset
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError
 from kankan.trello import Card, Snapshot
@@ -97,8 +97,12 @@ def run(project: Project, snapshot: Snapshot, records: Mapping[str, Record], con
                     continue
                 unticked_only = True
         try:
+            if normalization_reset.protects_force_start(project.refs, card.id):
+                continue
             live = project.board.card(card.id, LIVE)
             if live is None or live.closed or (live.list_id in phase_lists) != (card.list_id in phase_lists):
+                continue
+            if normalization_reset.protects_force_start(project.refs, card.id):
                 continue
             if _delete(project, live, unticked_only=unticked_only):
                 project.log("force_start_removed", card=card.id)

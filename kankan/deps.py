@@ -5,6 +5,7 @@ import re
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Collection, Iterator, Literal, Optional
 
+from kankan import fastpoll_titles, prefix
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
 from kankan.trello import Card, Snapshot
@@ -67,6 +68,7 @@ class Evaluator:
     def __init__(self, project: Project, snap: Snapshot, members: Optional[Collection[str]] = None, *,
                  applies: Optional[Callable[[Card], bool]] = None,
                  fetch: Optional[Callable[[str], Optional[Card]]] = None) -> None:
+        self.project = project
         self.board_id, self.members = snap.board_id, members
         self.applies = applies or (lambda card: True)
         self.fetch = fetch or (lambda short: project.board.card(short, LIVE))
@@ -74,6 +76,21 @@ class Evaluator:
         self.placements: dict[str, tuple[Optional[Card], Placement]] = {}
         self.edges: dict[str, list[str]] = {}
         self.managed = {project.cfg.lists[key] for key in _MANAGED if project.cfg.lists.get(key)}
+        self._journal: Optional[fastpoll_titles.JournalView] = None
+        self._titles: dict[str, Optional[str]] = {}
+
+    def _title(self, short: str, target: Optional[Card]) -> Optional[str]:
+        if target is None or not isinstance(target.name, str):
+            return None
+        if getattr(self.project, "paths", None) is None:
+            return prefix.plain_title(target.name)
+        if short in self._titles:
+            return self._titles[short]
+        if short in self.cards:
+            if self._journal is None:
+                self._journal = fastpoll_titles.view(self.project)
+            return fastpoll_titles.effective_title(self.project, target, journal=self._journal)
+        return fastpoll_titles.effective_title(self.project, target)
 
     def _placement(self, short: str, card: Optional[Card]) -> tuple[Optional[Card], Placement]:
         if card is None:
@@ -94,6 +111,10 @@ class Evaluator:
             try:
                 target = self.cards.get(short) or self.fetch(short)
                 self.placements[short] = self._placement(short, target)
+                resolved, _ = self.placements[short]
+                if (short not in self.cards and resolved is not None and isinstance(resolved.name, str)
+                        and getattr(self.project, "paths", None) is not None):
+                    self._titles[short] = fastpoll_titles.effective_title(self.project, resolved)
             except KankanError as err:
                 refused = err.status == Status.CONFIG_ERROR and (err.data or {}).get("status") in (401, 403)
                 self.placements[short] = (None, "unreadable" if refused else "pending")
@@ -151,6 +172,6 @@ class Evaluator:
             if cycle:
                 codes += ("cycle",)
             effective: TargetState = state if not codes and state in ("waiting", "satisfied", "pending") else "problem"
-            title = target.name if target is not None and isinstance(target.name, str) else None
+            title = self._title(short, target)
             targets.append(Target(short, title, effective, codes, cycle, pending))
         return DepStatus(tuple(targets))

@@ -25,7 +25,7 @@ from kankan import auditlog, gitutil, inspector_run, inspectorstate, qa
 from kankan.boardreader import BoardReader
 from kankan.config import Paths, project_lock, read_json, registry_state, remove_registry_block
 from kankan.errors import KankanError, Status
-from kankan.refstore import (CARD_PREFIX, DISPATCHER_REF, INSTANCE_PREFIX, INTEGRATION_PREFIX, SEAT_PREFIX, RefStore,
+from kankan.refstore import (CARD_PREFIX, DISPATCHER_REF, INSTANCE_PREFIX, INTEGRATION_PREFIX, NORMALIZATION_PREFIX, SEAT_PREFIX, RefStore,
                              validate_seat)
 from kankan.tmux import Tmux
 from kankan.trello import TrelloClient
@@ -44,7 +44,7 @@ INSTANCE_FILE_SUFFIXES = tuple(sorted((".lock", ".state.json", ".proc.json", ".s
 # every ref kankan writes: version 1's card and seat refs, version 0.2's card records, instances, integration branch
 # ownership and the dispatcher's lease (workflow T§2), and the revisions the Inspector pins (inspector T§2)
 INSPECTOR_PREFIX = "refs/kankan-inspector/"
-REF_PREFIXES = (CARD_PREFIX, SEAT_PREFIX, INSTANCE_PREFIX, INTEGRATION_PREFIX, DISPATCHER_REF, INSPECTOR_PREFIX)
+REF_PREFIXES = (CARD_PREFIX, SEAT_PREFIX, INSTANCE_PREFIX, INTEGRATION_PREFIX, NORMALIZATION_PREFIX, DISPATCHER_REF, INSPECTOR_PREFIX)
 _SEAT_NAME = re.compile(r"[a-z]+-([0-9]+|qa([2-9]|[1-9][0-9]+)?)")
 
 

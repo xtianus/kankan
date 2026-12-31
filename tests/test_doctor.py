@@ -237,7 +237,8 @@ def test_doctor_checks_only_the_configured_harnesses(project, monkeypatch):
 
 def test_doctor_no_fix_offline_and_another_board_version_write_nothing(project, fake_trello):
     """Operations T§4: `--no-fix` reports the repairs as manual steps and writes neither the board nor a file;
-    `--offline` does not call Trello; a board of version 1 is reported with `kankan migrate` and never repaired."""
+    `--offline` does not call Trello; a board of a newer version is reported with the upgrade step and never
+    repaired."""
     analysis = project.cfg.lists["analysis"]
     fake_trello.state["lists"][analysis]["closed"] = True
     (project.main_checkout / tune.TUNE_DIR / "skills-extend" / "readme.md").unlink()
@@ -257,12 +258,12 @@ def test_doctor_no_fix_offline_and_another_board_version_write_nothing(project, 
     assert statuses(checks, "board") == [doctor.SKIPPED]
 
     desc = fake_trello.state["boards"][project.cfg.board_id]["desc"]
-    fake_trello.state["boards"][project.cfg.board_id]["desc"] = desc.replace("board-version: 2\n", "")
+    fake_trello.state["boards"][project.cfg.board_id]["desc"] = desc.replace("board-version: 2\n", "board-version: 3\n")
     start = len(fake_trello.requests)
     checks = doctor.run(project.paths.repo, fix=True, online=True)
     assert writes(fake_trello.requests[start:]) == []
     [version] = by_name(checks, "board-version")
-    assert version.status == doctor.MANUAL and version.action == "kankan migrate"
+    assert version.status == doctor.MANUAL and version.action == messages.DOCTOR_UPGRADE
     assert fake_trello.state["lists"][analysis]["closed"] is True
 
 
@@ -434,23 +435,6 @@ def test_doctor_names_the_agents_file_of_a_version_1_models_list(isolated_home):
     [claude] = by_name(checks, "adapter:claude")
     assert claude.status == doctor.MANUAL and str(path) in claude.detail
     assert claude.action == f"fix {path} (kankan keys models by slug: see kankan/adapters_default.json)"
-
-
-def test_doctor_in_a_version_1_clone_points_to_migrate(git_repo, fake_trello, monkeypatch, capsys):
-    """Operations F§3: `kankan doctor` in a clone still configured by version 1 needs action and names `kankan
-    migrate`; it changes nothing on the board."""
-    from kankan import cli as v2_cli
-    from tests.fixtures.v1_board import build_v1_board
-    build_v1_board(git_repo, fake_trello, monkeypatch)
-    monkeypatch.chdir(git_repo)
-    monkeypatch.setattr(doctor, "machine_checks", lambda *args: [])
-    start = len(fake_trello.requests)
-    code = v2_cli.main(["doctor"])
-    out, err = capsys.readouterr()
-    assert code == 14, (out, err)
-    assert "kankan migrate" in out + err
-    assert "running-version" not in out + err
-    assert writes(fake_trello.requests[start:]) == []
 
 
 def test_doctor_moves_a_control_card_back_from_a_phase_list(project, fake_trello):
