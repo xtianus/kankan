@@ -1621,15 +1621,23 @@ def test_agy_captured_quota_notice_freshness_and_prose(shipped):
     fresh = "> resume\n" + screen
     prose = screen.replace("⚠ ", "The agent quoted ⚠ ", 1)
     assert classify(adapter, stale).state == "ready"
-    assert classify(adapter, fresh).state == "limit"
+    result = classify(adapter, fresh)
+    assert (result.state, result.limit_resumes) == ("limit", 0)
     assert classify(adapter, prose).state == "ready"
     assert adapters.partner_failure(adapter, prose) is None
 
 
-def test_agy_warning_prefix_stays_on_its_row_and_is_specific(shipped):
-    prefix = load_adapter(None, "agy").limit_line_prefix
-    assert re.match(prefix + "You've", "⚠\nYou've", re.MULTILINE) is None
-    match = re.search(prefix + "You've", "⚠\nYou've", re.MULTILINE)
-    assert match is not None and match.start() == 2
+@pytest.mark.parametrize("warning", ["⚠", "⚠️"])
+def test_agy_warning_prefix_stays_on_its_row(shipped, warning):
+    adapter = load_adapter(None, "agy")
+    diagnostic = "  You've reached your Google AI Pro quota limit. Resets 3:16 AM."
+    text = f"{warning}\n{diagnostic}"
+    matches = [re.search(pattern, text, re.IGNORECASE | re.MULTILINE) for pattern in adapter.limit_lines]
+    diagnostic_start = len(warning) + 1
+    assert any(match and match.start() == diagnostic_start for match in matches)
+    assert all(not match or match.start() >= diagnostic_start for match in matches)
+
+
+def test_agy_warning_prefix_is_specific_to_agy(shipped):
     for harness in ("claude", "codex", "devin"):
         assert "⚠" not in load_adapter(None, harness).limit_line_prefix
