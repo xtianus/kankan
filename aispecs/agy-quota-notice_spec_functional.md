@@ -1,4 +1,4 @@
-# Antigravity quota notice without a menu — functional specification (not implemented)
+# Antigravity quota notice without a menu — functional specification
 
 This specification covers the screen captured on [Inspector card gzv3M60p](https://trello.com/c/gzv3M60p). It makes the expected behavior explicit for the notice above an empty composer under [agy-harness F§10](agy-harness_spec_functional.md#10-login-usage-limits-and-the-agents-screen), [agents F§5.4](workflowagents_spec_functional.md#54-stalled-instances) and [limit-detection F§2](limit-detection_spec_functional.md#2-behaviour).
 

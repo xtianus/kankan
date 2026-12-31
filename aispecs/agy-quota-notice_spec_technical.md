@@ -1,4 +1,4 @@
-# Antigravity quota notice without a menu — technical specification (not implemented)
+# Antigravity quota notice without a menu — technical specification
 
 This work records a second captured screen for [agy-harness T§1](agy-harness_spec_technical.md#1-evidence) and documents the shipped rule in [limit-detection T§2](limit-detection_spec_technical.md#2-anchored-limit-patterns). See the [functional specification](agy-quota-notice_spec_functional.md).
 
