@@ -255,7 +255,11 @@ class Context:
             return record.kind
         if self.project.cfg.labels["question"] in card.label_ids:
             return "question"
-        return "merge_request" if MERGE_REQUEST_MARKER.search(card.desc) else "task"
+        from kankan import normalization_reset
+        if MERGE_REQUEST_MARKER.search(card.desc) and not normalization_reset.ignores_request(
+                self.project.refs, card.id, card.desc):
+            return "merge_request"
+        return "task"
 
     def dependency_applies(self, card: Card, record: Optional[Record]) -> bool:
         return card.id not in self.control_cards and self.kind(card, record) == "task"
@@ -294,7 +298,8 @@ class Context:
         """A board member's comment newer than ``since`` (an ISO date) on the card."""
         if self.comments is None:
             return False
-        after = _date(since)
+        from kankan import normalization_reset
+        after = _date(max(since or "", normalization_reset.historical_boundary(self.project.refs, card.id)))
         return any(after is None or (_date(c.date) or after) > after for c in self.comments(card.id))
 
     def branch_condition(self, card: Card, record: Optional[Record]) -> Optional[tuple[str, str]]:

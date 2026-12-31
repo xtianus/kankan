@@ -22,6 +22,7 @@ from kankan.errors import KankanError, Status
 
 ZERO = "0" * 40
 CARD_PREFIX = "refs/agent-cards/"
+NORMALIZATION_PREFIX = "refs/agent-normalization/"
 SEAT_PREFIX = "refs/agent-seats/"
 INSTANCE_PREFIX = "refs/agent-instances/"
 INTEGRATION_PREFIX = "refs/agent-integration/"
@@ -69,6 +70,10 @@ def validate_branch(value: str) -> str:
 
 def card_ref(card_id: str) -> str:
     return CARD_PREFIX + validate_card_id(card_id)
+
+
+def normalization_ref(card_id: str) -> str:
+    return NORMALIZATION_PREFIX + validate_card_id(card_id)
 
 
 def seat_ref(seat: str) -> str:
@@ -147,6 +152,8 @@ Op = Union[Verify, Create, Update, Delete, Main, Integration, VerifyBranch]
 def _check_ref(ref: str) -> str:
     if ref.startswith(CARD_PREFIX):
         validate_card_id(ref[len(CARD_PREFIX):])
+    elif ref.startswith(NORMALIZATION_PREFIX):
+        validate_card_id(ref[len(NORMALIZATION_PREFIX):])
     elif ref.startswith(SEAT_PREFIX):
         validate_seat(ref[len(SEAT_PREFIX):])
     elif ref.startswith(INSTANCE_PREFIX):
@@ -244,7 +251,7 @@ class RefStore:
         not write). Returns git's error text when the transaction fails, else None."""
         for ref in refs:
             if ref != DISPATCHER_REF and not ref.startswith((CARD_PREFIX, SEAT_PREFIX, INSTANCE_PREFIX,
-                                                             INTEGRATION_PREFIX)):
+                                                             INTEGRATION_PREFIX, NORMALIZATION_PREFIX)):
                 raise KankanError(Status.INTERNAL_ERROR, f"not a kankan ref: {ref}")
         lines = "start\n" + "".join(f"delete {ref} {oid}\n" for ref, oid in sorted(refs.items())) + "prepare\ncommit\n"
         proc = gitutil.run(self.repo, ["update-ref", "--no-deref", "--stdin"], input=lines, check=False)
