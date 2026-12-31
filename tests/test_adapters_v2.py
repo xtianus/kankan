@@ -1605,7 +1605,9 @@ def test_agy_captured_quota_notice_reset(shipped, warning, hour, expected):
     adapter = load_adapter(None, "agy")
     zone = ZoneInfo("Europe/Rome")
     screen = (SCREENS / "limit__agy_quota_limit.txt").read_text()
-    screen = screen.replace("⚠ ", f"{warning} " if warning else "", 1)
+    prefix = "⚠ "
+    assert screen.startswith(prefix)
+    screen = (f"{warning} " if warning else "") + screen[len(prefix):]
     result = classify(adapter, screen, tail_lines=30,
                       now=datetime(2026, 12, 31, hour, tzinfo=zone), tz=zone)
     assert (result.state, result.resume_at, result.limit_resumes) == ("limit", expected, 0)
@@ -1638,6 +1640,11 @@ def test_agy_warning_prefix_stays_on_its_row(shipped, warning):
     assert all(not match or match.start() >= diagnostic_start for match in matches)
 
 
-def test_agy_warning_prefix_is_specific_to_agy(shipped):
-    for harness in ("claude", "codex", "devin"):
-        assert "⚠" not in load_adapter(None, harness).limit_line_prefix
+@pytest.mark.parametrize("harness", ["agy", "claude", "codex", "devin"])
+def test_agy_warning_prefix_is_specific_to_agy(shipped, harness):
+    prefix = load_adapter(None, harness).limit_line_prefix
+    assert re.fullmatch(prefix, "  ")
+    # Without a trailing space, the other harnesses' generic lead-in words
+    # cannot consume the marker.
+    for warning in ("⚠", "⚠️"):
+        assert bool(re.fullmatch(prefix, f"  {warning}")) == (harness == "agy")
