@@ -382,6 +382,7 @@ While it waits, `kankan status` shows one of these lines under the instance:
 | `resumes by itself after <time>` | Nothing to do. |
 | `resumes by itself once every user detached from its terminal` | kankan types nothing while anyone is attached to the agent's tmux session: detach. |
 | `resumes by itself once the text in its composer is sent or cleared` | Send or clear the draft in the agent's composer. |
+| ``the card was put on `HOLD` or moved, continue it in its terminal to suspend it`` | Type `resume` in the agent's session once the limit has ended: the agent then gets the suspension. Removing `HOLD`, or moving the card back, lets kankan resume it by itself again. |
 | `the reset time is unknown, resume it in its terminal or reassign the card when offered` | Type `resume` in the agent's session once the limit has ended, or tick `Reassign to another agent`. kankan schedules the resume itself if Antigravity reports a reset later. |
 | `its screen is not recognized, resume it in its terminal or reassign the card when offered` | Look at the agent's session and continue there, or tick `Reassign to another agent`. |
 | ``the quota menu did not react as expected, close it in its terminal with `Not now` `` | Choose `Not now` in the agent's session; kankan then continues. |

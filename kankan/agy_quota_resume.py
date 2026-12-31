@@ -52,7 +52,9 @@ _DETAILS = (re.compile(r"^  You can upgrade to a .+ plan to receive higher rate 
             re.compile(r"^  Wait until quota resets .+$"))
 _TIP = re.compile(r"^\s*[└⎿]")
 _RESET = re.compile(r"\bresets?\s+(.+?)[.\s]*$", re.I)
-_DATED = re.compile(r"\b(mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)", re.I)
+_ZONE = re.compile(r"\([^()]*\)")
+_DATED = re.compile(r"\b(?:mon|tues?|wed(?:nes)?|thu(?:rs?)?|fri|sat(?:ur)?|sun)(?:day)?\b"
+                    r"|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+\d", re.I)
 
 
 # ---------------------------------------------------------------------- the screen
@@ -143,7 +145,8 @@ def _step(kind: str, screen: Screen) -> Step:
     characters ``,``, ``}`` and ``#`` of tmux formats."""
     if kind in ("move", "confirm"):
         assert screen.selected is not None
-        patterns = [f"^> {OPTIONS[screen.selected]} *$", "^Quota limit reached +[(]", "^Keyboard. "]
+        # every option: a selection that moved is seen also where the transcript quotes the selected row
+        patterns = [*(f"^> {option} *$" for option in OPTIONS), "^Quota limit reached +[(]", "^Keyboard. ", "^> *$"]
         return Step(kind, tuple((pattern, _first(screen.rows, pattern)) for pattern in patterns))
     assert screen.composer is not None
     pattern, column = ("^> *$", 2) if kind != "submit" else (f"^> {PROMPT} *$", 2 + len(PROMPT))
@@ -164,7 +167,7 @@ def _relative(token: str) -> bool:
 
 
 def _clock_only(token: str) -> bool:
-    return not _relative(token) and _DATED.search(token) is None
+    return not _relative(token) and _DATED.search(_ZONE.sub("", token)) is None
 
 
 def resolve(token: str, observed: datetime, *, late: bool = False) -> Optional[datetime]:
@@ -227,6 +230,7 @@ class Attempt:
     odd_since: Optional[float] = None
     work_since: Optional[float] = None
     ready_since: Optional[float] = None
+    lost_since: Optional[float] = None  # neither working nor ready since then
     worked: bool = False
 
 
@@ -297,6 +301,10 @@ def observe(launcher: Launcher, cls: Classification) -> None:
         return
     if launcher.completion_pending():
         return
+    if record is None and launcher.unstarted():
+        return  # an older turn's notice: this card's prompt has started no turn
+    if attempt.worked:
+        record = None  # the turn went on before this report, for example during an outage: a new stall
     attempt.work_since = attempt.ready_since = None
     token = reset_token(cls.limit_row)
     from kankan.limit_reassign import agent_identity
@@ -319,9 +327,13 @@ def observe(launcher: Launcher, cls: Classification) -> None:
     launcher.agy = Attempt(hold=attempt.hold, polled=now)
     reset = resolve(token, now, late=late) if token is not None else None
     attempted = _time(record["attempted"]) if record is not None else None
-    if reset is not None and attempted is not None and token is not None:
-        same_clock = _clock_only(token) and reset.astimezone().strftime("%H:%M") == attempted.astimezone().strftime("%H:%M")
-        if reset <= attempted or (same_clock and now - attempted < EXPIRED_ESTIMATE):
+    earlier = attempted or (_time(record["reset_at"]) if record is not None else None)
+    if reset is not None and earlier is not None and token is not None:
+        same_clock = _clock_only(token) and reset.astimezone().strftime("%H:%M") == earlier.astimezone().strftime("%H:%M")
+        repeated = same_clock and timedelta() <= now - earlier < EXPIRED_ESTIMATE
+        if attempted is None:
+            reset = earlier if repeated else reset  # a replacement repeats the reset that just passed: not tomorrow's
+        elif repeated or reset <= attempted:
             reset = None  # the estimate already used, not a new one
     fresh: AgyRecovery = {
         "card": launcher.task["card"], "assignment": str(launcher.task.get("assignment") or ""), "pid": pid,
@@ -329,7 +341,8 @@ def observe(launcher: Launcher, cls: Classification) -> None:
         "reset_at": reset.isoformat() if reset is not None else None,
         "attempted": record["attempted"] if record is not None else None,
         "not_before": record["not_before"] if record is not None else None,
-        "previous": (record["previous"] if record is not None and launcher.state == "limited" else launcher.state),
+        "previous": (launcher.state if launcher.state != "limited" else record["previous"] if record is not None
+                     else launcher.prev_state or "working"),
         "declined": record is not None and record["declined"], "released": False, "reason": None}
     _save(launcher, fresh)
     launcher.log("agy_quota_reported", card=fresh["card"], reset_at=fresh["reset_at"], token=token)
@@ -352,14 +365,18 @@ def _progress(launcher: Launcher, record: AgyRecovery, cls: Classification) -> N
     attempt, now = launcher.agy, clock.monotonic()
     screen = parse(launcher.last_screen)
     if cls.state == "working" and _WORKING.match(screen.footer):
-        attempt.ready_since = None
+        attempt.ready_since = attempt.lost_since = None
         attempt.work_since = attempt.work_since if attempt.work_since is not None else now
         attempt.worked = attempt.worked or now - attempt.work_since >= WORK_SECONDS
     elif cls.state == "ready" and (attempt.work_since is not None or _answered(attempt, screen)):
+        attempt.lost_since = None
         attempt.ready_since = attempt.ready_since if attempt.ready_since is not None else now
         attempt.worked = attempt.worked or now - attempt.ready_since >= SETTLE_SECONDS
     else:
         attempt.ready_since = None
+        attempt.lost_since = attempt.lost_since if attempt.lost_since is not None else now
+        if now - attempt.lost_since >= launcher.confirm_seconds():
+            attempt.work_since = None  # some other screen followed the work: ``act`` reports it
     if attempt.phase == "submit" and launcher.task is not None:
         activity = launcher.load().task_activity
         if activity and activity["task_id"] == launcher.task["id"] and activity["at"] > attempt.submitted_at:
@@ -451,8 +468,9 @@ def relogin(launcher: Launcher) -> bool:
         return False
     launcher.agy.hold = True
     if record["previous"] == "waiting_human":
-        launcher.writes = []
-        launcher.waiting_saw_ready = True
+        if launcher.prev_state != "starting":  # else ``resume_held`` decided the writes, new input included
+            launcher.writes = []
+            launcher.waiting_saw_ready = True
     return True
 
 
@@ -478,6 +496,9 @@ def act(launcher: Launcher, cls: Classification) -> None:
     record, attempt = open_record(launcher), launcher.agy
     if record is None:
         return
+    if launcher.suspend_pending() and not attempt.hold:
+        _reason(launcher, record, "suspension")
+        return
     now = clock.monotonic()
     overdue = now - attempt.since >= launcher.confirm_seconds()
     if attempt.phase == "submit":
@@ -496,11 +517,8 @@ def act(launcher: Launcher, cls: Classification) -> None:
     if attempt.hold and launcher.suspend_pending():
         _release(launcher, record)  # nothing to resume: the suspension is delivered as after any restart
         return
-    if launcher.suspend_pending():
-        _reason(launcher, record, None)
-        return
     screen = parse(launcher.last_screen)
-    if attempt.failed == "menu" and screen.selected is None:
+    if attempt.failed == "menu" and screen.composer is not None and screen.composer.empty and _READY.match(screen.footer):
         attempt.failed = None  # the user closed the menu
     if attempt.failed is not None:
         _reason(launcher, record, attempt.failed)
@@ -688,7 +706,8 @@ def _release(launcher: Launcher, record: AgyRecovery) -> None:
 def status_entry(state: InstanceState, held: list[str]) -> Optional[dict[str, Any]]:
     """The ``quota_recovery`` of `kankan status` for a stalled instance (operations T§9.1)."""
     record = state.agy_recovery
-    if record is None or record.get("released") or record["card"] not in held or state.state != "stalled" \
+    if record is None or record.get("released") or record["card"] not in held \
+            or state.launcher_state not in ("limited", "starting") \
             or record["assignment"] != str((state.task or {}).get("assignment") or ""):
         return None
     reset = deadline(record)

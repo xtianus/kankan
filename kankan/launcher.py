@@ -1353,6 +1353,7 @@ class Launcher:
     def begin_task(self, task: Dict[str, Any]) -> None:
         self.forget_turn()
         self.count_from_now(task, activated=True)
+        agy_quota_resume.clear(self)
         self.task = task  # before a restart, so that `starting` is published with the card held
         restarted = self.restart_for_model(task)
         self.ready_since = None
@@ -1750,9 +1751,12 @@ class Launcher:
             self.writes = self.unsent_writes or [Write("prompt", activation.task_prompt(task["phase"]), initial=True)]
             self.unsent_writes = []
         if self.load().suspension_logged is not None:
+            # agy-quota-resume T§2: a stalled agent did not get the request, which would keep its recovery waiting
+            recovering = self.state == "limited" and agy_quota_resume.holds(self)
+
             def cancel_suspension(state: InstanceState) -> None:
                 state.suspension_logged = None
-                if self.harness == "devin":
+                if self.harness == "devin" or recovering:
                     state.suspend_requested = None
             self.update(cancel_suspension)
             delivery = self.delivery
@@ -2502,6 +2506,7 @@ class Launcher:
             if task is not None:
                 s.prefix_written.pop(task["card"], None)
         self.update(clear)
+        agy_quota_resume.clear(self)
         if task is not None:
             paths = self.project.paths  # card-cost F§2.2: what the stalled agent does afterwards is not the card's
             costs.guard(paths, "end", task["card"], costs.end, paths, task, self.instance, self.harness, tail=0)

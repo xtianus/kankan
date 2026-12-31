@@ -551,8 +551,8 @@ def test_status_says_what_a_stalled_agy_instance_waits_for(quota_stall, capsys, 
     assert expected in output.splitlines()
 
 
-@pytest.mark.parametrize("case", ["another assignment", "another card", "released", "not stalled", "no record",
-                                  "dead"])
+@pytest.mark.parametrize("case", ["another assignment", "another card", "released", "not stalled", "logged out",
+                                  "no record", "dead"])
 def test_status_omits_a_quota_recovery_that_is_not_the_stall_of_the_running_instance(quota_stall, case):
     import os
     show, fds = quota_stall
@@ -567,6 +567,9 @@ def test_status_omits_a_quota_recovery_that_is_not_the_stall_of_the_running_inst
     elif case == "not stalled":
         def change(state):
             state.state, state.launcher_state = "working", "working"
+    elif case == "logged out":
+        def change(state):
+            state.state, state.launcher_state = "stalled", "logged_out"
     elif case == "no record":
         def change(state):
             state.agy_recovery = None

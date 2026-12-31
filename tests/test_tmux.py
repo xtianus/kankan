@@ -258,9 +258,13 @@ def attached(server, session):
         os.close(master)
 
 
+# which of a move's guard patterns match: the selected option alone of the four, the heading, the footer, the composer
+MOVE_ROWS_SEEN = [True, False, False, False, True, True, True]
+
+
 def test_guarded_input_sends_one_key_to_the_screen_it_was_built_for(menu):
     step = recovery._step("move", menu.screen)
-    assert menu.screen.selected == 0 and all(row for _, row in step.checks)
+    assert menu.screen.selected == 0 and [bool(row) for _, row in step.checks] == MOVE_ROWS_SEEN
     assert menu.send(step) == "sent"
     assert menu.received() == b"\x1b[B"
 
@@ -273,6 +277,31 @@ def test_guarded_input_withholds_when_another_row_got_selected(menu):
     assert menu.received() == b""
     assert menu.send(recovery._step("move", menu.screen)) == "sent"
     assert menu.received() == b"\x1b[B"
+
+
+def test_guarded_input_withholds_a_moved_selection_below_a_quoted_one(tmux_server, tmp_path, utf8):
+    """The transcript above the menu quotes the selected row: its first match does not move with the selection."""
+    pane = Recorder(tmux_server, tmp_path, "limit__agy_quota_dialog")
+    quoted = pane.text.replace("Upgrade to AI Ultra:\n\n", "Upgrade to AI Ultra:\n> Not now\n")
+    assert quoted != pane.text
+    selected = quoted.replace("> Upgrade to AI Ultra", "  Upgrade to AI Ultra").replace("  Not now\n", "> Not now\n")
+    pane.redraw(selected)
+    step = recovery._step("confirm", pane.screen)
+    assert pane.screen.selected == 3
+    pane.redraw(quoted)
+    assert pane.screen.selected == 0
+    assert pane.send(step) == "withheld"
+    assert pane.received() == b""
+
+
+def test_guarded_input_withholds_a_key_once_the_composer_behind_the_menu_has_text(menu):
+    step = recovery._step("move", menu.screen)
+    drafted = menu.text.replace("\n>\n", "\n> half a thought\n")
+    assert drafted != menu.text
+    menu.redraw(drafted)
+    assert menu.screen.selected == 0 and not menu.screen.composer.empty
+    assert menu.send(step) == "withheld"
+    assert menu.received() == b""
 
 
 def test_guarded_input_withholds_when_the_menu_is_only_in_the_scrollback(menu):
@@ -331,7 +360,8 @@ def test_guarded_input_withholds_on_a_dead_pane(menu):
     # tmux's own line may have scrolled the screen: the rows as they are now, so that only the death withholds
     rows = recovery.parse(server.capture(menu.pane)).rows
     checks = tuple((pattern, recovery._first(rows, pattern)) for pattern, _ in step.checks)
-    assert all(row and shown("#{C/r:" + pattern + "}") == str(row) for pattern, row in checks)
+    assert [bool(row) for _, row in checks] == MOVE_ROWS_SEEN
+    assert all(shown("#{C/r:" + pattern + "}") == str(row) for pattern, row in checks)
     assert menu.send(step, checks=checks) == "withheld"
 
 

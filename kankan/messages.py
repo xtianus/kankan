@@ -1708,6 +1708,7 @@ STATUS_QUOTA_WAITING = "      quota: {reason}"
 QUOTA_RECOVERY_REASONS = {
     "attached": "resumes by itself once every user detached from its terminal",
     "draft": "resumes by itself once the text in its composer is sent or cleared",
+    "suspension": "the card was put on `HOLD` or moved, continue it in its terminal to suspend it",
     "unknown_reset": "the reset time is unknown, resume it in its terminal or reassign the card when offered",
     "screen": "its screen is not recognized, resume it in its terminal or reassign the card when offered",
     "menu": "the quota menu did not react as expected, close it in its terminal with `Not now`",
