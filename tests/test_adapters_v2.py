@@ -1560,3 +1560,35 @@ def test_agy_quota_menu_requires_reset_time_and_ignores_prose(shipped):
                       now=now, tz=zone)
     assert result.state == "limit"
     assert result.resume_at == datetime(2027, 1, 2, 22, 16, tzinfo=zone)
+
+
+@pytest.mark.parametrize("reset", [
+    "99:99",
+    "24:00",
+    "12:60 PM",
+    "13:16 PM",
+    "10:16 pmish",
+    "janitor 2 10:16 PM",
+    "Jan 32 10:16 PM",
+])
+def test_agy_quota_menu_rejects_malformed_reset(shipped, reset):
+    adapter = load_adapter(None, "agy")
+    now = datetime(2026, 12, 30, 20, tzinfo=ZoneInfo("Europe/Rome"))
+    result = classify(adapter, f"  Wait until quota resets {reset}", now=now, tz=now.tzinfo)
+    assert result.state != "limit"
+
+
+@pytest.mark.parametrize("reset, expected", [
+    ("00:16", datetime(2026, 12, 31, 0, 16)),
+    ("23:59", datetime(2026, 12, 30, 23, 59)),
+    ("12 AM", datetime(2026, 12, 31, 0, 0)),
+    ("January 2, 2027 at 10:16 PM", datetime(2027, 1, 2, 22, 16)),
+])
+def test_agy_quota_menu_valid_reset_with_following_row(shipped, reset, expected):
+    adapter = load_adapter(None, "agy")
+    zone = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 30, 20, tzinfo=zone)
+    screen = f"  Wait until quota resets {reset}\n? for shortcuts"
+    result = classify(adapter, screen, now=now, tz=zone)
+    assert result.state == "limit"
+    assert result.resume_at == expected.replace(tzinfo=zone)
