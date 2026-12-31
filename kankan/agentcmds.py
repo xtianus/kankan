@@ -34,6 +34,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from kankan import fastpoll_titles
 from kankan import build, gitutil
+from kankan import turbo
 from kankan.boardreader import LIVE, max_age
 from kankan.config import project_lock, read_json
 from kankan.errors import KankanError, Status
@@ -748,7 +749,7 @@ def _file_entry(file: Committed, attachment: Attachment) -> dict[str, Any]:
 def _dependencies(ctx: AgentContext) -> Optional[unheld.Dependencies]:
     """The card's dependencies, outside the project lock (workflow T§3.4)."""
     project = ctx.project
-    snap = project.board.snapshot(max_age(project.settings.get("poll_seconds")))
+    snap = project.board.snapshot(max_age(turbo.poll_interval(project, "poll_seconds")))
     card = project.board.card(ctx.card_id, LIVE)
     return unheld.dependencies(project, snap, card) if card is not None else None
 

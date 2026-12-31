@@ -587,7 +587,7 @@ def _state_files(paths: Paths) -> List[Path]:
     root = paths.kankan_dir
     found = [root / name for name in ("dispatcher.state.json", "dispatcher.proc.json", "board-settings.json",
                                       "card-sections.json", "control-cards.json", "agent-login.json", "alerts.json",
-                                      "global-commands.json")]
+                                      "global-commands.json", "turbo.json")]
     instances_dir = root / "instances"
     if instances_dir.is_dir():
         found += sorted(instances_dir.glob("*.json"))

@@ -526,7 +526,11 @@ def test_failed_handover_is_retried_live_without_a_restart(project, fake, launch
             raise subprocess.TimeoutExpired(["git"], 1)
         return real_save(*args, **kwargs)
     monkeypatch.setattr(worktrees, "save_wip", failing_save)
-    run_steps(launcher, 4)
+    for _ in range(4):
+        run_steps(launcher, 1)
+        if calls:
+            break
+    assert len(calls) == 1  # inspect the interrupted handover before its next retry
     record = record_of(project, card["id"])
     assert record.limit_reassign["state"] == "accepted" and record.holder == launcher.instance
     assert launcher.task is not None
@@ -665,7 +669,11 @@ def test_interrupted_discard_never_cleans_another_branch_at_the_same_tip(project
             raise subprocess.TimeoutExpired(["git"], 1)
         return real_discard(*args, **kwargs)
     monkeypatch.setattr(worktrees, "discard_merge", failing_discard)
-    run_steps(launcher, 4)
+    for _ in range(4):
+        run_steps(launcher, 1)
+        if calls:
+            break
+    assert len(calls) == 1  # inspect the interrupted handover before its next retry
     assert calls and record_of(project, card["id"]).limit_reassign["state"] == "accepted"
     git(path, "merge", "--abort")
     git(path, "checkout", "-q", "-b", "unrelated")
@@ -877,7 +885,11 @@ def test_wip_replay_never_resets_away_a_later_staged_edit(project, fake, launche
     stall(launcher)
     tick(fake, card["id"])
     calls = _fail_once(monkeypatch, gitutil, "run", lambda repo, args, *rest, **kwargs: args == ["reset", "-q"])
-    run_steps(launcher, 4)
+    for _ in range(4):
+        run_steps(launcher, 1)
+        if calls:
+            break
+    assert len(calls) == 1  # inspect the interrupted handover before its next retry
     assert calls and git(path, "rev-parse", f"refs/heads/{branch}") != tip  # the WIP is on the branch
     (path / "README.md").write_text("staged later\n")
     git(path, "add", "README.md")
@@ -919,7 +931,11 @@ def test_save_replay_never_clears_a_cherry_pick_started_since(project, fake, lau
     stall(launcher)
     tick(fake, card["id"])
     calls = _fail_once(monkeypatch, gitutil, "run", lambda repo, args, *rest, **kwargs: args[:2] == ["add", "-A"])
-    run_steps(launcher, 4)
+    for _ in range(4):
+        run_steps(launcher, 1)
+        if calls:
+            break
+    assert len(calls) == 1  # inspect the interrupted handover before its next retry
     assert calls and record_of(project, card["id"]).limit_reassign["state"] == "accepted"
     pick = worktrees.git_dir(path) / "CHERRY_PICK_HEAD"
     pick.write_text(tip + "\n")
@@ -957,7 +973,11 @@ def test_commit_before_the_detach_is_never_released(project, fake, launchers, mo
     stall(launcher)
     tick(fake, card["id"])
     calls = _fail_once(monkeypatch, worktrees, "detach")
-    run_steps(launcher, 4)
+    for _ in range(4):
+        run_steps(launcher, 1)
+        if calls:
+            break
+    assert len(calls) == 1  # inspect the interrupted handover before its next retry
     assert calls and record_of(project, card["id"]).limit_reassign.get("wip")
     (path / "later.txt").write_text("new work\n")
     git(path, "add", "later.txt")
@@ -1844,7 +1864,11 @@ def test_stale_holder_withdraws_only_its_own_offer(project, fake, launchers, log
         tick(fake, card["id"])
     assert launcher.task["card"] == limit_reassign.episode(launcher)["card"] == card["id"]
     launcher.tmux.show(RESUMED if transition == "resumption" else "logged_out")
-    launcher_steps(launcher, 1)
+    for _ in range(4):
+        launcher_steps(launcher, 1)
+        if limit_reassign.episode(launcher) is None and (
+                transition != "logout" or launcher.state == "logged_out"):
+            break
     assert limit_reassign.episode(launcher) is None
     assert (launcher.state == "logged_out") == (transition == "logout")
     record = record_of(project, card["id"])

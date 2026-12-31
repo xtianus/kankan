@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Iterable
 
+from kankan import turbo
 from kankan.boardreader import LIVE, Freshness, max_age
 from kankan.errors import KankanError, Status
 from kankan.trello import COMMENT_MAX, Comment
@@ -37,7 +38,7 @@ def recipients(project: Project, card_id: str) -> list[tuple[str, str]]:
     creator = project.board.card_creator(card_id)
     if creator and creator[0] != me:
         return [creator]
-    return [a for a in project.board.admins(max_age(project.settings.get("poll_seconds"))) if a[0] != me]
+    return [a for a in project.board.admins(max_age(turbo.poll_interval(project, "poll_seconds"))) if a[0] != me]
 
 
 def members(project: Project, card_id: str) -> list[str] | None:
@@ -71,7 +72,7 @@ def ensure_members(project: Project, card_id: str, *, always: bool = False) -> b
             return True
         me = kankan_member_id(project)
         people = [(member_id, username) for member_id, username, kind
-                  in project.board.members(max_age(project.settings.get("poll_seconds")))
+                  in project.board.members(max_age(turbo.poll_interval(project, "poll_seconds")))
                   if kind in ("admin", "normal") and member_id != me]
         failed: list[str] = []
         for member_id, username in people:  # each one tried: one refusal does not stop the others
