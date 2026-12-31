@@ -1522,3 +1522,74 @@ def test_agy_screen_classification_and_submitted_prompt():
     assert trust.state == "trust"
     assert trust.answer == ["Enter"]
     assert adapters.last_submitted_prompt(adapter, "> earlier\n> resume\n> \n") == "resume"
+
+
+@pytest.mark.parametrize("hour, expected_day", [(20, 30), (23, 31)])
+def test_agy_quota_menu_limit_reset_and_freshness(shipped, hour, expected_day):
+    adapter = load_adapter(None, "agy")
+    zone = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 30, hour, tzinfo=zone)
+    screen = (SCREENS / "limit__agy_quota_dialog.txt").read_text()
+    result = classify(adapter, screen, tail_lines=30, now=now, tz=zone)
+    assert result.state == "limit"
+    assert result.resume_at == datetime(2026, 12, expected_day, 22, 16, tzinfo=zone)
+    assert result.limit_resumes == 0
+
+
+@pytest.mark.parametrize("warning", ["⚠", "⚠️"])
+def test_agy_quota_warning_closed_and_resumed(shipped, warning):
+    adapter = load_adapter(None, "agy")
+    zone = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 30, 20, tzinfo=zone)
+    line = f"{warning} You've reached your Google AI Pro quota limit. Resets 10:16 PM."
+    result = classify(adapter, line + "\n> \n? for shortcuts", now=now, tz=zone)
+    assert result.state == "limit"
+    assert result.resume_at == datetime(2026, 12, 30, 22, 16, tzinfo=zone)
+    assert classify(adapter, line + "\n> resume\n> \n? for shortcuts", now=now, tz=zone).state == "ready"
+    assert classify(adapter, line + "\n> resume\nGenerating...", now=now, tz=zone).state == "working"
+
+
+def test_agy_quota_menu_requires_reset_time_and_ignores_prose(shipped):
+    adapter = load_adapter(None, "agy")
+    zone = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 30, 20, tzinfo=zone)
+    for screen in ("The agent mentioned a quota limit reached during its response.",
+                   "  Wait until quota resets sometime later"):
+        assert classify(adapter, screen, now=now, tz=zone).state != "limit"
+    result = classify(adapter, "  Wait until quota resets Jan 2, 2027 10:16 PM",
+                      now=now, tz=zone)
+    assert result.state == "limit"
+    assert result.resume_at == datetime(2027, 1, 2, 22, 16, tzinfo=zone)
+
+
+@pytest.mark.parametrize("reset", [
+    "99:99",
+    "24:00",
+    "12:60 PM",
+    "13:16 PM",
+    "10:16 pmish",
+    "janitor 2 10:16 PM",
+    "Jan 32 10:16 PM",
+])
+def test_agy_quota_menu_rejects_malformed_reset(shipped, reset):
+    adapter = load_adapter(None, "agy")
+    now = datetime(2026, 12, 30, 20, tzinfo=ZoneInfo("Europe/Rome"))
+    result = classify(adapter, f"  Wait until quota resets {reset}", now=now, tz=now.tzinfo)
+    assert result.state != "limit"
+
+
+@pytest.mark.parametrize("reset, expected", [
+    ("00:16", datetime(2026, 12, 31, 0, 16)),
+    ("23:59", datetime(2026, 12, 30, 23, 59)),
+    ("12 AM", datetime(2026, 12, 31, 0, 0)),
+    ("January 2, 2027 at 10:16 PM", datetime(2027, 1, 2, 22, 16)),
+    ("Sept 2, 2027 10:16 PM", datetime(2027, 9, 2, 22, 16)),
+])
+def test_agy_quota_menu_valid_reset_with_following_row(shipped, reset, expected):
+    adapter = load_adapter(None, "agy")
+    zone = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 30, 20, tzinfo=zone)
+    screen = f"  Wait until quota resets {reset}\n? for shortcuts"
+    result = classify(adapter, screen, now=now, tz=zone)
+    assert result.state == "limit"
+    assert result.resume_at == expected.replace(tzinfo=zone)
