@@ -37,7 +37,7 @@ from kankan import (activation, agy_quota_resume, alerts, approvalwait, boardset
                     dispatcher, instances, labels, limit_reassign, login, messages, modelcheck, prefix, promptcache,
                     reviewloop, screenwatch, suitewait, suitewarden, teamreview, tmux_names)
 from kankan.adapters import DEVIN_QUOTA_BANNER, Adapter, Classification, classify, clean, expiring, harness_excerpt, \
-    load_adapter, parse_resume, start_command, tail
+    load_adapter, parse_resume, program, start_command, tail
 from kankan.instancestate import (DeliveryState, InstanceState, StatusLast, Store, count_start_failure, load_state,
                                  update_state)
 from kankan.model_catalog import parse_type
@@ -2264,7 +2264,7 @@ class Launcher:
             if self.state == "closing" or (self.state == "idle" and self.task is None):
                 return  # false-usage-limits T§2: a finished task's output or an old conversation opens no limit
             if self.state != "limited":
-                if self.harness == "agy" and self.delivery is not None and not self.delivery["failed"] \
+                if program(self.harness) == "agy" and self.delivery is not None and not self.delivery["failed"] \
                         and self.writes and self.writes[0].kind == "prompt":
                     self.complete_write("confirmed")  # the quota answered the prompt: it is not sent again
                 self.prev_state = self.state
@@ -2302,7 +2302,7 @@ class Launcher:
 
     def leave_limit(self) -> None:
         """The state before the limit, without its labels."""
-        if self.harness == "agy" and self.prev_state == "waiting_human" and self.last_cls == "working":
+        if program(self.harness) == "agy" and self.prev_state == "waiting_human" and self.last_cls == "working":
             self.waiting_saw_ready = False  # the recovered turn goes on: its end is not the user's answer
         self.set_state(self.prev_state or "working")
         if self.task:

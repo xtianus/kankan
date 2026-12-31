@@ -30,9 +30,9 @@ from kankan.refstore import INTEGRATION_PREFIX
 from kankan.trello import Card, Checklist, SettingsRead, marker
 from kankan import boardconfig, fastpoll_titles, messages, notify, settingtree
 from kankan.adapters import (Adapter, absent_harness, adapter_types, expand, installed, load_adapter, named_catalog,
-                             optional_harness, catalog_levels)
+                             optional_harness, catalog_levels, catalog_unread, program)
 from kankan.boardconfig import KEYS, OPTIONAL_KEYS, PARTNERS, PHASES, TEAMREVIEW, CardSpec, SettingsState
-from kankan.model_catalog import AgentType, offered_types, parse_type
+from kankan.model_catalog import AgentType, moved_type, offered_types, parse_type
 
 if TYPE_CHECKING:
     from kankan.project import Project
@@ -130,7 +130,18 @@ def specs(project: Project, state: SettingsState, adapters: Mapping[str, Adapter
         result[key] = CardSpec(key, {harness: offered(harness) for harness in adapters},
                                {harness: seeds.get(harness) for harness in (*adapters, *absent)}, optional=True,
                                absent=absent, **levels(adapters))
-    return result
+    return {key: dataclasses.replace(spec, moved=_moved(state, spec, adapters)) for key, spec in result.items()}
+
+
+def _moved(state: SettingsState, spec: CardSpec, adapters: Mapping[str, Adapter]) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """``CardSpec.moved``: the types in force that their harness no longer offers and another of its program does."""
+    paths = state.paths.get(str(state.settings.get(spec.key, {}).get("card_id")), {})
+    found: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for harness, name in boardconfig.in_force(state, spec).items():
+        if name and harness in spec.harnesses and name not in spec.harnesses[harness] and moved_type(name, adapters):
+            entry = paths.get(harness) or {}
+            found[harness] = (name, tuple(entry.get("path") or ()) if entry.get("type") == name else ())
+    return found
 
 
 def _path(paths: Paths) -> Path:
@@ -889,7 +900,7 @@ def _due(entry: Optional[Mapping[str, Any]], force: bool, login_entry: Optional[
 
 def _login_entry(project: Project, harness: str) -> dict[str, Any]:
     from kankan import login
-    entry = (login.load(project.paths).get("harnesses") or {}).get(harness)
+    entry = (login.load(project.paths).get("harnesses") or {}).get(program(harness))
     return entry if isinstance(entry, dict) else {}
 
 
@@ -1181,11 +1192,16 @@ def _record_cause(state: SettingsState, key: str, card_id: str, cause: str, entr
 
 def _missing_programs(project: Project, state: SettingsState, adapters: Mapping[str, Adapter]
                       ) -> dict[str, dict[str, str]]:
-    """Per card key, the types in force (harness -> type) whose program is not installed. A harness left out because
-    its list is invalid is not one of them: ``doctor`` reports its error."""
+    """Per card key, the types in force (harness -> type) that cannot run: their program is not installed, or their
+    harness has no model in the catalog read (agy-quota-groups T§2); before that reading it is not judged. A harness
+    left out because its list is invalid is not one of them: ``doctor`` reports its error."""
     def missing(harness: str) -> bool:
         adapter = adapters.get(harness)
-        return not installed(adapter) if adapter is not None else absent_harness(project.main_checkout, harness)
+        if adapter is not None:
+            return not installed(adapter)
+        if not absent_harness(project.main_checkout, harness):
+            return False
+        return not _without_models(project, harness) or not catalog_unread(harness)
 
     values = {key: boardconfig.in_force(state, spec) for key, spec in specs(project, state, adapters).items()}
     gone = {harness for harness in {h for by_harness in values.values() for h, name in by_harness.items() if name}
@@ -1194,9 +1210,16 @@ def _missing_programs(project: Project, state: SettingsState, adapters: Mapping[
             for key, by_harness in values.items()}
 
 
+def _without_models(project: Project, harness: str) -> bool:
+    """Whether the program of the absent ``harness`` is installed, so that only its models are missing
+    (agy-quota-groups T§2)."""
+    return program(harness) != harness and not absent_harness(project.main_checkout, program(harness))
+
+
 def record_installed(project: Project) -> None:
     """harness-enable T§8: `Error` and a comment on each setting card with a type in force whose program is not
-    installed, removed once it is or the type is no longer in force. Only the dispatcher calls it: its ``PATH`` is the
+    installed, or whose harness has no model (agy-quota-groups T§2), removed once it can run or the type is no longer
+    in force. Only the dispatcher calls it: its ``PATH`` is the
     one the instances get. Skipped with ``KANKAN_SKIP_PREFLIGHT=1``, like ``agents_up.preflight``."""
     if os.environ.get("KANKAN_SKIP_PREFLIGHT") == "1":
         return
@@ -1215,8 +1238,11 @@ def record_installed(project: Project) -> None:
 
     def comment(harness: str, name: str) -> tuple[str, str]:
         # numbered by time: a program removed again later is told again
-        return (boardconfig.fingerprint([harness, name, "not-installed", time.time_ns()]),
-                messages.SETTINGS_NOT_INSTALLED.format(type=name, harness=harness, program=_program(project, harness)))
+        ident = boardconfig.fingerprint([harness, name, "not-installed", time.time_ns()])
+        if _without_models(project, harness):
+            return ident, messages.SETTINGS_NO_MODELS.format(type=name, harness=harness)
+        return ident, messages.SETTINGS_NOT_INSTALLED.format(type=name, harness=harness,
+                                                             program=_program(project, harness))
 
     with project_lock(project.paths):
         state = load(project)
@@ -1231,7 +1257,7 @@ def _program(project: Project, harness: str) -> str:
     try:
         return load_adapter(project.main_checkout, harness).command[0]
     except (KankanError, IndexError):
-        return harness
+        return program(harness)
 
 
 def _converge_error(state: SettingsState, card_id: str, record: dict[str, Any], revision: int, cause: Any) -> None:

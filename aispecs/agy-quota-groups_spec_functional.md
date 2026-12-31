@@ -1,4 +1,4 @@
-# Antigravity quota groups — functional specification (not implemented)
+# Antigravity quota groups — functional specification
 
 Card [`jIKjZwXc`](https://trello.com/c/jIKjZwXc). Antigravity gives an account two separate quotas: one for the Gemini models and one for the Claude and GPT models. This feature makes kankan treat them as two harnesses that run the same program. It amends [agy-harness F§2–F§7, F§10 and F§13](agy-harness_spec_functional.md#2-the-harness), [harness-usage F§2](harness-usage_spec_functional.md#2-the-allowance-of-a-harness), [agents F§2](workflowagents_spec_functional.md#2-harnesses-and-adapters), [agents F§8](workflowagents_spec_functional.md#8-logged-out-agents-the-login-card), [harness-enable F§4](harness-enable_spec_functional.md#4-enabling-a-harness), [setting-tree F§7](setting-tree_spec_functional.md#7-paths-written-by-kankan) and [inspector F§1](inspector_spec_functional.md#1-when-kankan-inspects-an-error). Everything not mentioned here works for both harnesses as it works for `agy` today. The technical side is in the [technical specification](agy-quota-groups_spec_technical.md).
 

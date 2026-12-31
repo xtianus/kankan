@@ -797,3 +797,15 @@ def test_save_writes_both_keys(env):
     gc.save(paths, pause, ["devin", "claude"])
     assert gc.load(paths) == pause and gc.load_reserves(paths) == {"claude", "devin"}
     assert '"reserves": [' in gc.state_path(paths).read_text()
+
+
+def test_antigravity_pauses_and_reserves_are_independent(env, monkeypatch):
+    offer(monkeypatch, agy=READABLE, agy3p=READABLE)
+    env[3].update({"agy": {"short": ("5h", env[2][0] + 3600, 40)},
+                   "agy3p": {"short": ("5h", env[2][0] + 7200, 90)}})
+    run(env)
+    tick(env, "pause agy until 5h")
+    tick(env, "reserve agy3p usage")
+    run(env)
+    assert gc.paused(env[0]) == {"agy": env[2][0] + 3600}
+    assert reserves(env) == {"agy3p"}

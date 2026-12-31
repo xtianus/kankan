@@ -1331,11 +1331,11 @@ def test_a_transcript_that_stays_unreadable_is_given_up_after_ten_minutes(loop, 
     assert (entry["state"], entry["missing"]) == ("counted", "unreadable")
 
 
-def test_agy_review_loop_continues_the_reported_conversation(loop, monkeypatch):
+@pytest.mark.parametrize("teammate", ["agy-geminihelium-high", "agy3p-opus55-high"])
+def test_agy_review_loop_continues_the_reported_conversation(loop, monkeypatch, teammate):
     from tests.helpers import enable_agy
 
     enable_agy(loop.bin)
-    teammate = "agy-geminihelium-high"
     loop.select(teammate)
     prompt = loop.tmp / "agy-prompt.json"
     scenario = loop.file("agy-scenario.json", json.dumps({

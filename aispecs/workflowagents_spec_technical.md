@@ -12,7 +12,7 @@
 
 ### 2.1 Layers
 
-The adapter of a harness is the shipped `adapters_default.json` entry, deep-merged with `~/.config/kankan/agents.json` and then with `kankan.tune/agents.json` of the main checkout (objects merged key by key, other values replaced; a `null` deletes the key). An adapter that fails validation (missing required key, a `command` without every `full_access` argument, an invalid regular expression) stops the launchers and the dispatcher of that harness with `config_error` and alert A1; `doctor` reports it.
+The adapter of a harness is the shipped `adapters_default.json` entry, deep-merged with `~/.config/kankan/agents.json` and then with `kankan.tune/agents.json` of the main checkout (objects merged key by key, other values replaced; a `null` deletes the key). An adapter that fails validation (missing required key, a `command` without every `full_access` argument, an invalid regular expression) stops the launchers and the dispatcher of that harness with `config_error` and alert A1; `doctor` reports it. A shipped entry can inherit another's with `based_on` ([agy-quota-groups T§2](agy-quota-groups_spec_technical.md#2-the-adapters)).
 
 ### 2.2 Keys
 
@@ -360,6 +360,8 @@ kankan up analysis=claude-opus55-high:2 impl=claude-opus55-medium:3,codex-gpt61s
 ## 8. Logged-out harnesses
 
 **Implements F§8.** Changed from `login.py`: per harness instead of a project pause.
+
+Harnesses that share a program (`agy` and `agy3p`) share one entry, named after the program ([agy-quota-groups T§6](agy-quota-groups_spec_technical.md#6-the-login)).
 
 - **State** `agent-login.json` (under `agent-login.lock`): `harnesses.<harness> = {since, episode, host, instance, recovered_at, resend_blocked, stored_login_mtime, announced, last_check, last_check_result, expiring}`, `coordinator`, `login_card`, `attempts.<harness>`, `commands_done`.
 - **Detection** by the launcher, reusing `launcher.py`'s `without_login_words` suppression for `login_poll_minutes` when `login_check` contradicts a `logged_out` screen, and `login.py`'s `episode` counter for op-ids: a `logged_out` screen (sign-in screen, or a login message in the tail while not working); for a harness with `login_check_confirms` (Claude Code), the launcher runs `login_check` (`claude auth status`, 15-second timeout) and treats the screen as logged out only when the check fails; for Codex, the `logged_out_layout` pattern decides. A logged-out launcher enters `logged_out` (`stalled`), keeps its card and agent, and `mark_out` records the harness.

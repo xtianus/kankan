@@ -24,6 +24,8 @@ Observed on 2026-12-30 with `agy 1.6.6`. See also [adapter notes](../docs/adapte
 
 ## 2. The adapter
 
+The shipped adapter `agy3p` inherits this one for the Claude and GPT models; [agy-quota-groups T§2](agy-quota-groups_spec_technical.md#2-the-adapters) defines the inheritance and the keys `based_on`, `quota_group` and `model_families`.
+
 **Implements F§2, F§9, F§10.** An `agy` entry in `kankan/adapters_default.json`:
 
 | Key | Value |
@@ -131,6 +133,8 @@ Validation and generalization changes in `kankan/adapters.py`:
 
 ## 6. Usage allowance, reserve and `Global Commands`
 
+`parse_agy` also returns the windows of each quota group, and `agy` and `agy3p` share one cache entry: [agy-quota-groups T§5](agy-quota-groups_spec_technical.md#5-the-allowance).
+
 **Implements F§7.**
 
 - `kankan/usage.py`:
@@ -145,6 +149,8 @@ Validation and generalization changes in `kankan/adapters.py`:
 - Because `agy` has `usage` configured and none of its models have `cost == "free"`, `usage.refresh_due`, `usage.view`, `usage.resets`, `usage.status_entries`, `reserve.py`, `globalcommands.py` (`pause agy`, `reserve agy …`) and `properties.py` (`usage_limits`) include `agy` automatically whenever `agy` is installed.
 
 ## 7. Token usage per card
+
+`agy` and `agy3p` share the conversation store, so comparisons use the program of a harness: [agy-quota-groups T§7](agy-quota-groups_spec_technical.md#7-conversations-and-token-counting).
 
 **Implements F§8.**
 

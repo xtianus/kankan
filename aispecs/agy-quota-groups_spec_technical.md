@@ -1,4 +1,4 @@
-# Antigravity quota groups — technical specification (not implemented)
+# Antigravity quota groups — technical specification
 
 Implements [agy-quota-groups F](agy-quota-groups_spec_functional.md). It amends [agy-harness T](agy-harness_spec_technical.md), [harness-usage T§2–§4](harness-usage_spec_technical.md), [agents T§2.1–§2.3 and T§8](workflowagents_spec_technical.md), [setting-tree T](setting-tree_spec_technical.md), [card-cost T§4–§6](card-cost_spec_technical.md) and [inspector T§2](inspector_spec_technical.md).
 
@@ -40,7 +40,7 @@ There is one catalog file per program: `model_catalog.cache_path` maps the harne
 `model_catalog.moved_type(name, adapters)` returns the type of another harness of the same program with the same model name and effort, or `None`, also when that harness is not known.
 
 - `parse_type` raises `TYPE_MOVED`, which names it, instead of the unknown-model message.
-- `settings_setup._sync_checklist` posts `SETTINGS_MOVED` instead of `SETTINGS_RETICKED` or `SETTINGS_RETICKED_SEED` when the withdrawn type has moved, and also when no target is left, where today it posts nothing. The text is the one of [F§7](agy-quota-groups_spec_functional.md#7-existing-boards). `_sync_checklist` receives the adapters its callers have already loaded. The operation ID stays `retick-…`, so the comment is posted once. When `moved_type` finds nothing, today's behaviour stays. The dispatcher runs this for each harness after it starts, so an upgrade needs no migration step.
+- `settings_setup._sync_checklist` posts `SETTINGS_MOVED` instead of `SETTINGS_RETICKED` or `SETTINGS_RETICKED_SEED` when the withdrawn type has moved, and also when no target is left, where today it posts nothing. The text is the one of [F§7](agy-quota-groups_spec_functional.md#7-existing-boards). `_sync_checklist` receives the adapters its callers have already loaded. The operation ID stays `retick-…`, so the comment is posted once. When `moved_type` finds nothing, today's behaviour stays. `CardSpec.moved` holds the types in force that moved, with their recorded path: a card judged before the synchronization, as after an upgrade, counts such a path as a choice in progress, so it gets neither `Error` nor the comment that the item is not offered. The dispatcher runs this for each harness after it starts, so an upgrade needs no migration step.
 
 A running agent of a moved type keeps its instance name, its adapter and the model UID stored in its task, as for any withdrawn type.
 

@@ -10,3 +10,4 @@
 - Devin has an empty `login_command` and a `login_terminal` command: login is terminal-only via `devin auth login`, with `--force-manual-token-flow` on a host without a browser. See [`adapters_default.json`](../kankan/adapters_default.json).
 
 - Antigravity uses `agy login --status` for availability and `agy login --no-browser` for board login. Model checks link the two Antigravity OAuth files into the private home. [Antigravity technical §§8–9](../aispecs/agy-harness_spec_technical.md#8-model-checks)
+- `agent-login.json` and `login.out` hold programs; `login.harnesses_out(paths)` gives every harness of the signed-out ones. A check that asks about a harness uses the second.

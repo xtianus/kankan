@@ -10,6 +10,10 @@ def models(main_checkout: Path | None, harness: str, free: bool) -> tuple[list[d
     """List the cached catalog in its setting-tree order."""
     if harness not in adapters.adapter_types(main_checkout, installed_only=False):
         raise KankanError(Status.USAGE_ERROR, f"unknown harness: {harness}")
+    if adapters.program(harness) != harness:
+        reason = adapters.absent_reason(main_checkout, harness)
+        if reason is not None:
+            raise KankanError(Status.CONFIG_ERROR, reason)
     adapter = adapters.load_adapter(main_checkout, harness)
     if adapters.named_catalog(adapter) and not adapter.models and not adapter.catalog_skipped:
         raise KankanError(Status.CONFIG_ERROR, messages.DEVIN_CATALOG_UNREAD.format(harness=harness))

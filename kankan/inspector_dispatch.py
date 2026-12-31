@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Collection, Iterable, Literal, Mapping, Optional
 
 from kankan import boardsettings, clock, fastpoll_titles, globalcommands, inspector, inspectorstate, login, messages
+from kankan.adapters import program, program_harnesses
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError
 from kankan.inspectorstate import (CREATE_CREATED, CREATE_NONE, CREATE_PREPARED, CREATE_SENDING, CREATE_UNCERTAIN,
@@ -73,16 +74,18 @@ def tiers(project: Project) -> list[list[tuple[AgentType, str]]]:
 def choose(project: Project, ctx: Context, exclude_harness: Optional[str],
            available: Callable[[AgentType], bool], blocked: Collection[str] = ()) -> tuple[Optional[Candidate], str]:
     """The Inspector's type: in the first tier with an eligible candidate, the first by type name; else the reason it
-    waits. Eligible: a verified Inspector profile (``available``), another harness than the failed attempt's, logged
-    in, not paused on the `Global Commands` card, no model-check usage limit, model check ``ok``, not refused for its cost, no instance of the harness stalled
+    waits. Eligible: a verified Inspector profile (``available``), a harness of another program than the failed
+    attempt's (agy-quota-groups T§8), logged in, not paused on the `Global Commands` card, no model-check usage limit, model check ``ok``, not refused for its cost, no instance of the harness stalled
     by a usage limit (``dispatcher._limited``), not ``blocked`` (a harness whose Inspector run just met a logout or a
     usage limit)."""
     from kankan.dispatcher import _limited
-    reason = WAIT_NO_CANDIDATE.format(harness=exclude_harness) if exclude_harness else WAIT_NO_CANDIDATE_ANY
+    reason = WAIT_NO_CANDIDATE.format(harness=" and ".join(program_harnesses(exclude_harness))) if exclude_harness \
+        else WAIT_NO_CANDIDATE_ANY
+    excluded = program(exclude_harness) if exclude_harness else None
     for tier in tiers(project):
         eligible: dict[str, Candidate] = {}
         for agent_type, key in tier:
-            if agent_type.harness == exclude_harness or agent_type.name in eligible:
+            if program(agent_type.harness) == excluded or agent_type.name in eligible:
                 continue
             if not available(agent_type):
                 continue
@@ -118,7 +121,7 @@ def light_context(project: Project, snapshot: Snapshot, records: Mapping[str, ob
     from kankan import dispatcher, workflow
     return workflow.Context(
         project=project, snapshot=snapshot, records={}, instances=dispatcher.instance_views(project, records),  # type: ignore[arg-type]  # records: the cycle's cards.Record mapping
-        logged_out=set(login.out(project.paths)), paused=globalcommands.paused(project),
+        logged_out=login.harnesses_out(project.paths), paused=globalcommands.paused(project),
         check=lambda agent_type: boardsettings.check_status(project, agent_type),
         check_limits={harness: boardsettings.limit_text(episode, harness)
                       for harness, episode in boardsettings.limit_blocks(project).items()},
@@ -344,7 +347,9 @@ def _run(facts: Facts) -> None:
         if occ.state != QUEUED or occ.ended is not None:
             continue
         backing_off = occ.not_before is not None and time.time() < occ.not_before
-        blocked = {occ.blocked_harness} if backing_off and occ.blocked_harness else set()
+        blocked: set[str] = set()
+        if backing_off and occ.blocked_harness:  # a sign-out holds back every harness of the program
+            blocked = set(program_harnesses(occ.blocked_harness)) if occ.blocked_login else {occ.blocked_harness}
         card = facts.card(occ.card_id)
         if card is None:
             continue
@@ -573,6 +578,7 @@ def _poll(facts: Facts, occ: Occurrence) -> None:
             o.attempt = None
             o.not_before = time.time() + BLOCKED_BACKOFF_SECONDS
             o.blocked_harness = attempt.harness
+            o.blocked_login = attempt.blocked == "logout"
             o.wait = f"{attempt.harness} {(attempt.blocked or 'unavailable').replace('_', ' ')}"
         _change(project, occ.id, requeue)
     elif status == "exited" and not current.retried:

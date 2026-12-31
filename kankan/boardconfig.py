@@ -78,6 +78,9 @@ class CardSpec:
     # ``levels``; a harness absent from both is a tree of the four levels of ``settingtree.LEVELS``
     parts: Mapping[str, Mapping[str, tuple[str, ...]]] = field(default_factory=dict)
     levels: Mapping[str, tuple[str, ...]] = field(default_factory=dict)
+    # agy-quota-groups T§4: for a harness whose type in force another harness of its program offers now, that type and
+    # the path kankan last recorded for it (empty when unknown)
+    moved: Mapping[str, tuple[str, tuple[str, ...]]] = field(default_factory=dict)
 
     @property
     def title(self) -> str:
@@ -375,6 +378,8 @@ def _validate(card: Card, spec: CardSpec, values: Values) -> tuple[Values, list[
         elif tree.kind == "flat":
             _validate_flat(harness, [item for item in items if "-" in item_name(item.name)], spec, offered, chosen,
                            problems)
+        elif tree.kind == "invalid" and _shows_moved(spec, harness, items):
+            progress.append(harness)
         elif tree.kind == "invalid":
             problems.append(tree.problem or messages.SETTINGS_TWO_TICKS.format(harness=harness))
         elif tree.kind == "complete":
@@ -384,6 +389,17 @@ def _validate(card: Card, spec: CardSpec, values: Values) -> tuple[Values, list[
         else:
             progress.append(harness)
     return chosen, problems, sorted(progress)
+
+
+def _shows_moved(spec: CardSpec, harness: str, items: Sequence[CheckItem]) -> bool:
+    """Whether the checklist still shows the path of a type that moved to another harness: no error of the user, since
+    ``settings_setup`` replaces it and says so (agy-quota-groups T§4)."""
+    if harness not in spec.moved:
+        return False
+    name, path = spec.moved[harness]
+    ticks = [item_name(entry[0]) for entry in sorted(settingtree.choice_items(_entries(items), harness),
+                                                     key=lambda entry: entry[2]) if entry[1]]
+    return ticks == list(path) or settingtree.names_path(name, ticks)
 
 
 def _validate_flat(harness: str, items: list[Any], spec: CardSpec, offered: tuple[str, ...], chosen: Values,

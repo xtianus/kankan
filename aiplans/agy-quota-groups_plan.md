@@ -38,6 +38,7 @@ Follow the [functional specification](../aispecs/agy-quota-groups_spec_functiona
 - `kankan/adapters.py`
 - `kankan/adapters_default.json`
 - `kankan/agy_quota_resume.py`
+- `kankan/boardconfig.py`
 - `kankan/boardsettings.py`
 - `kankan/costs.py`
 - `kankan/dispatcher.py`
