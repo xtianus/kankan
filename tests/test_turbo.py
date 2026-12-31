@@ -291,15 +291,18 @@ def test_poll_interval_math_and_non_polling_exclusions(env, monkeypatch, key, co
 
     # diag.reconcile keeps 2 * configured poll_seconds (120 s), not 2 * turbo (40 s), for staleness grace
     card = env.fake.add_card(env.project.cfg.lists["review"], "Moved card")
-    recent_updated = datetime.now(timezone.utc) - timedelta(seconds=90)
+    recent_updated = clock.now() - timedelta(seconds=90)
     from kankan.refstore import Create, card_ref
-    blob = env.project.refs.write_blob({
-        "schema": 2, "card_id": card["id"], "short": card["shortLink"], "stage": "impl",
-        "holder": None, "updated": clock.iso(recent_updated),
-    })
+    blob = env.project.refs.write_blob(
+        cards.Record(card=card["id"], short=card["shortLink"], stage="impl",
+                     updated=clock.iso(recent_updated)).to_dict())
     assert env.project.refs.transaction([Create(card_ref(card["id"]), blob)])
     issues = diag.reconcile(env.project, fix=False)
-    assert not any(i.kind == "record_list_mismatch" and i.target == card["id"] for i in issues)
+    assert not any(i.kind == "malformed_record" for i in issues)
+    assert not any(i.kind == "record_list_mismatch" and i.subject == card["id"] for i in issues)
+    env.advance(31)
+    issues = diag.reconcile(env.project, fix=False)
+    assert any(i.kind == "record_list_mismatch" and i.subject == card["id"] for i in issues)
 
 
 def test_open_fast_poll_window_keeps_remaining_duration_across_pause_and_disable(env, monkeypatch):
@@ -584,11 +587,10 @@ def test_rate_limit_disables_active_and_paused_with_comment(env, mode):
     assert rl is not None and rl["pending_untick"] is True and rl["pending_comment"] is True
 
     # Respects Retry-After backoff: no untick or comment while retry_until is in the future
-    # (note: globalcommands._write currently still sends an indicator rename PUT during backoff)
     env.advance(2)
     before = len(env.fake.requests)
     _run(env)
-    assert [r for r in env.fake.requests[before:] if r[0] == "POST"] == []
+    assert [r for r in env.fake.requests[before:] if r[0] in ("POST", "PUT")] == []
     assert _turbo_item(env).state == "complete"
     assert _comments(env) == []
 
@@ -1385,3 +1387,151 @@ def test_status_text_and_json_all_states_precedence_rounding_order(env):
     assert (next(i for i, line in enumerate(lines2) if line.startswith("Paused:"))
             < next(i for i, line in enumerate(lines2) if line.startswith("Turbo:"))
             < next(i for i, line in enumerate(lines2) if line == "Usage:"))
+
+
+def test_retick_preserves_failed_rate_limit_comment(env):
+    _run(env)
+    _trigger_429(env, retry_after="0")
+    env.fake.inject("POST", "/actions/comments", "500", times=20)
+    _run(env)
+    assert _turbo_item(env).state == "incomplete"
+    assert _state(env)["rate_limit"]["pending_comment"]
+    _tick_turbo(env)
+    _run(env)
+    assert _state(env)["rate_limit"] is None
+    assert len(_state(env)["pending_rate_limit_comments"]) == 1
+    env.fake.faults.clear()
+    _run(env)
+    _run(env)
+    assert len([c for c in _comments(env) if "HTTP 429" in c]) == 1
+    assert not _state(env)["pending_rate_limit_comments"]
+
+
+def test_mid_write_429_stops_turbo_restore_and_comments(env, monkeypatch):
+    _run(env)
+    item = _turbo_item(env)
+    state = _state(env)
+    state["restore_tick"] = True
+    _write_state(env, state)
+    plan = turbo.ReconcilePlan(name=turbo.TURBO_NAME_ON, want_ticked=True, active=True,
+                               matching=[item], restore_tick=True,
+                               pending_ceiling_comments=[{"op_id": "refusal", "file": "config"}])
+    card = env.project.board.card(_global_card(env)["id"], LIVE)
+    original = env.project.trello.set_check_item
+    def limit(*args, **kwargs):
+        turbo.on_rate_limit(env.project, RateLimitEvent("PUT", "/test", 10))
+        return original(*args, **kwargs)
+    monkeypatch.setattr(env.project.trello, "set_check_item", limit)
+    before = len(env.fake.requests)
+    gc._write(env.project, card, [], [], [], set(), plan)
+    writes = [r for r in env.fake.requests[before:] if r[0] in ("POST", "PUT")]
+    assert len(writes) == 1
+    assert not _comments(env)
+
+
+def test_refusal_fallback_backfills_action_without_duplicate(env, monkeypatch):
+    _run(env)
+    _set_local(env, "turbo_mode", False)
+    _run(env)
+    env.advance(1)
+    _tick_turbo(env)
+    original_actions = env.project.board.check_item_actions
+    original_set = env.project.trello.set_check_item
+    def fail(*args, **kwargs):
+        raise KankanError(Status.TRELLO_ERROR, "temporary")
+    monkeypatch.setattr(env.project.board, "check_item_actions", fail)
+    monkeypatch.setattr(env.project.trello, "set_check_item", fail)
+    _run(env)
+    assert len(_comments(env)) == 1
+    monkeypatch.setattr(env.project.board, "check_item_actions", original_actions)
+    monkeypatch.setattr(env.project.trello, "set_check_item", original_set)
+    _run(env)
+    _run(env)
+    assert len(_comments(env)) == 1
+    assert _state(env)["handled_refusal_ids"]
+
+
+def test_two_simultaneous_refusals_partial_untick_one_comment(env, monkeypatch):
+    _run(env)
+    card = env.project.board.card(_global_card(env)["id"], LIVE)
+    checklist = next(c for c in card.checklists if c.name == "Commands")
+    first_id = _turbo_item(env).id
+    second = env.project.trello.create_check_item(checklist.id, turbo.TURBO_NAME_OFF, False, card_id=card.id)
+    _set_local(env, "turbo_mode", False)
+    _run(env)
+    env.advance(1)
+    _tick_turbo(env, item_id=first_id)
+    _tick_turbo(env, item_id=second.id)
+    original = env.project.trello.set_check_item
+    def partial_failure(card_id, item_id, ticked):
+        if item_id == second.id:
+            raise KankanError(Status.TRELLO_ERROR, "temporary")
+        return original(card_id, item_id, ticked)
+    monkeypatch.setattr(env.project.trello, "set_check_item", partial_failure)
+    _run(env)
+    assert len(_comments(env)) == 1
+    monkeypatch.setattr(env.project.trello, "set_check_item", original)
+    _run(env)
+    _run(env)
+    assert len(_comments(env)) == 1
+    assert len(_state(env)["handled_refusal_ids"]) == 2
+
+
+def test_ceiling_comment_waits_for_rate_limit_backoff(env):
+    _run(env)
+    _trigger_429(env, retry_after="10")
+    state = _state(env)
+    state["ceiling_refusals"] = [{"action_id": None, "covered_action_ids": [], "op_id": "ceiling-test",
+                                  "file": "config", "pending_untick": False, "pending_comment": True}]
+    _write_state(env, state)
+    plan = turbo._plan_from_state(True, 30, turbo._load(env.project), _turbo_items(env), env.now[0])
+    assert not plan.pending_ceiling_comments
+    env.advance(11)
+    plan = turbo._plan_from_state(True, 30, turbo._load(env.project), _turbo_items(env), env.now[0])
+    assert len(plan.pending_ceiling_comments) == 1
+
+
+def test_fresh_no_to_yes_establishes_idle_baseline(env):
+    _set_local(env, "turbo_mode", False)
+    _run(env)
+    assert _state(env)["last_activity_at"] is None
+    _set_local(env, "turbo_mode", True)
+    _run(env)
+    assert _state(env)["last_activity_at"] == env.now[0]
+    env.advance(30 * 60)
+    _run(env)
+    assert not turbo.is_active(env.project)
+
+
+def test_new_member_activity_refreshes_roster(env):
+    _run(env)
+    _pause_for_idle(env)
+    env.project.board.members(LIVE)
+    member = {"id": "new-member", "username": "newperson", "fullName": "New Person"}
+    env.fake.add_board_member(env.project.fake_board["id"], member)
+    env.fake.user_comment(_global_card(env)["id"], "hello", member_id=member["id"])
+    state = _state(env)
+    state["activity_read_at"] = None
+    _write_state(env, state)
+    env.advance(1)
+    _run(env)
+    assert turbo.is_active(env.project)
+
+
+def test_429_on_live_reread_prevents_ticked_create_and_comment(env, monkeypatch):
+    _run(env)
+    card = env.project.board.card(_global_card(env)["id"], LIVE)
+    checklist = next(c for c in card.checklists if c.name == "Commands")
+    env.project.trello.delete_check_item(checklist.id, _turbo_item(env).id, card_id=card.id)
+    card = env.project.board.card(card.id, LIVE)
+    plan = turbo.ReconcilePlan(name=turbo.TURBO_NAME_ON, want_ticked=True, active=True, matching=[],
+                               pending_ceiling_comments=[{"op_id": "refusal", "file": "config"}])
+    original = env.project.board.card
+    def limit(*args, **kwargs):
+        turbo.on_rate_limit(env.project, RateLimitEvent("GET", "/test", 10))
+        return original(*args, **kwargs)
+    monkeypatch.setattr(env.project.board, "card", limit)
+    before = len(env.fake.requests)
+    gc._write(env.project, card, [], [], [gc.Wanted(gc.TURBO_KEY, turbo.TURBO_NAME_ON, True)], set(), plan)
+    assert not [r for r in env.fake.requests[before:] if r[0] in ("POST", "PUT")]
+    assert not _comments(env)

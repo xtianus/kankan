@@ -41,8 +41,11 @@
 		if (typeof storedSent === 'number') {
 			candidates.push(storedSent);
 		}
-		if (candidates.length > 0 && now - Math.max(...candidates) < THROTTLE_MS) {
-			return;
+		if (candidates.length > 0) {
+			const elapsed = now - Math.max(...candidates);
+			if (elapsed >= 0 && elapsed < THROTTLE_MS) {
+				return;
+			}
 		}
 		inFlightByBoard.set(boardId, true);
 		let canWrite;
@@ -59,9 +62,11 @@
 				if (!allowed) {
 					return undefined;
 				}
-				lastSentByBoard.set(boardId, now);
-				writeStored(storageKey, now);
-				return t.set('board', 'shared', 'turboActivityAt', now);
+				return Promise.resolve(t.set('board', 'shared', 'turboActivityAt', now))
+					.then(() => {
+						lastSentByBoard.set(boardId, now);
+						writeStored(storageKey, now);
+					});
 			})
 			.catch(() => {})
 			.finally(() => {

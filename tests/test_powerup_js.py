@@ -300,6 +300,12 @@ async function run() {
 
         const storageAfterRejectSet = Object.fromEntries(env.storage);
 
+        const immediateRetry = env.makeT('board-err');
+        caps['board-buttons'](immediateRetry.t);
+        await flush();
+
+        const storageAfterRetry = Object.fromEntries(env.storage);
+
         env.advance(10000);
         const throttledRetry = env.makeT('board-err');
         caps['board-buttons'](throttledRetry.t);
@@ -315,7 +321,55 @@ async function run() {
             rejectCanWriteSet: rejectCanWrite.calls.set,
             rejectSet: rejectSet.calls.set,
             storageAfterRejectSet,
+            immediateRetrySet: immediateRetry.calls.set,
+            storageAfterRetry,
             throttledRetrySet: throttledRetry.calls.set,
+            afterCooldownSet: afterCooldown.calls.set,
+        };
+    } else if (scenario === 'backward_clock_jump') {
+        const sharedStorage = new Map();
+        const env1 = createEnv(sharedStorage, 1000000);
+        const caps1 = env1.getCapabilities();
+        const initial = env1.makeT('board-clock');
+        caps1['board-buttons'](initial.t);
+        await flush();
+
+        env1.advance(-100000);
+        const afterMemJump = env1.makeT('board-clock');
+        caps1['card-back-section'](afterMemJump.t);
+        await flush();
+        const storageAfterMemJump = Object.fromEntries(sharedStorage);
+
+        env1.advance(10000);
+        const throttledAfterJump = env1.makeT('board-clock');
+        caps1['board-buttons'](throttledAfterJump.t);
+        await flush();
+
+        const env2 = createEnv(sharedStorage, 800000);
+        const caps2 = env2.getCapabilities();
+        const afterStorageJump = env2.makeT('board-clock');
+        caps2['board-buttons'](afterStorageJump.t);
+        await flush();
+        const storageAfterStorageJump = Object.fromEntries(sharedStorage);
+
+        env2.advance(29999);
+        const stillThrottled = env2.makeT('board-clock');
+        caps2['card-back-section'](stillThrottled.t);
+        await flush();
+
+        env2.advance(1);
+        const afterCooldown = env2.makeT('board-clock');
+        caps2['card-back-section'](afterCooldown.t);
+        await flush();
+
+        result = {
+            initialSet: initial.calls.set,
+            afterMemJumpSet: afterMemJump.calls.set,
+            storageAfterMemJump,
+            throttledAfterJumpSet: throttledAfterJump.calls.set,
+            afterStorageJumpSet: afterStorageJump.calls.set,
+            storageAfterStorageJump,
+            stillThrottledSet: stillThrottled.calls.set,
             afterCooldownSet: afterCooldown.calls.set,
         };
     } else if (scenario === 'no_timers') {
@@ -477,7 +531,16 @@ def test_swallows_errors_and_clears_inflight() -> None:
             "value": 1200000,
         }
     ]
-    assert result["storageAfterRejectSet"] == {
+    assert result["storageAfterRejectSet"] == {}
+    assert result["immediateRetrySet"] == [
+        {
+            "scope": "board",
+            "visibility": "shared",
+            "key": "turboActivityAt",
+            "value": 1200000,
+        }
+    ]
+    assert result["storageAfterRetry"] == {
         "kankan.turboActivitySentAt:board-err": "1200000"
     }
     assert result["throttledRetrySet"] == []
@@ -489,6 +552,22 @@ def test_swallows_errors_and_clears_inflight() -> None:
             "value": 1230000,
         }
     ]
+
+
+def test_backward_clock_jump_writes_and_resumes_throttle() -> None:
+    result = _run_scenario("backward_clock_jump")
+    assert [call["value"] for call in result["initialSet"]] == [1000000]
+    assert [call["value"] for call in result["afterMemJumpSet"]] == [900000]
+    assert result["storageAfterMemJump"] == {
+        "kankan.turboActivitySentAt:board-clock": "900000"
+    }
+    assert result["throttledAfterJumpSet"] == []
+    assert [call["value"] for call in result["afterStorageJumpSet"]] == [800000]
+    assert result["storageAfterStorageJump"] == {
+        "kankan.turboActivitySentAt:board-clock": "800000"
+    }
+    assert result["stillThrottledSet"] == []
+    assert [call["value"] for call in result["afterCooldownSet"]] == [830000]
 
 
 def test_registers_no_periodic_timer() -> None:

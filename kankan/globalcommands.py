@@ -350,15 +350,22 @@ def _write(project: Project, card: Card, harnesses: Collection[str], offered: Co
             failed_unticks: set[str] = set()
             if turbo_plan.untick_items:
                 for item in turbo_plan.untick_items:
+                    if turbo.in_rate_limit_backoff(project):
+                        failed_unticks.add(item.id)
+                        continue
                     if not writer.attempt("untick", partial(client.set_check_item, card.id, item.id, False)):
                         failed_unticks.add(item.id)
                 if not failed_unticks:
                     turbo.confirm_untick(project, turbo_plan)
-            if turbo_plan.restore_tick and turbo_plan.matching:
+            if (turbo_plan.restore_tick and turbo_plan.matching and not turbo.in_rate_limit_backoff(project)
+                    and not turbo.is_rate_limited(project)):
                 if writer.attempt("tick", partial(client.set_check_item, card.id, turbo_plan.matching[0].id, True)):
                     turbo.confirm_restore_tick(project)
-            if not turbo_plan.rate_limit_backoff:
+            if not turbo.in_rate_limit_backoff(project):
                 for item in turbo_plan.matching:
+                    if (turbo.in_rate_limit_backoff(project)
+                            or (turbo_plan.want_ticked and turbo.is_rate_limited(project))):
+                        break
                     if item.id in failed_unticks:
                         continue
                     if item.name.strip() != turbo_plan.name:
@@ -403,12 +410,15 @@ def _write(project: Project, card: Card, harnesses: Collection[str], offered: Co
                             turbo_result = "ticked"
                 missing = [entry for entry in missing if entry.key not in present]
                 if missing:
+                    if turbo_plan is not None and (turbo.in_rate_limit_backoff(project) or
+                            (turbo_plan.want_ticked and turbo.is_rate_limited(project))):
+                        missing = [entry for entry in missing if entry.key != TURBO_KEY]
                     created_turbo = _create(writer, fresh, harnesses, order, missing)
                     if created_turbo is not None:
                         turbo_result = created_turbo
                 if turbo_plan is not None and turbo_result is not None:
                     turbo.confirm_create(project, turbo_plan, turbo_result)
-        if turbo_plan is not None:
+        if turbo_plan is not None and not turbo.in_rate_limit_backoff(project):
             turbo.post_pending_comments(project, card.id, turbo_plan, writer.attempt)
     except _Stop:
         pass
@@ -428,6 +438,9 @@ def _create(writer: _Writer, card: Card, harnesses: Collection[str], order: list
     items = list(target.items)
     turbo_result: Optional[str] = None
     for entry in missing:
+        if entry.key == TURBO_KEY and (turbo.in_rate_limit_backoff(writer.project)
+                                       or (entry.ticked and turbo.is_rate_limited(writer.project))):
+            continue
         create = partial(client.create_check_item, target.id, entry.name, entry.ticked,
                          _position(items, order, entry.key, harnesses), card_id=card.id)
         if writer.attempt("create", lambda: items.append(create())) and entry.key == TURBO_KEY:

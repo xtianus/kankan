@@ -65,6 +65,7 @@ def _empty() -> dict[str, Any]:
         "ceiling_unticked": False,
         "restore_tick": False,
         "rate_limit": None,
+        "pending_rate_limit_comments": [],
         "ceiling_refusals": [],
         "handled_refusal_ids": [],
     }
@@ -137,7 +138,11 @@ def _load_ceiling_refusals(raw: Any) -> list[dict[str, Any]]:
         if (not isinstance(op_id, str) or not op_id or not isinstance(file_label, str)
                 or (action_id is not None and not isinstance(action_id, str))):
             raise ValueError("ceiling_refusals entry is invalid")
+        covered = item.get("covered_action_ids", [action_id] if action_id else [])
+        if not isinstance(covered, list) or not all(isinstance(value, str) for value in covered):
+            raise ValueError("ceiling_refusals covered_action_ids is invalid")
         entries.append({
+            "covered_action_ids": covered,
             "action_id": action_id,
             "op_id": op_id,
             "file": file_label,
@@ -181,6 +186,14 @@ def _load(project: Project) -> dict[str, Any]:
         state["ceiling_unticked"] = data.get("ceiling_unticked") is True
         state["restore_tick"] = data.get("restore_tick") is True
         state["rate_limit"] = _load_rate_limit(data.get("rate_limit"))
+        pending = data.get("pending_rate_limit_comments", [])
+        if not isinstance(pending, list):
+            raise ValueError("pending_rate_limit_comments is not a list")
+        for entry in pending:
+            parsed_entry = _load_rate_limit(entry)
+            if parsed_entry is None:
+                raise ValueError("pending_rate_limit_comments entry is invalid")
+            state["pending_rate_limit_comments"].append(parsed_entry)
         if "ceiling_refusals" in data:
             state["ceiling_refusals"] = _load_ceiling_refusals(data["ceiling_refusals"])
         if "handled_refusal_ids" in data:
@@ -208,6 +221,16 @@ def _record_handled_refusal(state: dict[str, Any], action_id: Optional[str]) -> 
         handled.remove(action_id)
     handled.append(action_id)
     state["handled_refusal_ids"] = handled[-HANDLED_REFUSAL_LIMIT:]
+
+
+def _record_refusal_entry(state: dict[str, Any], entry: Mapping[str, Any]) -> None:
+    for action_id in [*entry.get("covered_action_ids", []), entry.get("action_id")]:
+        _record_handled_refusal(state, action_id)
+
+
+def is_rate_limited(project: Project) -> bool:
+    """Whether a rate-limit disable is active, including after backoff."""
+    return _load(project)["rate_limit"] is not None
 
 
 def _is_enabled_from_state(turbo_mode: bool, state: Mapping[str, Any]) -> bool:
@@ -282,9 +305,17 @@ def on_rate_limit(project: Project, event: RateLimitEvent) -> None:
         if not project.settings.get("turbo_mode"):
             return
         state = _load(project)
-        if not state["board_enabled"] or state["rate_limit"] is not None:
-            return
         now = clock.now().timestamp()
+        existing = state["rate_limit"]
+        if existing is not None:
+            if event.retry_after is not None:
+                new_until = now + event.retry_after
+                if new_until > float(existing["retry_until"]):
+                    existing["retry_until"] = new_until
+                    _save(project, state)
+            return
+        if not state["board_enabled"]:
+            return
         state["initialized"] = True
         state["board_enabled"] = False
         state["restore_tick"] = False
@@ -369,6 +400,11 @@ def observe_activity(project: Project, snapshot: Snapshot, *, startup: bool) -> 
                 _save(project, state)
             return
         members = notify.input_members(project, max_age(interval))
+        if any(action.member_id and action.member_id not in members for action in read.actions):
+            kankan_member_id = _safe_kankan_member_id(project)
+            if any(action.member_id and action.member_id not in members and action.member_id != kankan_member_id
+                   for action in read.actions):
+                members = notify.input_members(project, LIVE)
     except KankanError as err:
         if err.status in _TRANSIENT:
             project.log("turbo_activity_read_failed", status=err.status.value, error=err.message)
@@ -433,6 +469,7 @@ class ReconcilePlan:
     rate_limit_backoff: bool = False
     pending_rate_limit_comment: Optional[dict[str, Any]] = None
     pending_ceiling_comments: list[dict[str, Any]] = field(default_factory=list)
+    pending_rate_limit_comments: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _is_ticked(item: CheckItem) -> bool:
@@ -502,6 +539,8 @@ def tick_without_card(project: Project, snapshot: Snapshot, *, startup: bool) ->
             state["ceiling_refusals"] = []
             if state["board_enabled"] and state["rate_limit"] is None:
                 state["restore_tick"] = True
+                if state["last_activity_at"] is None:
+                    state["last_activity_at"] = now
             changed = True
         if changed:
             _save(project, state)
@@ -526,7 +565,11 @@ def _plan_from_state(turbo_mode: bool, idle_minutes: int, state: Mapping[str, An
         untick_items = ticked_items
         ceiling_untick_op_ids = [entry["op_id"] for entry in state["ceiling_refusals"] if entry["pending_untick"]]
     pending_rl_comment = dict(rl) if (rl is not None and rl["pending_comment"] and now >= rl["retry_until"]) else None
-    pending_ceiling_comments = [dict(entry) for entry in state["ceiling_refusals"] if entry["pending_comment"]]
+    rate_limit_backoff = rl is not None and now < rl["retry_until"]
+    pending_ceiling_comments = [dict(entry) for entry in state["ceiling_refusals"]
+                                if entry["pending_comment"] and not rate_limit_backoff]
+    pending_rl_comments = [dict(entry) for entry in state["pending_rate_limit_comments"]
+                           if now >= entry["retry_until"]]
     return ReconcilePlan(
         name=name,
         want_ticked=want_ticked,
@@ -537,7 +580,8 @@ def _plan_from_state(turbo_mode: bool, idle_minutes: int, state: Mapping[str, An
         ceiling_untick_op_ids=ceiling_untick_op_ids,
         restore_tick=bool(state["restore_tick"]) and turbo_mode and bool(state["board_enabled"]) and rl is None,
         ceiling_active=bool(state["ceiling_active"]),
-        rate_limit_backoff=rl is not None and now < rl["retry_until"],
+        rate_limit_backoff=rate_limit_backoff,
+        pending_rate_limit_comments=pending_rl_comments,
         pending_rate_limit_comment=pending_rl_comment,
         pending_ceiling_comments=pending_ceiling_comments,
     )
@@ -588,7 +632,7 @@ def reconcile(project: Project, snapshot: Snapshot, card: Card, matching: list[C
                         entry["pending_untick"] = False
                         changed = True
                     if not entry["pending_untick"] and not entry["pending_comment"]:
-                        _record_handled_refusal(state, entry.get("action_id"))
+                        _record_refusal_entry(state, entry)
                         changed = True
                     else:
                         remaining.append(entry)
@@ -599,8 +643,11 @@ def reconcile(project: Project, snapshot: Snapshot, card: Card, matching: list[C
                 state["ceiling_entered_at"] = None
                 state["ceiling_unticked"] = False
                 state["ceiling_refusals"] = []
-                if state["board_enabled"] and rl is None and not any_ticked:
-                    state["restore_tick"] = True
+                if state["board_enabled"] and rl is None:
+                    if state["last_activity_at"] is None:
+                        state["last_activity_at"] = now
+                    if not any_ticked:
+                        state["restore_tick"] = True
                 changed = True
             elif not state["initialized"]:
                 state["initialized"] = True
@@ -618,6 +665,8 @@ def reconcile(project: Project, snapshot: Snapshot, card: Card, matching: list[C
             elif matching:
                 if any_ticked and not state["board_enabled"]:
                     state["board_enabled"] = True
+                    if rl is not None and rl["pending_comment"]:
+                        state["pending_rate_limit_comments"].append(dict(rl))
                     state["rate_limit"] = None
                     state["last_activity_at"] = now
                     changed = True
@@ -646,26 +695,32 @@ def reconcile(project: Project, snapshot: Snapshot, card: Card, matching: list[C
             state = _load(project)
             rl_now = state["rate_limit"]
             if (rl_now is None or not rl_now["pending_untick"]) and state["ceiling_active"]:
-                new_action_id: Optional[str] = None
-                found_new = False
+                matched_ids: list[str] = []
                 if actions is not None and member_id is not None:
                     entered_at = _parse_iso(state["ceiling_entered_at"]) if state["ceiling_entered_at"] else None
-                    existing_ids = {entry.get("action_id") for entry in state["ceiling_refusals"]
-                                    if entry.get("action_id")}
+                    existing_ids = {action_id for entry in state["ceiling_refusals"]
+                                    for action_id in [entry.get("action_id"), *entry["covered_action_ids"]]
+                                    if action_id}
                     handled_ids = set(state["handled_refusal_ids"])
                     for action in _matching_complete_actions(actions, matching_ids, member_id):
-                        if not action.id or action.id in handled_ids or action.id in existing_ids:
+                        if not action.id or action.id in handled_ids or action.id in existing_ids or action.id in matched_ids:
                             continue
                         if entered_at is not None:
                             action_at = _parse_iso(action.date)
                             if action_at is None or action_at < entered_at:
                                 continue
-                        new_action_id = action.id
-                        found_new = True
-                        break
-                if found_new or (not found_new and state["ceiling_unticked"]):
+                        matched_ids.append(action.id)
+                fallback = next((entry for entry in state["ceiling_refusals"]
+                                   if entry["pending_untick"] and entry["action_id"] is None), None)
+                if fallback is not None and matched_ids:
+                    fallback["action_id"] = matched_ids[0]
+                    fallback["covered_action_ids"] = matched_ids
+                    _save(project, state)
+                elif fallback is None and (matched_ids or (state["ceiling_unticked"] and not any(
+                        entry["pending_untick"] for entry in state["ceiling_refusals"]))):
                     state["ceiling_refusals"].append({
-                        "action_id": new_action_id,
+                        "action_id": matched_ids[0] if matched_ids else None,
+                        "covered_action_ids": matched_ids,
                         "op_id": f"turbo-ceiling-{uuid.uuid4().hex[:12]}",
                         "file": source,
                         "pending_untick": True,
@@ -700,7 +755,7 @@ def confirm_untick(project: Project, plan: ReconcilePlan) -> None:
                     entry["pending_untick"] = False
                     changed = True
                 if not entry["pending_untick"] and not entry["pending_comment"]:
-                    _record_handled_refusal(state, entry.get("action_id"))
+                    _record_refusal_entry(state, entry)
                     changed = True
                 else:
                     remaining.append(entry)
@@ -742,7 +797,7 @@ def confirm_create(project: Project, plan: ReconcilePlan, outcome: Optional[str]
                         entry["pending_untick"] = False
                         changed = True
                     if not entry["pending_untick"] and not entry["pending_comment"]:
-                        _record_handled_refusal(state, entry.get("action_id"))
+                        _record_refusal_entry(state, entry)
                         changed = True
                     else:
                         remaining.append(entry)
@@ -764,15 +819,19 @@ def _format_retry_after(seconds: float) -> str:
 def post_pending_comments(project: Project, card_id: str, plan: ReconcilePlan,
                           attempt: Callable[[str, Callable[[], object]], bool]) -> None:
     """Post deduplicated pending rate-limit and ceiling-refusal comments (T§6.2 step c.5)."""
-    rl = plan.pending_rate_limit_comment
+    rate_limits = list(plan.pending_rate_limit_comments)
+    if plan.pending_rate_limit_comment is not None:
+        rate_limits.append(plan.pending_rate_limit_comment)
     refusals = plan.pending_ceiling_comments
-    if rl is None and not refusals:
+    if not rate_limits and not refusals:
         return
     loaded: list[list[trello.Comment]] = []
     if not attempt("comments", lambda: loaded.append(project.board.thread(card_id, LIVE))):
         return
     comments = loaded[0]
-    if rl is not None:
+    for rl in rate_limits:
+        if in_rate_limit_backoff(project):
+            return
         op_id = rl["op_id"]
         mark = trello.marker(op_id)
         if any(comment.text.rstrip().endswith(mark) for comment in comments):
@@ -783,6 +842,8 @@ def post_pending_comments(project: Project, card_id: str, plan: ReconcilePlan,
             base_text = messages.TURBO_RATE_LIMIT_COMMENT.format(
                 method=rl["method"], path=rl["path"], at=messages.local_time(rl["at"]), retry_after_note=retry_note)
             text = notify.with_mention(project, card_id, base_text)
+            if in_rate_limit_backoff(project):
+                return
             posted = attempt("comment", partial(project.trello.add_comment, card_id, text, op_id))
         if posted:
             with _lock(project):
@@ -791,13 +852,22 @@ def post_pending_comments(project: Project, card_id: str, plan: ReconcilePlan,
                     if state["rate_limit"]["pending_comment"]:
                         state["rate_limit"]["pending_comment"] = False
                         _save(project, state)
+                pending = state["pending_rate_limit_comments"]
+                remaining_rl = [entry for entry in pending if entry["op_id"] != op_id]
+                if len(remaining_rl) != len(pending):
+                    state["pending_rate_limit_comments"] = remaining_rl
+                    _save(project, state)
     for entry in refusals:
+        if in_rate_limit_backoff(project):
+            return
         op_id = entry["op_id"]
         mark = trello.marker(op_id)
         if any(comment.text.rstrip().endswith(mark) for comment in comments):
             posted = True
         else:
             text = messages.TURBO_CEILING_COMMENT.format(file=entry["file"])
+            if in_rate_limit_backoff(project):
+                return
             posted = attempt("comment", partial(project.trello.add_comment, card_id, text, op_id))
         if posted:
             with _lock(project):
@@ -809,7 +879,7 @@ def post_pending_comments(project: Project, card_id: str, plan: ReconcilePlan,
                         if current["pending_comment"]:
                             current["pending_comment"] = False
                             changed = True
-                        _record_handled_refusal(state, current.get("action_id"))
+                        _record_refusal_entry(state, current)
                         if not current["pending_untick"] and not current["pending_comment"]:
                             changed = True
                             continue
