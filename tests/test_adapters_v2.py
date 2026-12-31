@@ -1,6 +1,7 @@
 """The v0.2 adapters (agents technical §2, §3.6, §5.4, §5.9; skills technical §9.1): the layers of overrides, the new keys,
 the shipped defaults and the catalog cache of the versioned v2 cache directory."""
 import json
+import re
 import sys
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -1593,3 +1594,65 @@ def test_agy_quota_menu_valid_reset_with_following_row(shipped, reset, expected)
     result = classify(adapter, screen, now=now, tz=zone)
     assert result.state == "limit"
     assert result.resume_at == expected.replace(tzinfo=zone)
+
+
+@pytest.mark.parametrize("warning", ["⚠", "⚠️", ""])
+@pytest.mark.parametrize("hour, expected", [
+    (2, datetime(2026, 12, 31, 3, 16, tzinfo=ZoneInfo("Europe/Rome"))),
+    (4, datetime(2027, 1, 1, 3, 16, tzinfo=ZoneInfo("Europe/Rome"))),
+])
+def test_agy_captured_quota_notice_reset(shipped, warning, hour, expected):
+    adapter = load_adapter(None, "agy")
+    zone = ZoneInfo("Europe/Rome")
+    screen = (SCREENS / "limit__agy_quota_limit.txt").read_text()
+    prefix = "⚠ "
+    assert screen.startswith(prefix)
+    screen = (f"{warning} " if warning else "") + screen[len(prefix):]
+    result = classify(adapter, screen, tail_lines=30,
+                      now=datetime(2026, 12, 31, hour, tzinfo=zone), tz=zone)
+    assert (result.state, result.resume_at, result.limit_resumes) == ("limit", expected, 0)
+    assert adapters.partner_failure(adapter, screen) == "usage_limit"
+
+
+def test_agy_captured_quota_notice_freshness_and_prose(shipped):
+    adapter = load_adapter(None, "agy")
+    screen = (SCREENS / "limit__agy_quota_limit.txt").read_text()
+    rule = "─" * 10
+    position = screen.index(rule)
+    stale = screen[:position] + "> resume\n" + screen[position:]
+    fresh = "> resume\n" + screen
+    prose = screen.replace("⚠ ", "The agent quoted ⚠ ", 1)
+    zone = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 31, 2, tzinfo=zone)
+    assert classify(adapter, stale, now=now, tz=zone).state == "ready"
+    result = classify(adapter, fresh, now=now, tz=zone)
+    assert (result.state, result.limit_resumes) == ("limit", 0)
+    assert classify(adapter, prose, now=now, tz=zone).state == "ready"
+    assert adapters.partner_failure(adapter, prose) is None
+
+
+@pytest.mark.parametrize("warning", ["⚠", "⚠️"])
+def test_agy_warning_prefix_stays_on_its_row(shipped, warning):
+    adapter = load_adapter(None, "agy")
+    diagnostic = "  You've reached your Google AI Pro quota limit. Resets 3:16 AM."
+    text = f"{warning}\n{diagnostic}"
+    matches = [re.search(pattern, text, adapters._FLAGS) for pattern in adapter.limit_lines]
+    diagnostic_start = len(warning) + 1
+    assert any(match and match.start() == diagnostic_start for match in matches)
+    assert all(not match or match.start() >= diagnostic_start for match in matches)
+
+
+@pytest.mark.parametrize("harness, lead_in", [
+    ("agy", ""),
+    ("claude", "one two three "),
+    ("codex", "one two three "),
+    ("devin", ""),
+])
+def test_agy_warning_prefix_is_specific_to_agy(shipped, harness, lead_in):
+    prefix = load_adapter(None, harness).limit_line_prefix
+    assert re.fullmatch(prefix, f"  {lead_in}")
+    for warning in ("⚠", "⚠️"):
+        assert bool(re.fullmatch(prefix, f"  {warning}")) == (harness == "agy")
+        # Use the entire generic word allowance so it cannot hide a rule
+        # that consumes the warning marker separately.
+        assert bool(re.fullmatch(prefix, f"  {warning} {lead_in}")) == (harness == "agy")
