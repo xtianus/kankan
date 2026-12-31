@@ -302,6 +302,17 @@ def test_agy3p_checklists_are_added_after_agy_when_the_account_gets_its_models(p
         assert set(offered(project, key, "agy3p")) == {OPUS, "agy3p-sonnet55-medium"}
 
 
+@pytest.mark.parametrize("configured", [[OPUS], [OPUS, "agy-geminihelium-low"]], ids=["only", "ahead of agy"])
+def test_a_new_phase_card_has_the_agy3p_checklist_after_the_one_of_agy(project, fake_trello, agent_path, configured):
+    """F§3: whatever the order in which the phase names the two harnesses."""
+    enable_agy(agent_path)
+    agents = json.loads(json.dumps(AGENTS))
+    agents["phases"]["impl"] = [{"type": name, "max": 1} for name in configured]
+    up(project, agents)
+    order = checklist_order(fake_trello, setting_card(project, fake_trello, "Implementation Agents")["id"])
+    assert order.index("agy3p") == order.index("agy") + 1
+
+
 def test_an_account_with_gemini_only_never_mentions_agy3p(
         project, fake_trello, agent_path, tmp_path, monkeypatch):
     """F§8 test 2, first half."""

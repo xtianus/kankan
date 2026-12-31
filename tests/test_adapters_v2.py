@@ -1915,15 +1915,18 @@ def test_gemini_only_account_hides_agy3p_until_catalog_gains_a_model(agent_path)
     ("missing-agy", "missing-agy3p", "missing-agy"),
     (sys.executable, "missing-agy3p", "missing-agy3p"),
 ])
-def test_agy3p_needs_both_commands(isolated_home, agent_path, parent, child, missing):
+@pytest.mark.parametrize("required", [None, "agy", "agy3p"])  # the entry whose configuration says `optional: false`
+def test_agy3p_needs_both_commands(isolated_home, agent_path, parent, child, missing, required):
     from types import SimpleNamespace
     from kankan import boardsettings
     from tests.helpers import enable_agy
 
     enable_agy(agent_path)
     full_access = "--dangerously-skip-permissions"
-    _add_user_override(isolated_home, {"agy": {"command": [parent, full_access]},
-                                       "agy3p": {"command": [child, full_access]}})
+    agents = {"agy": {"command": [parent, full_access]}, "agy3p": {"command": [child, full_access]}}
+    if required:
+        agents[required]["optional"] = False
+    _add_user_override(isolated_home, agents)
 
     assert "agy3p" not in adapter_types(None)
     assert "agy3p" in adapter_types(None, installed_only=False)

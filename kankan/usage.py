@@ -474,11 +474,12 @@ def _skipped() -> bool:
 
 def cache_key(adapter: Adapter) -> str:
     """The harness's program, its ``usage`` object and the value of its home variable: harnesses of one program share
-    an entry and a reading (agy-quota-groups T§5). The ``files`` and ``from`` of the reading's private home count too
-    when a configuration changes them from the shipped ones, so the other keys stay those of earlier versions."""
+    an entry and a reading (agy-quota-groups T§5). The ``env``, ``files`` and ``from`` of the reading's private home
+    count too when a configuration changes them from the shipped ones, so the other keys stay those of earlier
+    versions."""
     variable = adapter.model_check_home.get("env")
     data: list[object] = [program(adapter.type), adapter.usage, os.environ.get(variable) if variable else None]
-    sandbox = tuple(adapter.model_check_home.get("files", [])), adapter.model_check_home.get("from")
+    sandbox = variable, tuple(adapter.model_check_home.get("files", [])), adapter.model_check_home.get("from")
     if sandbox != shipped_sandbox(adapter.type):
         data.append(sandbox)
     return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()

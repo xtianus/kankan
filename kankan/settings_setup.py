@@ -9,9 +9,10 @@ from __future__ import annotations
 
 import dataclasses
 from contextlib import nullcontext
-from typing import TYPE_CHECKING, Any, Callable, Collection, ContextManager, Literal, Mapping, Optional, Sequence, Union
+from typing import (TYPE_CHECKING, Any, Callable, Collection, ContextManager, Iterable, Literal, Mapping, Optional,
+                    Sequence, Union)
 
-from kankan.adapters import Adapter
+from kankan.adapters import Adapter, program
 from kankan.boardreader import LIVE
 from kankan.config import FileLockTimeout, file_lock, project_lock
 from kankan.errors import KankanError, Status
@@ -166,7 +167,7 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
             state.cards.setdefault(card.id, {})["confirm"] = boardconfig.new_confirm(key, card.last_activity)
         boardsettings._save(project, state)
     ticked: dict[str, Optional[str]] = {}
-    for harness in spec.harnesses:
+    for harness in _creation_order(spec.harnesses):
         checklists = [c for c in card.checklists if c.name == harness]
         if len(checklists) > 1:
             continue
@@ -233,6 +234,18 @@ def _build(project: Project, list_id: str, spec: CardSpec, existing: Optional[Ca
     disabled = [f"`{harness}`" for harness, target in ticked.items() if target is None]
     if disabled:
         report(messages.SETTINGS_DISABLED.format(title=spec.title, harnesses=", ".join(disabled)))
+
+
+def _creation_order(harnesses: Iterable[str]) -> list[str]:
+    """The order in which the checklists of a card are written: that of ``harnesses``, except that the harness that
+    defines a program comes before the ones inheriting it (agy-quota-groups F§3)."""
+    order = list(harnesses)
+    for harness in tuple(order):
+        main = program(harness)
+        if main != harness and main in order and order.index(main) > order.index(harness):
+            order.remove(main)
+            order.insert(order.index(harness), main)
+    return order
 
 
 def _help(spec: CardSpec) -> str:

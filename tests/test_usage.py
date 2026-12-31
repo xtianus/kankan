@@ -805,6 +805,16 @@ def test_agy_cache_key_counts_a_changed_sandbox(isolated_home, change):
     assert parent == shipped and third != shipped
 
 
+def test_agy_cache_key_counts_the_name_of_the_sandbox_variable(isolated_home, monkeypatch):
+    shipped = usage.cache_key(load_adapter(None, "agy"))
+    monkeypatch.setenv("KANKAN_OTHER_HOME", os.environ["HOME"])
+    path = isolated_home / ".config/kankan/agents.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"agy3p": {"model_check_home": {"env": "KANKAN_OTHER_HOME"}}}))
+    assert usage.cache_key(load_adapter(None, "agy")) == shipped
+    assert usage.cache_key(load_adapter(None, "agy3p")) != shipped
+
+
 def test_agy_two_harnesses_start_one_usage_process(project, reader, tmp_path, monkeypatch):
     from dataclasses import replace
     count = tmp_path / "calls"

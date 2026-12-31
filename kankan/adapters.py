@@ -277,10 +277,11 @@ def _parents() -> dict[str, str]:
 
 
 @lru_cache(maxsize=None)
-def shipped_sandbox(harness: str) -> tuple[tuple[str, ...], str | None]:
-    """The ``files`` and ``from`` of the ``model_check_home`` that ``harness`` has as shipped, after inheritance."""
+def shipped_sandbox(harness: str) -> tuple[str | None, tuple[str, ...], str | None]:
+    """The ``env``, ``files`` and ``from`` of the ``model_check_home`` that ``harness`` has as shipped, after
+    inheritance."""
     home = _merged([]).get(harness, {}).get("model_check_home", {})
-    return tuple(home.get("files", [])), home.get("from")
+    return home.get("env"), tuple(home.get("files", [])), home.get("from")
 
 
 def program(harness: str) -> str:
@@ -366,16 +367,24 @@ def _entry_installed(entry: object) -> bool:
     program is not on ``PATH`` (devin-harness T§3)."""
     if not isinstance(entry, dict) or entry.get("optional") is not True:
         return True
-    command = entry.get("command")
+    return _command_on_path(entry)
+
+
+def _command_on_path(entry: object) -> bool:
+    """Whether the program of a merged adapter entry's command is on ``PATH``."""
+    command = entry.get("command") if isinstance(entry, dict) else None
     return isinstance(command, list) and bool(command) and isinstance(command[0], str) \
         and shutil.which(command[0]) is not None
 
 
 def _harness_installed(data: Mapping[str, Any], harness: str) -> bool:
-    """Whether the programs of ``harness``'s merged entry in ``data`` are present: its own and, for an inheriting
-    harness, also its parent's, which reads the catalog and signs in for it (agy-quota-groups F§3)."""
+    """Whether the programs of ``harness``'s merged entry in ``data`` are present. An inheriting harness needs its own
+    and its parent's, which reads the catalog and signs in for it, whether or not the entries are ``optional``
+    (agy-quota-groups F§3)."""
     parent = _parents().get(harness)
-    return _entry_installed(data.get(harness)) and (parent is None or _entry_installed(data.get(parent)))
+    if parent is None:
+        return _entry_installed(data.get(harness))
+    return _command_on_path(data.get(harness)) and _command_on_path(data.get(parent))
 
 
 def installed(adapter: Adapter) -> bool:
