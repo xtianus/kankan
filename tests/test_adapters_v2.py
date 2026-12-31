@@ -1583,6 +1583,7 @@ def test_agy_quota_menu_rejects_malformed_reset(shipped, reset):
     ("23:59", datetime(2026, 12, 30, 23, 59)),
     ("12 AM", datetime(2026, 12, 31, 0, 0)),
     ("January 2, 2027 at 10:16 PM", datetime(2027, 1, 2, 22, 16)),
+    ("Sept 2, 2027 10:16 PM", datetime(2027, 9, 2, 22, 16)),
 ])
 def test_agy_quota_menu_valid_reset_with_following_row(shipped, reset, expected):
     adapter = load_adapter(None, "agy")

@@ -837,7 +837,7 @@
       "(session|weekly|usage|rate|quota)[ -]?limit[^.:;!?\\n]{0,30}(reached|exceeded)",
       "(reached|exceeded)[^.:;!?\\n]{0,40}(session|weekly|usage|rate|quota)[ -]?limit",
       "\u25b2[^\\S\\r\\n]+quota exhausted[^\\S\\r\\n]*$",
-      "wait until quota resets[^\\S\\r\\n]+(?:(?:(?:on[^\\S\\r\\n]+)?(?:(?:mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[^\\S\\r\\n]+(?:0?[1-9]|[12][0-9]|3[01])(?:st|nd|rd|th)?,?(?:[^\\S\\r\\n]+[0-9]{4})?)[^\\S\\r\\n]+(?:at[^\\S\\r\\n]+)?)|at[^\\S\\r\\n]+)?(?:(?:0?[1-9]|1[0-2])(?::[0-5][0-9])?[^\\S\\r\\n]*(?:am|pm)(?!\\w)|(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?![\\w:])(?![^\\S\\r\\n]*(?:am|pm)\\w*))(?![\\w:])",
+      "wait until quota resets[^\\S\\r\\n]+(?:(?:(?:on[^\\S\\r\\n]+)?(?:(?:mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[^\\S\\r\\n]+(?:0?[1-9]|[12][0-9]|3[01])(?:st|nd|rd|th)?,?(?:[^\\S\\r\\n]+[0-9]{4})?)[^\\S\\r\\n]+(?:at[^\\S\\r\\n]+)?)|at[^\\S\\r\\n]+)?(?:(?:0?[1-9]|1[0-2])(?::[0-5][0-9])?[^\\S\\r\\n]*(?:am|pm)(?!\\w)|(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?![\\w:])(?![^\\S\\r\\n]*(?:am|pm)\\w*))(?![\\w:])",
       "quota exhausted",
       "workspace is out of credits",
       "out of[^.:;!?\\n]{0,30}usage"
