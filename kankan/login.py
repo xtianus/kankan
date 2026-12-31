@@ -27,6 +27,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, TypeVar
 
 from kankan import clock, procutil
+from kankan import turbo
 from kankan.boardreader import LIVE, max_age
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
 from kankan.errors import KankanError
@@ -428,7 +429,7 @@ class Coordinator:
         return self.project.paths
 
     def interval(self) -> float:
-        return float(self.project.settings.get("wait_poll_seconds"))
+        return float(turbo.poll_interval(self.project, "wait_poll_seconds"))
 
     # ------------------------------------------------------------ election
     @staticmethod
@@ -816,7 +817,7 @@ class Coordinator:
         change(self.paths, advance)
 
     def is_admin(self, member_id: str) -> bool:
-        members = self.project.board.members(max_age(self.project.settings.get("poll_seconds")))
+        members = self.project.board.members(max_age(turbo.poll_interval(self.project, "poll_seconds")))
         return any(mid == member_id and kind == "admin" for mid, _, kind in members)
 
     def run_command(self, comment: Comment, command: Tuple[str, Optional[str]]) -> None:

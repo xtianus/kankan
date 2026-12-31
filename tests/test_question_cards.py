@@ -396,7 +396,10 @@ def test_label_removed_while_working_prompts_once_the_agent_waits(lproject, fake
     run_steps(launcher, 6)
     assert len(launcher.tmux.pastes) == pastes and launcher.state == "working"
     assert agent.ok("task")["question_label_removed"] is True
-    answered_and_waiting(launcher, agent)
+    agent.ok("answer", "--turn", agent.ok("task")["turn"], "It works like this.")
+    run_steps(launcher, 1)
+    launcher.tmux.show("ready")
+    # The next poll can deliver the deferred prompt as soon as the agent waits.
     run_steps(launcher, 6)
     assert launcher.tmux.pastes[-1] == messages.QA_LABEL_REMOVED_PROMPT and launcher.state == "working"
     assert launcher.tmux.pastes.count(messages.QA_LABEL_REMOVED_PROMPT) == 1

@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, NoReturn, Optional, Protocol, Sequence, Union
 
 from kankan import clock, faults, gitutil
+from kankan import turbo
 from kankan.boardreader import LIVE, max_age
 from kankan.config import project_lock
 from kankan.errors import KankanError, Status
@@ -412,7 +413,7 @@ def _rerun(project: Project, actor: Actor, ref: str, current: RefValue, expect: 
 
 
 def _board_labels(project: Project) -> Mapping[str, Label]:
-    return project.board.snapshot(max_age(project.settings.get("poll_seconds"))).labels
+    return project.board.snapshot(max_age(turbo.poll_interval(project, "poll_seconds"))).labels
 
 
 def _complete(project: Project, actor: Actor, ref: str, value: RefValue, card: Card, *, clear_labels: bool,

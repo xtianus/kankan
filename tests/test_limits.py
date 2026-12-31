@@ -3,15 +3,18 @@
 import dataclasses
 import json
 import math
+import time
+from datetime import datetime, timezone
+from pathlib import Path
 
 import pytest
 
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
-from kankan import boardsettings, clock, dispatcher, instancestate, login
+from kankan import boardsettings, checklists, clock, dispatcher, instancestate, labels, limit_reassign, login
 from kankan.cards import Record
 from kankan.config import save_config
-from tests.helpers import bind_project
+from tests.helpers import bind_project, enable_agy
 from tests.launcher_fakes import make_launcher, release, run_steps
 
 CLAUDE = "claude-opus55-medium"
@@ -121,6 +124,69 @@ def test_limit_sets_resume_label_and_stale_limit_ignored(project, fake, launcher
     assert len(stops()) == 1 and "stop request pending for 30 minutes" in stops()[0]
 
 
+@pytest.fixture
+def utc_timezone(monkeypatch):
+    with monkeypatch.context() as timezone_patch:
+        timezone_patch.setenv("TZ", "UTC")
+        time.tzset()
+        yield
+    time.tzset()
+
+
+def test_agy_quota_notice_stalls_beyond_inactivity_and_recovers(
+        project, fake, launchers, monkeypatch, agent_path, utc_timezone):
+    enable_agy(agent_path)
+    agent_type = "agy-geminihelium-high"
+    project.cfg.agents = {"phases": {phase: [{"type": agent_type, "max": 3}, {"type": CODEX, "max": 3}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+    fixed_now = datetime(2026, 12, 31, 1, tzinfo=timezone.utc)
+    monkeypatch.setattr(clock, "now", lambda: fixed_now)
+    launcher = launchers("impl-agy-1", harness="agy", agent_type=agent_type)
+    card = working(project, fake, launcher, holder_type=agent_type)
+    screen = (Path(__file__).parent / "fixtures/screens/limit__agy_quota_limit.txt").read_text()
+
+    def offers():
+        return [(checklist["name"], item["state"])
+                for checklist in fake.state["checklists"].values() if checklist["idCard"] == card["id"]
+                for item in checklist["checkItems"] if item["name"] == limit_reassign.ITEM]
+
+    pastes = list(launcher.tmux.paste_calls)
+    keys = list(launcher.tmux.keys)
+    raw_keys = launcher.tmux.sent_keys()
+    launcher.tmux.show(screen)
+    run_steps(launcher, 8)
+    limit_reassign.converge(project)
+    clock.sleep((launcher.setting("idle_ready_minutes") + 1) * 60)
+    run_steps(launcher, 8)
+    limit_reassign.converge(project)
+    assert launcher.state == "limited"
+    assert instancestate.load_state(project.paths, launcher.instance).state == "stalled"
+    assert record_of(project, card["id"]).holder == launcher.instance
+    reset = datetime(2026, 12, 31, 3, 16, tzinfo=timezone.utc)
+    assert [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")] == [
+        labels.resume_label_name(reset)]
+    assert offers() == [(checklists.USER_COMMANDS, "incomplete")]
+    assert "Error" not in label_names(fake, card["id"])
+    assert not [comment for comment in fake.card_comments(card["id"])
+                if "agent stopped without a signal" in comment]
+
+    assert launcher.tmux.paste_calls == pastes
+    assert launcher.tmux.keys == keys
+    assert launcher.tmux.sent_keys() == raw_keys
+
+    position = screen.index("─" * 10)
+    launcher.tmux.show(screen[:position] + "> resume\n" + screen[position:])
+    for _ in range(12):
+        run_steps(launcher, 1)
+        limit_reassign.converge(project)
+    assert launcher.state == "working"
+    assert record_of(project, card["id"]).holder == launcher.instance
+    assert not [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
+    assert offers() == []
+    assert "Error" not in label_names(fake, card["id"])
+
+
 def test_hold_during_a_limit_is_queued_and_sent_on_resumption(project, fake, launchers):
     """Workflow F§12 "During a usage limit": `HOLD` set while the holder is limited sends nothing to the stalled
     agent and keeps the card held; once the limit ends, the suspension request is pasted once."""
@@ -177,7 +243,8 @@ def test_inactivity_timer_suspending_3x_and_logged_out_excluded(project, fake, l
     launcher = launchers()
     card = working(project, fake, launcher)
     launcher.tmux.show("ready")
-    run_steps(launcher, 50)
+    run_steps(launcher, 1, seconds=49)  # two steps, at 0 and 49 s: little real time adds to the virtual time
+    run_steps(launcher, 1)
     assert "Error" not in label_names(fake, card["id"])
     run_steps(launcher, 15)
     assert "Error" in label_names(fake, card["id"])
@@ -190,7 +257,8 @@ def test_inactivity_timer_suspending_3x_and_logged_out_excluded(project, fake, l
     slow.tmux.show("ready")
     run_steps(slow, 10)
     assert slow.state == "suspending"
-    run_steps(slow, 120)
+    run_steps(slow, 1, seconds=119)
+    run_steps(slow, 1)
     assert "Error" not in label_names(fake, held["id"])
     run_steps(slow, 70)
     assert "Error" in label_names(fake, held["id"])
@@ -459,11 +527,13 @@ def test_agent_resuming_by_itself_gets_nothing(project, fake, launchers):
     launcher = launchers()
     card = working(project, fake, launcher)
     launcher.tmux.show(BACKGROUND)
-    run_steps(launcher, 40)
+    run_steps(launcher, 1, seconds=39)  # two steps, 39 s apart: little real time adds to the virtual time
+    run_steps(launcher, 1)
     launcher.tmux.show("working")
     run_steps(launcher, 5)
     launcher.tmux.show(BACKGROUND)
-    run_steps(launcher, 40)
+    run_steps(launcher, 1, seconds=39)
+    run_steps(launcher, 1)
     assert reminders(launcher) == 0 and "Error" not in label_names(fake, card["id"])
 
 
@@ -540,13 +610,16 @@ def test_question_card_gets_neither_reminder_nor_error(project, fake, launchers)
     assert reminders(launcher) == 0 and "Error" not in label_names(fake, card["id"])
 
 
-def test_reminder_waits_for_a_quiet_keyboard(project, fake, launchers):
+def test_reminder_waits_for_a_quiet_keyboard(project, fake, launchers, virtual_time, monkeypatch):
     """F§5 test 10: while an attached user types the reminder waits, without `Error`; when the shell ends meanwhile,
     no reminder is written and the `Error` of today follows."""
+    # the real clock is frozen, so that only the sleeps pass time however slow the machine is
+    base = clock.monotonic() - virtual_time[0]
+    monkeypatch.setattr(clock, "monotonic", lambda: base + virtual_time[0])
     launcher = launchers()
     card = working(project, fake, launcher)
     launcher.tmux.show(BACKGROUND)
-    run_steps(launcher, 55)
+    run_steps(launcher, 1, seconds=55)
     for _ in range(30):
         launcher.tmux.activity = launcher_mod._wall()
         run_steps(launcher, 1)
@@ -558,7 +631,7 @@ def test_reminder_waits_for_a_quiet_keyboard(project, fake, launchers):
     other = launchers("impl-claude-2")
     second = working(project, fake, other, title="Second")
     other.tmux.show(BACKGROUND)
-    run_steps(other, 55)
+    run_steps(other, 1, seconds=55)
     for _ in range(15):
         other.tmux.activity = launcher_mod._wall()
         run_steps(other, 1)

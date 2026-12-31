@@ -508,3 +508,25 @@ def test_live_archived_card_takes_the_usage_file_and_comment(live_board, run_pre
     assert client.comment_once(card.id, "tokens", f"{run_prefix}-usage").id == posted.id
     live = client.card(card.id)
     assert live is not None and live.closed
+
+
+def test_live_board_plugin_data_and_user_activity(live_board):
+    """Turbo mode T§9 (B3 pluginData, M15): read-only check that `read_board(..., members=True, plugin_data=True)`
+    is accepted and decodes `plugin_data`, and `read_board_user_activity` returns `Action` entries newest first."""
+    from kankan.trello import Action, decode_snapshot
+
+    client, board, _ = live_board
+    board_read = client.read_board(board["id"], members=True, plugin_data=True)
+    assert not board_read.refused
+    assert not board_read.plugin_data_refused
+    snap = decode_snapshot(board_read.payload, board_read.response_date, board["id"], board_read.sent_at)
+    assert isinstance(snap.plugin_data, list)
+    assert all(isinstance(entry, dict) for entry in snap.plugin_data)
+
+    activity = client.read_board_user_activity(board["id"], since=None, limit=10)
+    assert not activity.refused
+    assert activity.response_date is not None
+    assert isinstance(activity.actions, list)
+    assert all(isinstance(a, Action) for a in activity.actions)
+    assert len(activity.actions) <= 10
+    assert [a.date for a in activity.actions] == sorted((a.date for a in activity.actions), reverse=True)

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from kankan import agentcmds, boardsettings, diag, dispatcherstate, fastpoll, fastpoll_titles, messages, prefix, workflow
+from kankan import agentcmds, boardsettings, diag, dispatcherstate, fastpoll, fastpoll_titles, messages, prefix, turbo, workflow
 from kankan.boardreader import LIVE
 from kankan.cards import Record
 from kankan.errors import KankanError, Status
@@ -344,12 +344,12 @@ def test_a_malformed_state_file_reads_as_empty(board, fake_trello, clock):
 
 
 def test_settings_interval_is_fast_inside_a_settings_window_only(board, fake_trello, clock):
-    usual = board.settings.get("settings_poll_seconds")
+    usual = turbo.poll_interval(board, "settings_poll_seconds")
     assert fastpoll.settings_interval(board) == usual
     prime(board, clock)
     tick_by_member(fake_trello, board)
     observe(board, clock)
-    assert fastpoll.settings_interval(board) == board.settings.get("fast_poll_seconds")
+    assert fastpoll.settings_interval(board) == turbo.poll_interval(board, "fast_poll_seconds")
     fastpoll.failed(board, KankanError(Status.TRELLO_ERROR, "x"))
     assert fastpoll.settings_interval(board) == usual
     clock.offset += 31 + 60
@@ -413,7 +413,7 @@ def test_f9_2_a_tick_on_partner_agents_opens_a_window_and_a_later_tick_is_judged
     clock.offset += 31
     boardsettings.poll(project)
     assert names(project)["Partner Agents"].kind == "settings"
-    assert fastpoll.settings_interval(project) == project.settings.get("fast_poll_seconds")
+    assert fastpoll.settings_interval(project) == turbo.poll_interval(project, "fast_poll_seconds")
     clock.offset += 20
     tick_by_member(fake_trello, project, "Team Review Agents")
     observe(project, clock)
@@ -430,7 +430,7 @@ def test_f9_3_the_window_closes_without_activity(board, fake_trello, clock):
     assert IMPL in names(board)
     clock.offset += 61
     assert fastpoll.windows(board) == []
-    assert fastpoll.settings_interval(board) == board.settings.get("settings_poll_seconds")
+    assert fastpoll.settings_interval(board) == turbo.poll_interval(board, "settings_poll_seconds")
     tick_by_member(fake_trello, board)
     clock.offset += 31
     boardsettings.poll(board)
@@ -499,7 +499,7 @@ def test_f9_11_fast_poll_seconds_sets_the_interval_and_the_feature_returns(board
     clock.offset += 31
     boardsettings.poll(board)
     assert IMPL in names(board)
-    assert fastpoll.settings_interval(board) == 5
+    assert fastpoll.settings_interval(board) == turbo.poll_interval(board, "fast_poll_seconds")
 
 
 # ------------------------------------------------------------------------------- the card's scenario (F§9 tests 13, 14)
@@ -669,3 +669,39 @@ def test_a_moved_card_awaiting_cleanup_shows_its_ordinary_title(board, fake_trel
     data = agentcmds.task_data(board, InstanceState(task={"phase": "impl"}), record, downloads=False)
     assert data["title"] == REVIEW
     assert title_of(fake_trello, review) == FIRE + REVIEW  # reading changes nothing
+
+
+def test_turbo_intervals_do_not_reduce_windows_horizon_or_failure_backoff(board, clock, monkeypatch):
+    from kankan import turbo
+    write_settings(board.main_checkout, {"fast_poll_seconds": 6, "settings_poll_seconds": 30,
+                                         "wait_poll_seconds": 15, "fast_window_seconds": 60})
+    active = [True]
+    monkeypatch.setattr(turbo, "is_active", lambda project, now=None: active[0])
+    assert fastpoll._interval(board) == 2
+    assert fastpoll.settings_interval(board) == 10
+    assert fastpoll._duration(board) == 60
+    assert fastpoll._horizon(board, 60) == 105
+    before = clock.time()
+    fastpoll.failed(board, KankanError(Status.NETWORK_ERROR, "down"))
+    assert fastpoll._load(board)["backoff_until"] == pytest.approx(before + 30, abs=0.1)
+    active[0] = False
+    assert fastpoll._interval(board) == 6
+    assert fastpoll.settings_interval(board) == 30
+    assert fastpoll._duration(board) == 60
+    assert fastpoll._horizon(board, 60) == 105
+
+
+def test_effective_interval_tracks_active_idle_and_disabled_states(board, monkeypatch):
+    write_settings(board.main_checkout, {"fast_poll_seconds": 6, "settings_poll_seconds": 30,
+                                         "turbo_idle_minutes": 30, "turbo_mode": True})
+    state = turbo._empty()
+    state["last_activity_at"] = 1000.0
+    monkeypatch.setattr(turbo, "_load", lambda project: state)
+    now = [1000.0]
+    monkeypatch.setattr(turbo, "_now_ts", lambda value: now[0])
+    assert (fastpoll._interval(board), fastpoll.settings_interval(board)) == (2, 10)
+    now[0] += 1800
+    assert (fastpoll._interval(board), fastpoll.settings_interval(board)) == (6, 30)
+    now[0] = 1000.0
+    state["board_enabled"] = False
+    assert (fastpoll._interval(board), fastpoll.settings_interval(board)) == (6, 30)

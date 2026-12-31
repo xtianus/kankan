@@ -797,7 +797,7 @@ def test_a_card_waiting_for_a_slow_reading_is_assigned_within_a_minute(project, 
     monkeypatch.setattr(clock, "sleep", sleep)
     actor = dispatcher.occupy_lease(project)
     started = clock.monotonic()
-    for _ in range(4):
+    for _ in range(12):
         report = dispatcher.cycle(project, actor, start=Starts())
         if report.assignments:
             break
@@ -809,7 +809,8 @@ def test_a_card_waiting_for_a_slow_reading_is_assigned_within_a_minute(project, 
 
 def test_the_wait_ends_early_only_for_requested_readings(project, fake, readings, virtual_time):
     actor = dispatcher.occupy_lease(project)
-    seconds = project.settings.get("wait_poll_seconds")
+    from kankan import turbo
+    seconds = turbo.poll_interval(project, "wait_poll_seconds")
 
     def waited(report):
         before = virtual_time[0]
@@ -1569,3 +1570,34 @@ def test_a_question_given_back_takes_a_free_slot(project, fake, agents, reassign
         fake.user_comment(question, "And the other case?")
         report = run(project)
     assert taken(report) == {question: "impl-claude-2"}
+
+
+@pytest.mark.parametrize("initial, expected_end, expected_steps", [
+    (False, 4, [3]),
+    (True, 12, [2, 8]),
+])
+def test_wait_recalculates_intervals_when_turbo_changes(project, monkeypatch, virtual_time,
+                                                        initial, expected_end, expected_steps):
+    from kankan import fastpoll_titles, turbo
+    write_settings(project.main_checkout, {"wait_poll_seconds": 12, "fast_poll_seconds": 6})
+    monkeypatch.setattr(clock, "monotonic", lambda: virtual_time[0])
+    monkeypatch.setattr(turbo, "is_active", lambda project, now=None: initial if virtual_time[0] < 3 else not initial)
+    monkeypatch.setattr(fastpoll_titles, "next_due_at", lambda project: None)
+    steps = []
+    monkeypatch.setattr(dispatcher, "_fast_step", lambda project, actor: steps.append(virtual_time[0]))
+    dispatcher.wait_next_cycle(project, None, None)
+    assert virtual_time[0] == expected_end
+    assert steps == expected_steps
+
+
+def test_title_fast_step_uses_interval_at_each_step(project, monkeypatch, virtual_time):
+    from kankan import fastpoll_titles, turbo
+    write_settings(project.main_checkout, {"wait_poll_seconds": 12, "fast_poll_seconds": 6})
+    monkeypatch.setattr(clock, "monotonic", lambda: virtual_time[0])
+    monkeypatch.setattr(turbo, "is_active", lambda project, now=None: virtual_time[0] < 3)
+    monkeypatch.setattr(fastpoll_titles, "next_due_at", lambda project: 0.0)
+    steps = []
+    monkeypatch.setattr(dispatcher, "_fast_step", lambda project, actor: steps.append(virtual_time[0]))
+    next_title = dispatcher.wait_next_cycle(project, None, None)
+    assert steps == [1, 3, 9]
+    assert next_title == 15
