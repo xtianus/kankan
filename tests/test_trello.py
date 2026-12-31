@@ -999,3 +999,301 @@ def test_comment_pages_without_progress_fail(fake, board):
 def test_just_after_adds_one_millisecond():
     assert trello_mod.just_after("2026-12-01T10:00:59.999Z") == "2026-12-01T10:01:00.000Z"
     assert trello_mod.just_after("2026-12-01T10:00:00.000Z") == "2026-12-01T10:00:00.001Z"
+
+
+# ---------------------------------------------------------------- turbo-mode T§4.1, T§5.1, T§5.2
+def test_rate_limit_hook_fires_before_sleep_even_when_retry_succeeds(fake, board, monkeypatch):
+    b = board[0]
+    c = client(fake)
+    events = []
+    seen_before_sleep = []
+    c.on_rate_limit = events.append
+    monkeypatch.setattr(clock, "sleep", lambda _s: seen_before_sleep.append(len(events)))
+    fake.inject("GET", f"/1/boards/{b['id']}$", "429", times=1, retry_after="7")
+    snap = c.snapshot(b["id"])
+    assert snap.board_id == b["id"]
+    assert seen_before_sleep == [1]
+    assert events == [trello_mod.RateLimitEvent("GET", f"/1/boards/{b['id']}", 7.0)]
+
+
+def test_rate_limit_hook_parses_retry_after_date_and_missing(fake, board, monkeypatch):
+    from datetime import datetime, timezone
+    b = board[0]
+    c = client(fake)
+    events = []
+    sleeps = []
+    c.on_rate_limit = events.append
+    monkeypatch.setattr(clock, "now", lambda: datetime(2026, 12, 15, 0, 0, 0, tzinfo=timezone.utc))
+    monkeypatch.setattr(clock, "sleep", sleeps.append)
+    fake.inject("GET", f"/1/boards/{b['id']}$", "429", times=1, retry_after="Tue, 15 Dec 2026 00:00:25 GMT")
+    c.snapshot(b["id"])
+    fake.inject("GET", f"/1/boards/{b['id']}$", "429", times=1, retry_after=None)
+    c.snapshot(b["id"])
+    assert [e.retry_after for e in events] == [25.0, None]
+    assert sleeps == [0.5, 0.5]  # non-purge _once retry delay keeps allow_date=False
+
+
+def test_rate_limit_hook_sanitizes_query_percent_encoding_and_secrets(fake):
+    from urllib.parse import quote
+    c = client(fake)
+    events = []
+    c.on_rate_limit = events.append
+    encoded_key = quote(KEY, safe="")
+    encoded_path = f"/1/cards/%66{KEY[1:]}/{quote(TOKEN, safe='')}/%20x?key={KEY}&token={TOKEN}"
+    c._report_rate_limit("POST", encoded_path, 3.0)
+    assert events == [trello_mod.RateLimitEvent("POST", "/1/cards/[redacted]/[redacted]/ x", 3.0)]
+    events.clear()
+    c._report_rate_limit("GET", f"/1/test/{encoded_key}?token={TOKEN}", None)
+    assert events == [trello_mod.RateLimitEvent("GET", "/1/test/[redacted]", None)]
+    assert KEY not in events[0].path and TOKEN not in events[0].path
+
+
+def test_rate_limit_hook_error_does_not_disrupt_retry(fake, board, virtual_time):
+    b = board[0]
+    c = client(fake)
+
+    def boom(_event):
+        raise RuntimeError("hook failed")
+    c.on_rate_limit = boom
+    fake.inject("GET", f"/1/boards/{b['id']}$", "429", times=1)
+    assert c.snapshot(b["id"]).board_id == b["id"]
+
+
+def test_rate_bucket_throttling_never_calls_rate_limit_hook(monkeypatch, virtual_time):
+    c = trello_mod.TrelloClient(KEY, TOKEN)
+    events = []
+    c.on_rate_limit = events.append
+    bucket = trello_mod._RateBucket(limit=2, window=10.0)
+    monkeypatch.setattr(trello_mod, "_BUCKET", bucket)
+    for _ in range(3):
+        bucket.take()
+    assert virtual_time[0] >= 9.0
+    assert events == []
+
+
+def test_download_429_same_origin_reports_and_retries(fake, board, virtual_time):
+    att = fake.upload(board[2]["id"], "a.bin", CONTENT)
+    c = client(fake)
+    events = []
+    c.on_rate_limit = events.append
+    fake.inject("GET", "/download/", "429", times=1, retry_after="3")
+    out = io.BytesIO()
+    assert c.download(_api_path(att), out, 10 ** 7, clock.monotonic() + 15.0) == len(CONTENT)
+    assert out.getvalue() == CONTENT
+    assert events == [trello_mod.RateLimitEvent("GET", _api_path(att), 3.0)]
+
+
+def test_download_429_same_origin_redirect_reports_redirected_path(fake, board, virtual_time):
+    first = fake.upload(board[2]["id"], "a.bin", b"first")
+    second = fake.upload(board[2]["id"], "b.bin", CONTENT)
+    fake.redirect_download(first["id"], _api_path(second))
+    fake.inject("GET", f"/attachments/{second['id']}/download/", "429", times=1, retry_after="2")
+    c = client(fake)
+    events = []
+    c.on_rate_limit = events.append
+    out = io.BytesIO()
+    assert c.download(_api_path(first), out, 10 ** 7, clock.monotonic() + 15.0) == len(CONTENT)
+    assert events == [trello_mod.RateLimitEvent("GET", _api_path(second), 2.0)]
+
+
+def test_download_429_cross_origin_and_bounce_back_ignored(fake, board, virtual_time):
+    import threading
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    att = fake.upload(board[2]["id"], "a.bin", b"first")
+    target = fake.upload(board[2]["id"], "b.bin", CONTENT)
+    mode = ["429"]
+    counts = {"429": 0}
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def do_GET(self):
+            if mode[0] == "429" and counts["429"] == 0:
+                counts["429"] += 1
+                self.send_response(429)
+                self.send_header("Retry-After", "1")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            elif mode[0] == "bounce":
+                self.send_response(302)
+                self.send_header("Location", fake.url + _api_path(target))
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            else:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(CONTENT)))
+                self.end_headers()
+                self.wfile.write(CONTENT)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server.daemon_threads = True
+    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+    thread.start()
+    try:
+        other_origin = f"http://localhost:{server.server_address[1]}"
+        c = client(fake)
+        events = []
+        c.on_rate_limit = events.append
+        fake.redirect_download(att["id"], other_origin + "/cdn/a.bin")
+        out = io.BytesIO()
+        assert c.download(_api_path(att), out, 10 ** 7, clock.monotonic() + 15.0) == len(CONTENT)
+        assert counts["429"] == 1 and events == []
+
+        mode[0] = "bounce"
+        before_sleep = virtual_time[0]
+        fake.inject("GET", f"/attachments/{target['id']}/download/", "429", times=1, retry_after="4")
+        out = io.BytesIO()
+        with pytest.raises(KankanError, match="HTTP 401"):
+            c.download(_api_path(att), out, 10 ** 7, clock.monotonic() + 15.0)
+        assert virtual_time[0] - before_sleep == 4.0 and events == []
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+def test_board_read_plugin_data_params_and_decode(fake, board, monkeypatch):
+    b = board[0]
+    fake.set_board_plugin_data(b["id"], "plug1", {"turboActivityAt": 123456})
+    c = client(fake)
+    sent = _spy(monkeypatch, c)
+    plain = c.read_board(b["id"])
+    with_pd = c.read_board(b["id"], plugin_data=True)
+    with_both = c.read_board(b["id"], members=True, plugin_data=True)
+    c.board_payload(b["id"])
+    assert "pluginData" not in sent[0][2] and "pluginData" not in sent[3][2]
+    assert sent[1][2] == dict(trello_mod._BOARD_PARAMS, pluginData="true")
+    assert sent[2][2] == dict(trello_mod.BOARD_WITH_MEMBERS_PARAMS, pluginData="true")
+    assert not plain.plugin_data_refused and "pluginData" not in plain.payload
+    assert not with_pd.plugin_data_refused and len(with_pd.payload["pluginData"]) == 1
+    assert not with_both.plugin_data_refused and not with_both.refused
+    snap = trello_mod.decode_snapshot(
+        dict(with_pd.payload, pluginData=[with_pd.payload["pluginData"][0], "bad", 42]),
+        with_pd.response_date, b["id"],
+    )
+    assert len(snap.plugin_data) == 1
+    assert trello_mod.decode_snapshot(dict(plain.payload, pluginData="oops"), None, b["id"]).plugin_data == []
+    assert trello_mod.decode_snapshot(plain.payload, None, b["id"]).plugin_data == []
+
+
+def test_board_read_plugin_data_fallbacks_and_members_independence(fake, board, monkeypatch):
+    b = board[0]
+    c = client(fake)
+
+    # pluginData refused alone (members=False)
+    fake.board_plugin_data = "refuse"
+    before = fake.request_count
+    read = c.read_board(b["id"], plugin_data=True)
+    assert read.plugin_data_refused and not read.refused and "pluginData" not in read.payload
+    assert fake.request_count - before == 2
+
+    # pluginData refused with members=True (keeps valid memberships)
+    before = fake.request_count
+    read = c.read_board(b["id"], members=True, plugin_data=True)
+    assert read.plugin_data_refused and not read.refused and isinstance(read.payload.get("memberships"), list)
+    assert fake.request_count - before == 2
+
+    # pluginData refused with members=True, retry=False (still retries without pluginData and validates memberships)
+    before = fake.request_count
+    read = c.read_board(b["id"], members=True, retry=False, plugin_data=True)
+    assert read.plugin_data_refused and not read.refused and isinstance(read.payload.get("memberships"), list)
+    assert fake.request_count - before == 2
+
+    # memberships refused, pluginData served: must NOT falsely mark plugin_data_refused
+    fake.board_plugin_data = "serve"
+    fake.board_memberships = "refuse"
+    before = fake.request_count
+    read = c.read_board(b["id"], members=True, plugin_data=True)
+    assert read.refused and not read.plugin_data_refused and "memberships" not in read.payload
+    assert fake.request_count - before == 3
+
+    # memberships refused, pluginData served, retry=False: returns (None, ..., refused=True, plugin_data_refused=False)
+    before = fake.request_count
+    read = c.read_board(b["id"], members=True, retry=False, plugin_data=True)
+    assert read.payload is None and read.refused and not read.plugin_data_refused
+    assert fake.request_count - before == 2
+
+    # absent pluginData ("ignore") and empty list are NOT refusals
+    fake.board_memberships = "serve"
+    fake.board_plugin_data = "ignore"
+    read = c.read_board(b["id"], plugin_data=True)
+    assert not read.plugin_data_refused and "pluginData" not in read.payload
+    fake.board_plugin_data = "serve"
+    read = c.read_board(b["id"], plugin_data=True)
+    assert not read.plugin_data_refused and read.payload["pluginData"] == []
+
+    # retry without pluginData returns 200 with malformed memberships -> both refused flags set
+    fake.board_plugin_data = "refuse"
+    original = c._request
+
+    def bad_memberships(method, path, params=None, *args, **kwargs):
+        resp = original(method, path, params, *args, **kwargs)
+        if params and params.get("memberships") == "all" and "pluginData" not in params and resp.status == 200:
+            return type(resp)(resp.status, dict(resp.payload, memberships="invalid"), resp.response_date)
+        return resp
+    monkeypatch.setattr(c, "_request", bad_memberships)
+    read = c.read_board(b["id"], members=True, plugin_data=True)
+    assert read.plugin_data_refused and read.refused and "memberships" not in read.payload
+    monkeypatch.setattr(c, "_request", original)
+
+    # non-list pluginData on 200 strips key and sets plugin_data_refused
+    fake.board_plugin_data = "serve"
+
+    def bad_pd(method, path, params=None, *args, **kwargs):
+        resp = original(method, path, params, *args, **kwargs)
+        if params and params.get("pluginData") == "true" and resp.status == 200:
+            return type(resp)(resp.status, dict(resp.payload, pluginData={"bad": 1}), resp.response_date)
+        return resp
+    monkeypatch.setattr(c, "_request", bad_pd)
+    read = c.read_board(b["id"], members=True, plugin_data=True)
+    assert read.plugin_data_refused and not read.refused and "pluginData" not in read.payload
+
+
+def test_read_board_user_activity_params_types_and_refusals(fake, board, monkeypatch):
+    b, backlog, card = board
+    done = fake.add_list(b["id"], "Done")
+    label = fake.add_label(b["id"], "Bug")
+    c = client(fake)
+    checklist = c.create_checklist(card["id"], "Workflow")
+    item = c.create_check_item(checklist.id, "Check", False, 1)
+    fake.user_comment(card["id"], "hi")
+    fake.user_tick_check_item(card["id"], item.id)
+    fake.user_move(card["id"], done["id"])
+    fake.user_rename(card["id"], "Renamed")
+    fake.user_label(card["id"], label["id"])
+    fake.user_add_card_member(card["id"], fake.owner["id"])
+    att = fake.add_attachment(card["id"], "https://example.com/x", "x")
+    fake.remove_attachment(card["id"], att["id"])
+    fake.user_archive(card["id"])
+
+    sent = _spy(monkeypatch, c)
+    read = c.read_board_user_activity(b["id"], since=None, limit=50)
+    assert not read.refused and read.response_date is not None
+    assert sent[-1][2] == {"filter": "all", "fields": "idMemberCreator,date,type", "limit": "50"}
+    keys = [(a.date, a.id) for a in read.actions]
+    assert keys == sorted(keys, reverse=True)
+    types = {a.type for a in read.actions}
+    assert {"createCard", "commentCard", "updateCheckItemStateOnCard", "updateCard",
+            "addLabelToCard", "addMemberToCard", "addAttachmentToCard", "deleteAttachmentFromCard"} <= types
+
+    since = read.actions[-1].date
+    newer = c.read_board_user_activity(b["id"], since=since, limit=5)
+    assert sent[-1][2]["since"] == since and sent[-1][2]["limit"] == "5"
+    assert len(newer.actions) == 5 and all(a.date > since for a in newer.actions)
+
+    fake.refuse_board_user_activity = True
+    refused = c.read_board_user_activity(b["id"], since=None)
+    assert refused.refused and refused.actions == []
+
+    fake.refuse_board_user_activity = False
+    fake.inject("GET", f"/1/boards/{b['id']}/actions$", "404")
+    not_found = c.read_board_user_activity(b["id"], since=None)
+    assert not_found.refused and not_found.actions == []
+
+    original = c._request
+    monkeypatch.setattr(c, "_request", lambda *a, **kw: trello_mod.Response(200, {"not": "a list"}))
+    with pytest.raises(KankanError) as exc:
+        c.read_board_user_activity(b["id"], since=None)
+    assert exc.value.status == Status.TRELLO_ERROR
+    monkeypatch.setattr(c, "_request", original)

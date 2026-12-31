@@ -30,6 +30,7 @@ MARKS = "board-marks.json"
 CAPABILITIES = "board-capabilities.json"  # the combined reads the board refused (board-reads T§7)
 NESTED_COMMENTS = "nested_comments"  # C1 with the card's comments
 BOARD_MEMBERSHIPS = "board_memberships"  # B3 with the memberships and the cards' members
+BOARD_PLUGIN_DATA = "board_plugin_data"  # B3 with pluginData=true (turbo-mode T§5.2)
 CACHE = "board-cache"
 REFETCH_LIMIT = 3  # a fetch overtaken by writes this many times in a row is returned as it is
 BOARD_PATCH_MAX = 0  # stale cards of a fresh board view: the whole board is read again (board-reads T§5.4)
@@ -383,15 +384,20 @@ class BoardReader:
 
     # ------------------------------------------------------------------ board view (operations T§6)
     def _fetch_board(self, members_only: bool = False) -> _Fetched:
-        """B3, with the memberships and the cards' members while the board allows it: the board unit, and the members
-        unit from the same request (board-reads T§5.2). With ``members_only`` a refusal by 400 is not read again
-        plainly: B6 answers instead, and the refusal is recorded once it did; an answer without the memberships is
-        followed by B6 as well; once the board refused, B6 alone is sent. All happen under the caller's board fetch
-        lock, so a process waiting for it finds the members."""
+        """B3, with the memberships and the cards' members while the board allows it, and ``pluginData=true`` while
+        the board allows it (board-reads T§5.2, turbo-mode T§5.2): the board unit, and the members unit from the same
+        request. With ``members_only`` a refusal of memberships by 400 is not read again plainly: B6 answers instead,
+        and the refusal is recorded once it did; an answer without the memberships is followed by B6 as well; once the
+        board refused memberships, B6 alone is sent. All happen under the caller's board fetch lock, so a process
+        waiting for it finds the members."""
         members = self._capable(BOARD_MEMBERSHIPS)
+        plugin_data = self._capable(BOARD_PLUGIN_DATA)
         if members_only and not members:  # refused meanwhile, by another process
             return _Fetched([("members", self.client.read_members(self._bound_board_id))])
-        read = self.client.read_board(self._bound_board_id, members=members, retry=not members_only)
+        read = self.client.read_board(self._bound_board_id, members=members, retry=not members_only,
+                                      plugin_data=plugin_data)
+        if read.plugin_data_refused:
+            self._refuse(BOARD_PLUGIN_DATA)
         if read.refused and read.payload is None:
             return _Fetched([("members", self.client.read_members(self._bound_board_id))], refuse=BOARD_MEMBERSHIPS)
         fetched = _Fetched([("board", read)])
@@ -732,6 +738,10 @@ class BoardReader:
         """The board's check-item state changes and comments after ``since``, newest first (fast-poll T§2): read
         live, never stored, and unrelated to the comment log's unit and cursor."""
         return self.client.read_board_activity(self._bound_board_id, since, limit)
+
+    def board_user_activity(self, since: Optional[str], limit: int = 1000) -> ActivityRead:
+        """All actions of the board after ``since``, newest first (turbo-mode T§5.1): read live, never stored."""
+        return self.client.read_board_user_activity(self._bound_board_id, since, limit)
 
     def list_move_actions(self, card_id: str, limit: int = 50) -> List[Action]:
         """The card's moves between lists, newest first (operations technical §5.1): read live, never stored."""

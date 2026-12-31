@@ -128,6 +128,7 @@ class Snapshot:
     cards: Dict[str, Card] = field(default_factory=dict)
     labels: Dict[str, Label] = field(default_factory=dict)
     response_date: Optional[datetime] = None
+    plugin_data: List[Dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -168,6 +169,14 @@ class ActivityRead:
 
 
 @dataclass(frozen=True)
+class RateLimitEvent:
+    """An HTTP 429 response returned by Trello on the API origin (turbo-mode T§4.1)."""
+    method: str
+    path: str
+    retry_after: Optional[float]
+
+
+@dataclass(frozen=True)
 class Read:
     """A raw read for the board reader: the undecoded payload (None when the object is gone), the local time taken
     just before the request was first sent, and Trello's ``Date`` header (operations technical §6)."""
@@ -175,6 +184,7 @@ class Read:
     sent_at: float
     response_date: Optional[datetime] = None
     refused: bool = False  # the board refused the combined read asked for: the payload is the plain read's (board-reads T§7)
+    plugin_data_refused: bool = False  # the board refused ``pluginData=true`` (turbo-mode T§5.2)
 
 
 @dataclass(frozen=True)
@@ -421,6 +431,8 @@ def decode_snapshot(data: Any, response_date: Optional[datetime], board_id: Opti
             if not any(existing.id == checklist.id for existing in card.checklists):
                 card.checklists.append(checklist)
     snap.labels = {l["id"]: _label(l) for l in data.get("labels", [])}
+    raw_pd = data.get("pluginData")
+    snap.plugin_data = [entry for entry in raw_pd if isinstance(entry, dict)] if isinstance(raw_pd, list) else []
     return snap
 
 
@@ -607,8 +619,20 @@ class TrelloClient:
         self.max_retries: int = max_retries
         self.budget: float = budget
         self.on_write: Optional[Callable[[WriteEffect], None]] = None  # installed by the board reader
+        self.on_rate_limit: Optional[Callable[[RateLimitEvent], None]] = None  # installed by Project.open()
         self._deadline: Optional[float] = None  # monotonic time no request may pass (``deadline``)
         self._purge: PurgeRequests | None = None
+
+    def _report_rate_limit(self, method: str, path: str, retry_after: Optional[float]) -> None:
+        """Notify ``on_rate_limit`` with a sanitized method and path; hook errors never disturb retries."""
+        hook = self.on_rate_limit
+        if hook is None:
+            return
+        clean_path = self.redact(urllib.parse.unquote(path.split("?", 1)[0]))
+        try:
+            hook(RateLimitEvent(method, clean_path, retry_after))
+        except Exception:
+            pass
 
     @contextlib.contextmanager
     def purge_requests(self) -> Iterator[PurgeRequests]:
@@ -677,8 +701,11 @@ class TrelloClient:
                 return Response(response.status, json.loads(payload) if payload else None, _date(response.headers.get("Date")))
         except urllib.error.HTTPError as err:
             if err.code == 429:
-                retry_after = _retry_after(err.headers.get("Retry-After"), allow_date=purge is not None)
+                header = err.headers.get("Retry-After") if err.headers else None
+                event_retry_after = _retry_after(header, allow_date=True)
+                retry_after = _retry_after(header, allow_date=purge is not None)
                 err.close()
+                self._report_rate_limit(method, path, event_retry_after)
                 raise _Transient("rate limited (429)", retry_after, rate_limited=True)
             if err.code >= 500:
                 raise _Transient(f"server error {err.code}")
@@ -838,26 +865,38 @@ class TrelloClient:
         return cast(dict[str, Any], self._ok("GET", f"/1/boards/{urllib.parse.quote(short_or_id)}",
                                              {"fields": "id,name,desc,shortLink,url"}))
 
-    def _board_read(self, board_id: str, members: bool = False, retry: bool = True
-                    ) -> Tuple[Any, Optional[datetime], bool]:
+    def _board_read(self, board_id: str, members: bool = False, retry: bool = True, plugin_data: bool = False
+                    ) -> Tuple[Any, Optional[datetime], bool, bool]:
         """The nested board read behind ``snapshot``, with every label when the first page is full: ``(payload,
-        response date, refused)``. ``members`` adds the memberships and the cards' members (board-reads T§5.1); a 400
-        is retried once without them, and that retry, or an answer without well-formed memberships, is a refusal.
-        Without ``retry`` (the caller needs only the memberships) a 400 is answered ``(None, date, True)`` at once."""
-        response = self._request("GET", f"/1/boards/{board_id}", BOARD_WITH_MEMBERS_PARAMS if members else _BOARD_PARAMS)
+        response date, refused, plugin_data_refused)``. ``members`` adds the memberships and the cards' members
+        (board-reads T§5.1); ``plugin_data`` adds ``pluginData=true`` (turbo-mode T§5.2). A 400 with ``plugin_data``
+        is retried once without it (keeping ``members``); if that still answers 400, ``members`` falls back as before
+        without falsely marking ``pluginData`` refused. Without ``retry`` (the caller needs only the memberships) a
+        400 after dropping ``pluginData`` is answered ``(None, date, True, False)`` at once."""
+        base_params = BOARD_WITH_MEMBERS_PARAMS if members else _BOARD_PARAMS
+        params = dict(base_params, pluginData="true") if plugin_data else base_params
+        response = self._request("GET", f"/1/boards/{board_id}", params)
         refused = False
+        plugin_data_refused = False
+        if plugin_data and response.status == 400:
+            response = self._request("GET", f"/1/boards/{board_id}", base_params)
+            if response.status == 200:
+                plugin_data_refused = True
         if members and response.status == 400:
             if not retry:
-                return None, response.response_date, True
+                return None, response.response_date, True, False
             response, refused = self._request("GET", f"/1/boards/{board_id}", _BOARD_PARAMS), True
         if response.status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello board read: HTTP {response.status}")
         data = response.payload
         if members and not refused and isinstance(data, dict) and not _memberships_valid(data.get("memberships")):
             data, refused = {k: v for k, v in data.items() if k != "memberships"}, True
+        if plugin_data and not plugin_data_refused and isinstance(data, dict) \
+                and "pluginData" in data and not isinstance(data["pluginData"], list):
+            data, plugin_data_refused = {k: v for k, v in data.items() if k != "pluginData"}, True
         if isinstance(data, dict) and isinstance(data.get("labels"), list) and len(data["labels"]) >= 1000:
             data = dict(data, labels=self._all_labels(board_id))
-        return data, response.response_date, refused
+        return data, response.response_date, refused, plugin_data_refused
 
     def board_payload(self, board_id: str) -> Any:
         """The raw payload of ``snapshot``'s read, undecoded and unvalidated, for callers that check each field."""
@@ -866,16 +905,18 @@ class TrelloClient:
     def snapshot(self, board_id: str) -> Snapshot:
         """One nested board read: description, all lists, open cards with attachments, labels."""
         sent_at = time.time()
-        data, response_date, _ = self._board_read(board_id)
+        data, response_date, _, _ = self._board_read(board_id)
         return decode_snapshot(data, response_date, board_id, sent_at)
 
     # ------------------------------------------------------------------ raw reads for the board reader
-    def read_board(self, board_id: str, members: bool = False, retry: bool = True) -> Read:
-        """B3; ``members`` asks for the memberships too (board-reads T§5.1), ``refused`` set when the board refused.
-        Without ``retry``, a refusal by 400 is not read again plainly: ``refused`` with no payload."""
+    def read_board(self, board_id: str, members: bool = False, retry: bool = True, plugin_data: bool = False) -> Read:
+        """B3; ``members`` asks for the memberships too (board-reads T§5.1), ``plugin_data`` asks for
+        ``pluginData=true`` (turbo-mode T§5.2). ``refused`` is set when the board refused memberships,
+        ``plugin_data_refused`` when it refused ``pluginData``. Without ``retry``, a refusal of memberships by 400 is
+        not read again plainly: ``refused`` with no payload."""
         sent_at = time.time()
-        data, response_date, refused = self._board_read(board_id, members, retry)
-        return Read(data, sent_at, response_date, refused)
+        data, response_date, refused, plugin_data_refused = self._board_read(board_id, members, retry, plugin_data)
+        return Read(data, sent_at, response_date, refused, plugin_data_refused)
 
     def read_card(self, id_or_short: str, comments: bool = False, retry: bool = True) -> Read:
         """C1; ``comments`` nests the card's comments, up to ``NESTED_COMMENTS_MAX`` and newest first, in ``actions``
@@ -1148,11 +1189,17 @@ class TrelloClient:
                 response = _OPENER.open(request, timeout=max(1.0, min(10.0, remaining)))
             except urllib.error.HTTPError as err:
                 code, location = err.code, err.headers.get("Location") if err.headers else None
+                retry_header = err.headers.get("Retry-After") if err.headers else None
                 err.close()
                 if code in _REDIRECT_CODES and location:
                     url = urllib.parse.urljoin(url, location)
                     continue
-                if code == 429 or code >= 500:
+                if code == 429:
+                    retry_after = _retry_after(retry_header, allow_date=True)
+                    if send_auth:
+                        self._report_rate_limit("GET", urllib.parse.urlsplit(url).path, retry_after)
+                    raise _Transient(f"HTTP {code}", retry_after)
+                if code >= 500:
                     raise _Transient(f"HTTP {code}")
                 raise KankanError(Status.TRELLO_ERROR, f"HTTP {code}")
             except (ValueError, http.client.InvalidURL):
@@ -1316,6 +1363,26 @@ class TrelloClient:
             raise KankanError(Status.TRELLO_ERROR, "Trello board activity: a malformed answer")
         kinds = ("commentCard", "updateCheckItemStateOnCard")
         found = [action for action in (_action(row) for row in response.payload) if action.type in kinds]
+        return ActivityRead(sorted(found, key=lambda action: (action.date, action.id), reverse=True),
+                            response.response_date)
+
+    def read_board_user_activity(self, board_id: str, since: Optional[str], limit: int = 1000) -> ActivityRead:
+        """M15 (turbo-mode T§5.1): all actions of the whole board after ``since`` (exclusive; no lower bound when
+        None), newest first by date, at most ``limit`` (at most 1000), with the response's ``Date``. A 400 or 404
+        answer is a refusal, not an error."""
+        params = {"filter": "all", "fields": "idMemberCreator,date,type", "limit": str(limit)}
+        if since is not None:
+            params["since"] = since
+        response = self._request("GET", f"/1/boards/{board_id}/actions", params)
+        if response.status in (400, 404):
+            return ActivityRead([], response.response_date, refused=True)
+        if response.status != 200:
+            raise KankanError(Status.TRELLO_ERROR,
+                              f"Trello GET /1/boards/{board_id}/actions: HTTP {response.status}: "
+                              f"{str(response.payload)[:120]}", {"status": response.status})
+        if not isinstance(response.payload, list):
+            raise KankanError(Status.TRELLO_ERROR, "Trello board user activity: a malformed answer")
+        found = [_action(row) for row in response.payload]
         return ActivityRead(sorted(found, key=lambda action: (action.date, action.id), reverse=True),
                             response.response_date)
 

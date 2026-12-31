@@ -25,6 +25,7 @@ from urllib.parse import parse_qs, quote, unquote, urlparse
 
 KEY = "fakekey0123456789abcdef0123456789"
 TOKEN = "faketoken" + "0" * 55
+_UNSET: object = object()
 
 
 class _Raw:
@@ -67,8 +68,12 @@ class FakeTrello:
         self.nested_comments = "serve"
         # the board-wide read of comments and check-item changes (fast-poll T§2): True answers 400
         self.refuse_board_activity = False
+        # the board-wide read of all actions (turbo-mode T§5.1): True answers 400
+        self.refuse_board_user_activity = False
         # B3 with nested memberships (board-reads T§5.1): "serve", "refuse" (400) or "ignore" (answered without them)
         self.board_memberships = "serve"
+        # B3 with pluginData=true (turbo-mode T§5.2): "serve", "refuse" (400) or "ignore" (answered without it)
+        self.board_plugin_data = "serve"
         self.workspace_board_limit = None
         self.board_list_limit = None
         self.nested_reads = 0  # card reads answered with nested comments
@@ -101,13 +106,34 @@ class FakeTrello:
     def new_id(self) -> str:
         return f"{0x5f000000 + next(self._ids):024x}"
 
-    def inject(self, method: str, path_regex: str, fault: str, times: int = 1, *, skip: int = 0) -> None:
-        """Inject a fault after allowing the first ``skip`` matching requests through."""
+    def inject(self, method: str, path_regex: str, fault: str, times: int = 1, *, skip: int = 0,
+               retry_after: object = _UNSET) -> None:
+        """Inject a fault after allowing the first ``skip`` matching requests through.
+
+        For ``fault == "429"``, ``retry_after`` defaults to ``"1"``; pass ``None`` to omit the header, or a string
+        (seconds or HTTP date) to send that ``Retry-After`` value.
+        """
         with self.lock:
             pattern = re.compile(path_regex)
             if skip:
-                self.faults.append([method.upper(), pattern, None, skip])
-            self.faults.append([method.upper(), pattern, fault, times])
+                self.faults.append([method.upper(), pattern, None, skip, _UNSET])
+            self.faults.append([method.upper(), pattern, fault, times, retry_after])
+
+    def set_board_plugin_data(self, board_id: str, plugin_id: str, value: dict, *,
+                              scope: str = "board", access: str = "shared") -> dict:
+        """Store or replace a board ``pluginData`` entry (turbo-mode T§5.2)."""
+        with self.lock:
+            board = self.state["boards"][board_id]
+            entries = board.setdefault("pluginData", [])
+            encoded = json.dumps(value) if isinstance(value, dict) else value
+            for entry in entries:
+                if entry.get("idPlugin") == plugin_id and entry.get("scope") == scope and entry.get("access") == access:
+                    entry["value"] = encoded
+                    return entry
+            entry = {"id": self.new_id(), "idPlugin": plugin_id, "scope": scope, "access": access,
+                     "idModel": board_id, "value": encoded}
+            entries.append(entry)
+            return entry
 
     def pass_time(self, seconds: float) -> None:
         """Let ``seconds`` pass on the server's clock: what is already recorded becomes that much older, and later
@@ -178,7 +204,7 @@ class FakeTrello:
         action = {"id": self.new_id(), "type": kind, "idMemberCreator": by, "date": self._now(),
                   "data": {"card": {"id": card["id"], "name": card["name"]},
                            "board": {"id": card["idBoard"], "name": board.get("name", "")}, **data},
-                  "memberCreator": {"id": by, "username": self.members[by]["username"]}}
+                  "memberCreator": {"id": by, "username": self.members.get(by, {}).get("username", "")}}
         self.state.setdefault("card_actions", {}).setdefault(card["id"], []).append(action)
 
     def _record_list_move(self, card: dict, before_id: str, by: str) -> None:
@@ -262,10 +288,15 @@ class FakeTrello:
     def add_attachment(self, card_id: str, url: str, name: str = None, member_id: str = None) -> dict:
         """A link attachment, as Trello reports it (no size, empty MIME type)."""
         with self.lock:
-            attachment = {"id": self.new_id(), "name": name if name is not None else url, "fileName": None, "url": url,
-                          "bytes": None, "mimeType": "", "idMember": member_id or self.owner["id"], "isUpload": False,
+            by = member_id or self.owner["id"]
+            att_name = name if name is not None else url
+            attachment = {"id": self.new_id(), "name": att_name, "fileName": None, "url": url,
+                          "bytes": None, "mimeType": "", "idMember": by, "isUpload": False,
                           "date": self._now(), "pos": self._next_attachment_pos(card_id)}
-            self.state["cards"][card_id]["attachments"].append(attachment)
+            card = self.state["cards"][card_id]
+            card["attachments"].append(attachment)
+            self._record_action(card, "addAttachmentToCard", by,
+                                {"attachment": {"id": attachment["id"], "name": att_name, "url": url}})
             return attachment
 
     def upload(self, card_id: str, file_name: str, content: bytes, mime_type: str = None, member_id: str = None,
@@ -273,21 +304,30 @@ class FakeTrello:
         """An uploaded file; ``bytes_reported`` is the size Trello reports ("actual", None or a number)."""
         with self.lock:
             att_id = self.new_id()
-            attachment = {"id": att_id, "name": name if name is not None else file_name, "fileName": file_name,
+            by = member_id or self.owner["id"]
+            att_name = name if name is not None else file_name
+            attachment = {"id": att_id, "name": att_name, "fileName": file_name,
                           "url": url or f"https://trello.com/1/cards/{card_id}/attachments/{att_id}/download/"
                                         f"{quote(file_name, safe='')}",
                           "bytes": len(content) if bytes_reported == "actual" else bytes_reported,
-                          "mimeType": mime_type, "idMember": member_id or self.owner["id"], "isUpload": True,
+                          "mimeType": mime_type, "idMember": by, "isUpload": True,
                           "date": self._now(), "pos": self._next_attachment_pos(card_id)}
-            self.state["cards"][card_id]["attachments"].append(attachment)
+            card = self.state["cards"][card_id]
+            card["attachments"].append(attachment)
             self.contents[att_id] = (content, mime_type)
+            self._record_action(card, "addAttachmentToCard", by,
+                                {"attachment": {"id": att_id, "name": att_name, "url": attachment["url"]}})
             return attachment
 
     def remove_attachment(self, card_id: str, att_id: str) -> None:
         with self.lock:
             card = self.state["cards"][card_id]
+            removed = next((a for a in card["attachments"] if a["id"] == att_id), None)
             card["attachments"] = [a for a in card["attachments"] if a["id"] != att_id]
             self.contents.pop(att_id, None)
+            if removed is not None:
+                self._record_action(card, "deleteAttachmentFromCard", self.owner["id"],
+                                    {"attachment": {"id": att_id, "name": removed.get("name", "")}})
 
     def redirect_download(self, att_id: str, location: str) -> None:
         with self.lock:
@@ -345,8 +385,10 @@ class FakeTrello:
     def user_rename(self, card_id: str, name: str) -> dict:
         with self.lock:
             card = self.state["cards"][card_id]
+            old_name = card["name"]
             card["name"] = name
             card["dateLastActivity"] = self._now()
+            self._record_action(card, "updateCard", self.owner["id"], {"old": {"name": old_name}})
             return card
 
     def user_tick_check_item(self, card_id: str, item_id: str, ticked: bool = True, member_id: str = None) -> None:
@@ -363,15 +405,21 @@ class FakeTrello:
 
     def user_label(self, card_id: str, label_id: str, add: bool = True) -> None:
         with self.lock:
-            labels = self.state["cards"][card_id]["idLabels"]
+            card = self.state["cards"][card_id]
+            labels = card["idLabels"]
             if add and label_id not in labels:
                 labels.append(label_id)
+                self._record_action(card, "addLabelToCard", self.owner["id"], {"idLabel": label_id})
             elif not add and label_id in labels:
                 labels.remove(label_id)
+                self._record_action(card, "removeLabelFromCard", self.owner["id"], {"idLabel": label_id})
 
     def user_archive(self, card_id: str) -> None:
         with self.lock:
-            self.state["cards"][card_id]["closed"] = True
+            card = self.state["cards"][card_id]
+            old_closed = card["closed"]
+            card["closed"] = True
+            self._record_action(card, "updateCard", self.owner["id"], {"old": {"closed": old_closed}})
 
     def user_delete(self, card_id: str) -> None:
         with self.lock:
@@ -455,10 +503,12 @@ class FakeTrello:
                     fake.request_params.append((method, parsed.path, dict(params)))
                     fake.auth_log.append((method, parsed.path, bool(auth)))
                     fault = None
+                    retry_after = _UNSET
                     for entry in fake.faults:
                         if entry[3] > 0 and entry[0] == method and entry[1].search(parsed.path):
                             entry[3] -= 1
                             fault = entry[2]
+                            retry_after = entry[4] if len(entry) > 4 else _UNSET
                             break
                     redirect = next((r[2] for r in fake.redirects if r[0] == method and r[1].search(parsed.path)), None)
                 if redirect is not None:
@@ -477,7 +527,11 @@ class FakeTrello:
                 if fault == "too_many_lists_json":
                     return self._send(403, {"message": "Board has too many lists", "error": "BOARD_TOO_MANY_LISTS"})
                 if fault in ("500", "503", "429"):
-                    headers = {"Retry-After": "1"} if fault == "429" else {}
+                    headers = {}
+                    if fault == "429":
+                        value = "1" if retry_after is _UNSET else retry_after
+                        if value is not None:
+                            headers["Retry-After"] = str(value)
                     return self._send(int(fault), {"message": "injected"}, headers)
                 if fault == "404":  # a hostile server echoing the credential in its error body
                     return self._send(404, {"message": "not found", "echo": auth})
@@ -644,6 +698,10 @@ class FakeTrello:
                     if self.board_memberships == "refuse":
                         return 400, "invalid value for memberships"
                     out["memberships"] = self._memberships_out(board)
+                if p.get("pluginData") == "true" and self.board_plugin_data != "ignore":
+                    if self.board_plugin_data == "refuse":
+                        return 400, "invalid value for pluginData"
+                    out["pluginData"] = copy.deepcopy(board.get("pluginData", []))
                 if p.get("labels"):
                     limit = int(p.get("labels_limit", 50))
                     out["labels"] = [{k: l[k] for k in ("id", "name", "color")}
@@ -669,6 +727,21 @@ class FakeTrello:
                 for card_id in ids:
                     rows += [a for a in st.get("card_actions", {}).get(card_id, [])
                              if a["type"] == "updateCheckItemStateOnCard"]
+                return self._action_page(rows, p)
+            if len(parts) == 3 and parts[2] == "actions" and method == "GET" and p.get("filter") == "all":
+                if self.refuse_board_user_activity:
+                    return 400, "invalid value for filter"
+                ids = {c["id"] for c in st["cards"].values() if c["idBoard"] == board["id"]}
+                rows = [c for c in st["comments"].values() if c["data"]["card"]["id"] in ids]
+                for card_id in ids:
+                    rows += list(st.get("card_actions", {}).get(card_id, []))
+                    rows += list(st.get("member_actions", {}).get(card_id, []))
+                for card_id, c in st.get("creations", {}).items():
+                    if c.get("board") == board["id"]:
+                        by = c.get("by") or self.owner["id"]
+                        rows.append({"id": c.get("id") or card_id, "type": "createCard", "idMemberCreator": by,
+                                     "date": c["date"], "data": {"card": {"id": card_id}, "list": {"id": c["list"]}},
+                                     "memberCreator": {"id": by, "username": self.members.get(by, {}).get("username", "")}})
                 return self._action_page(rows, p)
             if len(parts) == 3 and parts[2] == "actions" and method == "GET" and p.get("filter") == "createCard":
                 # the creation stays after the card is archived or deleted (Inspector T§3)

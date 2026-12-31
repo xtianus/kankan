@@ -1,4 +1,4 @@
-# Turbo mode — technical specification (not implemented)
+# Turbo mode — technical specification
 
 Implements [turbo-mode F](turbo-mode_spec_functional.md). It builds on [global-pause T](global-pause_spec_technical.md), [usage-reserve T](usage-reserve_spec_technical.md), [fast-poll T](fast-poll_spec_technical.md), [board-reads T](board-reads_spec_technical.md) and [trello-power-up T](trello-power-up_spec_technical.md), and changes [operations T§2.5](workflowops_spec_technical.md#25-workflow-customization), [operations T§6](workflowops_spec_technical.md#6-board-reader), [operations T§9.1](workflowops_spec_technical.md#91-kankan-status) and [agents T§6.2](workflowagents_spec_technical.md#62-the-dispatch-cycle).
 

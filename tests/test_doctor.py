@@ -1538,3 +1538,42 @@ def test_doctor_explains_the_usage_reserve_on_an_upgraded_board(project, fake_tr
         text = path.read_text()
         assert "#usage_limits=claude: 80, codex: 80, devin: 80\n" in text
         assert "#usage_reserve_short_minutes=30\n" in text and "Percentage of its usage allowance" in text
+
+
+def test_doctor_updates_the_turbo_description_and_leaves_it_in_report_only_mode(project, fake_trello):
+    """turbo-mode F§3, T§7: `doctor` updates an outdated `Global Commands` description with the turbo wording, and
+    changes nothing in report-only mode."""
+    card = fake_trello.add_card(project.cfg.lists["kankan"], "Global Commands")
+    card["desc"] = "It takes effect within about half a minute, while kankan is running."
+    checks = doctor.run(project.paths.repo, fix=False, online=True)
+    [check] = by_name(checks, "global-commands-card")
+    assert check.status == doctor.WARN and check.detail == messages.GLOBAL_CARD_OUTDATED
+    assert card["desc"] == "It takes effect within about half a minute, while kankan is running."
+    checks = doctor.run(project.paths.repo, fix=True, online=True)
+    [check] = by_name(checks, "global-commands-card")
+    assert check.status == doctor.FIXED and check.detail == messages.GLOBAL_CARD_UPDATED
+    assert card["desc"] == messages.GLOBAL_DESC
+    assert "within one polling cycle" in card["desc"] and "within about half a minute" not in card["desc"]
+    assert "Enable turbo mode 🟢" in card["desc"] and "Enable turbo mode 🔴" in card["desc"]
+
+
+def test_doctor_reports_invalid_turbo_settings(project):
+    """turbo-mode F§2, T§1: invalid `turbo_mode` and `turbo_idle_minutes` fall back to their defaults and are
+    reported by `doctor`."""
+    path = project.main_checkout / tune.TUNE_DIR / tune.LOCAL_FILE
+    tune.write_value(path, "turbo_mode", "maybe")
+    tune.write_value(path, "turbo_idle_minutes", "-5")
+    checks = doctor.run(project.paths.repo, fix=False, online=False)
+    problems = by_name(checks, "settings")
+    assert [check.status for check in problems] == [doctor.MANUAL, doctor.MANUAL]
+    detail = "\n".join(check.detail for check in problems)
+    assert "`turbo_mode` is `maybe`" in detail and "`turbo_idle_minutes` is `-5`" in detail
+
+
+def test_doctor_reports_malformed_turbo_state(project):
+    """turbo-mode T§2: `turbo.json` is one of the state files `doctor` checks."""
+    path = project.paths.kankan_dir / "turbo.json"
+    path.write_text("{")
+    assert path in doctor._state_files(project.paths)
+    checks = doctor.run(project.paths.repo, fix=False, online=False)
+    assert any("turbo.json" in check.detail for check in checks)

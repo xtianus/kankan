@@ -244,6 +244,8 @@ TUNE_DESCRIPTIONS = {
     "settings_poll_seconds": "Seconds between polls of the setting cards.",
     "fast_poll_seconds": "Seconds between checks of a setting or control card while its fast-poll window is open.",
     "fast_window_seconds": "Seconds after kankan noticed the last activity at which a fast-poll window closes; 0 turns the window off.",
+    "turbo_mode": "Allow turbo mode on this board, reducing the four board polling intervals to one third (rounded down, minimum 1 second) while active; `no` turns turbo mode off even on an existing board.",
+    "turbo_idle_minutes": "Minutes of user inactivity on the board after which turbo mode pauses; 0 turns inactivity pausing off.",
     "trello_timeout": "Seconds before a request to Trello times out (decimal).",
     "alert_min_interval_minutes": "Minutes between two alerts of the same kind; 0 posts every occurrence.",
     "attachment_max_bytes": "Largest attachment kankan downloads for an agent, in bytes; a larger file is not downloaded.",
@@ -660,8 +662,14 @@ ALERTS_CARD_OUTDATED = "Alerts card outdated"
 
 # ---------------------------------------------------------------------- the `Global Commands` card (global-pause F§2)
 
-GLOBAL_DESC = ("Tick an item of the `Commands` checklist to give a command to kankan. It takes effect within about half "
-               "a minute, while kankan is running.\n\n"
+GLOBAL_DESC = ("Tick an item of the `Commands` checklist to give a command to kankan. It takes effect within one "
+               "polling cycle, while kankan is running.\n\n"
+               "`Enable turbo mode 🟢` / `Enable turbo mode 🔴`: reduces the board polling intervals to one third "
+               "(rounded down, minimum 1 second) while active. `🟢` means turbo mode is currently active; `🔴` means "
+               "it is off or paused for inactivity. While ticked, it pauses automatically after user inactivity on the "
+               "board (`turbo_idle_minutes`) and resumes on the next user interaction. If Trello returns a rate limit "
+               "(HTTP 429), kankan disables turbo mode automatically, unticks the item, and posts a comment here with "
+               "the reason.\n\n"
                "`pause <harness>`: the harness takes no new card and is not used for team reviews, partners or "
                "inspections, until you remove the tick. Work already started goes on to its end.\n\n"
                "`pause <harness> until … reset`: the same, but kankan removes the tick at the time shown, when that "
@@ -687,6 +695,19 @@ STATUS_RESERVE = "Usage reserve: {harnesses}"
 STATUS_RESERVE_ITEM = "{harness} above {limit}%"
 STATUS_RESERVE_HOLDS = "{harness} above {limit}% (in force)"
 STATUS_RESERVE_UNTIL = "{harness} above {limit}% (in force until {until})"
+# turbo-mode F§5, F§7, T§6.3, T§7: comments on `Global Commands` and the line of `kankan status`
+TURBO_RATE_LIMIT_COMMENT = (
+    "kankan: turbo mode was automatically disabled because Trello returned a rate limit (HTTP 429) on "
+    "`{method} {path}` at {at}{retry_after_note}. Turbo mode stays off until you tick `Enable turbo mode` again. "
+    "If this happens often, leave it off or set `turbo_mode=no` in `kankan.tune/config.local.properties`.")
+TURBO_RATE_LIMIT_RETRY_AFTER = " (Trello requested waiting {seconds} s via `Retry-After`)"
+TURBO_CEILING_COMMENT = "kankan: `Enable turbo mode` was unticked because `turbo_mode=no` is set in `{file}`."
+STATUS_TURBO_ON = "Turbo: on"
+STATUS_TURBO_ON_IDLE = "Turbo: on (pauses in {remaining}m if idle)"
+STATUS_TURBO_PAUSED = "Turbo: paused (idle for {elapsed}m)"
+STATUS_TURBO_OFF_RATE_LIMIT = "Turbo: off (disabled by Trello rate limit at {at})"
+STATUS_TURBO_OFF = "Turbo: off"
+STATUS_TURBO_OFF_CONFIG = "Turbo: off (disabled by turbo_mode=no in {file})"
 
 
 def local_time(when: float) -> str:

@@ -692,3 +692,27 @@ def test_init_without_terminal_does_not_explain_release(git_repo, env):
     run(git_repo, board, interactive=False, said=said)
     assert not any("kankan release" in line for line in said)
 
+
+def test_init_creates_global_commands_with_the_turbo_description_and_no_items(git_repo, env):
+    """turbo-mode F§3, T§7: `init` creates `Global Commands` with the updated description and no checklist items."""
+    fake, board = env
+    cfg, _, _ = run(git_repo, board)
+    [card] = [c for c in fake.state["cards"].values() if c["idList"] == cfg.lists["kankan"]
+              and c["name"] == "Global Commands"]
+    assert card["desc"] == messages.GLOBAL_DESC
+    assert "within one polling cycle" in card["desc"] and "within about half a minute" not in card["desc"]
+    assert "Enable turbo mode 🟢" in card["desc"] and "Enable turbo mode 🔴" in card["desc"]
+    assert not [c for c in fake.state["checklists"].values() if c["idCard"] == card["id"]]
+
+
+def test_init_does_not_disable_turbo_on_a_429_during_board_setup(git_repo, env, virtual_time):
+    """turbo-mode T§4.2: a 429 during step 13 board setup does not disable turbo mode."""
+    fake, board = env
+    fake.inject("POST", "^/1/cards$", "429", times=1)
+    cfg, _, _ = run(git_repo, board)
+    paths = discover(git_repo)
+    assert not (paths.kankan_dir / "turbo.json").exists()
+    from kankan import turbo
+    assert turbo.is_active(Project.open(git_repo))
+    assert kankan_cards(fake, cfg) == ["Alerts", "Global Commands", "Instructions"]
+

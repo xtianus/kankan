@@ -937,3 +937,29 @@ def test_status_has_no_reserve_line_without_a_reserve_on(project, monkeypatch):
     cache_reading(project, "claude", window("5h", 90))
     assert diag.status(project)["usage_reserve"] == []
     assert reserve_line(project) is None
+
+
+# ---------------------------------------------------------------------- turbo mode (turbo-mode F§7, T§7)
+
+def test_status_shows_the_turbo_line_after_paused_and_reserve_and_before_usage(project, monkeypatch):
+    """turbo-mode F§7, T§7: `turbo` in the data, and the `Turbo:` line after `Paused:`/`Usage reserve:` and before
+    `Usage:`."""
+    serve(monkeypatch, "claude")
+    cache_reading(project, "claude", window("5h", 90, int(clock.now().timestamp()) + 7200))
+    data = diag.status(project)
+    assert "turbo" in data and data["turbo"]["state"] == "on" and data["turbo"]["active"] is True
+    lines = diag.status_text(data).splitlines()
+    turbo_line = messages.STATUS_TURBO_ON_IDLE.format(remaining=30)
+    assert turbo_line in lines and lines.index(turbo_line) < lines.index(messages.STATUS_USAGE)
+
+    globalcommands.save(project.paths, {"devin": {"always": {"until": None, "name": None}}})
+    pauses = json.loads(globalcommands.state_path(project.paths).read_text())["pauses"]
+    atomic_write_json(globalcommands.state_path(project.paths), {"pauses": pauses, "reserves": ["claude"]})
+    lines = diag.status_text(diag.status(project)).splitlines()
+    reserve = next(line for line in lines if line.startswith("Usage reserve:"))
+    assert lines.index("Paused: devin") < lines.index(reserve) < lines.index(turbo_line) \
+        < lines.index(messages.STATUS_USAGE)
+
+    atomic_write_json(globalcommands.state_path(project.paths), {"pauses": pauses, "reserves": []})
+    lines = diag.status_text(diag.status(project)).splitlines()
+    assert lines.index("Paused: devin") < lines.index(turbo_line) < lines.index(messages.STATUS_USAGE)

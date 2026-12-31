@@ -9,6 +9,7 @@ import pytest
 from kankan import auditlog, boardsettings, clock, globalcommands as gc, tune, usage
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
+from kankan.trello import CheckItem
 from tests.helpers import bind_project
 
 
@@ -85,8 +86,9 @@ def test_creation_position(env, placement):
         assert made["pos"] == alerts["pos"] + 65536
     else:
         assert made["pos"] < after["pos"]
-    assert [i.name.split(" until ")[0] for i in items(env)] == ["pause claude"] * 3 \
-        + ["reserve claude usage above 80%"] + ["pause devin"] * 2 + ["reserve devin usage above 80%"]
+    assert [i.name.split(" until ")[0] for i in items(env)] == ["Enable turbo mode 🟢"] \
+        + ["pause claude"] * 3 + ["reserve claude usage above 80%"] + ["pause devin"] * 2 \
+        + ["reserve devin usage above 80%"]
 
 
 def test_tick_untick_and_idempotent_writes(env):
@@ -301,9 +303,39 @@ def test_missing_items_are_inserted_in_order(env):
     project.trello.delete_check_item(checklist.id, target.id, card_id=current.id)
     run(env)
     found = items(env)
-    assert [gc.parse(i.name, {"claude", "devin"}).window for i in found] == [
+    assert found[0].name == "Enable turbo mode 🟢"
+    assert [gc.parse(i.name, {"claude", "devin"}).window for i in found[1:]] == [
         "always", "short", "week", "reserve", "always", "short", "reserve"]
     assert [i.pos for i in found] == sorted(i.pos for i in found)
+    assert item(env, "pause claude until 5h").pos > found[0].pos
+
+
+def test_turbo_item_is_created_first_and_missing_pause_items_go_below_it(env):
+    """turbo-mode F§3, T§6.1: `Enable turbo mode 🟢` is created first in `Commands`, ahead of the `pause` and
+    `reserve` items, and a missing pause item is inserted below it."""
+    run(env)
+    found = items(env)
+    assert found[0].name == "Enable turbo mode 🟢" and found[0].state == "complete"
+    assert all(i.pos > found[0].pos for i in found[1:])
+    project = env[0]
+    current = project.board.card(card(env)["id"], LIVE)
+    checklist = next(c for c in current.checklists if c.name == "Commands")
+    project.trello.delete_check_item(checklist.id, item(env, "pause claude until 5h").id, card_id=current.id)
+    run(env)
+    after = items(env)
+    assert after[0].id == found[0].id and after[0].name == "Enable turbo mode 🟢"
+    assert item(env, "pause claude until 5h").pos > after[0].pos
+    assert [i.pos for i in after] == sorted(i.pos for i in after)
+
+
+def test_position_for_turbo_key_handles_nonpositive_top():
+    """turbo-mode T§6.1: a missing `TURBO_KEY` placed before an item at position <= 0 goes below it by `_STEP`."""
+    harnesses = {"claude"}
+    order = [gc.Wanted(gc.TURBO_KEY, "Enable turbo mode 🟢", True),
+             *gc.wanted(harnesses, harnesses, {}, {}, 0.0, {}, set())]
+    for top in (0.0, -16384.0):
+        items = [CheckItem("a", "pause claude", "incomplete", top)]
+        assert gc._position(items, order, gc.TURBO_KEY, harnesses) == top - gc._STEP
 
 
 def test_first_checklist_receives_missing_items_and_unknown_commands_stay(env):
@@ -572,8 +604,9 @@ def test_an_upgraded_card_gets_one_unticked_reserve_item_for_each_readable_harne
                                   "reserve devin usage above 80%": "incomplete"}
     assert reserves(env) == set() and gc.paused(env[0]) == {"claude": None}
     names = [i.name.split(" until ")[0] for i in items(env)]
-    assert names == ["pause claude", "pause claude", "pause claude", "reserve claude usage above 80%",
-                     "pause codex", "pause devin", "pause devin", "reserve devin usage above 80%"]
+    assert names == ["Enable turbo mode 🟢", "pause claude", "pause claude", "pause claude",
+                     "reserve claude usage above 80%", "pause codex", "pause devin", "pause devin",
+                     "reserve devin usage above 80%"]
     assert [i.pos for i in items(env)] == sorted(i.pos for i in items(env))
 
 
@@ -733,8 +766,8 @@ def test_untick_of_a_harness_not_offered_ends_its_reserve(env, monkeypatch):
 def test_a_reserve_item_follows_the_last_pause_item_without_a_week_item(env):
     run(env)
     names = [i.name.split(" until ")[0] for i in items(env)]
-    assert names == ["pause claude"] * 3 + ["reserve claude usage above 80%"] + ["pause devin"] * 2 \
-        + ["reserve devin usage above 80%"]
+    assert names == ["Enable turbo mode 🟢"] + ["pause claude"] * 3 + ["reserve claude usage above 80%"] \
+        + ["pause devin"] * 2 + ["reserve devin usage above 80%"]
 
 
 def test_log_of_a_reserve_on_and_off(env):

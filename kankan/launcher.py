@@ -26,6 +26,7 @@ from typing import Any, Callable, Dict, List, NoReturn, Optional, Set
 
 from kankan import build, clock, devindelivery, fastpoll, fastpoll_titles, faults, partners, procutil
 from kankan.agentstatus import Event, OscChannel, match
+from kankan import turbo
 from kankan.boardreader import LIVE, max_age
 from kankan.config import atomic_write_json, check_registry, project_lock
 from kankan.errors import KankanError, Status
@@ -221,7 +222,7 @@ class Launcher:
         return self.task
 
     def setting(self, key: str) -> Any:
-        return self.project.settings.get(key)
+        return turbo.poll_interval(self.project, key) if key in turbo.POLL_KEYS else self.project.settings.get(key)
 
     def attribution(self, detail: str, task: Optional[Dict[str, Any]] = None) -> Any:
         """The Inspector's failure-time attribution of an ``Error`` this launcher reports (inspector T§1): the failing

@@ -506,3 +506,18 @@ def test_comments_alone_by_short_link_answered_without_comments_reads_m2_once(en
     comments(fake, card, 2)
     fake.nested_comments = "ignore"
     assert _comments_alone(reader, card["shortLink"], how) == 2 and fake.request_count == 2
+
+
+def test_board_user_activity_reads_live_with_since_limit_and_refusal(env):
+    fake, _, reader, board, card = env
+    first = fake.user_comment(card["id"], "one")
+    second = fake.user_comment(card["id"], "two")
+    all_actions = reader.board_user_activity(None, limit=10)
+    assert not all_actions.refused and all_actions.actions[0].id == second["id"]
+    after = reader.board_user_activity(first["date"], limit=1)
+    assert [a.id for a in after.actions] == [second["id"]]
+    assert fake.request_params[-1][2]["filter"] == "all"
+    assert not (reader.state_dir / "board-cache" / "board.json").exists()
+    fake.refuse_board_user_activity = True
+    refused = reader.board_user_activity(None)
+    assert refused.refused and refused.actions == []

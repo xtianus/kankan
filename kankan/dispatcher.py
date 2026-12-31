@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, NamedTuple, Optional, Sequence, Union
 
 from kankan import agentreports, attachments, build, clock, faults, gitutil, inspector_dispatch, inspector_publish, procutil
+from kankan import turbo
 from kankan.boardreader import LIVE, max_age
 from kankan.config import Paths, atomic_write_json, file_lock, project_lock, read_json
 from kankan.errors import KankanError, Status
@@ -547,8 +548,8 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
     adapters = boardsettings.adapters_for(project)
     harnesses = sorted(adapters)
     offered = [agent_type.name for harness in harnesses for agent_type in offered_types(adapters[harness])]
-    wait = max_age(project.settings.get("wait_poll_seconds"))
-    members = notify.input_members(project, max_age(project.settings.get("poll_seconds")))
+    wait = max_age(turbo.poll_interval(project, "wait_poll_seconds"))
+    members = notify.input_members(project, max_age(turbo.poll_interval(project, "poll_seconds")))
     cfg = project.cfg
 
     def label_type(name: str) -> Optional[AgentType]:
@@ -1039,7 +1040,7 @@ class Cycle:
 
     def refresh(self, live: bool = False) -> None:
         """Read the board (``poll_seconds`` freshness, or live) and every record again."""
-        self.snapshot = self.project.board.snapshot(LIVE if live else max_age(self.project.settings.get("poll_seconds")))
+        self.snapshot = self.project.board.snapshot(LIVE if live else max_age(turbo.poll_interval(self.project, "poll_seconds")))
         config.check_registry(self.project.cfg, self.snapshot.desc)
         self.raw = cards.parse_records(self.project)
         self.records = workflow.parse_records(self.raw)[0]
@@ -1271,7 +1272,7 @@ def _normalization(cycle: Cycle) -> None:
 
 
 def _unheld(cycle: Cycle) -> None:
-    members = notify.input_members(cycle.project, max_age(cycle.project.settings.get("poll_seconds")))
+    members = notify.input_members(cycle.project, max_age(turbo.poll_interval(cycle.project, "poll_seconds")))
     cycle.report.unheld = unheld.Unheld(cycle.project, cycle.actor, cycle.snapshot, cycle.records, members).run()
     if cycle.report.unheld:
         cycle.refresh()
@@ -2121,19 +2122,24 @@ def wait_next_cycle(project: Project, actor: cards.DispatcherActor, report: Opti
     """Wait ``wait_poll_seconds`` for the next cycle, running the fast steps, until a stop request or until the
     readings the last cycle asked for have ended (``readings_ended``). ``next_title`` spaces the extra fast steps of
     title work that stays due, across waits; returns its new value."""
-    deadline = clock.monotonic() + project.settings.get("wait_poll_seconds")
-    next_fast = clock.monotonic() + project.settings.get("fast_poll_seconds")
-    while clock.monotonic() < deadline and not dispatcherstate.load(project.paths).stop_requested \
-            and not readings_ended(project, report):
+    started = clock.monotonic()
+    fast_started = started
+    while True:
+        deadline = started + turbo.poll_interval(project, "wait_poll_seconds")
+        if clock.monotonic() >= deadline or dispatcherstate.load(project.paths).stop_requested \
+                or readings_ended(project, report):
+            break
         clock.sleep(min(1.0, max(0.0, deadline - clock.monotonic())))
         now = clock.monotonic()
+        deadline = started + turbo.poll_interval(project, "wait_poll_seconds")
+        fast_due = fast_started + turbo.poll_interval(project, "fast_poll_seconds")
         # fast-poll-indicator T§3: a final window's expiry or a retry does not wait for the next fast step
         due_at = fastpoll_titles.next_due_at(project)
         title_due = due_at is not None and due_at <= time.time() and now >= next_title
-        if title_due or (now >= next_fast and now < deadline):
-            next_fast = now + project.settings.get("fast_poll_seconds")
+        if title_due or (now >= fast_due and now < deadline):
+            fast_started = now
             if title_due:
-                next_title = next_fast
+                next_title = now + turbo.poll_interval(project, "fast_poll_seconds")
             _fast_step(project, actor)
     return next_title
 

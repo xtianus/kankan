@@ -14,6 +14,7 @@ from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
 from kankan import gitutil
+from kankan import turbo
 from kankan.boardreader import LIVE, max_age
 from kankan.config import project_lock
 from kankan.errors import KankanError, Status
@@ -95,7 +96,7 @@ def dependencies(project: Project, snapshot: Snapshot, card: Card, *,
     """Evaluate the live source card and its targets outside the project lock."""
     if context is None:
         records, _ = workflow.parse_records(cards.parse_records(project))
-        members = notify.input_members(project, max_age(project.settings.get("poll_seconds")))
+        members = notify.input_members(project, max_age(turbo.poll_interval(project, "poll_seconds")))
         context = workflow.Context(project, snapshot, records, members=members,
                                    control_cards=controlcards.card_ids(project.paths))
     record = context.records.get(card.id)

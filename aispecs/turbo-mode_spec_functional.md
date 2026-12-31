@@ -1,6 +1,6 @@
-# Turbo mode — functional specification (not implemented)
+# Turbo mode — functional specification
 
-Card [`U2hD3ZtS`](https://trello.com/c/U2hD3ZtS). The companion technical specification (`turbo-mode_spec_technical.md`) follows once this functional specification is approved.
+Card [`U2hD3ZtS`](https://trello.com/c/U2hD3ZtS). Companion technical specification: [turbo-mode_spec_technical.md](turbo-mode_spec_technical.md).
 
 ## 1. Purpose and scope
 

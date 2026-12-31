@@ -674,6 +674,7 @@ def init(cwd: Union[str, Path], url: Optional[str], credentials: Optional[Path] 
     from kankan import settings_setup
     from kankan.project import Project
     project = Project.open(paths.repo)
+    project.trello.on_rate_limit = None
     for done in (settings_setup.ensure_instructions_card(project, write=True),
                  settings_setup.ensure_alerts_card(project, write=True),
                  settings_setup.ensure_global_card(project, write=True)):
