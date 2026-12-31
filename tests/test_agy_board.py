@@ -539,10 +539,17 @@ def test_agy3p_with_its_own_missing_command_is_reported_as_not_installed(
     assert not [c for c in comments if "offers no Claude or GPT model" in c]
 
 
-def test_an_invalid_family_list_does_not_show_agy3p_to_a_gemini_only_account(agent_path, isolated_home):
+@pytest.mark.parametrize("changed", ["agy", "agy3p"])
+@pytest.mark.parametrize("families", ["gemini", [123], ["Gemini"]])
+def test_an_invalid_family_list_neither_shows_nor_hides_agy3p(agent_path, isolated_home, families, changed):
+    """T§2: the shipped list says whether `agy3p` is known, and the error is the one of the list."""
     enable_agy(agent_path, catalog=GEMINI_ONLY)
-    override(isolated_home, {"agy": {"model_families": "gemini"}})
+    override(isolated_home, {changed: {"model_families": families}})
     assert "agy3p" not in adapters.adapter_types(None)
+    enable_agy(agent_path)
+    assert "agy3p" in adapters.adapter_types(None) and adapters.absent_reason(None, "agy3p") is None
+    with pytest.raises(KankanError, match="model_families must be a list"):
+        adapters.load_adapter(None, "agy3p")
 
 
 @pytest.mark.parametrize("harness", ["agy", "agy3p"])

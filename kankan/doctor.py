@@ -146,7 +146,10 @@ def check_harnesses(main_checkout: Optional[Path], configured: Optional[Collecti
             found(Check(f"adapter:{harness}", MANUAL, messages.DOCTOR_ADAPTER_INVALID.format(
                 error=err.message, files=", ".join(files) or messages.DOCTOR_ADAPTER_SHIPPED),
                 messages.DOCTOR_FIX_ADAPTER.format(files=", ".join(files) or messages.DOCTOR_ADAPTER_SHIPPED)))
-            continue
+            try:  # an invalid name stops this harness only: what its program shares is still checked
+                adapter = adapters.load_adapter(main_checkout, harness, names=False)
+            except KankanError:
+                continue
         if adapters.program(harness) != harness:
             continue
         where = shutil.which(adapter.command[0]) if adapter.command else None

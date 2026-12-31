@@ -408,9 +408,14 @@ def _has_models(harness: str, entry: Mapping[str, Any]) -> bool:
     if harness not in _parents():
         return True
     families = entry.get("model_families", [])
-    if not isinstance(families, list):
-        return False  # invalid: no model can be told to be of its group
+    if not _valid_families(families):  # the shipped list decides; ``load_adapter`` then reports the invalid one
+        families = _merged([])[harness].get("model_families", [])
     return any(_in_families(families, True, uid) for uid in _catalog_uids(harness) or ())
+
+
+def _valid_families(families: object) -> bool:
+    return isinstance(families, list) and all(
+        isinstance(word, str) and re.fullmatch(r"[a-z0-9]+", word) for word in families)
 
 
 def _in_families(families: Collection[object], inherits: bool, uid: str) -> bool:
@@ -703,8 +708,7 @@ def _check_group(adapter: Adapter) -> None:
     """agy-quota-groups T§2: ``quota_group`` a string, ``model_families`` lowercase words."""
     if not isinstance(adapter.quota_group, str):
         raise ValueError("quota_group must be a string")
-    if not isinstance(adapter.model_families, list) or not all(
-            isinstance(word, str) and re.fullmatch(r"[a-z0-9]+", word) for word in adapter.model_families):
+    if not _valid_families(adapter.model_families):
         raise ValueError("model_families must be a list of lowercase words")
 
 
