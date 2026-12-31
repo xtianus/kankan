@@ -1910,6 +1910,29 @@ def test_gemini_only_account_hides_agy3p_until_catalog_gains_a_model(agent_path)
     assert "agy3p" in adapter_types(None)
 
 
+@pytest.mark.parametrize("parent, child, missing", [
+    ("missing-agy", sys.executable, "missing-agy"),
+    ("missing-agy", "missing-agy3p", "missing-agy"),
+    (sys.executable, "missing-agy3p", "missing-agy3p"),
+])
+def test_agy3p_needs_both_commands(isolated_home, agent_path, parent, child, missing):
+    from types import SimpleNamespace
+    from kankan import boardsettings
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    full_access = "--dangerously-skip-permissions"
+    _add_user_override(isolated_home, {"agy": {"command": [parent, full_access]},
+                                       "agy3p": {"command": [child, full_access]}})
+
+    assert "agy3p" not in adapter_types(None)
+    assert "agy3p" in adapter_types(None, installed_only=False)
+    # whichever command is missing, the models are not what is missing
+    assert not adapters.lacks_models(None, "agy3p")
+    assert adapters.absent_reason(None, "agy3p") == "the agy3p harness is not installed"
+    assert boardsettings._program(SimpleNamespace(main_checkout=None), "agy3p") == missing
+
+
 @pytest.mark.parametrize("catalog, expected", [
     ("uninstalled", "the agy3p harness is not installed"),
     (None, "agy's catalog has not been read yet"),

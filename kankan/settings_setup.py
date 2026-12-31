@@ -284,8 +284,8 @@ def _sync_checklist(project: Project, card_id: str, checklist: Checklist, tree: 
     the unticked switch alone; a complete path whose type is no longer offered is replaced by the path of the value in
     force when still offered, otherwise the seed's, and commented without mentions (the new path's items are ticked
     before the old ones are deleted, so an interrupted run resumes); a type that another harness of the program offers
-    now (``moved_type`` in ``adapters``) is told so instead, also when no value is left to write (agy-quota-groups
-    T§4); an incomplete or empty one is brought to its
+    now (``moved_type`` in ``adapters``) is told so before rewriting, also when no value is left to write
+    (agy-quota-groups T§4); an incomplete or empty one is brought to its
     layout, which drops withdrawn options and shows new ones. A flat checklist is left to the tree step (T§6) and an
     invalid one alone. Returns the reports and what was written."""
     offered = tree.offered
@@ -333,19 +333,21 @@ def _sync_checklist(project: Project, card_id: str, checklist: Checklist, tree: 
     target = seed if use_seed and seed in offered else (current if not use_seed else None)
     ops = settingtree.edits(checklist.items, boardsettings.tree_layout(harness, tree, target or boardsettings.OPEN),
                             tick_path=True)
-    boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
-    if target is not None:
-        boardsettings.remember_path(project, card_id, checklist.name, target,
-                                    [item for _, item in tree.path_of(target)])
     moved = moved_type(withdrawn, adapters)
     if moved is not None:
         text = messages.SETTINGS_MOVED.format(harness=harness, withdrawn=withdrawn, new=moved.name,
                                               other=moved.harness)
-    elif target is None:  # neither is offered: the first level leaves the choice to the user
+        project.trello.comment_once(card_id, text, f"retick-{card_id}-{checklist.id}-{boardconfig.name_hash(withdrawn)}")
+    boardsettings.apply_tree_ops(project, card_id, checklist.id, ops)
+    if target is not None:
+        boardsettings.remember_path(project, card_id, checklist.name, target,
+                                    [item for _, item in tree.path_of(target)])
+    if moved is not None:
+        return [text], "path"
+    if target is None:  # neither is offered: the first level leaves the choice to the user
         return [], "path" if ops else "none"
-    else:
-        template = messages.SETTINGS_RETICKED_SEED if use_seed else messages.SETTINGS_RETICKED
-        text = template.format(harness=harness, withdrawn=withdrawn, target=target)
+    template = messages.SETTINGS_RETICKED_SEED if use_seed else messages.SETTINGS_RETICKED
+    text = template.format(harness=harness, withdrawn=withdrawn, target=target)
     project.trello.comment_once(card_id, text, f"retick-{card_id}-{checklist.id}-{boardconfig.name_hash(withdrawn)}")
     return [text], "path"
 

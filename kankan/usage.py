@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional
 
 from kankan import clock
-from kankan.adapters import DEVIN_USAGE_ROW, Adapter, adapter_types, installed, parse_resume, program
+from kankan.adapters import (DEVIN_USAGE_ROW, Adapter, adapter_types, installed, parse_resume, program,
+                             shipped_sandbox)
 from kankan.config_io import atomic_write_json, file_lock
 from kankan.errors import KankanError
 from kankan.tmux import Tmux
@@ -473,10 +474,14 @@ def _skipped() -> bool:
 
 def cache_key(adapter: Adapter) -> str:
     """The harness's program, its ``usage`` object and the value of its home variable: harnesses of one program share
-    an entry and a reading (agy-quota-groups T§5)."""
+    an entry and a reading (agy-quota-groups T§5). The ``files`` and ``from`` of the reading's private home count too
+    when a configuration changes them from the shipped ones, so the other keys stay those of earlier versions."""
     variable = adapter.model_check_home.get("env")
-    return hashlib.sha256(json.dumps([program(adapter.type), adapter.usage, os.environ.get(variable) if variable else None],
-                                     sort_keys=True).encode()).hexdigest()
+    data: list[object] = [program(adapter.type), adapter.usage, os.environ.get(variable) if variable else None]
+    sandbox = tuple(adapter.model_check_home.get("files", [])), adapter.model_check_home.get("from")
+    if sandbox != shipped_sandbox(adapter.type):
+        data.append(sandbox)
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
 def _load() -> dict[str, Any]:

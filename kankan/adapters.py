@@ -276,6 +276,13 @@ def _parents() -> dict[str, str]:
             if isinstance(entry, dict) and "based_on" in entry}
 
 
+@lru_cache(maxsize=None)
+def shipped_sandbox(harness: str) -> tuple[tuple[str, ...], str | None]:
+    """The ``files`` and ``from`` of the ``model_check_home`` that ``harness`` has as shipped, after inheritance."""
+    home = _merged([]).get(harness, {}).get("model_check_home", {})
+    return tuple(home.get("files", [])), home.get("from")
+
+
 def program(harness: str) -> str:
     """The program of ``harness`` (agy-quota-groups T§1), named as the harness that defines it: what is installed,
     signed in and keeps conversations. Harnesses that differ only in their quota share it."""
@@ -364,6 +371,13 @@ def _entry_installed(entry: object) -> bool:
         and shutil.which(command[0]) is not None
 
 
+def _harness_installed(data: Mapping[str, Any], harness: str) -> bool:
+    """Whether the programs of ``harness``'s merged entry in ``data`` are present: its own and, for an inheriting
+    harness, also its parent's, which reads the catalog and signs in for it (agy-quota-groups F§3)."""
+    parent = _parents().get(harness)
+    return _entry_installed(data.get(harness)) and (parent is None or _entry_installed(data.get(parent)))
+
+
 def installed(adapter: Adapter) -> bool:
     """devin-harness T§3: the harness's program is on ``PATH``."""
     return bool(adapter.command) and shutil.which(adapter.command[0]) is not None
@@ -377,7 +391,7 @@ def adapter_types(main_checkout: Path | None = None, installed_only: bool = True
     if any(key.lower() == RESERVED_TYPE for key in data):  # headings ignore case
         raise KankanError(Status.CONFIG_ERROR, RESERVED_MESSAGE)
     return [key for key, entry in data.items()
-            if not key.startswith("_") and (not installed_only or _entry_installed(entry) and _has_models(key, entry))]
+            if not key.startswith("_") and (not installed_only or _harness_installed(data, key) and _has_models(key, entry))]
 
 
 _CATALOG_UIDS: dict[Path, tuple[tuple[int, int, int], frozenset[str] | None]] = {}  # catalog file -> its state, its models
@@ -449,9 +463,9 @@ def absent_harness(main_checkout: Path | None, harness: str) -> bool:
 
 
 def lacks_models(main_checkout: Path | None, harness: str) -> bool:
-    """Whether the absent ``harness`` inherits its adapter and its own command is installed, so that only the models are
-    missing (agy-quota-groups T§2)."""
-    return harness in _parents() and _entry_installed(_merged(_overrides(main_checkout)).get(harness))
+    """Whether the absent ``harness`` inherits its adapter and both its own command and its parent's are installed, so
+    that only the models are missing (agy-quota-groups T§2)."""
+    return harness in _parents() and _harness_installed(_merged(_overrides(main_checkout)), harness)
 
 
 def catalog_unread(harness: str) -> bool:

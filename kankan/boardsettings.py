@@ -1247,11 +1247,17 @@ def record_installed(project: Project) -> None:
 
 
 def _program(project: Project, harness: str) -> str:
-    """The program of ``harness``, its name when the adapter cannot be read."""
+    """The missing program of ``harness``: its parent's when an inheriting harness lacks that one, else its own; the
+    name of its program when the adapter cannot be read."""
+    main = program(harness)
     try:
-        return load_adapter(project.main_checkout, harness).command[0]
+        if main != harness:
+            parent = load_adapter(project.main_checkout, main, names=False)
+            if not installed(parent):
+                return parent.command[0]
+        return load_adapter(project.main_checkout, harness, names=False).command[0]
     except (KankanError, IndexError):
-        return program(harness)
+        return main
 
 
 def _converge_error(state: SettingsState, card_id: str, record: dict[str, Any], revision: int, cause: Any) -> None:

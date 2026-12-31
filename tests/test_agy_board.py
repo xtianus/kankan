@@ -495,6 +495,61 @@ def test_a_claude_type_in_force_under_agy_moves_with_one_comment(
     assert f"`{OPUS}`" in refused.value.message
 
 
+@pytest.mark.parametrize("named_by_up", ["agy-opus55-high", "agy-geminihelium-low"])
+@pytest.mark.parametrize("failure", ["comment", "write"])
+def test_moved_type_sync_retries_after_failure(
+        project, fake_trello, agent_path, isolated_home, monkeypatch, named_by_up, failure):
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    enable_agy(agent_path)
+    old_agy(isolated_home)
+    up(project, with_phase("review", "agy-opus55-high"))
+    judge(project, fake_trello)
+    review = setting_card(project, fake_trello, "Review Agents")["id"]
+    if named_by_up != "agy-opus55-high":
+        project.cfg.agents = with_phase("review", named_by_up)
+        save_config(project.paths, project.cfg)
+    old_agy(isolated_home, on=False)
+
+    comment_once = project.trello.comment_once
+    apply_tree_ops = boardsettings.apply_tree_ops
+    failed = False
+
+    def comment(card_id, text, op_id):
+        nonlocal failed
+        if failure == "comment" and card_id == review and not failed:
+            failed = True
+            raise RuntimeError("comment failed")
+        return comment_once(card_id, text, op_id)
+
+    def write(project, card_id, checklist_id, ops):
+        nonlocal failed
+        if failure == "write" and card_id == review and ops and not failed:
+            failed = True
+            raise RuntimeError("write failed")
+        return apply_tree_ops(project, card_id, checklist_id, ops)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(project.trello, "comment_once", comment)
+        patch.setattr(boardsettings, "apply_tree_ops", write)
+        with pytest.raises(RuntimeError, match=f"{failure} failed"):
+            settings_setup.sync_catalog(project, "agy")
+        assert failed
+        assert settings_setup.sync_catalog(project, "agy")
+
+    judge(project, fake_trello)
+    comments = fake_trello.card_comments(review)
+    assert len([c for c in comments if c.startswith(MOVED + "\n")]) == 1
+    assert not [c for c in comments if "no longer offered" in c or "not offered" in c]
+    assert not has_error(project, fake_trello, review)
+    ticked = [name for name, on in items(fake_trello, review, "agy") if on]
+    in_force = [t.name for t in boardsettings.phase_types(project, "review") if t.harness == "agy"]
+    assert items(fake_trello, review, "agy")[0] == ("agy enabled", True)
+    if named_by_up == "agy-opus55-high":
+        assert ticked == ["agy enabled"] and not in_force
+    else:
+        assert in_force == [named_by_up]
+
+
 @pytest.mark.parametrize("exhausted, available", [("agy", "agy3p"), ("agy3p", "agy")])
 def test_exhausted_antigravity_group_leaves_the_other_available(project, fake_trello, agent_path, exhausted, available):
     """agy-quota-groups F§8 test 4: selection and the waiting reason are independent."""

@@ -788,6 +788,23 @@ def test_agy_usage_override_has_separate_cache_key():
     assert usage.cache_key(agy) != usage.cache_key(replace(third, usage={"command": ["other"]}))
 
 
+@pytest.mark.parametrize("change", [{"files": [".gemini/other-token"]}, {"files": []}, {"from": "~/elsewhere"}])
+def test_agy_cache_key_counts_a_changed_sandbox(isolated_home, change):
+    def keys(overrides=None):
+        if overrides is not None:
+            path = isolated_home / ".config/kankan/agents.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(overrides))
+        return tuple(usage.cache_key(load_adapter(None, harness)) for harness in ("agy", "agy3p"))
+
+    shipped, third_shipped = keys()
+    assert shipped == third_shipped
+    both, third_both = keys({"agy": {"model_check_home": change}})
+    assert both == third_both != shipped
+    parent, third = keys({"agy3p": {"model_check_home": change}})
+    assert parent == shipped and third != shipped
+
+
 def test_agy_two_harnesses_start_one_usage_process(project, reader, tmp_path, monkeypatch):
     from dataclasses import replace
     count = tmp_path / "calls"
