@@ -26,7 +26,7 @@ While an instance is `waitinguser`, a turn started by a resume prompt is not an 
 
 kankan also treats as a resume prompt any turn that starts while nobody attached to the instance's tmux session has typed since the wait began: only a person typing in an attached session can answer from the terminal. Text typed by a user attached to the session, other than `resume`, still answers as [workflow F§14.3](workflow_spec_functional.md#143-answers-through-comments) says.
 
-Usage limits are unchanged: a resume prompt below a limit message still ends the stall and removes the `Resume` label ([agents F§5.4](workflowagents_spec_functional.md#54-stalled-instances)). The instance then returns to the state it had before the limit, `waitinguser` included.
+Usage limits are unchanged: a resume prompt below a limit message still ends the stall and removes the `Resume` label ([agents F§5.4](workflowagents_spec_functional.md#54-stalled-instances)). The instance then returns to the state it had before the limit, `waitinguser` included. For an Antigravity agent kankan types the resume prompt itself, and the stall ends once the turn is seen to continue, not on the echo alone ([agy-quota-resume F§2](agy-quota-resume_spec_functional.md#2-when-recovery-runs)).
 
 ## 5. Acceptance tests
 

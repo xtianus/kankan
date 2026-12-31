@@ -483,6 +483,117 @@ def test_instance_limit_reason_in_both_status_formats(project, fake_trello, caps
             os.close(fd)
 
 
+# ---------------------------------------------------------------------- Antigravity quota recovery (agy-quota-resume)
+
+AGY_TYPE = "agy-geminihelium-high"
+RESET = datetime(2026, 12, 31, 3, 16).astimezone()
+ASSIGNMENT = "a" * 16
+
+
+@pytest.fixture
+def quota_stall(project, fake_trello, agent_path):
+    """A running ``impl-agy-1``, stalled with the card it holds: ``show(state, **recovery)`` changes its saved state
+    and returns its status row and the text lines of `kankan status` below the instance."""
+    import os
+    from kankan.cards import Record
+    from kankan.refstore import card_ref
+    from tests.helpers import enable_agy
+    from tests.test_dispatcher_cycle import idle_instance
+
+    enable_agy(agent_path)
+    project.cfg.agents = {"phases": {"impl": [{"type": AGY_TYPE, "max": 1}]}}
+    save_config(project.paths, project.cfg)
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Stalled")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder="impl-agy-1",
+                    holder_type=AGY_TYPE, assignment=ASSIGNMENT, held="assigned")
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
+    fds = [idle_instance(project, "impl-agy-1", AGY_TYPE)]
+
+    def stall(state):
+        state.state, state.launcher_state = "stalled", "limited"
+        state.task = {"id": "t-0", "card": card["id"], "assignment": ASSIGNMENT, "phase": "impl"}
+        state.agy_recovery = {
+            "card": card["id"], "assignment": ASSIGNMENT, "pid": 1, "start": 1, "token": "3:16 AM", "missing": False,
+            "observed_at": "2026-12-30T23:42:00Z", "reset_at": RESET.isoformat(), "attempted": None,
+            "not_before": None, "previous": "working", "declined": False, "released": False, "reason": None}
+    instancestate.update_state(project.paths, "impl-agy-1", stall)
+
+    def show(change=None, **recovery):
+        def apply(state):
+            if change is not None:
+                change(state)
+            if recovery:
+                state.agy_recovery.update(recovery)
+        instancestate.update_state(project.paths, "impl-agy-1", apply)
+        [row] = [row for phase in diag.status(project)["phases"] for row in phase["instances"]]
+        lines = diag._instance_text(row)
+        return row, lines[1:]
+    yield show, fds
+    for fd in fds:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("reason", [None, *messages.QUOTA_RECOVERY_REASONS])
+def test_status_says_what_a_stalled_agy_instance_waits_for(quota_stall, capsys, reason):
+    show, _ = quota_stall
+    missing = reason == "unknown_reset"
+    row, lines = show(reason=reason, missing=missing)
+    assert row["quota_recovery"] == {"reason": reason, "reset_at": None if missing else RESET.isoformat()}
+    expected = messages.STATUS_QUOTA_RECOVERY.format(reset="2026-12-31 03:16") if reason is None else \
+        messages.STATUS_QUOTA_WAITING.format(reason=messages.QUOTA_RECOVERY_REASONS[reason])
+    assert lines == [expected]
+    code, output, error = run(capsys, ["status", "--json"])
+    assert code == 0, error
+    [printed] = [item for phase in json.loads(output)["data"]["phases"] for item in phase["instances"]]
+    assert printed["quota_recovery"] == row["quota_recovery"]
+    code, output, error = run(capsys, ["status"])
+    assert code == 0, error
+    assert expected in output.splitlines()
+
+
+@pytest.mark.parametrize("case", ["another assignment", "another card", "released", "not stalled", "no record",
+                                  "dead"])
+def test_status_omits_a_quota_recovery_that_is_not_the_stall_of_the_running_instance(quota_stall, case):
+    import os
+    show, fds = quota_stall
+    assert "quota_recovery" in show()[0]
+    change, fields = None, {}
+    if case == "another assignment":
+        fields = {"assignment": "b" * 16}
+    elif case == "another card":
+        fields = {"card": "0" * 24}
+    elif case == "released":
+        fields = {"released": True}
+    elif case == "not stalled":
+        def change(state):
+            state.state, state.launcher_state = "working", "working"
+    elif case == "no record":
+        def change(state):
+            state.agy_recovery = None
+    else:
+        os.close(fds.pop())
+    row, lines = show(change, **fields)
+    assert "quota_recovery" not in row and lines == []
+
+
+def test_status_has_no_quota_recovery_for_a_stalled_instance_of_another_harness(project, fake_trello):
+    import os
+    from tests.test_dispatcher_cycle import idle_instance
+
+    fd = idle_instance(project, "impl-claude-1", "claude-opus55-medium")
+    project.cfg.agents = {"phases": {"impl": [{"type": "claude-opus55-medium", "max": 1}]}}
+    save_config(project.paths, project.cfg)
+    try:
+        def limited(state):
+            state.state, state.launcher_state = "stalled", "limited"
+        instancestate.update_state(project.paths, "impl-claude-1", limited)
+        [row] = [row for phase in diag.status(project)["phases"] for row in phase["instances"]]
+        assert row["state"] == "stalled" and "quota_recovery" not in row
+        assert diag._instance_text(row)[1:] == []
+    finally:
+        os.close(fd)
+
+
 # ---------------------------------------------------------------------- team review and partner lines (status-settings)
 
 SONNET = "claude-sonnet5-medium"

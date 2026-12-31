@@ -204,6 +204,8 @@ class Classification:
     # submission then ready, or working, below each before the next limit): a count that grows is a new stall even if
     # no poll saw the resume
     limit_resumes: int = 0
+    # agy-quota-resume T§1: the row of the capture that states the blocking limit
+    limit_row: Optional[str] = field(default=None, compare=False)
 
 
 # ``all`` names every agent type in card agent headings (workflow T§18.2).
@@ -740,6 +742,11 @@ def _limit_match(adapter: Adapter, text: str) -> Optional[str]:
     return None
 
 
+def limit_line(adapter: Adapter, row: str) -> bool:
+    """``row`` states a usage limit."""
+    return _limit_match(adapter, row) is not None
+
+
 _MAKER = re.compile(r"[a-z][a-z0-9]*")
 _MODEL_NAME = re.compile(r"[a-z][a-z0-9]*")
 
@@ -1128,13 +1135,13 @@ def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[dat
             usage = _devin_usage_reset(below, now or datetime.now(timezone.utc))
             if usage is not None:
                 return Classification("limit", pattern, resume_at=usage[0], resume_window=usage[1],
-                                      limit_resumes=resumes)
+                                      limit_resumes=resumes, limit_row=lines[index])
         window = limit_reset_text(adapter, " ".join(lines[index:index + 8]), line_pattern)
         if window is not None:
             resume_at = parse_resume(window, now or datetime.now(timezone.utc), tz)
             return Classification("limit", pattern, resume_at=resume_at, resume_window=window,
-                                  limit_resumes=resumes)
-        return Classification("limit", pattern, limit_resumes=resumes)
+                                  limit_resumes=resumes, limit_row=lines[index])
+        return Classification("limit", pattern, limit_resumes=resumes, limit_row=lines[index])
     return Classification("limit", pattern)
 
 
@@ -1222,6 +1229,11 @@ def _zone(text: str) -> Optional[tzinfo]:
         return ZoneInfo(name)
     except Exception:
         return None
+
+
+def reset_zone(text: str) -> Optional[tzinfo]:
+    """The zone a reset text names, None when it is the server's."""
+    return _zone(text)
 
 
 def parse_resume(text: str, now: datetime, tz: Optional[tzinfo] = None) -> Optional[datetime]:

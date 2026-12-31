@@ -38,6 +38,7 @@ Remove the two proposal-title suffixes once implemented. Add the narrow Antigrav
 ## Affected files
 
 - `aiplans/agy-quota-resume_plan.md`
+- `aiknowledge/architecture.md`
 - `aispecs/agy-quota-resume_spec_functional.md`
 - `aispecs/agy-quota-resume_spec_technical.md`
 - `aispecs/agy-harness_spec_functional.md`
@@ -60,7 +61,6 @@ Remove the two proposal-title suffixes once implemented. Add the narrow Antigrav
 - `kankan/adapters.py`
 - `kankan/agy_quota_resume.py`
 - `kankan/diag.py`
-- `kankan/forward.py`
 - `kankan/instancestate.py`
 - `kankan/labels.py`
 - `kankan/launcher.py`
@@ -68,10 +68,10 @@ Remove the two proposal-title suffixes once implemented. Add the narrow Antigrav
 - `kankan/messages.py`
 - `kankan/tmux.py`
 - `tests/fixtures/screens/*__agy_quota_*.txt`
+- `tests/launcher_fakes.py`
 - `tests/test_adapters_v2.py`
 - `tests/test_agy_quota_resume.py`
-- `tests/test_launcher_resume.py`
-- `tests/test_launcher_stop.py`
 - `tests/test_limit_reassign.py`
+- `tests/test_limits.py`
 - `tests/test_status.py`
 - `tests/test_tmux.py`

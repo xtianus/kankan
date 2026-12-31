@@ -29,7 +29,7 @@ Because the instance stays `waiting_human`, the inactivity rule ([agents T§5.10
 
 ## 4. Usage limits
 
-**Implements F§4, last paragraph.** `track_limit` is unchanged: a stale limit ends `limited` and restores `prev_state`, `waiting_human` included, through `set_state`, which sets `waiting_since_wall` (§3). The working screen that follows the resume then goes through §3. A limit that arrived before the waiting signal was consumed restores `working`; the signal is consumed afterwards and `waiting_saw_ready` starts false as today, so the turn the agent finishes is not mistaken for an answer.
+**Implements F§4, last paragraph.** For Antigravity with an open recovery, `track_limit` leaves the limit open until the turn is proved to continue ([agy-quota-resume T§3](agy-quota-resume_spec_technical.md#3-launcher-ordering-and-write-guards)). Otherwise a stale limit ends `limited` and restores `prev_state`, `waiting_human` included, through `set_state`, which sets `waiting_since_wall` (§3). The working screen that follows the resume then goes through §3. A limit that arrived before the waiting signal was consumed restores `working`; the signal is consumed afterwards and `waiting_saw_ready` starts false as today, so the turn the agent finishes is not mistaken for an answer.
 
 ## 5. Skills
 

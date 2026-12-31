@@ -1,0 +1,793 @@
+"""Automatic recovery of an Antigravity instance stalled by its quota (agy-quota-resume F§3), in-process with a fake
+pane that behaves as Antigravity was observed, the fake board and virtual time. The guard on a real tmux server is in
+``test_tmux.py``."""
+import time
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+
+from kankan import agy_quota_resume as recovery
+from kankan import boardsettings, clock, instancestate, login, qa_answer
+from kankan import launcher as launcher_mod
+from kankan.cards import Record
+from kankan.config import save_config
+from kankan.errors import KankanError, Status
+from kankan.launcher import Launcher
+from kankan.refstore import card_ref
+from tests.helpers import bind_project, enable_agy
+from tests.launcher_fakes import AgyTmux, make_launcher, release, run_steps
+from tests.test_question_cards import question_card, with_question_done
+
+AGY = "agy-geminihelium-high"
+CLAUDE = "claude-opus55-medium"
+SCREENS = Path(__file__).parent / "fixtures" / "screens"
+START = datetime(2026, 12, 31, 0, 42).astimezone()
+PROMPT = "Run the current kankan task (kankan-implementation skill)."
+CLOSE = ["Down", "Down", "Down", "Enter"]  # from `Upgrade to AI Ultra` to a confirmed `Not now`
+FULL = [*CLOSE, "resume", "Enter"]
+
+
+@pytest.fixture(autouse=True)
+def no_code_check(monkeypatch):
+    """The launcher's code check hashes the installed package at every step, most of these long runs' time;
+    ``test_codecheck.py`` covers it."""
+    monkeypatch.setattr(Launcher, "check_code", lambda self: None)
+
+
+@pytest.fixture
+def wall(monkeypatch, virtual_time):
+    """The wall clock follows the virtual time from ``START``; ``wall(day, hour, minute)`` moves it there."""
+    monkeypatch.setattr(clock, "now", lambda: START + timedelta(seconds=virtual_time[0]))
+
+    def move(hour, minute=0, day=31):
+        month, year = (12, 2026) if day == 31 else (1, 2027)
+        virtual_time[0] = (datetime(year, month, day, hour, minute).astimezone() - START).total_seconds()
+    return move
+
+
+@pytest.fixture
+def project(git_repo, fake_trello, monkeypatch, wall, agent_path):
+    enable_agy(agent_path)
+    project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False, ready_settle_seconds=2,
+                           wait_poll_seconds=5, poll_seconds=5, idle_ready_minutes=1, write_quiet_seconds=3)
+    project.cfg.agents = {"phases": {phase: [{"type": AGY, "max": 3}, {"type": CLAUDE, "max": 3}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    return project
+
+
+@pytest.fixture
+def fake(fake_trello):
+    return fake_trello
+
+
+@pytest.fixture
+def launcher(project):
+    launcher = make_launcher(project, "impl-agy-1", harness="agy", agent_type=AGY, tmux=AgyTmux())
+    yield launcher
+    release(project, launcher)
+
+
+def held(project, fake, launcher, kind="task", card=None):
+    """A card ``launcher`` works on: its prompt was submitted and the agent works."""
+    card = card or fake.add_card(project.cfg.lists["impl"], "Task")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", kind=kind, holder=launcher.instance,
+                    holder_type=AGY, assignment=card["id"][-16:].rjust(16, "0"), held="assigned")
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
+    launcher.fresh_agent = True
+    run_steps(launcher, 6)
+    assert launcher.state == "working"
+    return card
+
+
+def state_of(project, launcher):
+    return instancestate.load_state(project.paths, launcher.instance)
+
+
+def label_names(fake, card):
+    return [fake.state["labels"][l]["name"] for l in fake.state["cards"][card["id"]]["idLabels"]
+            if l in fake.state["labels"]]
+
+
+def reason(project, launcher):
+    entry = recovery.status_entry(state_of(project, launcher), [launcher.held_task["card"]])
+    return entry["reason"] if entry else None
+
+
+def record_of(project, card):
+    return Record.from_blob(project.refs.read(card_ref(card["id"])).meta)
+
+
+def offer_items(fake, card):
+    return [(checklist["id"], item["id"]) for checklist in fake.state["checklists"].values()
+            if checklist["idCard"] == card["id"] for item in checklist["checkItems"]
+            if item["name"] == "Reassign to another agent"]
+
+
+def resume_labels(fake, card):
+    return [name for name in label_names(fake, card) if name.startswith("Resume ")]
+
+
+def reset_at(project, launcher):
+    value = state_of(project, launcher).agy_recovery["reset_at"]
+    return None if value is None else datetime.fromisoformat(value).astimezone().strftime("%Y-%m-%d %H:%M")
+
+
+def step_until(launcher, done, limit=120):
+    for _ in range(limit):
+        if done():
+            return
+        run_steps(launcher, 1)
+    raise AssertionError(f"not reached: {launcher.state}, {launcher.tmux.inputs}\n{launcher.tmux.text}")
+
+
+def inputs_until(launcher, count):
+    step_until(launcher, lambda: len(launcher.tmux.inputs) >= count)
+
+
+def go_waiting(project, launcher):
+    instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "waiting")
+    launcher.tmux.finish()
+    run_steps(launcher, 3)
+    assert launcher.state == "waiting_human"
+
+
+def request_stop(project, launcher):
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "stop_requested", True))
+
+
+def take_board_down(project, launcher, patch):
+    def down(*args, **kwargs):
+        raise KankanError(Status.NETWORK_ERROR, "Trello timed out")
+    patch.setattr(project.board, "snapshot", down)
+    launcher.next_registry_check = 0.0
+
+
+@pytest.fixture
+def restart(project, monkeypatch):
+    """The launcher gone and started again with a new agent process on a ready pane."""
+    made = []
+
+    def start(old, prepare=None):
+        release(project, old)
+        monkeypatch.delenv("TMUX_PANE", raising=False)
+        monkeypatch.setattr(launcher_mod.procutil, "set_child_subreaper", lambda: None)
+        launcher = Launcher(project, AgyTmux(), old.instance)
+        if prepare is not None:
+            prepare(launcher.tmux)
+
+        def spawn():
+            launcher.agent = SimpleNamespace(poll=lambda: None, pid=0)
+            launcher.fresh_agent = launcher.settled = True
+        launcher.spawn_agent = spawn
+        made.append(launcher)
+        launcher.start()
+        launcher.pane, launcher.session = "%1", f"kk-{old.instance}"
+        return launcher
+    yield start
+    for launcher in made:
+        release(project, launcher)
+
+
+@pytest.fixture
+def stalled(project, fake, launcher):
+    """A held card whose agent met the quota at 00:42, with the menu open and the reset at 3:16."""
+    card = held(project, fake, launcher)
+    launcher.tmux.exhaust()
+    run_steps(launcher, 8)
+    assert launcher.state == "limited"
+    return card
+
+
+def test_the_menu_is_closed_and_one_resume_continues_the_task(project, fake, launcher, stalled, wall):
+    """F§3 test 1: nothing is sent before the end of the displayed minute; then three single moves, one confirmation on
+    `Not now`, the prompt and its submission; the stall, its label and the offer end when the task goes on."""
+    tmux = launcher.tmux
+    assert "Resume 2026-12-31 03:16" in label_names(fake, stalled)
+    wall(3, 16)
+    run_steps(launcher, 30)
+    assert tmux.inputs == []
+    run_steps(launcher, 60)
+    assert tmux.inputs == ["Down", "Down", "Down", "Enter", "resume", "Enter"]
+    assert launcher.state == "working"
+    assert not [name for name in label_names(fake, stalled) if name.startswith("Resume ")]
+    assert state_of(project, launcher).agy_recovery is None and state_of(project, launcher).limit_episode is None
+    assert tmux.pastes == ["Run the current kankan task (kankan-implementation skill)."]
+
+
+@pytest.mark.parametrize("selected", [0, 1, 2, 3, None], ids=["upgrade", "credits", "model", "not-now", "closed"])
+def test_recovery_from_each_menu_position(project, launcher, stalled, wall, selected):
+    """F§3 test 1: from each selected row, and with the menu already closed below the visible notice."""
+    tmux = launcher.tmux
+    tmux.menu = selected
+    tmux.render()
+    wall(3, 17)
+    run_steps(launcher, 60)
+    moves = [] if selected is None else ["Down"] * (3 - selected) + ["Enter"]
+    assert tmux.inputs == [*moves, "resume", "Enter"]
+    assert launcher.state == "working" and state_of(project, launcher).agy_recovery is None
+
+
+UNKNOWN_MENUS = {
+    "another-order": lambda text: text.replace("  Add AI credits\n", "  Swapped\n").replace(
+        "  Switch model\n", "  Add AI credits\n").replace("  Swapped\n", "  Switch model\n"),
+    "extra-option": lambda text: text.replace("  Not now\n", "  Buy seats\n  Ask an administrator\n  Not now\n"),
+    "two-markers": lambda text: text.replace("\n  Not now\n", "\n> Not now\n"),
+    "no-marker": lambda text: text.replace("> Upgrade", "  Upgrade"),
+    "changed-footer": lambda text: text.replace("enter Select", "enter Confirm"),
+}
+
+
+@pytest.mark.parametrize("form", UNKNOWN_MENUS)
+def test_an_unknown_menu_gets_no_input(project, launcher, stalled, wall, form):
+    """F§3 test 2: an unrecognized, reordered or ambiguous menu leaves the agent stalled with its reason."""
+    tmux = launcher.tmux
+    tmux.mangle = UNKNOWN_MENUS[form]
+    tmux.render()
+    wall(3, 17)
+    run_steps(launcher, 40)
+    assert tmux.inputs == [] and launcher.state == "limited" and reason(project, launcher) == "screen"
+
+
+@pytest.mark.parametrize("stride", [0, 2], ids=["no-effect", "skips-a-row"])
+def test_a_move_that_fails_is_never_confirmed(project, launcher, stalled, wall, stride):
+    """F§3 test 2: the selection does not move by one row; once the user closes the menu recovery goes on."""
+    tmux = launcher.tmux
+    tmux.stride = stride
+    wall(3, 17)
+    run_steps(launcher, 60)
+    assert tmux.inputs == ["Down"] and reason(project, launcher) == "menu"
+    tmux.menu = None
+    tmux.render()
+    run_steps(launcher, 60)
+    assert tmux.inputs == ["Down", "resume", "Enter"] and launcher.state == "working"
+
+
+@pytest.mark.parametrize("menu", [0, None], ids=["menu-open", "menu-closed"])
+def test_a_draft_is_preserved(project, launcher, stalled, wall, menu):
+    """F§3 test 2: a draft defers every input, also the menu dismissal."""
+    tmux = launcher.tmux
+    tmux.menu, tmux.draft = menu, "half a thought"
+    tmux.render()
+    wall(3, 17)
+    run_steps(launcher, 40)
+    assert tmux.inputs == [] and tmux.draft == "half a thought" and reason(project, launcher) == "draft"
+    tmux.draft = ""
+    tmux.render()
+    run_steps(launcher, 60)
+    assert tmux.inputs == (FULL if menu == 0 else ["resume", "Enter"]) and launcher.state == "working"
+
+
+@pytest.mark.parametrize("after", [0, 1, 4], ids=["before", "between-moves", "before-paste"])
+def test_an_attached_client_defers_input(project, launcher, stalled, wall, after):
+    """F§3 test 2: no competing input while a user is attached; the reason clears once they detach."""
+    tmux = launcher.tmux
+    wall(3, 17)
+    inputs_until(launcher, after)
+    tmux.clients = 1
+    run_steps(launcher, 30)
+    assert tmux.inputs == FULL[:after] and reason(project, launcher) == "attached"
+    tmux.clients = 0
+    run_steps(launcher, 60)
+    assert tmux.inputs == FULL and launcher.state == "working"
+
+
+@pytest.mark.parametrize("trace", ["attached", "detached-again"])
+def test_a_user_after_the_paste_prevents_the_submission(project, launcher, stalled, wall, trace):
+    """F§3 test 2: the composer's text may be the user's once someone used the terminal."""
+    tmux = launcher.tmux
+    wall(3, 17)
+    inputs_until(launcher, 5)
+    if trace == "attached":
+        tmux.clients = 1
+        run_steps(launcher, 3)
+        tmux.clients = 0
+    else:
+        tmux.activity = clock.now().timestamp()
+    run_steps(launcher, 60)
+    assert tmux.inputs == FULL[:5] and tmux.draft == "resume" and reason(project, launcher) == "delivery"
+
+
+def test_recent_activity_of_a_detached_user_defers_until_quiet(launcher, stalled, wall):
+    """F§3 test 2: the session's activity counts also after the user detached."""
+    wall(3, 17)
+    launcher.tmux.activity = clock.now().timestamp()
+    run_steps(launcher, 2)
+    assert launcher.tmux.inputs == []
+    run_steps(launcher, 60)
+    assert launcher.tmux.inputs == FULL
+
+
+@pytest.mark.parametrize("index,change", [(0, {"menu": 1}), (3, {"menu": 0}), (4, {"draft": "x"}),
+                                          (5, {"draft": "resume now"})], ids=["move", "confirm", "paste", "submit"])
+def test_the_guard_withholds_a_screen_that_changed(project, launcher, stalled, wall, index, change):
+    """F§3 test 2: the screen changes between the last capture and the input: nothing is sent, a later poll goes on."""
+    tmux, saved = launcher.tmux, {}
+    wall(3, 17)
+    inputs_until(launcher, index)
+
+    def redraw():
+        tmux.before_input = None
+        saved.update({name: getattr(tmux, name) for name in change})
+        tmux.__dict__.update(change)
+        tmux.render()
+    tmux.before_input = redraw
+    step_until(launcher, lambda: tmux.before_input is None)
+    assert tmux.inputs == FULL[:index]
+    assert state_of(project, launcher).agy_recovery["attempted"] is None
+    tmux.__dict__.update(saved)
+    tmux.render()
+    run_steps(launcher, 60)
+    assert tmux.inputs == FULL and launcher.state == "working"
+
+
+@pytest.mark.parametrize("index", [0, 3, 4, 5], ids=["move", "confirm", "paste", "submit"])
+def test_a_lost_answer_of_tmux_is_resolved_by_the_screen(launcher, stalled, wall, index):
+    """F§3 test 7: the input arrived although tmux did not say so: it is not sent again."""
+    launcher.tmux.outcomes = ["sent"] * index + ["lost"]
+    wall(3, 17)
+    run_steps(launcher, 90)
+    assert launcher.tmux.inputs == FULL and launcher.state == "working"
+
+
+@pytest.mark.parametrize("index,expected", [(0, "menu"), (3, "menu"), (4, "delivery"), (5, "delivery")],
+                         ids=["move", "confirm", "paste", "submit"])
+def test_an_input_without_effect_is_never_repeated(project, launcher, stalled, wall, index, expected):
+    """F§3 test 7: an uncertain input that shows no effect leaves the agent stalled with a reason."""
+    launcher.tmux.outcomes = ["sent"] * index + ["failed"]
+    wall(3, 17)
+    run_steps(launcher, 120)
+    assert launcher.tmux.inputs == FULL[:index] and launcher.tmux.outcomes == []
+    assert launcher.state == "limited" and reason(project, launcher) == expected
+
+
+def test_a_bare_echo_is_no_progress(project, fake, launcher, stalled, wall):
+    """F§3 test 4: `resume` is echoed and nothing happens: the stall, its offer and one attempt stay."""
+    tmux = launcher.tmux
+    tmux.answer = lambda text: tmux.finish()
+    wall(3, 17)
+    run_steps(launcher, 200)
+    assert tmux.inputs == FULL and launcher.state == "limited" and reason(project, launcher) == "delivery"
+    assert len(offer_items(fake, stalled)) == 1
+
+
+def test_an_agent_command_after_the_submission_is_progress(project, launcher, stalled, wall):
+    """F§3 test 1: a command of the task newer than the submission ends the stall."""
+    tmux = launcher.tmux
+    tmux.answer = lambda text: tmux.finish()
+    wall(3, 17)
+    inputs_until(launcher, 6)
+    activity = {"task_id": launcher.task["id"], "turn": None, "at": clock.now().timestamp() + 1}
+    instancestate.update_state(project.paths, launcher.instance, lambda s: setattr(s, "task_activity", activity))
+    run_steps(launcher, 5)
+    assert launcher.state == "working" and state_of(project, launcher).agy_recovery is None
+
+
+def test_a_limit_soon_after_resume_keeps_the_episode_and_its_offer(project, fake, launcher, stalled, wall):
+    """F§3 test 4: a few seconds of work, then the quota again: the same episode and offer, the new deadline and one
+    more `resume` after it."""
+    tmux = launcher.tmux
+    episode, offer = state_of(project, launcher).limit_episode["id"], offer_items(fake, stalled)
+    wall(3, 17)
+    inputs_until(launcher, 6)
+    run_steps(launcher, 3)
+    tmux.exhaust("8:16 AM")
+    run_steps(launcher, 10)
+    assert launcher.state == "limited" and state_of(project, launcher).limit_episode["id"] == episode
+    assert offer_items(fake, stalled) == offer and reset_at(project, launcher) == "2026-12-31 08:16"
+    assert resume_labels(fake, stalled) == ["Resume 2026-12-31 08:16"]
+    wall(8, 16)
+    run_steps(launcher, 20)
+    assert tmux.inputs == FULL
+    wall(8, 17)
+    run_steps(launcher, 60)
+    assert tmux.inputs == FULL * 2 and launcher.state == "working"
+
+
+def test_the_same_clock_time_right_after_an_attempt_is_no_new_reset(project, fake, launcher, stalled, wall):
+    """F§3 test 4: the old estimate repeated cannot cause repeated submissions."""
+    tmux = launcher.tmux
+    tmux.answer = lambda text: tmux.exhaust("3:16 AM")
+    wall(3, 17)
+    run_steps(launcher, 60)
+    wall(23, 0)
+    run_steps(launcher, 30)
+    assert tmux.inputs == FULL and launcher.state == "limited" and reason(project, launcher) == "unknown_reset"
+    assert resume_labels(fake, stalled) == []
+
+
+def test_the_same_clock_time_the_next_evening_is_tomorrow(project, launcher, stalled, wall):
+    """F§3 test 3: long after the attempt a `3:16 AM` answering it means the following morning."""
+    tmux = launcher.tmux
+    wall(3, 17)
+    inputs_until(launcher, 6)
+    run_steps(launcher, 2)
+    tmux.show("unknown")
+    run_steps(launcher, 2)
+    wall(22, 0)
+    launcher.agy.polled = clock.now()  # polls went on in between: the new report is dated by this sight
+    tmux.exhaust("3:16 AM")
+    run_steps(launcher, 8)
+    assert reset_at(project, launcher) == "2027-01-01 03:16" and tmux.inputs == FULL
+    wall(3, 17, day=1)
+    run_steps(launcher, 60)
+    assert tmux.inputs == FULL * 2
+
+
+@pytest.mark.parametrize("menu", [True, False], ids=["menu-open", "menu-closed"])
+def test_no_input_without_a_usable_reset_until_one_is_reported(project, fake, launcher, wall, menu):
+    """F§3 test 4: the stall keeps its offer; a reset reported later permits recovery."""
+    card = held(project, fake, launcher)
+    tmux = launcher.tmux
+    tmux.exhaust("soon", menu=menu)
+    run_steps(launcher, 8)
+    assert launcher.state == "limited" and len(offer_items(fake, card)) == 1 and resume_labels(fake, card) == []
+    wall(9, 0)
+    run_steps(launcher, 40)
+    assert tmux.inputs == [] and reason(project, launcher) == "unknown_reset"
+    tmux.exhaust("10:00 AM", menu=menu)
+    run_steps(launcher, 8)
+    assert reset_at(project, launcher) == "2026-12-31 10:00"
+    wall(10, 1)
+    run_steps(launcher, 60)
+    assert tmux.inputs == (FULL if menu else ["resume", "Enter"]) and launcher.state == "working"
+
+
+def test_a_removed_reset_stops_recovery(project, fake, launcher, stalled, wall):
+    """F§3 test 4: the reset leaves the report before the first attempt."""
+    tmux = launcher.tmux
+    tmux.reset = "soon"
+    tmux.render()
+    run_steps(launcher, 8)
+    wall(4, 0)
+    run_steps(launcher, 40)
+    assert tmux.inputs == [] and reason(project, launcher) == "unknown_reset" and resume_labels(fake, stalled) == []
+
+
+def test_a_report_during_an_outage_is_dated_then(project, fake, launcher, wall, monkeypatch):
+    """F§3 test 3: seen before midnight while the board is down, resumed when it returns after the reset."""
+    held(project, fake, launcher)
+    tmux = launcher.tmux
+    wall(23, 50)
+    run_steps(launcher, 1)
+    with monkeypatch.context() as patch:
+        take_board_down(project, launcher, patch)
+        tmux.exhaust("3:16 AM")
+        run_steps(launcher, 3)
+        assert reset_at(project, launcher) == "2027-01-01 03:16"
+        wall(3, 30, day=1)
+        run_steps(launcher, 10)
+        assert tmux.inputs == []
+    run_steps(launcher, 90)
+    assert tmux.inputs == FULL and launcher.state == "working"
+
+
+def test_a_clock_time_first_seen_after_a_gap_is_undated(project, fake, launcher, wall):
+    """F§3 test 3: without a reliable sight the notice may be old: no guess of tomorrow."""
+    held(project, fake, launcher)
+    wall(3, 0)
+    launcher.tmux.exhaust("3:16 AM")
+    run_steps(launcher, 8)
+    assert reset_at(project, launcher) is None and reason(project, launcher) == "unknown_reset"
+    assert launcher.tmux.inputs == []
+
+
+@pytest.mark.parametrize("after_reset", [False, True], ids=["before-the-reset", "after-the-reset"])
+def test_a_restart_waits_for_the_reset_then_sends_the_task_prompt_once(project, launcher, stalled, wall, restart,
+                                                                        after_reset):
+    """F§3 test 3: the replacement agent gets the held task's prompt at the saved time, never `resume`."""
+    if after_reset:
+        wall(4, 0)
+    new = restart(launcher)
+    if not after_reset:
+        run_steps(new, 10)
+        wall(3, 16)
+        run_steps(new, 10)
+        assert new.state == "limited" and new.tmux.pastes == []
+        assert state_of(project, new).state == "stalled"
+        wall(3, 17)
+    run_steps(new, 30)
+    assert new.tmux.pastes == [PROMPT] and new.tmux.inputs == [] and new.state == "working"
+
+
+@pytest.mark.parametrize("after", [4, 6], ids=["menu-confirmed", "submitted"])
+def test_a_restart_during_recovery_sends_only_the_task_prompt(launcher, stalled, wall, restart, after):
+    """F§3 test 7: the old conversation's inputs are never repeated in the replacement."""
+    wall(3, 17)
+    inputs_until(launcher, after)
+    new = restart(launcher)
+    run_steps(new, 30)
+    assert new.tmux.pastes == [PROMPT] and new.tmux.inputs == []
+
+
+def test_a_restarted_stall_keeps_the_user_wait(project, fake, launcher, wall, restart):
+    """F§3 test 5: a stall that began while waiting for the user waits again, without a prompt."""
+    held(project, fake, launcher)
+    go_waiting(project, launcher)
+    launcher.tmux.exhaust()
+    run_steps(launcher, 8)
+    assert launcher.state == "limited"
+    new = restart(launcher)
+    wall(3, 17)
+    run_steps(new, 30)
+    assert new.state == "waiting_human" and new.tmux.pastes == [] and new.tmux.inputs == []
+
+
+def test_a_restart_with_an_unknown_reset_waits(project, fake, launcher, wall, restart):
+    """F§3 test 3: a replacement waits for manual recovery if the deadline is unknown."""
+    held(project, fake, launcher)
+    launcher.tmux.exhaust("soon", menu=False)
+    run_steps(launcher, 8)
+    new = restart(launcher)
+    wall(9, 0)
+    run_steps(new, 30)
+    assert new.state == "limited" and new.tmux.pastes == [] and new.tmux.inputs == []
+    assert reason(project, new) == "unknown_reset"
+
+
+def test_a_declined_offer_stays_declined_across_a_restart(project, fake, launcher, stalled, restart):
+    """F§3 test 4: the replacement meeting the same quota offers nothing again."""
+    [(checklist, item)] = offer_items(fake, stalled)
+    project.trello.delete_check_item(checklist, item, card_id=stalled["id"])
+    run_steps(launcher, 8)
+    assert state_of(project, launcher).limit_episode["declined"]
+    new = restart(launcher)
+    run_steps(new, 6)
+    new.tmux.exhaust()
+    run_steps(new, 12)
+    assert new.state == "limited" and state_of(project, new).limit_episode["declined"]
+    assert offer_items(fake, stalled) == []
+
+
+def put_hold(project, fake, launcher, card):
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+
+
+def move_card(project, fake, launcher, card):
+    fake.user_move(card["id"], project.cfg.lists["review"])
+
+
+def tick_reassign(project, fake, launcher, card):
+    [(_, item)] = offer_items(fake, card)
+    fake.user_tick_check_item(card["id"], item)
+
+
+def complete(project, fake, launcher, card):
+    instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "done")
+
+
+@pytest.mark.parametrize("after", [0, 1, 5], ids=["before", "between-moves", "after-paste"])
+@pytest.mark.parametrize("event", [put_hold, move_card, tick_reassign, complete])
+def test_a_board_change_or_completion_ends_the_inputs(project, fake, launcher, stalled, wall, event, after):
+    """F§3 test 5: the request is honoured before any further input."""
+    wall(3, 17)
+    inputs_until(launcher, after)
+    event(project, fake, launcher, stalled)
+    run_steps(launcher, 60)
+    assert launcher.tmux.inputs == FULL[:after]
+    if event is tick_reassign:
+        assert record_of(project, stalled).holder is None and launcher.task is None
+    elif event is complete:
+        assert launcher.task is None and launcher.state == "idle"
+    else:
+        assert launcher.suspend_pending()
+
+
+@pytest.mark.parametrize("after", [0, 1, 5], ids=["before", "between-moves", "after-paste"])
+def test_a_graceful_stop_exits_with_the_card_held(project, launcher, stalled, wall, after):
+    """F§3 test 5: nothing is typed, not even the exit command."""
+    wall(3, 17)
+    inputs_until(launcher, after)
+    pastes = list(launcher.tmux.pastes)
+    request_stop(project, launcher)
+    assert run_steps(launcher, 1) is True
+    assert launcher.tmux.inputs == FULL[:after] and launcher.tmux.pastes == pastes
+    assert record_of(project, stalled).holder == launcher.instance
+
+
+def test_a_graceful_stop_during_a_board_outage(project, launcher, stalled, monkeypatch):
+    """F§3 test 5: the stop does not wait for the board."""
+    take_board_down(project, launcher, monkeypatch)
+    request_stop(project, launcher)
+    pastes = list(launcher.tmux.pastes)
+    assert run_steps(launcher, 1) is True
+    assert launcher.tmux.inputs == [] and launcher.tmux.pastes == pastes
+    assert record_of(project, stalled).holder == launcher.instance
+
+
+def test_a_graceful_stop_during_the_replacements_start(project, launcher, stalled, restart):
+    """F§3 test 5: the retained card's replacement is not ready yet."""
+    new = restart(launcher, prepare=lambda tmux: tmux.show("unknown"))
+    request_stop(project, new)
+    assert run_steps(new, 1) is True
+    assert new.tmux.pastes == [] and new.tmux.inputs == []
+    assert record_of(project, stalled).holder == new.instance
+
+
+def test_a_reassigned_conversation_is_retired_at_the_reset_without_input(project, fake, launcher, stalled, wall):
+    """F§3 test 8: the former terminal is left alone until the known reset."""
+    tick_reassign(project, fake, launcher, stalled)
+    run_steps(launcher, 12)
+    assert launcher.task is None and launcher.state == "limited"
+    wall(3, 16)
+    run_steps(launcher, 8)
+    assert launcher.state == "limited"
+    wall(3, 17)
+    run_steps(launcher, 5)
+    assert launcher.state == "idle" and state_of(project, launcher).limit_episode is None
+    assert launcher.tmux.inputs == []
+
+
+def test_a_reassigned_conversation_with_an_unknown_reset_is_not_retired(project, fake, launcher, stalled, wall):
+    """F§3 test 8: without a known reset the manual retirement applies."""
+    launcher.tmux.reset = "soon"
+    launcher.tmux.render()
+    run_steps(launcher, 8)
+    tick_reassign(project, fake, launcher, stalled)
+    run_steps(launcher, 12)
+    wall(23, 0, day=1)
+    run_steps(launcher, 10)
+    assert launcher.state == "limited" and state_of(project, launcher).limit_episode["retire"]
+    assert launcher.tmux.inputs == []
+
+
+@pytest.mark.parametrize("closing", ["question-done", "pending-answer"])
+def test_a_question_being_closed_or_answered_gets_no_input(project, fake, launcher, wall, closing):
+    """F§3 test 5: `Question done` or an answer still in its journal comes first."""
+    card = question_card(project, fake)
+    with_question_done(project, card)
+    held(project, fake, launcher, kind="question", card=card)
+    launcher.tmux.exhaust()
+    run_steps(launcher, 8)
+    assert launcher.state == "limited"
+    conversation = record_of(project, card).conversation
+    if closing == "question-done":
+        launcher.next_board_check = float("inf")  # the check of the input itself, before the card is closed
+        [item] = [item["id"] for checklist in fake.state["checklists"].values() if checklist["idCard"] == card["id"]
+                  for item in checklist["checkItems"] if item["name"] == "Question done"]
+        fake.user_tick_check_item(card["id"], item)
+    else:
+        qa_answer._save_pending(project.paths, {"conversation": conversation, "card": card["id"], "kind": "answer"})
+    wall(3, 17)
+    run_steps(launcher, 40)
+    assert launcher.tmux.inputs == []
+    if closing == "pending-answer":
+        qa_answer._pending_path(project.paths, conversation).unlink()
+        run_steps(launcher, 60)
+        assert launcher.tmux.inputs == FULL
+
+
+@pytest.mark.parametrize("ending", ["long-turn", "short-turn"])
+def test_a_stall_while_waiting_returns_to_the_wait(project, fake, launcher, wall, ending):
+    """F§3 test 5: the recovered turn does not answer the pending question for the user."""
+    held(project, fake, launcher)
+    go_waiting(project, launcher)
+    tmux = launcher.tmux
+    tmux.exhaust()
+    run_steps(launcher, 8)
+    wall(3, 17)
+    inputs_until(launcher, 6)
+    run_steps(launcher, 15 if ending == "long-turn" else 2)
+    tmux.finish("Done.")
+    run_steps(launcher, 10)
+    assert launcher.state == "waiting_human" and tmux.inputs == FULL and tmux.pastes == [PROMPT]
+    assert state_of(project, launcher).agy_recovery is None
+
+
+def test_the_resume_label_follows_the_report(project, fake, launcher, stalled):
+    """F§3 test 4: a new reset replaces the label, an unknown one removes it."""
+    launcher.tmux.exhaust("5:00 AM")
+    run_steps(launcher, 8)
+    assert resume_labels(fake, stalled) == ["Resume 2026-12-31 05:00"]
+    launcher.tmux.reset = "soon"
+    launcher.tmux.render()
+    run_steps(launcher, 8)
+    assert resume_labels(fake, stalled) == []
+
+
+def test_an_expired_resume_label_is_not_created_again(project, fake, launcher, stalled, wall):
+    """F§3 test 3: the cleanup removed a label over an hour past: a launcher that forgot it does not recreate it."""
+    launcher.tmux.clients = 1  # recovery stays deferred
+    wall(4, 30)
+    run_steps(launcher, 3)
+    card = fake.state["cards"][stalled["id"]]
+    card["idLabels"] = [i for i in card["idLabels"] if not fake.state["labels"][i]["name"].startswith("Resume ")]
+    launcher.resume_label = launcher.resume_window = None
+    run_steps(launcher, 12)
+    assert resume_labels(fake, stalled) == []
+
+
+# ---------------------------------------------------------------------- pure functions
+
+@pytest.mark.parametrize("token,expected,late", [
+    ("3:16 AM", "2026-12-31 03:16", None),  # the current minute is not tomorrow's
+    ("3:15 AM", "2027-01-01 03:15", None),
+    ("in 2h 5m", "2026-12-31 05:21", "2026-12-31 05:21"),
+    ("Jan 6 at 3:16 AM", "2027-01-06 03:16", "2027-01-06 03:16"),
+    ("Mon 3:16 PM", "2027-01-04 15:16", "2027-01-04 15:16"),
+    ("soon", None, None),
+])
+def test_resolve(token, expected, late):
+    observed = datetime(2026, 12, 31, 3, 16, 20).astimezone()
+    for gap, value in ((False, expected), (True, late)):
+        found = recovery.resolve(token, observed, late=gap)
+        assert (None if found is None else found.strftime("%Y-%m-%d %H:%M")) == value
+
+
+def test_resolve_in_the_zone_of_the_report():
+    observed = datetime(2026, 12, 31, 3, 0, tzinfo=timezone.utc)
+    assert recovery.resolve("3:16 AM (UTC)", observed) == datetime(2026, 12, 31, 3, 16, tzinfo=timezone.utc)
+
+
+@pytest.fixture
+def rome(monkeypatch):
+    with monkeypatch.context() as patch:
+        patch.setenv("TZ", "Europe/Rome")
+        time.tzset()
+        yield
+    time.tzset()
+
+
+@pytest.mark.parametrize("month,day", [(3, 29), (10, 25)], ids=["gap", "fold"])
+def test_resolve_leaves_a_daylight_saving_change_unknown(rome, month, day):
+    """F§3 test 3: a clock time skipped or repeated by the change is ambiguous."""
+    observed = datetime(2026, month, day, 1, 30).astimezone()
+    assert recovery.resolve("2:30 AM", observed) is None
+    assert recovery.resolve("4:30 AM", observed).strftime("%H:%M") == "04:30"
+
+
+@pytest.mark.parametrize("row,token", [
+    ("  Wait until quota resets 10:16 PM", "10:16 PM"),
+    ("⚠ You've reached your Google AI Pro quota limit. Resets 3:16 AM.", "3:16 AM"),
+    ("You have hit your usage limit, resets in 2h 5m.", "in 2h 5m"),
+    ("Quota limit reached  (Google AI Pro)", None),
+    (None, None),
+])
+def test_reset_token(row, token):
+    assert recovery.reset_token(row) == token
+
+
+@pytest.mark.parametrize("name,selected,composer,ready,echoes", [
+    ("limit__agy_quota_dialog", 0, [">"], False, 0),
+    ("limit__agy_quota_limit", None, [">"], True, 0),
+    ("ready__agy_quota_interrupted", None, [">"], True, 0),
+    ("unknown__agy_quota_resume_draft", None, ["> resume"], False, 0),
+    ("working__agy_quota_resume_echo", None, [">"], False, 1),
+])
+def test_parse_the_captured_screens(name, selected, composer, ready, echoes):
+    screen = recovery.parse((SCREENS / f"{name}.txt").read_text())
+    assert screen.selected == selected and [row.rstrip() for row in screen.composer.text] == composer
+    assert screen.footer.startswith("? for shortcuts") == ready and len(screen.echoes()) == echoes
+
+
+def test_every_captured_quota_screen_is_covered():
+    assert len(list(SCREENS.glob("*agy_quota*.txt"))) == 5
+
+
+@pytest.mark.parametrize("waiting", [False, True], ids=["working", "waiting"])
+def test_a_logout_keeps_the_deadline_and_the_wait(project, fake, launcher, wall, waiting):
+    """F§3 tests 3 and 5: a logout during the stall withdraws the offer and the label but keeps the reset; after the
+    login the card stays stalled until then, and only the task's prompt is sent, or none to an agent that waited."""
+    card = held(project, fake, launcher)
+    if waiting:
+        go_waiting(project, launcher)
+    launcher.tmux.exhaust()
+    run_steps(launcher, 8)
+    assert offer_items(fake, card) and resume_labels(fake, card)
+    pastes = list(launcher.tmux.pastes)
+    login.mark_out(project, "agy", launcher.instance)
+    launcher.tmux.show("Error: not signed in; run 'agy login' to sign in")
+    run_steps(launcher, 8)
+    assert launcher.state == "logged_out" and not offer_items(fake, card) and not resume_labels(fake, card)
+    login.recover(project, "agy", "terminal", force=True)
+    launcher.tmux = AgyTmux()
+    run_steps(launcher, 10)
+    assert launcher.state == "limited" and launcher.tmux.pastes == [] and launcher.tmux.inputs == []
+    assert reset_at(project, launcher) == "2026-12-31 03:16"
+    wall(3, 17)
+    run_steps(launcher, 20)
+    assert launcher.state == ("waiting_human" if waiting else "working") and launcher.tmux.inputs == []
+    assert launcher.tmux.pastes == ([] if waiting else pastes[-1:])
