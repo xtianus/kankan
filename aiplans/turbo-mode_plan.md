@@ -85,6 +85,7 @@ Implement [turbo-mode F](../aispecs/turbo-mode_spec_functional.md) and [turbo-mo
 - tests/test_notify.py
 - tests/test_question_cards.py
 - tests/test_limit_reassign.py
+- tests/test_limits.py
 - tests/test_powerup_js.py
 - tests/test_globalcommands.py
 - tests/test_boardreader_reads.py

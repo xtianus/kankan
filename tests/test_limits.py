@@ -243,7 +243,8 @@ def test_inactivity_timer_suspending_3x_and_logged_out_excluded(project, fake, l
     launcher = launchers()
     card = working(project, fake, launcher)
     launcher.tmux.show("ready")
-    run_steps(launcher, 50)
+    run_steps(launcher, 1, seconds=49)  # two steps, at 0 and 49 s: little real time adds to the virtual time
+    run_steps(launcher, 1)
     assert "Error" not in label_names(fake, card["id"])
     run_steps(launcher, 15)
     assert "Error" in label_names(fake, card["id"])
@@ -256,7 +257,8 @@ def test_inactivity_timer_suspending_3x_and_logged_out_excluded(project, fake, l
     slow.tmux.show("ready")
     run_steps(slow, 10)
     assert slow.state == "suspending"
-    run_steps(slow, 120)
+    run_steps(slow, 1, seconds=119)
+    run_steps(slow, 1)
     assert "Error" not in label_names(fake, held["id"])
     run_steps(slow, 70)
     assert "Error" in label_names(fake, held["id"])
@@ -525,11 +527,13 @@ def test_agent_resuming_by_itself_gets_nothing(project, fake, launchers):
     launcher = launchers()
     card = working(project, fake, launcher)
     launcher.tmux.show(BACKGROUND)
-    run_steps(launcher, 40)
+    run_steps(launcher, 1, seconds=39)  # two steps, 39 s apart: little real time adds to the virtual time
+    run_steps(launcher, 1)
     launcher.tmux.show("working")
     run_steps(launcher, 5)
     launcher.tmux.show(BACKGROUND)
-    run_steps(launcher, 40)
+    run_steps(launcher, 1, seconds=39)
+    run_steps(launcher, 1)
     assert reminders(launcher) == 0 and "Error" not in label_names(fake, card["id"])
 
 
@@ -606,13 +610,16 @@ def test_question_card_gets_neither_reminder_nor_error(project, fake, launchers)
     assert reminders(launcher) == 0 and "Error" not in label_names(fake, card["id"])
 
 
-def test_reminder_waits_for_a_quiet_keyboard(project, fake, launchers):
+def test_reminder_waits_for_a_quiet_keyboard(project, fake, launchers, virtual_time, monkeypatch):
     """F§5 test 10: while an attached user types the reminder waits, without `Error`; when the shell ends meanwhile,
     no reminder is written and the `Error` of today follows."""
+    # the real clock is frozen, so that only the sleeps pass time however slow the machine is
+    base = clock.monotonic() - virtual_time[0]
+    monkeypatch.setattr(clock, "monotonic", lambda: base + virtual_time[0])
     launcher = launchers()
     card = working(project, fake, launcher)
     launcher.tmux.show(BACKGROUND)
-    run_steps(launcher, 55)
+    run_steps(launcher, 1, seconds=55)
     for _ in range(30):
         launcher.tmux.activity = launcher_mod._wall()
         run_steps(launcher, 1)
@@ -624,7 +631,7 @@ def test_reminder_waits_for_a_quiet_keyboard(project, fake, launchers):
     other = launchers("impl-claude-2")
     second = working(project, fake, other, title="Second")
     other.tmux.show(BACKGROUND)
-    run_steps(other, 55)
+    run_steps(other, 1, seconds=55)
     for _ in range(15):
         other.tmux.activity = launcher_mod._wall()
         run_steps(other, 1)
