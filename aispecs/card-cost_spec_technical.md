@@ -128,6 +128,8 @@ The one function that creates a ledger sets `earlier_work`, whoever calls it: at
 
 ## 5. Team review
 
+Harnesses of the same program share a conversation store, which is read once and matched with the teammates of all of them; the same holds for a lead and its partners ([agy-quota-groups T§7](agy-quota-groups_spec_technical.md#7-conversations-and-token-counting)).
+
 ### 5.1 The loop of an implementation
 
 A round of the [team review loop](teamreview-loop_spec_technical.md#4-the-record-and-the-wrapper) already keeps its conversations, knows their sessions and deletes them at the end of the task. Its conversations are counted like the attempts of partners, by session and before the deletion.

@@ -35,7 +35,7 @@ from kankan import (alerts, boardconfig, boardsettings, cards, costs, fastpoll, 
                        config, controlcards, deps, dirtyworktree, dispatcherstate, forcestart, globalcommands, ibranches, inspector, instances, instancestate, labels,
                        limit_reassign, login, messages, model_catalog, normalize, notify, overlap, prefix, reserve, teamreview,
                        tmux_names, trello, tune, unheld, usage, waitingprefix, workflow, worktrees)
-from kankan.adapters import Adapter, adapter_types, load_adapter, maker, named_catalog
+from kankan.adapters import Adapter, adapter_types, load_adapter, maker, named_catalog, program
 from kankan.model_catalog import AgentType, offered_types, parse_type
 from kankan.workflow import Context, InstanceView
 
@@ -606,7 +606,7 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
         phase_types={phase: boardsettings.phase_types(project, phase) for phase in instances.PHASES},
         unserved=[phase for phase in instances.PHASES if not boardsettings.serving(project, phase)],
         maxima=maxima(project), instances=instance_views(project, records, restarted=restarted),
-        logged_out=set(login.out(project.paths)), check=lambda agent_type: boardsettings.check_status(project, agent_type),
+        logged_out=login.harnesses_out(project.paths), check=lambda agent_type: boardsettings.check_status(project, agent_type),
         check_limits={harness: boardsettings.limit_text(episode, harness) for harness, episode in limit_blocks.items()},
         free=free,
         limit_types={harness: list(episode.get("contributors", [])) for harness, episode in limit_blocks.items()},
@@ -1619,12 +1619,23 @@ def _models_hash(harness: str) -> str:
     return hashlib.sha256(json.dumps(models, sort_keys=True).encode()).hexdigest()
 
 
+def _loads(project: Project, harness: str) -> bool:
+    """Whether the adapter of ``harness`` is valid with its ``names`` list: only then can its checklists be written."""
+    try:
+        load_adapter(project.main_checkout, harness)
+    except KankanError:
+        return False
+    return True
+
+
 def catalog_refresh(project: Project) -> Optional[threading.Thread]:
     """devin-harness T§4 "The daily reading": in a background thread, outside every lock, read again each installed
     named catalog (Devin's) whose last successful reading is older than a day, at most once an hour per harness;
     whenever the cached models differ from those this project's checklists were last brought to (another project's
     reading included, and once after the dispatcher starts), bring them to the catalog (``settings_setup.sync_catalog``),
-    again at the next cycle when that is skipped. The thread never raises; it logs."""
+    again at the next cycle when that is skipped. The harnesses of one program share its reading, and each has its
+    checklists brought to it (agy-quota-groups T§3); an invalid ``names`` entry stops only those. The thread never
+    raises; it logs."""
     key = str(project.paths.kankan_dir)
     running = _CATALOG_RUNNING.get(key)
     if running is not None and running.is_alive():
@@ -1632,16 +1643,17 @@ def catalog_refresh(project: Project) -> Optional[threading.Thread]:
     due, unsynced = [], []
     for harness in adapter_types(project.main_checkout):
         try:
-            adapter = load_adapter(project.main_checkout, harness)
+            adapter = load_adapter(project.main_checkout, harness, names=False)
         except KankanError:
             continue
         if not named_catalog(adapter):
             continue
+        shared = program(harness) != harness
         age = model_catalog.catalog_age_seconds(harness)
         tried = _CATALOG_TRIED.get((key, harness))
-        if (age is None or age >= CATALOG_DAY_SECONDS) and (tried is None or clock.monotonic() - tried >= CATALOG_RETRY_SECONDS):
+        if not shared and (age is None or age >= CATALOG_DAY_SECONDS) and (tried is None or clock.monotonic() - tried >= CATALOG_RETRY_SECONDS):
             due.append(harness)
-        elif _CATALOG_SYNCED.get((key, harness)) != _models_hash(harness):
+        elif _CATALOG_SYNCED.get((key, harness)) != _models_hash(harness) and _loads(project, harness):
             unsynced.append(harness)
     if not due and not unsynced:
         return None
@@ -1656,7 +1668,8 @@ def catalog_refresh(project: Project) -> Optional[threading.Thread]:
                     model_catalog.refresh(project.main_checkout, harness, force=True)
                     project.log("catalog_refreshed", harness=harness, changed=_models_hash(harness) != before)
                 current = _models_hash(harness)
-                if _CATALOG_SYNCED.get((key, harness)) != current and settings_setup.sync_catalog(project, harness):
+                if _CATALOG_SYNCED.get((key, harness)) != current and _loads(project, harness) \
+                        and settings_setup.sync_catalog(project, harness):
                     _CATALOG_SYNCED[(key, harness)] = current
             except Exception as err:  # noqa: BLE001 - a background reading never ends its process
                 project.log("catalog_refresh_failed", harness=harness, error=f"{type(err).__name__}: {err}")

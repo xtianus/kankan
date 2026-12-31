@@ -899,6 +899,12 @@
       "from": "~"
     },
     "label_color": "yellow",
+    "quota_group": "gemini",
+    "model_families": [
+      "gemini",
+      "gemma",
+      "orchestrator"
+    ],
     "skills_dir": "~/.gemini/config/skills",
     "teamreview_unsaved": [],
     "teamreview": [
@@ -1003,5 +1009,10 @@
       "--model",
       "{model}"
     ]
+  },
+  "agy3p": {
+    "based_on": "agy",
+    "quota_group": "3p",
+    "label_color": "yellow_dark"
   }
 }

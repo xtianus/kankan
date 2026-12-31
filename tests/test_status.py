@@ -1058,3 +1058,32 @@ def test_status_shows_the_turbo_line_after_paused_and_reserve_and_before_usage(p
     atomic_write_json(globalcommands.state_path(project.paths), {"pauses": pauses, "reserves": []})
     lines = diag.status_text(diag.status(project)).splitlines()
     assert lines.index("Paused: devin") < lines.index(turbo_line) < lines.index(messages.STATUS_USAGE)
+
+
+@pytest.mark.parametrize("groups, expected", [
+    ([{"name": "Gemini Models", "buckets": [{"id": "gemini-5h", "remaining_fraction": 0}]},
+      {"name": "Claude and GPT models", "buckets": [{"id": "3p-5h", "remaining_fraction": 0.75}]}],
+     ["  agy: 5h 0% left (read 1 min ago)", "  agy3p: 5h 75% left (read 1 min ago)"]),
+    ([{"name": "Gemini Models", "buckets": [{"id": "gemini-5h", "remaining_fraction": 0.6}]},
+      {"name": "Claude and GPT models", "buckets": [{"id": "3p-5h", "remaining_fraction": 0}]}],
+     ["  agy: 5h 60% left (read 1 min ago)", "  agy3p: 5h 0% left (read 1 min ago)"]),
+    ([{"name": "Other", "buckets": [{"window": "5h", "remaining_fraction": 0.5}]},
+      {"name": "New quota", "buckets": [{"window": "5h", "remaining_fraction": 0.25}]}],
+     ["  agy: 5h 25% left (read 1 min ago)", "  agy3p: 5h 25% left (read 1 min ago)"]),
+    ([{"name": "Claude and GPT models", "buckets": [{"id": "3p-5h", "remaining_fraction": 0.75}]}],
+     ["  agy: unknown (not reported by the harness)", "  agy3p: 5h 75% left (read 1 min ago)"]),
+])
+def test_antigravity_group_usage_lines(project, monkeypatch, agent_path, tmp_path, groups, expected):
+    """agy-quota-groups F§8 tests 4 and 10: both lines come from one Antigravity reading."""
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    scenario = tmp_path / "usage.json"
+    scenario.write_text(json.dumps({"agy": {"agy_usage": {"status": "SUCCESS", "command": {"data": {
+        "groups": groups}}}}}))
+    monkeypatch.setenv("FAKE_AGENT_SCENARIO", str(scenario))
+    serve(monkeypatch, "agy", "agy3p")
+    adapter = boardsettings.adapters_for(project)["agy"]
+    reading = usage.read(adapter)
+    usage._store(usage.cache_key(adapter), {**reading, "at": clock.now().timestamp() - 65})
+    assert usage_lines(project) == expected

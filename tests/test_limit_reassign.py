@@ -2004,3 +2004,30 @@ def test_other_harnesses_get_no_automatic_quota_recovery(project, fake, launcher
     run_steps(launcher, 8)
     assert launcher.state == "limited" and limit_reassign.episode(launcher)["retire"] == marker
     assert guarded == [] and launcher.tmux.paste_calls == pastes
+
+
+def test_stalled_agy_allows_agy3p_to_take_new_and_reassigned_cards(
+        project, fake, launchers, agent_path, monkeypatch):
+    """agy-quota-groups F§8 test 5: the stalled quota does not block the other group."""
+    enable_agy(agent_path)
+    gemini, third = "agy-geminihelium-high", "agy3p-opus55-high"
+    project.cfg.agents = {"phases": {phase: [{"type": gemini, "max": 1}, {"type": third, "max": 2}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+    launcher = launchers("impl-agy-1", harness="agy", agent_type=gemini)
+    original = held(project, fake, launcher, holder_type=gemini)
+    screen = (Path(__file__).parent / "fixtures/screens/limit__agy_quota_limit.txt").read_text()
+    launcher.tmux.show(screen)
+    run_steps(launcher, 8)
+    assert launcher.state == "limited"
+    new = fake.add_card(project.cfg.lists["impl"], "New")
+    dispatcher.cycle(project, start=lambda project, name: True)
+    assert record_of(project, new["id"]).holder_type == third
+    from tests.test_dispatcher_cycle import release as finish_card
+    finish_card(project, fake, new)
+    dispatcher.cycle(project, start=lambda project, name: True)
+    tick(fake, original["id"])
+    run_steps(launcher, 8)
+    assert record_of(project, original["id"]).holder is None
+    report = dispatcher.cycle(project, start=lambda project, name: True)
+    assert record_of(project, original["id"]).holder_type == third, report.reasons

@@ -49,6 +49,8 @@ The other cards are not affected: a harness disabled on `Review Agents` still se
 
 The user ticks the switch, also for a harness that `kankan up` never named for the phase.
 
+The `agy3p` harness is known only while Antigravity offers it a model; when its models disappear, a type of it in force gets `Error` with a comment of its own ([agy-quota-groups F§3](agy-quota-groups_spec_functional.md#3-the-two-harnesses)).
+
 1. The options of the first shown level appear, unticked, at the pace of the tree. The type used before the harness was disabled is not restored: the user makes the choice again.
 2. The user goes down the tree as today. Until the choice is complete, the harness does not serve the phase. The checklist is a choice in progress, without `Error` or comment. On the optional cards, a ticked switch with no option ticked means that the harness is no teammate or partner, as an empty checklist does today.
 3. Once the choice is complete and the card has been untouched for 10 seconds, the card gets "applied: disabled → `devin-swe21-medium`, from the next task". The type is checked ([agents F§4.5](workflowagents_spec_functional.md#45-model-checks)) and then takes cards like any other type of the phase.

@@ -41,6 +41,7 @@
 - Optional harnesses are filtered by `adapter_types(installed_only=True)` when their command is absent. [`devin_catalog.py`](../kankan/devin_catalog.py) parses and names Devin models; [`models_cmd.py`](../kankan/models_cmd.py) lists the catalog. Reviewer preference uses the model's maker (a fusion model's is its lead's); team review asks every ticked teammate, whatever the caller's harness or model.
 
 - Antigravity uses the `agy-tsv` catalog and `agy-json` usage protocols. Team review, partners and Inspector use stream JSON for prompts and responses. The initial event identifies the conversation, and the final event reports the status and response. [Antigravity technical specification](../aispecs/agy-harness_spec_technical.md)
+- A **harness** has the models and the quota; a **program** is what is installed, signed in and keeps conversations. `agy` and `agy3p` are two harnesses of one program: `adapters.program(harness)` gives it. Compare programs for the login, the catalog file, the usage reading, the conversation store and the Inspector's exclusion; compare harnesses for dispatch, pauses, reserves and usage limits. [agy-quota-groups technical](../aispecs/agy-quota-groups_spec_technical.md)
 
 ## Installation, update and releases
 

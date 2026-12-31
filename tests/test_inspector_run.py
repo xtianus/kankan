@@ -187,13 +187,14 @@ def test_a_valid_report_is_done_and_its_result_readable(project, harness):
     assert "exit status: 0" in (folder / "transcript.txt").read_text()
 
 
+@pytest.mark.parametrize("name", ["agy", "agy3p"])
 @pytest.mark.parametrize("status,expected", [("SUCCESS", "done"), ("ERROR", "unusable")])
-def test_stream_json_worker_checks_the_result_status(project, harness, status, expected):
+def test_stream_json_worker_checks_the_result_status(project, harness, status, expected, name):
     event = {"event": "result", "result": {"status": status, "response": report_block(ACTIONABLE)}}
     harness("import json\n"
             'assert "the brief" in json.loads(prompt)["message"]["content"]\n'
             f"print({json.dumps(event)!r})\n", stream_json=True)
-    occ_id, attempt = occurrence(project, harness="agy")
+    occ_id, attempt = occurrence(project, harness=name)
     run_worker(project, occ_id, attempt)
     assert attempt_of(project, occ_id).status == expected
 

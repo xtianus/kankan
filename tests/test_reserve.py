@@ -132,3 +132,12 @@ def test_left_out_gives_the_reason_of_a_holding_or_used_up_reserve(project, monk
     back = datetime.fromtimestamp(NOW + HOUR).strftime("%Y-%m-%d %H:%M")
     assert with_view(short=(100.0, HOUR)) == {"claude": messages.USED_UP_RESET.format(reset=back)}
     assert with_view(short=(10.0, HOUR)) == {}
+
+
+def test_antigravity_reserves_are_independent(project, monkeypatch):
+    monkeypatch.setattr(boardsettings, "adapters_for", lambda project: {"agy": READABLE, "agy3p": READABLE})
+    globalcommands.save(project.paths, {}, ["agy", "agy3p"])
+    agy = view(short=(85, 2 * HOUR), harness="agy").allowances["agy"]
+    third = view(short=(10, 2 * HOUR), harness="agy3p").allowances["agy3p"]
+    result = reserve.in_force(project, usage.UsageView(NOW, {"agy": agy, "agy3p": third}))
+    assert result["agy"].holds and not result["agy3p"].holds

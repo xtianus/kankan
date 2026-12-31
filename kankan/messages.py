@@ -421,6 +421,7 @@ TYPE_UNKNOWN_HARNESS = "`{text}`: unknown harness `{harness}` (known: {known})"
 TYPE_UNKNOWN_FAMILY = "`{text}`: {harness} offers no model family `{family}` (families: {families})"
 TYPE_NO_VERSION = "`{text}` names no model version: write the version digits after `{family}`, for example `{names}`"
 TYPE_UNKNOWN_MODEL = "`{text}`: {harness} offers no model `{model}` (offered in this family: {names})"
+TYPE_MOVED = "`{text}`: this model is offered by the {harness} harness now: use `{new}`"
 TYPE_UNKNOWN_EFFORT = "`{text}`: {harness} {display} does not support the effort `{effort}` (supported: {efforts})"
 
 # ---------------------------------------------------------------------- integration branches and their labels
@@ -548,6 +549,8 @@ SETTINGS_NO_TYPE = "no agent type"  # and a phase card whose harnesses all have 
 SETTINGS_PHASE_EMPTY = "no harness serves this phase now: its cards wait until one is enabled"
 SETTINGS_NOT_INSTALLED = ("kankan: `{type}` cannot run: the program `{program}` is not installed on the machine that runs "
                           "kankan; install it or untick `{harness} enabled`")
+SETTINGS_NO_MODELS = ("kankan: `{type}` cannot run: Antigravity offers no Claude or GPT model to this account; untick "
+                      "`{harness} enabled` or wait until it does")
 SETTINGS_UNKNOWN = "kankan: unknown setting `{name}`"
 SETTINGS_DUPLICATE = "kankan: duplicate card `{name}`: keep one open card of that name in the `kankan` list"
 SETTINGS_UNKNOWN_CHECKLIST = "unknown checklist `{name}`"
@@ -584,6 +587,8 @@ MODEL_CHECK_LIMIT_ALERT = ("{reason}. The model check of {harness} met this limi
 MODEL_CHECK_LOGGED_OUT = "a model check found the harness logged out"
 SETTINGS_RETICKED = "kankan: {harness}: `{withdrawn}` is no longer offered; ticked `{target}`, the value in force"
 SETTINGS_RETICKED_SEED = "kankan: {harness}: `{withdrawn}` is no longer offered; ticked the seed `{target}`"
+SETTINGS_MOVED = ("kankan: {harness}: `{withdrawn}` is now `{new}`; to use it, tick `{other} enabled` and choose it on "
+                  "the `{other}` checklist")
 SETTINGS_TREE_CONVERTED = ("kankan: {harness}: several items were ticked; the list became a choice tree showing "
                            "{target}, the value in force")
 SETTINGS_LIST_UNAVAILABLE = "the `kankan` list is missing or archived: run `kankan doctor`"
@@ -2253,6 +2258,7 @@ TOO_MANY_ARCHIVED_CARDS = ("the board has too many archived cards to inventory s
 # ---------------------------------------------------------------- the devin harness (devin-harness T§11)
 HARNESS_NOT_INSTALLED = "the {harness} harness is not installed"
 DEVIN_CATALOG_UNREAD = "{harness}'s catalog has not been read yet"
+HARNESS_NO_MODELS = "the {harness} harness is not available: Antigravity offers no Claude or GPT model to this account"
 TYPE_NAMES_HINT = "run `kankan adapter models {harness}` to list them"
 DEVIN_CATALOG_STALE = ("{harness}: the catalog was last read {age} ago; kankan keeps that reading and retries (check that "
                        "`{harness}` is logged in)")

@@ -316,7 +316,8 @@ def _skill_install(args: argparse.Namespace) -> CommandResult:
     """``kankan skill install [--force]`` (skills technical §2): offline; the harnesses are those of the adapters."""
     paths = _project_paths()
     main_checkout = paths.repo if paths else None
-    loaded = [adapters.load_adapter(main_checkout, harness) for harness in adapters.adapter_types(main_checkout)]
+    loaded = [adapters.load_adapter(main_checkout, harness, names=False)  # agy-quota-groups T§2: no model needed
+              for harness in adapters.adapter_types(main_checkout)]
     lines = skill_install.install(loaded, args.force)
     return {"installed": lines}, "\n".join(lines)
 

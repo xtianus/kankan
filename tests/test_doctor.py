@@ -18,7 +18,7 @@ from kankan import settings_setup, suiteturns, tune
 from kankan.config import save_config
 from kankan.errors import KankanError, Status
 from kankan.trello import TrelloClient
-from tests.helpers import bind_project, checklist_types, enable_devin
+from tests.helpers import bind_project, checklist_types, enable_agy, enable_devin
 
 OPUS = "claude-opus55-medium"
 CODEX = "codex-gpt61sol-high"
@@ -1009,6 +1009,54 @@ def test_doctor_names_each_model_it_cannot_name(project, agent_path):
         messages.DEVIN_MODEL_SKIPPED.format(harness="devin", uid="adaptive-x", reason="the model names two efforts"),
         messages.DEVIN_MODEL_SKIPPED.format(harness="devin", uid="other", reason="no name")]
     assert {c.status for c in checks} == {doctor.WARN}
+
+
+def agy_overrides(isolated_home, data):
+    path = isolated_home / ".config" / "kankan" / "agents.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data))
+    return path
+
+
+@pytest.mark.parametrize("configured", [None, {"agy3p"}, {"agy"}, {"agy", "agy3p"}])
+def test_doctor_reports_the_antigravity_program_and_login_once(project, agent_path, configured):
+    """agy-quota-groups T§3: the harnesses of one program share its program and login lines, under `agy`."""
+    enable_agy(agent_path)
+    names = [check.name for check in collected(doctor.check_harnesses, project.main_checkout, configured)]
+    assert names.count("harness:agy") == 1 and names.count("login:agy") == 1
+    assert not [name for name in names if name.endswith(":agy3p")]
+
+
+@pytest.mark.parametrize("changed", ["agy", "agy3p"])
+def test_doctor_reports_an_invalid_agy3p_adapter_and_the_file(project, agent_path, isolated_home, changed):
+    enable_agy(agent_path)
+    entry = {"names": {"claude-opus-5-5-high": {"name": "Not A Name"}}}
+    path = agy_overrides(isolated_home, {changed: entry})
+    checks = collected(doctor.check_harnesses, project.main_checkout, {"agy"})
+    [invalid] = by_name(checks, "adapter:agy3p")
+    assert invalid.status == doctor.MANUAL and str(path) in invalid.detail
+    assert by_name(checks, "login:agy") and not by_name(checks, "adapter:agy")
+
+
+def test_doctor_checks_the_shared_login_despite_an_invalid_gemini_name(project, agent_path, isolated_home):
+    """agy-quota-groups T§3: `agy3p` still works, so its program and login are still reported."""
+    enable_agy(agent_path)
+    agy_overrides(isolated_home, {"agy": {"names": {"gemini-helium-low": {"name": "Not A Name"}}}})
+    checks = collected(doctor.check_harnesses, project.main_checkout, {"agy3p"})
+    assert [c.status for c in by_name(checks, "adapter:agy")] == [doctor.MANUAL]
+    assert by_name(checks, "harness:agy") and by_name(checks, "login:agy")
+    assert not by_name(checks, "adapter:agy3p")
+
+
+def test_doctor_joins_the_unlisted_names_of_antigravity_under_agy(project, agent_path, isolated_home):
+    """agy-quota-groups T§3: one catalog check, under `catalog:agy`, for the names of both harnesses."""
+    enable_agy(agent_path)
+    agy_overrides(isolated_home, {"agy": {"names": {"gemini-no-such": {"name": "ghost"},
+                                                    "claude-no-such": {"name": "phantom"}}}})
+    checks = collected(doctor._refresh_model_catalogs, project)
+    assert {c.detail for c in by_name(checks, "catalog:agy") if c.status == doctor.WARN} == {
+        messages.DEVIN_NAME_UNLISTED.format(harness="agy", uid=uid) for uid in ("claude-no-such", "gemini-no-such")}
+    assert not by_name(checks, "catalog:agy3p")
 
 
 def test_doctor_has_no_devin_catalog_check_where_devin_is_not_installed(project):

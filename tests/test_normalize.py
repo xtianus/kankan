@@ -729,3 +729,21 @@ def test_stays_end_while_the_list_is_archived(project, fake):
     move_back(project, fake, moved)
     assert has_hold(project, fake, moved) and card_of(fake, moved)["idList"] == norm
     assert (comment_count(fake, moved), comment_count(fake, waiting)) == (2, 1)
+
+
+@pytest.mark.parametrize("gemini_only", [False, True])
+def test_normalized_card_offers_antigravity_group_exclusions(project, fake, agent_path, gemini_only):
+    from tests.helpers import enable_agy
+
+    catalog = "tests/fixtures/models/agy-gemini-models.tsv" if gemini_only else "tests/fixtures/models/agy-models.tsv"
+    enable_agy(agent_path, catalog=catalog)
+    card_id = normalized_card(project, fake)
+    offered = agent_items(fake, card_id)
+    for phase in ("analysis", "implementation", "review"):
+        agy = (f"do not use agy for {phase}", False)
+        third = (f"do not use agy3p for {phase}", False)
+        assert agy in offered
+        if gemini_only:
+            assert third not in offered
+        else:
+            assert offered.index(third) == offered.index(agy) + 1

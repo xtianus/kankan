@@ -125,6 +125,7 @@ class Occurrence:
     retried: bool = False  # the one retry after an unexpected exit was spent
     not_before: Optional[float] = None  # after a logout or usage limit of its run: until then (wall time) ...
     blocked_harness: Optional[str] = None  # ... no run with this harness; another eligible harness may start
+    blocked_login: bool = False  # a sign-out blocked it: its whole program waits (agy-quota-groups T§8)
     attempt: Optional[Attempt] = None
     result_file: Optional[str] = None  # the validated result, relative to the occurrence's directory
     publication: Optional[Publication] = None

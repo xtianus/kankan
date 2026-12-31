@@ -299,5 +299,5 @@ Observed in a disposable session on tmux 3.4.
 - **Transcript tail.** The last status row of an interrupted turn disappears at the next submission, so a captured tail is not a stable anchor for telling new output from old.
 - **tmux activity.** `session_activity` does not change on `send-keys` or `paste-buffer`, so it tells what a user did at the terminal apart from what kankan typed.
 - **Continuation.** A turn interrupted with Escape continues its own task after `resume` is pasted and submitted.
-- **Usage buckets.** `agy usage --json` lists two groups, Gemini models and Claude and GPT models, each with a weekly and a `5h` bucket.
+- **Usage buckets.** On a Google AI Pro account, `agy usage --json` lists two groups: `Gemini Models` with the bucket IDs `gemini-weekly` and `gemini-5h`, and `Claude and GPT models` with `3p-weekly` and `3p-5h`. The description of a group names its models, both Orchestrators in the first. A full bucket can have no `reset_time`. `agy models` does not tell the group of a model; the Orchestrator IDs are `gemini-pro-orchestrator` and `gemini-pro-orchestrator-neon`.
 - **Not observed yet.** A recovery from a real quota stop, end to end: the menu closed through `Not now` after the reset, followed by `resume`. The `agy_quota_*` events of the launcher log show it at the first one.

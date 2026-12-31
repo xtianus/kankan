@@ -72,18 +72,18 @@ def launcher(project):
     release(project, launcher)
 
 
-def assign(project, fake, launcher, kind="task", card=None):
+def assign(project, fake, launcher, kind="task", card=None, holder_type=AGY):
     """A card assigned to ``launcher``, which has not seen it yet."""
     card = card or fake.add_card(project.cfg.lists["impl"], "Task")
     record = Record(card=card["id"], short=card["shortLink"], stage="impl", kind=kind, holder=launcher.instance,
-                    holder_type=AGY, assignment=card["id"][-16:].rjust(16, "0"), held="assigned")
+                    holder_type=holder_type, assignment=card["id"][-16:].rjust(16, "0"), held="assigned")
     project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
     return card
 
 
-def held(project, fake, launcher, kind="task", card=None):
+def held(project, fake, launcher, kind="task", card=None, holder_type=AGY):
     """A card ``launcher`` works on: its prompt was submitted and the agent works."""
-    card = assign(project, fake, launcher, kind, card)
+    card = assign(project, fake, launcher, kind, card, holder_type)
     launcher.fresh_agent = True
     run_steps(launcher, 6)
     assert launcher.state == "working"
@@ -1163,3 +1163,21 @@ def test_a_login_drops_the_reason_of_the_agent_before_it(project, launcher, stal
     login.recover(project, "agy", "terminal", force=True)
     run_steps(new, 3)
     assert new.state == "starting" and reason(project, new) is None
+
+
+def test_an_agy3p_agent_recovers_like_an_agy_one(project, fake, wall):
+    """agy-quota-groups T§7: recovery goes by the program, and the instance keeps its own harness."""
+    agy3p = "agy3p-opus55-high"
+    launcher = make_launcher(project, "impl-agy3p-1", harness="agy3p", agent_type=agy3p, tmux=AgyTmux())
+    try:
+        card = held(project, fake, launcher, holder_type=agy3p)
+        launcher.tmux.exhaust()
+        run_steps(launcher, 8)
+        assert launcher.state == "limited" and state_of(project, launcher).agy_recovery is not None
+        assert "Resume 2026-12-31 03:16" in label_names(fake, card)
+        wall(3, 16)
+        run_steps(launcher, 90)
+        assert launcher.tmux.inputs == FULL
+        assert launcher.state == "working" and state_of(project, launcher).agy_recovery is None
+    finally:
+        release(project, launcher)

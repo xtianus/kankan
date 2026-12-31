@@ -51,6 +51,8 @@ Not observed: the Claude Code text when no session window is open, a plan withou
 
 ## 4. Cache and scheduling
 
+The two Antigravity harnesses share one entry, whose `groups` hold the windows of each: [agy-quota-groups T§5](agy-quota-groups_spec_technical.md#5-the-allowance).
+
 **Implements F§3.** The readings are kept in `boardsettings.checks_dir()/usage.json` (`~/.cache/kankan/v2`), shared by the projects of the machine, like the model checks. Each key is the hash of the harness, its `usage` object and the value of its home variable. An entry holds `short`, `week` and `at` of the last successful reading, and `tried_at` and `error` of the last attempt. The file is written atomically under `usage.lock`; an unreadable file is an empty one.
 
 `usage.refresh(project, harnesses)` starts one daemon thread per harness that has none running in this process. The thread takes the file lock `usage-locks/<key>.lock`, waiting at most `READ_SECONDS`. When another process has tried after the request was made, it uses that result; otherwise it reads. It writes the entry, logs `usage_read` (harness, windows, duration) or `usage_failed` (harness, reason), and never raises.

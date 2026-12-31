@@ -25,7 +25,7 @@ curl -fsSL https://claude.ai/install.sh | bash
 curl -fsSL https://chatgpt.com/codex/install.sh | sh
 ```
 
-Antigravity CLI is an optional harness. Install `agy` and sign in with `agy login` to use it with kankan.
+Antigravity CLI is an optional harness. Install `agy` and sign in with `agy login` to use it with kankan. Antigravity has one quota for its Gemini models and another for its Claude and GPT models, so kankan treats them as two harnesses: `agy` for Gemini and `agy3p` for Claude and GPT. `agy3p` appears only when your account offers such models.
 
 Devin CLI is an optional harness: install and sign in to `devin` if you want to use it. kankan knows the Devin harness only on machines where the command is installed.
 
@@ -188,7 +188,9 @@ Devin offers its catalog as types `devin-<name>-<effort>`, for example `devin-sw
 
 You can give models shorter names in the Devin `names` list in `~/.config/kankan/agents.json` or `kankan.tune/agents.json`. Entries have the form `{ "<model UID>": {"name": "jackmodel", "effort": "medium", "maker": "cognition"} }`; effort and maker are optional. Names start with a lowercase letter and contain only lowercase letters and digits. A given name replaces the derived name.
 
-Run `kankan adapter models agy` to list the Antigravity models and their kankan types, such as `agy-geminihelium-low`. Antigravity setting cards ask for family, version, variant and effort. The `agy` adapter's `names` map in `~/.config/kankan/agents.json` or `kankan.tune/agents.json` can rename a model by its Antigravity model ID. Antigravity uses the weekly allowance and the 5-hour allowance when the account reports it. Both free and paid plans consume quota. kankan estimates prompt-cache expiry at five minutes.
+Run `kankan adapter models agy` to list the Antigravity models and their kankan types, such as `agy-geminihelium-low`, and `kankan adapter models agy3p` for its Claude and GPT models, such as `agy3p-opus55-high`. Each has its own checklist on the setting cards; `agy3p` starts disabled, so tick `agy3p enabled` to use it. Antigravity setting cards ask for family, version, variant and effort. The `agy` adapter's `names` map in `~/.config/kankan/agents.json` or `kankan.tune/agents.json` can rename a model by its Antigravity model ID; it applies to both harnesses, while an `agy3p` entry changes only `agy3p`. Each harness uses the weekly allowance of its own quota and the 5-hour allowance when the account reports it: when one is used up, the other goes on. Pauses, reserves, `do not use …` items and agent headings that name `agy` concern only the Gemini models; name `agy3p` too to cover all of Antigravity. Both free and paid plans consume quota. kankan estimates prompt-cache expiry at five minutes.
+
+If a setting card used a Claude or GPT model under `agy`, for example `agy-opus55-high`, kankan comments its new name, `agy3p-opus55-high`. To keep using it, tick `agy3p enabled` and choose the model on the `agy3p` checklist.
 
 The Devin checklist first asks for `free` or `paid`, then `single` or `fusion`, then the model; fusion chooses the sidekick last. Single-option levels are chosen automatically. Free types carry ` (free)` in `kankan up`, `doctor` and `status` (and `free` in `adapter models`). kankan reads the catalog daily. If a type chosen while free stops being free, its setting card gets an error and Devin takes no new work in that phase until you choose another type or name the same type again in `kankan up` to accept its cost. Work already started can finish.
 
@@ -359,7 +361,7 @@ Read the block comment. For a decision, reply on the card and move it to the pha
 
 ### 5.6 Logins, alerts, unrecognized screens and usage limits
 
-For Antigravity, comment `login agy` on the Login card. Follow the posted sign-in link and reply with `code: <code>`. You can also sign in on the host with `agy login` or `agy login --no-browser`.
+For Antigravity, comment `login agy` on the Login card. Follow the posted sign-in link and reply with `code: <code>`. You can also sign in on the host with `agy login` or `agy login --no-browser`. The two Antigravity harnesses share this login: signing in resumes the agents of both `agy` and `agy3p`.
 
 For Devin, log in on the host terminal with `devin auth login`; on a machine without a browser use `devin auth login --force-manual-token-flow`. Devin login cannot be completed through the board.
 
@@ -621,7 +623,7 @@ Agents run their own commands, which you never need: among them, `kankan partner
 
 Most commands also accept `--json` to print their result as JSON for scripts.
 
-- `kankan adapter models agy [--json]` lists Antigravity catalog models with their kankan types, model IDs and display names.
+- `kankan adapter models agy [--json]` lists Antigravity's Gemini models, and `kankan adapter models agy3p [--json]` its Claude and GPT models, with their kankan types, model IDs and display names.
 - `kankan adapter models devin [--free] [--json]` — list Devin catalog models, optionally only free models or as JSON; in plain text, each line starts with the type name to pass to `kankan up` (blank for models that need a name), with the model IDs aligned in the next column.
 
 ## Appendix B. Configuration reference

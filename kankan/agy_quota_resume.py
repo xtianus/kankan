@@ -17,7 +17,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Optional
 
 from kankan import clock, messages
-from kankan.adapters import Classification, clean, limit_line, parse_resume, plain, reset_zone
+from kankan.adapters import Classification, clean, limit_line, parse_resume, plain, program, reset_zone
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError
 
@@ -26,7 +26,7 @@ if TYPE_CHECKING:
     from kankan.instancestate import AgyRecovery, InstanceState
     from kankan.launcher import Launcher, Write
 
-HARNESS = "agy"
+HARNESS = "agy"  # the program (agy-quota-groups T§7): every harness of it recovers alike
 PROMPT = "resume"
 OPTIONS = ("Upgrade to AI Ultra", "Add AI credits", "Switch model", "Not now")
 NOT_NOW = OPTIONS.index("Not now")
@@ -242,7 +242,7 @@ def new_process(launcher: Launcher) -> None:
 
 def current(launcher: Launcher) -> Optional[AgyRecovery]:
     """The recovery of the held assignment, also after its release (``released``)."""
-    if launcher.harness != HARNESS or launcher.task is None:
+    if program(launcher.harness) != HARNESS or launcher.task is None:
         return None
     record = launcher.load().agy_recovery
     if record is None or record.get("assignment") != launcher.task.get("assignment"):
@@ -261,7 +261,7 @@ def _save(launcher: Launcher, record: Optional[AgyRecovery]) -> None:
 
 
 def clear(launcher: Launcher) -> None:
-    if launcher.harness != HARNESS:
+    if program(launcher.harness) != HARNESS:
         return
     launcher.agy = Attempt(polled=launcher.agy.polled)
     if launcher.load().agy_recovery is not None:
@@ -288,7 +288,7 @@ def _fail(launcher: Launcher, record: AgyRecovery, reason: str) -> None:
 def observe(launcher: Launcher, cls: Classification) -> None:
     """Every step, before the board is checked: a report of the quota is dated by its first sight, also during an
     outage. Only local reads and the instance state."""
-    if launcher.harness != HARNESS:
+    if program(launcher.harness) != HARNESS:
         return
     attempt, now = launcher.agy, clock.now()
     late = attempt.polled is not None and now - attempt.polled > LATE
@@ -444,7 +444,7 @@ def declined(launcher: Launcher) -> bool:
 def waited(launcher: Launcher, state: InstanceState, assignment: Optional[str]) -> bool:
     """Before the stall, or by an unread signal, the agent already waited for the user."""
     record = state.agy_recovery
-    if launcher.harness != HARNESS or record is None or record.get("released") \
+    if program(launcher.harness) != HARNESS or record is None or record.get("released") \
             or record.get("assignment") != assignment:
         return False
     signal, task = state.signal, state.task
@@ -462,7 +462,7 @@ def _forget_reason(launcher: Launcher, record: AgyRecovery) -> None:
 
 def started(launcher: Launcher) -> None:
     """After ``resume_held``: the prompt of a card still stalled waits for the deadline (``hold``)."""
-    if launcher.harness != HARNESS:
+    if program(launcher.harness) != HARNESS:
         return
     if current(launcher) is None:
         clear(launcher)
