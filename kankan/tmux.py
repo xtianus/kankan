@@ -180,8 +180,8 @@ class Tmux:
         """Paste ``text`` or send ``key``, in the tmux command that checks the pane (agy-quota-resume T§3): alive and
         in its normal mode, no client on it, the session's activity still ``activity``, the first visible row matching
         each regular expression of ``checks`` at its 1-based row (0: no row matches), the cursor at ``cursor``. The
-        expressions are fixed texts without ``,``, ``}`` and ``#``. ``sent``, ``withheld`` when a check fails, or
-        ``uncertain`` when tmux failed after the command was given."""
+        expressions are fixed texts without ``,``, ``}`` and ``#``. ``sent``, ``withheld`` when a check fails or the
+        text could not be loaded, or ``uncertain`` when tmux failed after the command was given."""
         if (text is None) == (key is None) or (key or "").lower() in FORBIDDEN_KEYS:
             raise KankanError(Status.INTERNAL_ERROR, "a guarded input is one text or one permitted key")
         conditions = ["#{==:#{pane_dead},0}", "#{==:#{pane_in_mode},0}", "#{==:#{session_attached},0}",
@@ -197,7 +197,8 @@ class Tmux:
             guard = "#{&&:" + guard + "," + condition + "}"
         buffer = f"kankan-{uuid.uuid4().hex}"
         if text is not None:
-            self.run(["load-buffer", "-b", buffer, "-"], input=text)
+            if self.run(["load-buffer", "-b", buffer, "-"], input=text, check=False).returncode != 0:
+                return "withheld"
             command = f"paste-buffer -d -p -b {buffer} -t {pane}"
         else:
             command = f"send-keys -t {pane} {key}"

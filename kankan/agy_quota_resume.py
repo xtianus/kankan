@@ -37,7 +37,7 @@ LABEL_CUTOFF = timedelta(hours=1)  # as ``labels.gc_resume_labels``
 WORK_SECONDS = 10.0  # a turn that works this long continues; a shorter one may still meet the quota again
 SETTLE_SECONDS = 3.0  # a ready screen this long after some work, or an answer, ended the turn
 STABLE_SECONDS = 2.0  # an empty composer this long before the paste
-RETRY_SECONDS = 5.0  # after an input the guard withheld
+RETRY_SECONDS = 5.0  # after a withheld input
 
 _RULE = re.compile(r"^─{5,}(?: [^─]{1,30} ─+)?\s*$")  # the lower rule may hold the context used: ``── ctx 34% ──``
 _READY = re.compile(r"^\? for shortcuts\b")
@@ -673,8 +673,8 @@ def _allowed(launcher: Launcher, cls: Classification) -> bool:
 
 
 def _send(launcher: Launcher, record: AgyRecovery, step: Step, screen: Screen) -> None:
-    """One guarded input. A failure of tmux is treated as a sent input: only its visible effect goes on from here, and
-    nothing is sent twice."""
+    """One guarded input. A failure of the guarded command is treated as a sent input: only its visible effect goes on
+    from here, and nothing is sent twice. A withheld input reached nothing and is tried again."""
     attempt = launcher.agy
     if step.kind == "release":
         _release(launcher, record)

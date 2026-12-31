@@ -389,7 +389,8 @@ def test_guarded_submit_needs_exactly_the_draft(tmux_server, tmp_path, utf8):
 
 
 def test_guarded_input_sends_nothing_without_the_pane_or_the_server(menu):
-    """tmux evaluates the guard of a missing pane to false; a failed tmux command is uncertain."""
+    """tmux evaluates the guard of a missing pane to false; a text it cannot load is withheld, a failed guarded
+    command is uncertain."""
     step = recovery._step("move", menu.screen)
     activity = menu.activity()
     assert menu.server.watchers("%999") is None
@@ -399,6 +400,7 @@ def test_guarded_input_sends_nothing_without_the_pane_or_the_server(menu):
     menu.server.run(["kill-server"])
     assert menu.server.watchers(menu.pane) is None
     assert menu.server.guarded_input(menu.pane, checks=step.checks, activity=activity, key="Down") == "uncertain"
+    assert menu.server.guarded_input(menu.pane, checks=step.checks, activity=activity, text="resume") == "withheld"
 
 
 @pytest.mark.parametrize("arguments", [
