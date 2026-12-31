@@ -71,6 +71,7 @@ Remove the two proposal-title suffixes once implemented. Add the narrow Antigrav
 - `tests/launcher_fakes.py`
 - `tests/test_adapters_v2.py`
 - `tests/test_agy_quota_resume.py`
+- `tests/test_instances.py`
 - `tests/test_limit_reassign.py`
 - `tests/test_limits.py`
 - `tests/test_status.py`
