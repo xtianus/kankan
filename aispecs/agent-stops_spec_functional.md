@@ -65,7 +65,7 @@ Text A:
 
 > kankan: you stopped without telling kankan that your task is finished, or why you cannot finish it. Go on with the task now, in this turn, until it is finished, then run the command that ends your phase. Unfinished work is no reason to stop. If a process you started is still running, wait for it. \<way out\> If a kankan command told you to stop, stay stopped: kankan tells the user.
 
-\<way out\> is that of [§2](#2-giving-a-card-back). On a question card, "run the command that ends your phase" reads "answer with `kankan answer`".
+\<way out\> is that of [§2](#2-giving-a-card-back). On a question card, "run the command that ends your phase" reads "answer with `kankan answer`, or run `kankan handoff` when the card is to be implemented".
 
 Text B:
 

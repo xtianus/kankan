@@ -803,6 +803,7 @@ def test_agent_stops_12_question_gets_reminder_no_error(project, fake, launchers
     advance(launcher, 61)
     advance(launcher, 90)
     assert len(stop_pastes(launcher)) == 1 and "kankan answer" in stop_pastes(launcher)[0]
+    assert "`kankan handoff` when the card is to be implemented" in stop_pastes(launcher)[0]
     assert "Error" not in label_names(fake, card["id"])
 
 
