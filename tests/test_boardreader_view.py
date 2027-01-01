@@ -5,7 +5,7 @@ import time
 import pytest
 
 from kankan import boardreader
-from kankan.boardreader import BOARD_MEMBERSHIPS, LIVE, BoardReader, max_age
+from kankan.boardreader import BOARD_MEMBERSHIPS, BOARD_PLUGIN_DATA, LIVE, BoardReader, max_age
 from kankan.trello import TrelloClient
 from tests.fakes.fake_trello import KEY, TOKEN
 
@@ -242,6 +242,7 @@ def test_members_with_a_board_unit_stored_before_this_change(env):
 @pytest.mark.parametrize("mode,first", [("refuse", 2), ("ignore", 1)])
 def test_members_capability_refused(env, mode, first):
     fake, _, reader, *_ = env
+    reader._refuse(BOARD_PLUGIN_DATA)  # isolate the memberships fallback from pluginData=true (turbo-mode T§5.2)
     fake.board_memberships = mode
     reader.snapshot(LIVE)
     assert fake.request_count == first and not reader._capable(BOARD_MEMBERSHIPS)
@@ -279,6 +280,7 @@ def test_members_alone_refused_costs_one_extra_request(env, tmp_path, mode):
     again plainly when only the members are needed: B3 refused, then B6, both under the board fetch lock, so a
     reader that waited for it finds the members (review 2); later live reads, by any process, B6 alone."""
     fake, client, reader, board, *_ = env
+    reader._refuse(BOARD_PLUGIN_DATA)  # isolate the memberships fallback from pluginData=true (turbo-mode T§5.2)
     fake.board_memberships = mode
     assert {m[0] for m in reader.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
     assert fake.request_count == 2 and not reader._capable(BOARD_MEMBERSHIPS)
@@ -313,3 +315,69 @@ def test_members_alone_answered_without_memberships_serves_an_overlapping_reader
     monkeypatch.setattr(reader, "_refuse", then_other)
     assert {m[0] for m in reader.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
     assert fake.request_count == 2
+
+
+# ---------------------------------------------------------------- turbo-mode T§5.2: pluginData on the board read
+def test_plugin_data_cached_on_normal_and_cold_members_only_reads(env):
+    fake, _, reader, board, *_ = env
+    fake.set_board_plugin_data(board["id"], "plug1", {"turboActivityAt": 999000})
+    snap = reader.snapshot(max_age(60))
+    assert snap.plugin_data and json.loads(snap.plugin_data[0]["value"]) == {"turboActivityAt": 999000}
+    assert reader.snapshot(max_age(60)).plugin_data == snap.plugin_data and fake.request_count == 1
+
+    # Cold cache filled by members(max_age(60)) must also request pluginData=true
+    (reader._cache / "board.json").unlink()
+    (reader._cache / "members.json").unlink()
+    reader.members(max_age(60))
+    assert fake.request_count == 2 and fake.request_params[-1][2].get("pluginData") == "true"
+    cached_snap = reader.snapshot(max_age(60))
+    assert cached_snap.plugin_data and fake.request_count == 2
+
+
+def test_plugin_data_capability_refused_independently_of_memberships(env, tmp_path):
+    fake, client, reader, board, *_ = env
+    fake.board_plugin_data = "refuse"
+    snap = reader.snapshot(LIVE)
+    assert snap.plugin_data == [] and fake.request_count == 2
+    assert not reader._capable(BOARD_PLUGIN_DATA) and reader._capable(BOARD_MEMBERSHIPS)
+    assert {m[0] for m in reader.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
+    assert fake.request_count == 2  # memberships still served from the same read
+    reader.snapshot(LIVE)
+    assert fake.request_count == 3 and "pluginData" not in fake.request_params[-1][2]
+    data = json.loads((tmp_path / "kankan" / "board-capabilities.json").read_text())
+    assert "refused_at" in data[BOARD_PLUGIN_DATA] and BOARD_MEMBERSHIPS not in data
+
+
+def test_memberships_refusal_does_not_refuse_plugin_data(env):
+    fake, _, reader, board, *_ = env
+    fake.board_memberships = "refuse"
+    fake.set_board_plugin_data(board["id"], "plug1", {"turboActivityAt": 123})
+    assert {m[0] for m in reader.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
+    assert fake.request_count == 3  # memberships+pluginData 400 -> memberships 400 -> B6
+    assert not reader._capable(BOARD_MEMBERSHIPS) and reader._capable(BOARD_PLUGIN_DATA)
+    snap = reader.snapshot(LIVE)
+    assert snap.plugin_data and fake.request_params[-1][2].get("pluginData") == "true"
+
+
+def test_plugin_data_ignore_does_not_refuse_and_unbound_omits(env):
+    fake, _, reader, *_ = env
+    fake.board_plugin_data = "ignore"
+    assert reader.snapshot(LIVE).plugin_data == [] and reader._capable(BOARD_PLUGIN_DATA)
+    unbound = BoardReader.unbound(TrelloClient(KEY, TOKEN, base_url=fake.url, timeout=2), fake.add_board()["id"])
+    unbound.board_payload()
+    assert "pluginData" not in fake.request_params[-1][2]
+
+
+def test_plugin_data_and_memberships_both_refused_on_members_only_read(env, monkeypatch):
+    fake, client, reader, board, *_ = env
+    fake.board_plugin_data = "refuse"
+    original = client._request
+
+    def bad_memberships(method, path, params=None, *args, **kwargs):
+        resp = original(method, path, params, *args, **kwargs)
+        if params and params.get("memberships") == "all" and "pluginData" not in params and resp.status == 200:
+            return type(resp)(resp.status, dict(resp.payload, memberships="invalid"), resp.response_date)
+        return resp
+    monkeypatch.setattr(client, "_request", bad_memberships)
+    assert {m[0] for m in reader.members(max_age(60))} == {fake.owner["id"], fake.me["id"]}
+    assert not reader._capable(BOARD_PLUGIN_DATA) and not reader._capable(BOARD_MEMBERSHIPS)

@@ -7,7 +7,7 @@ import types
 import pytest
 
 from kankan import (boardsettings, checklists, controlcards, dispatcher, fastpoll, fastpoll_titles, gitutil, ibranches,
-                    launcher, login, prefix)
+                    launcher, login, prefix, turbo)
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
 from tests.helpers import bind_project, dispatcher_actor, write_settings
@@ -221,15 +221,15 @@ def test_f9_10_all_windows_cost_one_snapshot_and_one_activity_read(project, fake
     monkeypatch.delenv("KANKAN_TEST_NO_CACHE", raising=False)
     polls = []
     real_poll = boardsettings.poll
-    monkeypatch.setattr(boardsettings, "poll", lambda project, interval=None: polls.append(interval) or real_poll(
-        project, interval=interval))
+    monkeypatch.setattr(boardsettings, "poll", lambda project, interval=None, **kwargs: polls.append(interval) or real_poll(
+        project, interval=interval, **kwargs))
     clock.advance(FAST + 1)
     before_activity = len(activity_reads(fake))
     before = len(fake.requests)
     fastpoll.step(project, actor)
     new = [path for _, path in fake.requests[before:]]
     boards = [p for p in new if p == f"/1/boards/{project.cfg.board_id}"]
-    assert polls == [FAST]  # the settings read ran, at the fast interval
+    assert polls == [turbo.poll_interval(project, "fast_poll_seconds")]  # the settings read ran at the effective interval
     assert len(boards) <= 1  # one snapshot (none when the cache is fresh enough) for the step and the settings read
     assert len(activity_reads(fake)) - before_activity == 1
 
@@ -276,7 +276,8 @@ def test_dispatcher_loop_runs_the_fast_step_every_interval_and_stops_at_once(pro
     # a fast step about every FAST seconds inside the wait between two cycles
     assert state["cycles"] >= 1 and state["steps"]
     gaps = [round(b - a) for a, b in zip(state["steps"], state["steps"][1:])]
-    assert min(gaps, default=FAST) == FAST
+    effective_fast = turbo.poll_interval(project, "fast_poll_seconds")
+    assert min(gaps, default=effective_fast) == effective_fast
     assert state["now"] < 50 + 1  # stopped at once when the request arrived
 
 
@@ -284,16 +285,19 @@ def test_launcher_fallback_duties_use_the_fast_interval_during_a_settings_window
     seen = []
     monkeypatch.setattr(login, "dispatcher_alive", lambda paths: False)
     monkeypatch.setattr(boardsettings, "poll", lambda project, interval=None: seen.append(interval))
-    stub = types.SimpleNamespace(project=project, next_duties=0.0, pane=None, tmux=None, coordinator=None,
+    stub = types.SimpleNamespace(project=project, next_duties=0.0, last_duties=0.0, pane=None, tmux=None, coordinator=None,
                                  setting=project.settings.get, log=lambda *a, **k: None)
-    monkeypatch.setattr(launcher.clock, "monotonic", lambda: 100.0)
+    now = [100.0]
+    normal = project.settings.get("settings_poll_seconds")
+    monkeypatch.setattr(launcher.clock, "monotonic", lambda: now[0])
+    monkeypatch.setattr(fastpoll, "settings_interval", lambda project: normal)
+    launcher.Launcher.fallback_duties(stub)  # type: ignore[arg-type]
+    assert stub.next_duties == 100.0 + normal
     monkeypatch.setattr(fastpoll, "settings_interval", lambda project: FAST)
+    now[0] += FAST
     launcher.Launcher.fallback_duties(stub)  # type: ignore[arg-type]
-    assert stub.next_duties == 100.0 + FAST
-    monkeypatch.setattr(fastpoll, "settings_interval", lambda project: project.settings.get("settings_poll_seconds"))
-    stub.next_duties = 0.0
-    launcher.Launcher.fallback_duties(stub)  # type: ignore[arg-type]
-    assert stub.next_duties == 100.0 + project.settings.get("settings_poll_seconds")
+    assert stub.next_duties == now[0] + FAST
+    assert len(seen) == 2
 
 
 # ------------------------------------------------------------ the title indicator (fast-poll-indicator F§3, T§5)
@@ -319,7 +323,7 @@ def title_pass(path, project, monkeypatch):
         return
     monkeypatch.setattr(login, "dispatcher_alive", lambda paths: False)
     monkeypatch.setattr(boardsettings, "poll", lambda project, interval=None: None)
-    stub = types.SimpleNamespace(project=project, next_duties=0.0, pane=None, tmux=None, coordinator=None,
+    stub = types.SimpleNamespace(project=project, next_duties=0.0, last_duties=0.0, pane=None, tmux=None, coordinator=None,
                                  setting=project.settings.get, log=lambda *a, **k: None)
     launcher.Launcher.fallback_duties(stub)  # type: ignore[arg-type]
 
@@ -408,3 +412,70 @@ def test_ac5_a_window_opening_before_the_cleanup_retry_keeps_one_indicator(proje
     clock.advance(WINDOW + 1)
     fastpoll.step(project, actor)
     assert title_of(fake, card_id) == original
+
+
+def test_check_windows_backs_off_on_observation_error(project, monkeypatch):
+    def refused(*args, **kwargs):
+        raise KankanError(Status.CONFIG_ERROR, "activity refused")
+
+    monkeypatch.setattr(fastpoll, "observe", refused)
+    fastpoll._check_windows(project, dispatcher_actor(project))
+    assert fastpoll.backing_off(project)
+
+
+def test_global_commands_fast_check_and_transient_backoff(project, monkeypatch):
+    from kankan import globalcommands
+
+    window = fastpoll.Window("global", fastpoll.GLOBAL_COMMANDS, "Global Commands", 9999999999)
+    monkeypatch.setattr(fastpoll, "observe", lambda *args: None)
+    monkeypatch.setattr(fastpoll, "windows", lambda *args: [window])
+    calls = []
+
+    def failing_run(*args):
+        calls.append(True)
+        raise KankanError(Status.NETWORK_ERROR, "offline")
+
+    monkeypatch.setattr(globalcommands, "run", failing_run)
+    fastpoll._check_windows(project, dispatcher_actor(project))
+    assert calls == [True]
+    assert fastpoll.backing_off(project)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_discovery_refusal_preserves_comment_trigger(project, fake, clock, status):
+    from kankan import boardconfig
+
+    card = fake.add_card(project.cfg.lists["kankan"], next(iter(boardconfig.TITLES.values())))
+    fake.inject("GET", r"/1/boards/[^/]+/plugins$", str(status), times=10)
+    fastpoll.observe(project, project.board.snapshot(LIVE))
+    assert fastpoll._load(project)["plugins_unsupported_logged"]
+    clock.advance(FAST + 1)
+    fake.user_comment(card["id"], "hello")
+    fastpoll.observe(project, project.board.snapshot(LIVE))
+    assert card["id"] in {window.card_id for window in fastpoll.windows(project)}
+
+
+@pytest.mark.parametrize(("wait", "settings"), [(20, 40), (40, 20)])
+def test_activity_read_caps_fast_interval_at_ordinary_cadence(project, fake, clock, wait, settings, monkeypatch):
+    from kankan import boardconfig
+
+    now = clock._real()
+    monkeypatch.setattr(clock, "_real", lambda: now)
+    write_settings(project.main_checkout, {
+        "turbo_mode": False, "fast_poll_seconds": 100, "wait_poll_seconds": wait, "settings_poll_seconds": settings,
+    })
+    card = fake.add_card(project.cfg.lists["kankan"], next(iter(boardconfig.TITLES.values())))
+    fake.user_comment(card["id"], "before the first read", date="2020-01-01T00:00:00.000Z")
+    observe(project)
+    reads = len(activity_reads(fake))
+
+    fake.user_comment(card["id"], "hello")
+    clock.advance(min(wait, settings) - 1)
+    observe(project)
+    assert len(activity_reads(fake)) == reads
+    assert fastpoll.windows(project) == []
+
+    clock.advance(2)
+    observe(project)
+    assert len(activity_reads(fake)) == reads + 1
+    assert card["id"] in {window.card_id for window in fastpoll.windows(project)}

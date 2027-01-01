@@ -18,9 +18,13 @@ Observed on 2026-12-30 with `agy 1.6.6`. See also [adapter notes](../docs/adapte
 - **Read-only headless permissions.** Tested on `agy 1.6.6` in a temporary workspace containing `hello.txt`: `--settings '{"agentMode":"","toolPermission":"request-review","permissions":{"deny":["write_file(*)","edit_file(*)","command(*)"]}}'` allowed `read_file` to read `hello.txt`, while `write_file` (`pwned.txt`) and `run_command` (`touch pwned2.txt`) were both denied (`Permission denied ... Matches user-configured deny rule.`), leaving the workspace untouched. (By contrast, `"toolPermission": "strict"` without `action(*)` wildcards auto-denied `read_file`.)
 - **Conversations and transcripts.** Saved conversations live under `~/.gemini/antigravity-cli/`: `conversation_summaries.db` (`conversation_summaries` table with `conversation_id`, `workspace_uris` JSON array of `file://` URIs, `last_modified_time` as timezone-aware ISO text, with up to nine fractional digits) and `conversations/<id>.db` (`steps` table with `step_payload` holding the serialized prompt for user input, `step_type = 14`). In `steps`, every step has protobuf `metadata` field 1 `Timestamp(f1=seconds, f2=nanos)`, and `step_type = 15` model responses also have field 9 usage: `f1` model enum, `f2` fresh input tokens, `f3` output tokens including thinking, `f5` cache read tokens, `f9` thinking tokens, `f10` text output tokens; model identifiers may be opaque in the metadata fields. Observed across 4 turns of a real conversation (`f2` vs `f5`: turn 1 `11422 / 0`, turn 2 `3872 / 11423`, turn 3 `2296 / 15293`, turn 4 `3438 / 15540`): `f2` is strictly smaller than `f5` on turns 2–4, confirming that `f2` reports non-cached fresh input tokens and does not include `f5`. `agy conversations clean --yes <id>` deletes a saved conversation.
 - **Interactive screen (tmux, 120×35).** Workspace trust prompt: `Do you trust the contents of this project?` with `> Yes, I trust this folder` pre-selected and footer `↑/↓ Navigate · enter Confirm` (no `? for shortcuts`; `Enter` confirms). Ready screen: composer line `>` between two horizontal rules and footer `? for shortcuts` on the left, model label on the right. Working screen: composer `>` stays visible while the footer changes to `esc to cancel` and a spinner line shows `Generating...`; the submitted prompt is echoed above as `> <prompt>`. Skills are read from `~/.gemini/config/skills/`.
-- **Not observed yet:** interactive usage-limit / quota-exhausted screen text and multi-group / 5-hour bucket `agy usage --json` output on a paid plan. The adapter ships generic limit patterns and flexible window matching; live checks will record exact paid-plan strings in [adapter notes](../docs/adapter-notes.md).
+- **Quota dialog.** The captured Google AI Pro quota screen shows a warning with the reset time above the composer, a quota heading, the selected `> Upgrade to AI Ultra` option, and `Wait until quota resets 10:16 PM` below the options. See the [captured screen](../tests/fixtures/screens/limit__agy_quota_dialog.txt) and [agy-quota-dialog T§1–2](agy-quota-dialog_spec_technical.md#1-captured-screen).
+- **Quota notice without a menu.** The Inspector captured `⚠ You've reached your Google AI Pro quota limit. Resets 3:16 AM.` with two upgrade lines and an Error ID above an empty composer. The [fixture](../tests/fixtures/screens/limit__agy_quota_limit.txt) preserves the warning, both upgrade lines, the composer and the footer. Its Error ID is an invented placeholder.
+- **Not observed yet.** The transition after pressing Esc in the quota menu and multi-group / 5-hour bucket `agy usage --json` output on a paid plan.
 
 ## 2. The adapter
+
+The shipped adapter `agy3p` inherits this one for the Claude and GPT models; [agy-quota-groups T§2](agy-quota-groups_spec_technical.md#2-the-adapters) defines the inheritance and the keys `based_on`, `quota_group` and `model_families`.
 
 **Implements F§2, F§9, F§10.** An `agy` entry in `kankan/adapters_default.json`:
 
@@ -35,7 +39,7 @@ Observed on 2026-12-30 with `agy 1.6.6`. See also [adapter notes](../docs/adapte
 | `working` | `["^esc to cancel\\b", "generating\\.\\.\\.", "thinking\\.\\.\\.", "retrying in", "attempt\\s+\\d+/\\d+"]` |
 | `prompt_line` | `["^\\s*>(\\s|$)"]` (matches both the composer and the echoed submitted prompt) |
 | `trust`, `trust_answer` | `["do you trust the contents of this project\\?", "yes, i trust this folder"]`; `["Enter"]` |
-| `limit`, `limit_reset`, `limit_line_prefix`, `limit_causes` | generic quota/rate-limit patterns shared with the other adapters plus `quota exhausted` / `weekly limit` |
+| `limit`, `limit_reset`, `limit_line_prefix`, `limit_causes` | quota and rate-limit patterns, including the warning and quota menu described in [agy-quota-dialog T§2](agy-quota-dialog_spec_technical.md#2-shipped-agy-adapter) |
 | `prompt_cache` | `{"expiry": "estimated", "lifetime_minutes": 5, "reporter": null}` |
 | `version_command` | `["agy", "--version"]` |
 | `models_from` | `{"protocol": "agy-tsv", "command": ["agy", "models"]}` |
@@ -129,6 +133,8 @@ Validation and generalization changes in `kankan/adapters.py`:
 
 ## 6. Usage allowance, reserve and `Global Commands`
 
+`parse_agy` also returns the windows of each quota group, and `agy` and `agy3p` share one cache entry: [agy-quota-groups T§5](agy-quota-groups_spec_technical.md#5-the-allowance).
+
 **Implements F§7.**
 
 - `kankan/usage.py`:
@@ -143,6 +149,8 @@ Validation and generalization changes in `kankan/adapters.py`:
 - Because `agy` has `usage` configured and none of its models have `cost == "free"`, `usage.refresh_due`, `usage.view`, `usage.resets`, `usage.status_entries`, `reserve.py`, `globalcommands.py` (`pause agy`, `reserve agy …`) and `properties.py` (`usage_limits`) include `agy` automatically whenever `agy` is installed.
 
 ## 7. Token usage per card
+
+`agy` and `agy3p` share the conversation store, so comparisons use the program of a harness: [agy-quota-groups T§7](agy-quota-groups_spec_technical.md#7-conversations-and-token-counting).
 
 **Implements F§8.**
 

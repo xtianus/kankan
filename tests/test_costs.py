@@ -1223,3 +1223,91 @@ def test_agy_partner_accounting_uses_its_prompt_marker(paths, world, now, tmp_pa
     assert partners._delete_attempt_sessions(paths, INSTANCE, f"{ASSIGN}-0")
     assert not (folder / "conversations" / "partner.db").exists()
     assert (folder / "conversations" / "lead.db").exists()
+
+
+def agy_session(folder, worktree, sid, model, at, prompt=b""):
+    """An Antigravity conversation of ``model`` in ``worktree`` with one request at ``at``."""
+    from pathlib import Path
+    from tests.test_tokenusage import _agy_field
+
+    (folder / "conversations").mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(folder / "conversation_summaries.db") as db:
+        db.execute("create table if not exists conversation_summaries "
+                   "(conversation_id text, workspace_uris text, last_modified_time int)")
+        db.execute("insert into conversation_summaries values (?, ?, ?)",
+                   (sid, json.dumps([Path(worktree).as_uri()]), int(at)))
+    stamp = lambda seconds: _agy_field(1, _agy_field(1, int(seconds)))
+    counts = _agy_field(2, 20) + _agy_field(3, 5) + _agy_field(5, 80)
+    with sqlite3.connect(folder / "conversations" / f"{sid}.db") as db:
+        db.execute("create table steps (idx integer, step_type integer, metadata blob, step_payload blob)")
+        db.execute("insert into steps values (0, 14, ?, ?)", (stamp(at - 1), prompt or b"request"))
+        db.execute("insert into steps values (1, 15, ?, null)",
+                   (stamp(at) + _agy_field(9, counts) + _agy_field(35, model.encode()),))
+
+
+@pytest.fixture
+def agy_store(world, tmp_path, agent_path):
+    """Antigravity installed; the store it keeps for the instance's ``HOME``."""
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    home = tmp_path / "agy-home"
+    world.env["HOME"] = str(home)
+    return home / ".gemini" / "antigravity-cli"
+
+
+def test_an_agy3p_partner_of_an_agy_lead_is_counted_once(paths, world, now, agy_store):
+    """agy-quota-groups T§7: one store, so the partner's session is neither the lead's nor counted again."""
+    begin(paths, world, harness="agy")
+    directory, record = attempt(paths, world, harness="agy3p", session_store=str(agy_store))
+    agy_session(agy_store, world.worktree, "partner", "claude-opus-5-5-high", T0 + 2,
+                str(directory / "context.md").encode())
+    agy_session(agy_store, world.worktree, "lead", "gemini-helium-low", T0 + 3)
+    found, missing = costs._read_attempt(directory, record)
+    assert (found.sessions, found.requests, missing) == (["partner"], 1, None)
+    ledger = costs.load(paths, CARD)
+    assert costs._read_lead(paths, ledger, ledger["holdings"][0], T0 + 100).sessions == ["lead"]
+    assert partners._delete_attempt_sessions(paths, INSTANCE, f"{ASSIGN}-0")
+    assert partners.read_attempt(directory)["session_deleted"]
+    assert not (agy_store / "conversations" / "partner.db").exists()
+    assert (agy_store / "conversations" / "lead.db").exists()
+
+
+@pytest.mark.parametrize("ran", [("gemini", "claude"), ("gemini",)])
+def test_a_round_with_teammates_of_both_agy_harnesses_counts_each_session_once(kproject, world, now, cwd, agy_store,
+                                                                            ran):
+    paths = kproject.paths
+    begin(paths, world, harness="agy")
+    round_(paths, world, cwd, mate("g", "gemini-helium-low", "agy"), mate("c", "claude-opus-5-5-high", "agy3p"))
+    models = {"gemini": "gemini-helium-low", "claude": "claude-opus-5-5-high"}
+    for offset, name in enumerate(ran):
+        agy_session(agy_store, cwd, name, models[name], T0 + 2 + offset)
+    found, = settle_after_end(kproject, world, now)
+    assert found["requests"] == len(ran)
+    assert sorted(found["usage"]) == sorted(models[name] for name in ran)
+    assert all(counts["output"] == 5 for counts in found["usage"].values())
+    assert found["missing"] == ([] if len(ran) == 2 else [{"type": "c", "reason": "not_run"}])
+    assert not any((agy_store / "conversations" / f"{name}.db").exists() for name in ran)
+
+
+def test_an_agy3p_round_alone_is_matched_and_deleted(kproject, world, now, cwd, agy_store):
+    paths = kproject.paths
+    begin(paths, world, harness="agy3p")
+    round_(paths, world, cwd, mate("c", "claude-opus-5-5-high", "agy3p"))
+    agy_session(agy_store, cwd, "claude", "claude-opus-5-5-high", T0 + 2)
+    found, = settle_after_end(kproject, world, now)
+    assert (found["requests"], found["missing"]) == (1, [])
+    assert not (agy_store / "conversations" / "claude.db").exists()
+
+
+@pytest.mark.parametrize("harness", ["agy", "agy3p"])
+def test_a_team_review_conversation_without_a_reported_id_is_found(paths, world, now, agy_store, harness):
+    snapshot = str(paths.worktree_root / "snapshot")
+    marker = messages.TEAMREVIEW_PROMPT_ID.format(folder="/loop/1")
+    agy_session(agy_store, snapshot, "mine", "claude-opus-5-5-high", T0 + 2, marker.encode())
+    agy_session(agy_store, snapshot, "other", "claude-opus-5-5-high", T0 + 3)
+    conversation = {"harness": harness, "worktree": snapshot, "session_store": str(agy_store), "created_at": T0,
+                    "prompt_id": "/loop/1"}
+    now[0] = T0 + 100
+    count, missing = costs._read_conversation(conversation, None, dropped=False)
+    assert (count.sessions, count.requests, missing) == (["mine"], 1, None)

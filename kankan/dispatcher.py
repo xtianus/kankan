@@ -21,7 +21,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Mapping, NamedTuple, Optional, Sequence, Union
 
+from kankan import normalization_controller, normalization_reset
 from kankan import agentreports, attachments, build, clock, faults, gitutil, inspector_dispatch, inspector_publish, procutil
+from kankan import turbo
 from kankan.boardreader import LIVE, max_age
 from kankan.config import Paths, atomic_write_json, file_lock, project_lock, read_json
 from kankan.errors import KankanError, Status
@@ -32,8 +34,8 @@ from kankan.trello import Card, Snapshot
 from kankan import (alerts, boardconfig, boardsettings, cards, costs, fastpoll, fastpoll_titles, cardsections, cardsections_feedback,
                        config, controlcards, deps, dirtyworktree, dispatcherstate, forcestart, globalcommands, ibranches, inspector, instances, instancestate, labels,
                        limit_reassign, login, messages, model_catalog, normalize, notify, overlap, prefix, reserve, teamreview,
-                       tmux_names, trello, tune, unheld, usage, workflow, worktrees)
-from kankan.adapters import Adapter, adapter_types, load_adapter, maker, named_catalog
+                       tmux_names, trello, tune, unheld, usage, waitingprefix, workflow, worktrees)
+from kankan.adapters import Adapter, adapter_types, load_adapter, maker, named_catalog, program
 from kankan.model_catalog import AgentType, offered_types, parse_type
 from kankan.workflow import Context, InstanceView
 
@@ -418,11 +420,13 @@ def decide(card: Card, phase: str, ctx: Context) -> Decision:
     return Decision(choose_type(card, phase, ctx, ignored), True, ignored)
 
 
-def offered(card: Card, phase: str, ctx: Context, decision: Decision) -> bool:
-    """Whether only a limit a tick ignores keeps the card waiting, so that it is offered `Force start` (force-start
-    T§3): some type could take it without those limits and is free or not used up (an unknown allowance counts as
-    available)."""
-    ignored = forcestart.IGNORED.get(phase, frozenset())
+ALL_IGNORED: frozenset[str] = frozenset({forcestart.SLOTS, forcestart.RESERVE})
+
+
+def _could_take_ignoring(card: Card, phase: str, ctx: Context, decision: Decision,
+                         ignored: frozenset[str]) -> bool:
+    """Whether some type could take ``card`` without ``ignored`` and is free or not used up (an unknown allowance
+    counts as available)."""
     if not (decision.eligible and isinstance(decision.result, str) and decision.result != READING_USAGE and ignored):
         return False
     for agent_type in roomy_types(card, phase, ctx, ignored):
@@ -430,6 +434,23 @@ def offered(card: Card, phase: str, ctx: Context, decision: Decision) -> bool:
         if ctx.free(agent_type.name) or allowance is None or not allowance.used_up():
             return True
     return False
+
+
+def offered(card: Card, phase: str, ctx: Context, decision: Decision) -> bool:
+    """Whether only a limit a tick ignores keeps the card waiting, so that it is offered `Force start` (force-start
+    T§3): some type could take it without those limits and is free or not used up (an unknown allowance counts as
+    available)."""
+    return _could_take_ignoring(card, phase, ctx, decision, forcestart.IGNORED.get(phase, frozenset()))
+
+
+def waiting_for_turn(card: Card, phase: str, ctx: Context, decision: Decision) -> bool:
+    """Whether ``card`` waits for its turn and qualifies for the `🚦 ` waiting prefix (waiting-prefix T§3)."""
+    if decision.result == workflow.DEPENDENCY:
+        return True
+    if phase == "impl" and card.id in ctx.overlaps and decision.result == workflow.OVERLAPS.format(
+            short=ctx.overlaps[card.id].short_link):
+        return True
+    return _could_take_ignoring(card, phase, ctx, decision, ALL_IGNORED)
 
 
 # ---------------------------------------------------------------------- the facts of a cycle
@@ -497,6 +518,7 @@ def instance_views(project: Project, records: Mapping[str, cards.Record], *,
     blocked_after = project.settings.get("screen_blocked_minutes") * 60
     threshold = project.settings.get("start_failure_threshold")
     now = time.time()
+    retiring = normalization_reset.retiring_instances(project.refs)
     for ref, (oid, _kind, _body) in sorted(project.refs.list_raw(INSTANCE_PREFIX).items()):
         name = ref[len(INSTANCE_PREFIX):]
         try:
@@ -516,7 +538,7 @@ def instance_views(project: Project, records: Mapping[str, cards.Record], *,
             gave_up=bool(proc.get("gave_up")),
             blocked=(since is not None and now - since >= blocked_after) or state.worktree_blocked is not None
             or paused, not_starting=paused,
-            stop_requested=state.stop_requested, hint=state.assignment_hint is not None, holds=holds,
+            stop_requested=state.stop_requested or name in retiring, hint=state.assignment_hint is not None, holds=holds,
             assigned=any(records[card_id].held == "assigned" for card_id in holds), restarted=name in restarted,
             short_test_wait=state.state == "waitingtests" and _short_test_wait(project, name, phase, state),
             ref_oid=oid, idle_since=_wall((state.notes or {}).get("idle_since"))))
@@ -547,8 +569,8 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
     adapters = boardsettings.adapters_for(project)
     harnesses = sorted(adapters)
     offered = [agent_type.name for harness in harnesses for agent_type in offered_types(adapters[harness])]
-    wait = max_age(project.settings.get("wait_poll_seconds"))
-    members = notify.input_members(project, max_age(project.settings.get("poll_seconds")))
+    wait = max_age(turbo.poll_interval(project, "wait_poll_seconds"))
+    members = notify.input_members(project, max_age(turbo.poll_interval(project, "poll_seconds")))
     cfg = project.cfg
 
     def label_type(name: str) -> Optional[AgentType]:
@@ -584,7 +606,7 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
         phase_types={phase: boardsettings.phase_types(project, phase) for phase in instances.PHASES},
         unserved=[phase for phase in instances.PHASES if not boardsettings.serving(project, phase)],
         maxima=maxima(project), instances=instance_views(project, records, restarted=restarted),
-        logged_out=set(login.out(project.paths)), check=lambda agent_type: boardsettings.check_status(project, agent_type),
+        logged_out=login.harnesses_out(project.paths), check=lambda agent_type: boardsettings.check_status(project, agent_type),
         check_limits={harness: boardsettings.limit_text(episode, harness) for harness, episode in limit_blocks.items()},
         free=free,
         limit_types={harness: list(episode.get("contributors", [])) for harness, episode in limit_blocks.items()},
@@ -683,6 +705,8 @@ def assign(project: Project, card: Card, phase: str, agent_type: AgentType, acto
         fresh = project.board.card(card.id, LIVE)
         if fresh is None or fresh.closed or fresh.list_id != card.list_id:
             return None
+        if normalization_reset.gated(project.refs, card.id):
+            return None
         fresh_ctx = _fresh_context(project, ctx, fresh, {card.id: status})
         record = fresh_ctx.records.get(card.id)
         if fresh_ctx.dependency_input(fresh, record) != decided:
@@ -698,8 +722,9 @@ def assign(project: Project, card: Card, phase: str, agent_type: AgentType, acto
         view = idle_instance(fresh_ctx, phase, agent_type)
         name = view.name if view is not None else instances.next_name(project.refs, phase, agent_type.harness)
         assignment = secrets.token_hex(8)
+        previous = normalization_reset.previous_branch(project.refs, fresh.id)
         base = record or cards.Record(card=fresh.id, short=fresh.short, stage=phase,
-                                      kind=fresh_ctx.kind(fresh, None))
+                                      kind=fresh_ctx.kind(fresh, None), **previous)
         changes: dict[str, Any] = {"holder": name, "holder_type": agent_type.name, "assignment": assignment,
                                    "held": "assigned", "session": None, "cause": None}
         if phase == "impl" and base.kind == "task" and base.claim_order is None:
@@ -866,15 +891,17 @@ class ReserveWait:
 
 def dispatch(project: Project, actor: cards.DispatcherActor, ctx: Context, start: Starter,
              watch: Optional[DependencyWatch] = None, force: Optional[forcestart.Watch] = None,
-             reserve_waits: Optional[dict[str, ReserveWait]] = None
+             reserve_waits: Optional[dict[str, ReserveWait]] = None,
+             waiting: Optional[waitingprefix.Watch] = None
              ) -> tuple[list[Assignment], dict[str, str], dict[str, overlap.Wait]]:
     """Per phase, independently, in the order analysis, impl, review, integration: walk the phase list from the top
     (Trello ``pos``); an eligible card gets a type and an assignment, a card that cannot be taken records its reason
     and the walk goes on. The records and instances are read again after each assignment, so the next card sees the
     capacity and the claim order it took. A card that waits for the usage of a harness has its reading started at once
-    (harness-usage T§6). Returns the assignments, reasons and reported overlap waits; ``watch``
-    collects the dependency observations of the walk, ``force`` those of the `Force start` offer (force-start T§3) and
-    ``reserve_waits`` the cards to comment because of a usage reserve."""
+    (harness-usage T§6). Returns the assignments, reasons and reported overlap waits; ``watch`` collects the
+    dependency observations of the walk, ``force`` those of the `Force start` offer (force-start T§3),
+    ``reserve_waits`` the cards to comment because of a usage reserve, and ``waiting`` those of the `🚦 ` waiting
+    prefix (waiting-prefix T§3)."""
     done: list[Assignment] = []
     reasons: dict[str, str] = {}
     waits: dict[str, overlap.Wait] = {}
@@ -893,6 +920,11 @@ def dispatch(project: Project, actor: cards.DispatcherActor, ctx: Context, start
                     force.offers.add(card.id)
                 elif isinstance(chosen, str) and chosen != READING_USAGE:
                     force.others.add(card.id)
+            if waiting is not None and not (record is not None and record.held):
+                if waiting_for_turn(card, phase, ctx, decision):
+                    waiting.waiting.add(card.id)
+                elif isinstance(chosen, str) and chosen not in (READING_USAGE, workflow.CONTROL_CARD):
+                    waiting.others.add(card.id)
             if isinstance(chosen, str):
                 if chosen not in (workflow.HELD, workflow.NOT_QUEUED, workflow.CONTROL_CARD):
                     reasons[card.id] = chosen
@@ -1007,6 +1039,7 @@ class CycleReport:
     waits: dict[str, overlap.Wait] = field(default_factory=dict)
     dependency_watch: DependencyWatch = field(default_factory=DependencyWatch)
     force_watch: forcestart.Watch = field(default_factory=forcestart.Watch)
+    waiting_watch: waitingprefix.Watch = field(default_factory=waitingprefix.Watch)
     reserve_waits: dict[str, ReserveWait] = field(default_factory=dict)
     started: list[str] = field(default_factory=list)
     normalized: list[tuple[str, str]] = field(default_factory=list)
@@ -1039,7 +1072,7 @@ class Cycle:
 
     def refresh(self, live: bool = False) -> None:
         """Read the board (``poll_seconds`` freshness, or live) and every record again."""
-        self.snapshot = self.project.board.snapshot(LIVE if live else max_age(self.project.settings.get("poll_seconds")))
+        self.snapshot = self.project.board.snapshot(LIVE if live else max_age(turbo.poll_interval(self.project, "poll_seconds")))
         config.check_registry(self.project.cfg, self.snapshot.desc)
         self.raw = cards.parse_records(self.project)
         self.records = workflow.parse_records(self.raw)[0]
@@ -1058,7 +1091,13 @@ def _read(cycle: Cycle) -> None:
     check_lists(project, cycle.snapshot)
 
 
+def _normalization_reset(cycle: Cycle) -> None:
+    normalization_controller.run(cycle.project, cycle.actor, cycle.snapshot)
+    cycle.refresh()
+
+
 def _recovery(cycle: Cycle) -> None:
+    _normalization_reset(cycle)
     cycle.report.restarted = recover(cycle.project, cycle.records, cycle.start,
                                      not_starting_instances(cycle.project, cycle.records))
     if fall_back(cycle):
@@ -1197,7 +1236,8 @@ def _convergence(cycle: Cycle) -> None:
 
 
 def _stale_prefixes(cycle: Cycle) -> None:
-    remove_stale_prefixes(cycle.project, cycle.snapshot, cycle.holder_alive)
+    if remove_stale_prefixes(cycle.project, cycle.snapshot, cycle.holder_alive):
+        cycle.refresh()
 
 
 def _suite_tickets(cycle: Cycle) -> None:
@@ -1221,20 +1261,20 @@ def stale_prefix_lists(project: Project) -> tuple[set[str], set[str]]:
 def remove_stale_prefixes(project: Project, snapshot: Snapshot, holder_alive: Callable[[str], bool]) -> list[str]:
     """Workflow T§4.6: an instance prefix on a card of a phase list, `Blocked` or `Done` that no live instance holds
     is removed, from a live read and a fresh record under the project lock (a launcher that just activated the card
-    keeps its prefix). In the phase lists every workflow prefix goes; in `Blocked` and `Done` only instance prefixes
-    do, and `✅ ` stays (done-prefix T§3). The `✅ ` of a card in `Normalization` is never touched here. Also run by
-    ``kankan reconcile --fix``. Returns the cards whose prefix was removed. An owned fast-poll marker stays
-    (fast-poll-indicator T§2)."""
+    keeps its prefix). In the phase lists leftover instance prefixes and `✅ ` go while `🚦 ` stays (waiting-prefix
+    T§5); in `Blocked` and `Done` instance prefixes and `🚦 ` go while `✅ ` stays (done-prefix T§3, waiting-prefix
+    T§5). The `✅ ` of a card in `Normalization` is never touched here. Also run by ``kankan reconcile --fix``.
+    Returns the cards whose prefix was removed. An owned fast-poll marker stays (fast-poll-indicator T§2)."""
     journal = fastpoll_titles.view(project)
     phase_lists, rest_lists = stale_prefix_lists(project)
     removed: list[str] = []
     for card in list(snapshot.cards.values()):
         if card.list_id in phase_lists:
-            candidate = fastpoll_titles.has_workflow_prefix(card, journal)
-            transform = prefix.plain_title
+            candidate = fastpoll_titles.has_phase_stale_prefix(card, journal)
+            transform = prefix.without_phase_stale_prefixes
         elif card.list_id in rest_lists:
-            candidate = fastpoll_titles.has_instance_prefix(card, journal)
-            transform = prefix.without_instance_prefixes
+            candidate = fastpoll_titles.has_non_normalized_prefix(card, journal)
+            transform = prefix.without_non_normalized_prefixes
         else:
             continue
         if not candidate or holder_alive(card.id):
@@ -1271,7 +1311,7 @@ def _normalization(cycle: Cycle) -> None:
 
 
 def _unheld(cycle: Cycle) -> None:
-    members = notify.input_members(cycle.project, max_age(cycle.project.settings.get("poll_seconds")))
+    members = notify.input_members(cycle.project, max_age(turbo.poll_interval(cycle.project, "poll_seconds")))
     cycle.report.unheld = unheld.Unheld(cycle.project, cycle.actor, cycle.snapshot, cycle.records, members).run()
     if cycle.report.unheld:
         cycle.refresh()
@@ -1279,7 +1319,8 @@ def _unheld(cycle: Cycle) -> None:
 
 def _phase_cards(cycle: Cycle) -> list[Card]:
     phase_lists = {cycle.project.cfg.lists[phase] for phase in instances.PHASES}
-    return [card for card in cycle.snapshot.cards.values() if card.list_id in phase_lists and not card.closed]
+    return [card for card in cycle.snapshot.cards.values() if card.list_id in phase_lists and not card.closed
+            and not normalization_reset.gated(cycle.project.refs, card.id)]
 
 
 def _label_reports(cycle: Cycle) -> None:
@@ -1341,8 +1382,7 @@ def _branch_reports(cycle: Cycle) -> None:
         record = cycle.records.get(card.id)
         if record is not None and record.held:
             continue
-        kind = record.kind if record is not None else "question" if project.cfg.labels["question"] in card.label_ids \
-            else "merge_request" if workflow.MERGE_REQUEST_MARKER.search(card.desc) else "task"
+        kind = Context(project, cycle.snapshot, cycle.records).kind(card, record)
         condition = view.condition(card.short, record, kind)
         if condition is None:
             continue
@@ -1391,7 +1431,7 @@ def _heading_reports(cycle: Cycle) -> None:
     for card in _phase_cards(cycle):
         record = cycle.records.get(card.id)
         if (record is not None and (record.holder or record.kind != "task")) or question in card.label_ids \
-                or workflow.MERGE_REQUEST_MARKER.search(card.desc):
+                or Context(project, cycle.snapshot, cycle.records).kind(card, record) != "task":
             continue
         parsed = cardsections.parse(card.desc, harnesses, types, named)
         if parsed.valid:
@@ -1549,7 +1589,13 @@ def _resume_gc(cycle: Cycle) -> None:
 def _settings(cycle: Cycle) -> None:
     """The setting cards (agents T§3.2), their programs not installed (harness-enable T§8), the model checks (run in a background thread, never holding the project lock) and the login coordinator (T§9)."""
     project = cycle.project
-    boardsettings.poll(project)
+    try:
+        fastpoll.observe(project, cycle.snapshot)
+    except KankanError as err:
+        fastpoll.failed(project, err)
+    error = boardsettings.poll(project, observe=False)
+    if error is not None and error.status in fastpoll.TRANSIENT and fastpoll.windows(project):
+        fastpoll.failed(project, error)
     boardsettings.record_installed(project)
     boardsettings.run_needed_checks(project)
     catalog_refresh(project)
@@ -1579,12 +1625,23 @@ def _models_hash(harness: str) -> str:
     return hashlib.sha256(json.dumps(models, sort_keys=True).encode()).hexdigest()
 
 
+def _loads(project: Project, harness: str) -> bool:
+    """Whether the adapter of ``harness`` is valid with its ``names`` list: only then can its checklists be written."""
+    try:
+        load_adapter(project.main_checkout, harness)
+    except KankanError:
+        return False
+    return True
+
+
 def catalog_refresh(project: Project) -> Optional[threading.Thread]:
     """devin-harness T§4 "The daily reading": in a background thread, outside every lock, read again each installed
     named catalog (Devin's) whose last successful reading is older than a day, at most once an hour per harness;
     whenever the cached models differ from those this project's checklists were last brought to (another project's
     reading included, and once after the dispatcher starts), bring them to the catalog (``settings_setup.sync_catalog``),
-    again at the next cycle when that is skipped. The thread never raises; it logs."""
+    again at the next cycle when that is skipped. The harnesses of one program share its reading, and each has its
+    checklists brought to it (agy-quota-groups T§3); an invalid ``names`` entry stops only those. The thread never
+    raises; it logs."""
     key = str(project.paths.kankan_dir)
     running = _CATALOG_RUNNING.get(key)
     if running is not None and running.is_alive():
@@ -1592,16 +1649,17 @@ def catalog_refresh(project: Project) -> Optional[threading.Thread]:
     due, unsynced = [], []
     for harness in adapter_types(project.main_checkout):
         try:
-            adapter = load_adapter(project.main_checkout, harness)
+            adapter = load_adapter(project.main_checkout, harness, names=False)
         except KankanError:
             continue
         if not named_catalog(adapter):
             continue
+        shared = program(harness) != harness
         age = model_catalog.catalog_age_seconds(harness)
         tried = _CATALOG_TRIED.get((key, harness))
-        if (age is None or age >= CATALOG_DAY_SECONDS) and (tried is None or clock.monotonic() - tried >= CATALOG_RETRY_SECONDS):
+        if not shared and (age is None or age >= CATALOG_DAY_SECONDS) and (tried is None or clock.monotonic() - tried >= CATALOG_RETRY_SECONDS):
             due.append(harness)
-        elif _CATALOG_SYNCED.get((key, harness)) != _models_hash(harness):
+        elif _CATALOG_SYNCED.get((key, harness)) != _models_hash(harness) and _loads(project, harness):
             unsynced.append(harness)
     if not due and not unsynced:
         return None
@@ -1616,7 +1674,8 @@ def catalog_refresh(project: Project) -> Optional[threading.Thread]:
                     model_catalog.refresh(project.main_checkout, harness, force=True)
                     project.log("catalog_refreshed", harness=harness, changed=_models_hash(harness) != before)
                 current = _models_hash(harness)
-                if _CATALOG_SYNCED.get((key, harness)) != current and settings_setup.sync_catalog(project, harness):
+                if _CATALOG_SYNCED.get((key, harness)) != current and _loads(project, harness) \
+                        and settings_setup.sync_catalog(project, harness):
                     _CATALOG_SYNCED[(key, harness)] = current
             except Exception as err:  # noqa: BLE001 - a background reading never ends its process
                 project.log("catalog_refresh_failed", harness=harness, error=f"{type(err).__name__}: {err}")
@@ -1703,6 +1762,9 @@ def remove_instance(project: Project, actor: cards.DispatcherActor, name: str, t
     no session of this clone for it (one still starting). The dirty check can post an alert outside the project lock.
     Under that lock, recheck the same instance and dispatcher lease before Git removal and ref deletion, fencing
     new occupation until both complete. A busy snapshot lock defers removal. Without ``tmux`` the session check is skipped."""
+    if name in normalization_reset.retiring_instances(project.refs):
+        return False
+
     def removable() -> Optional[RefValue]:
         value = project.refs.read(instance_ref(name))
         if value is None or instances.held_records(project, name) or instances.liveness(project, name) not in (
@@ -1759,7 +1821,8 @@ def _dispatch(cycle: Cycle) -> None:
     cycle.report.assignments, cycle.report.reasons, cycle.report.waits = dispatch(project, cycle.actor, ctx, cycle.start,
                                                                                     cycle.report.dependency_watch,
                                                                                     cycle.report.force_watch,
-                                                                                    cycle.report.reserve_waits)
+                                                                                    cycle.report.reserve_waits,
+                                                                                    cycle.report.waiting_watch)
 
 
 def _overlap_reports(cycle: Cycle) -> None:
@@ -1776,8 +1839,9 @@ def _overlap_reports(cycle: Cycle) -> None:
         files = ", ".join(f"`{entry}`" for entry in wait.shared[:10])
         if len(wait.shared) > 10:
             files += " " + messages.OVERLAP_WAIT_MORE.format(n=len(wait.shared) - 10)
+        blocker_title = fastpoll_titles.effective_title(project, blocker) if blocker is not None else ""
         text = messages.OVERLAP_WAIT.format(url=f"https://trello.com/c/{wait.short_link}", files=files,
-                                            title=f" ({blocker.name})" if blocker is not None else "")
+                                            title=f" ({blocker_title})" if blocker_title else "")
         try:
             project.trello.comment_once(card_id, text, f"overlap-{card_id}-{wait.short_link}")
         except KankanError as err:
@@ -1964,6 +2028,18 @@ def _force_start(cycle: Cycle) -> None:
     forcestart.run(cycle.project, cycle.snapshot, cycle.records, ctx.control_cards, cycle.report.force_watch)
 
 
+def _waiting_prefix(cycle: Cycle) -> None:
+    """The `🚦 ` waiting prefixes (waiting-prefix T§4)."""
+    ctx = cycle.dispatch_ctx
+    if "dispatch" in cycle.report.errors or ctx is None:
+        return
+    lease = cycle.project.refs.read(dispatcher_ref())
+    if lease is None or lease.oid != cycle.actor.ref_oid:
+        return
+    waitingprefix.run(cycle.project, cycle.snapshot, cycle.records, ctx.control_cards, cycle.report.waiting_watch,
+                      cycle.holder_alive, actor_ref_oid=cycle.actor.ref_oid)
+
+
 def reserve_text(project: Project, snapshot: Snapshot, wait: ReserveWait, force: bool = False) -> str:
     """The comment on a card that waits because of usage reserves (usage-reserve F§6); ``force``: the card has the item
     `Force start`."""
@@ -2064,6 +2140,7 @@ STEPS: list[tuple[str, Step]] = [
     ("overlap_reports", _overlap_reports),
     ("dependency_reports", _dependency_reports),
     ("force_start", _force_start),
+    ("waiting_prefix", _waiting_prefix),
     ("reserve_reports", _reserve_reports),
     ("costs", _costs),
     ("idle", _idle),
@@ -2092,6 +2169,9 @@ def cycle(project: Project, actor: Optional[cards.DispatcherActor] = None, *, st
         except (KankanError, OSError) as err:
             if isinstance(err, KankanError) and err.status == Status.CONFIG_ERROR:
                 raise
+            if (name in ("control_cards", "global_commands", "settings") and isinstance(err, KankanError)
+                    and err.status in fastpoll.TRANSIENT and fastpoll.windows(project)):
+                fastpoll.failed(project, err)
             message = err.message if isinstance(err, KankanError) else str(err)
             run.report.errors[name] = message
             project.log("dispatcher_step_failed", step=name, error=message)
@@ -2121,19 +2201,28 @@ def wait_next_cycle(project: Project, actor: cards.DispatcherActor, report: Opti
     """Wait ``wait_poll_seconds`` for the next cycle, running the fast steps, until a stop request or until the
     readings the last cycle asked for have ended (``readings_ended``). ``next_title`` spaces the extra fast steps of
     title work that stays due, across waits; returns its new value."""
-    deadline = clock.monotonic() + project.settings.get("wait_poll_seconds")
-    next_fast = clock.monotonic() + project.settings.get("fast_poll_seconds")
-    while clock.monotonic() < deadline and not dispatcherstate.load(project.paths).stop_requested \
-            and not readings_ended(project, report):
+    started = clock.monotonic()
+    fast_started = started
+    while True:
+        deadline = started + turbo.poll_interval(project, "wait_poll_seconds")
+        if fastpoll.needs_dispatcher_cycle(project):
+            deadline = min(deadline, started + turbo.poll_interval(project, "fast_poll_seconds"))
+        if clock.monotonic() >= deadline or dispatcherstate.load(project.paths).stop_requested \
+                or readings_ended(project, report):
+            break
         clock.sleep(min(1.0, max(0.0, deadline - clock.monotonic())))
         now = clock.monotonic()
+        deadline = started + turbo.poll_interval(project, "wait_poll_seconds")
+        if fastpoll.needs_dispatcher_cycle(project):
+            deadline = min(deadline, started + turbo.poll_interval(project, "fast_poll_seconds"))
+        fast_due = fast_started + turbo.poll_interval(project, "fast_poll_seconds")
         # fast-poll-indicator T§3: a final window's expiry or a retry does not wait for the next fast step
         due_at = fastpoll_titles.next_due_at(project)
         title_due = due_at is not None and due_at <= time.time() and now >= next_title
-        if title_due or (now >= next_fast and now < deadline):
-            next_fast = now + project.settings.get("fast_poll_seconds")
+        if title_due or (now >= fast_due and now < deadline):
+            fast_started = now
             if title_due:
-                next_title = next_fast
+                next_title = now + turbo.poll_interval(project, "fast_poll_seconds")
             _fast_step(project, actor)
     return next_title
 
@@ -2186,6 +2275,8 @@ def main(cwd: Optional[str] = None) -> int:
                     raise
                 # agents T§6.1: only a binding, board-version or list error stops the dispatcher; the board being
                 # unreachable is retried at the next poll (an exit would make the supervisor give up in a minute)
+                if fastpoll.windows(project):
+                    fastpoll.failed(project, err)
                 project.log("dispatcher_cycle_failed", status=err.status.value, error=err.message)
             next_title = wait_next_cycle(project, actor, report, next_title)
     except KankanError as err:

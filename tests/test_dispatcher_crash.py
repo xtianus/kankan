@@ -301,24 +301,22 @@ def test_stop_requested_ends_the_dispatcher(project):
     assert dispatcher.main(str(project.paths.repo)) == 0
 
 
-def test_schema_1_configuration_stops_the_dispatcher_with_fatal_exit(project, capsys):
+def test_newer_schema_configuration_stops_the_dispatcher_with_fatal_exit(project, capsys):
     """Review fix 1: `Project.open` refusing a configuration of another version is a fatal start error (exit 3,
     not restarted), not an uncaught error the supervisor would restart."""
     import json
     path = project.paths.kankan_dir / "config.json"
     data = json.loads(path.read_text())
-    data["schema"] = 1
+    data["schema"] = 3
     path.write_text(json.dumps(data))
     assert dispatcher.main(str(project.paths.repo)) == dispatcher.FATAL_EXIT
     assert "config_error" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("version", ["1", "3", None])
-def test_board_of_another_version_stops_the_dispatcher_with_a1(project, fake, version):
+def test_board_of_another_version_stops_the_dispatcher_with_a1(project, fake):
     from kankan.config import registry_block, write_registry_block
     board = fake.state["boards"][project.cfg.board_id]
-    block = {**registry_block(board["desc"]), "board-version": version}
-    board["desc"] = write_registry_block(board["desc"], {k: v for k, v in block.items() if v is not None})
+    board["desc"] = write_registry_block(board["desc"], {**registry_block(board["desc"]), "board-version": "3"})
     assert dispatcher.main(str(project.paths.repo)) == dispatcher.FATAL_EXIT
     alerts = [card for card in fake.state["cards"].values() if card["name"] == "Alerts"]
     assert alerts and any("version" in comment for comment in fake.card_comments(alerts[0]["id"]))
@@ -389,6 +387,16 @@ def test_dependency_reads_happen_outside_the_project_lock(project, fake, monkeyp
             finally:
                 reading.pop("card", None)
         monkeypatch.setattr(unheld.Unheld, method, bound)
+    from kankan import fastpoll_titles
+    real_mutate = fastpoll_titles.mutate_workflow_title
+
+    def mutate(project, card_id, *args, **kwargs):
+        reading["card"] = card_id
+        try:
+            return real_mutate(project, card_id, *args, **kwargs)
+        finally:
+            reading.pop("card", None)
+    monkeypatch.setattr(fastpoll_titles, "mutate_workflow_title", mutate)
     report = dispatcher.cycle(project, dispatcher.occupy_lease(project), start=Starts())
     assert impl["id"] in {a.card for a in report.assignments}
     assert under_lock == []
@@ -532,10 +540,16 @@ def test_a_card_on_hold_frees_its_files_until_hold_is_removed(project, fake, whe
     fake.user_label(a["id"], hold)
     report = dispatcher.cycle(project, dispatcher.occupy_lease(project), start=Starts())
     assert [assignment.card for assignment in report.assignments] == [b["id"]]
-    if where != "normalization":  # not a phase list: the dispatcher gives no reason there
-        assert report.reasons[a["id"]] == "hold"
     after = record_of(project, a["id"])
-    assert (after.branch, after.plan, after.claim_order) == (before["branch"], before["plan"], 1)
+    if where == "normalization":
+        from kankan import normalization_reset
+        assert after is None
+        reset = normalization_reset.read(project.refs, a["id"])
+        assert reset is not None and reset[0].operation is not None
+        assert reset[0].operation.stage == "setting_up"
+    else:
+        assert report.reasons[a["id"]] == "hold"
+        assert (after.branch, after.plan, after.claim_order) == (before["branch"], before["plan"], 1)
 
 
 def test_a_suspending_card_on_hold_blocks_no_other(project, fake):

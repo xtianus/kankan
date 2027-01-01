@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Optional, Sequence
 
 from kankan import costs, messages, partners, procutil, tokenusage
-from kankan.adapters import Adapter, expand, template_program
+from kankan.adapters import Adapter, expand, program, template_program
 from kankan.config_io import atomic_write_json, read_json
 from kankan.errors import KankanError, Status
 
@@ -164,7 +164,7 @@ def _find_session(folder: Path, conversation: dict[str, Any]) -> Optional[str]:
             session = export.get("session_id")
         elif conversation["harness"] == "codex":
             session = partners.extract_codex_thread_id(directory / "output.log", strict=True)
-        elif conversation["harness"] == "agy":
+        elif program(conversation["harness"]) == "agy":
             from kankan import agy_stream
             session = agy_stream.extract_conversation_id(directory / "output.log", strict=True)
     if not partners.owned_session(conversation, session):
@@ -263,7 +263,7 @@ def _store_env(conversation: Mapping[str, Any]) -> list[str]:
     settings file elsewhere."""
     if conversation["session_store"] is None:
         return []
-    if conversation["harness"] == "agy":
+    if program(conversation["harness"]) == "agy":
         return ["env", f"HOME={Path(conversation['session_store']).parent.parent}"]
     variable = partners.SESSION_STORES[conversation["harness"]][0]
     if conversation["store_set"]:
@@ -295,7 +295,7 @@ class _Writer:
         if conversation is None:
             template = adapter.teamreview_keep or adapter.teamreview
             conversation = self._conversation(agent_type, adapter, number)
-            if agent_type.harness in ("devin", "agy") and conversation["session"] is None:
+            if program(agent_type.harness) in ("devin", "agy") and conversation["session"] is None:
                 # card-cost T§5.1: at the end, so that the cached start of the prompt stays the same
                 conversation["prompt_id"] = str(directory)
                 mark = ("\n\n" + messages.TEAMREVIEW_PROMPT_ID.format(folder=directory) + "\n").encode("utf-8")
@@ -308,7 +308,7 @@ class _Writer:
                          export=str(directory / "export.json"))
         answer = "report.md" if partners.has_placeholder(template, "report") else "output.log"
         from kankan import agy_stream
-        if agent_type.harness == "agy" and agy_stream.is_agy_stream(command):
+        if program(agent_type.harness) == "agy" and agy_stream.is_agy_stream(command):
             import sys
             command = [sys.executable, "-m", "kankan.agy_stream", "--report", str(directory / "report.md"), "--", *command]
             answer = "report.md"
@@ -319,7 +319,7 @@ class _Writer:
     def _conversation(self, agent_type: AgentType, adapter: Adapter, folder: int) -> dict[str, Any]:
         keep = adapter.teamreview_keep
         store = partners.resolve_store(agent_type.harness, os.environ, str(self.snapshot)) if keep else None
-        if keep and agent_type.harness == "agy":
+        if keep and program(agent_type.harness) == "agy":
             store = tokenusage.store("agy", os.environ, str(self.snapshot))
         entry = {
             "number": 1 + max((c["number"] for c in self.data["conversations"]), default=0), "folder": folder,
@@ -465,7 +465,7 @@ def delete_sessions(paths: Paths, task_folder: Path) -> bool:
         costs.guard(paths, "count_conversation", conversation.get("card"), costs.count_conversation, paths,
                     task_folder.parent.name, task_folder.name, conversation, session,
                     dropped=_is_dropped(data, conversation))
-        if session is None and conversation["harness"] == "agy" and partners.owned_session(
+        if session is None and program(conversation["harness"]) == "agy" and partners.owned_session(
                 conversation, conversation["session"]):
             session = conversation["session"]
         if costs.unread(conversation):  # card-cost T§5.1: kept until its records can be read

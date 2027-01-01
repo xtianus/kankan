@@ -120,30 +120,108 @@ def test_complete_final_result_without_newline_is_read_after_exit(tmp_path):
 
 
 def test_closed_consumer_stops_the_stream_child(tmp_path):
+    import os
     import signal
+    import time
+    import uuid
+
+    from kankan import procutil
 
     marker = tmp_path / "terminated"
     ready = tmp_path / "ready"
     child = tmp_path / "child.py"
+    marker_var = "KANKAN_TEST_STREAM_CLEANUP"
+    marker_value = uuid.uuid4().hex
+    env_entry = f"{marker_var}={marker_value}"
     child.write_text(
-        "import signal, sys\nfrom pathlib import Path\n"
-        "def terminated(signum, frame):\n"
-        f"    Path({str(marker)!r}).touch()\n"
-        "    sys.exit(0)\n"
-        "signal.signal(signal.SIGTERM, terminated)\n"
-        f"Path({str(ready)!r}).touch()\n"
+        "import json, os, signal, sys\nfrom pathlib import Path\n"
+        "from kankan import procutil\n"
+        "signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_DFL)\n"
+        "pid = os.getpid()\n"
+        "started = procutil.start_time(pid)\n"
+        "if started is None:\n"
+        "    sys.exit(1)\n"
+        f"ready = Path({str(ready)!r})\n"
+        "temporary = ready.with_suffix('.tmp')\n"
+        "temporary.write_text(json.dumps([pid, started]))\n"
+        "temporary.replace(ready)\n"
         "print('output', flush=True)\n"
-        "signal.pause()\n"
+        "received = signal.sigtimedwait({signal.SIGTERM}, 20)\n"
+        "if received is None or received.si_signo != signal.SIGTERM:\n"
+        "    sys.exit(1)\n"
+        f"Path({str(marker)!r}).write_text(json.dumps([pid, started]))\n"
     )
+
+    def child_identity(path):
+        try:
+            identity = json.loads(path.read_text())
+            if (isinstance(identity, list) and len(identity) == 2
+                    and all(type(value) is int for value in identity)
+                    and identity[0] > 0 and identity[1] >= 0):
+                return tuple(identity)
+        except (OSError, ValueError):
+            pass
+        return None
+
+    def live_children():
+        directory = str(tmp_path)
+        own_pids = {os.getpid(), os.getppid()}
+        with_env = set(procutil.pids_with_env(env_entry))
+        candidates = [(pid, procutil.start_time(pid))
+                      for pid in procutil.pids_with_cwd_under(directory)
+                      if pid not in own_pids and pid in with_env]
+        # Recheck directory and env marker after capturing start times in case a PID was reused.
+        in_directory = set(procutil.pids_with_cwd_under(directory))
+        still_with_env = set(procutil.pids_with_env(env_entry))
+        return [(pid, started) for pid, started in candidates
+                if pid in in_directory and pid in still_with_env
+                and started is not None and procutil.alive(pid, started)]
+
     command = [sys.executable, "-m", "kankan.agy_stream", "--report", str(tmp_path / "report"),
                "--", sys.executable, str(child)]
-    bridge = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
-    assert bridge.stdout is not None
-    bridge.stdout.close()
+    bridge = subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, cwd=tmp_path,
+                              env={**os.environ, marker_var: marker_value})
     try:
+        assert bridge.stdout is not None
+        bridge.stdout.close()
         assert bridge.wait(timeout=10) != 0
-        assert ready.exists() and marker.exists()
+        assert ready.exists(), "child did not publish readiness"
+        identity = child_identity(ready)
+        assert identity is not None, "invalid child identity"
+        assert marker.exists(), "child did not record SIGTERM"
+        assert child_identity(marker) == identity, "termination marker has a different identity"
+        assert not procutil.alive(*identity), "child survived bridge exit"
+        assert not live_children(), "fixture process survived bridge exit"
     finally:
-        if bridge.poll() is None:
-            bridge.send_signal(signal.SIGTERM)
-            bridge.wait(timeout=5)
+        test_failed = sys.exc_info()[0] is not None
+        try:
+            if bridge.poll() is None:
+                bridge.send_signal(signal.SIGTERM)
+                try:
+                    bridge.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    bridge.kill()
+                    bridge.wait(timeout=2)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            if not test_failed:
+                raise
+            print(f"bridge cleanup failed: {error}", file=sys.stderr)
+        finally:
+            primary_failure = sys.exc_info()[0] is not None
+            live = live_children()
+            unsignalled = [pid for pid, started in live
+                           if not procutil.signal_pinned(pid, started, signal.SIGKILL)
+                           and procutil.alive(pid, started)]
+            # If pinned signaling is unavailable, let the fixture's own wait expire.
+            deadline = time.monotonic() + (22 if unsignalled else 2)
+            while live and time.monotonic() < deadline:
+                live = [(pid, started) for pid, started in live if procutil.alive(pid, started)]
+                if live:
+                    time.sleep(0.01)
+            if live:
+                message = f"child cleanup timed out: {live}"
+                if primary_failure:
+                    print(message, file=sys.stderr)
+                else:
+                    pytest.fail(message)

@@ -380,29 +380,18 @@ def test_list_pos_rule():
     assert init.list_pos(["analysis"], "analysis", {}, []) == "bottom"
 
 
-def test_init_refuses_v1_and_newer_boards(git_repo, env, tmp_path):
-    """A board of board version 1 (a block without the line) is refused naming `kankan migrate`, a newer one asks
-    to upgrade; nothing is written, on the board or in the clone."""
+def test_init_refuses_newer_board(git_repo, env):
+    """A board of a newer version asks to upgrade; nothing is written, on the board or in the clone."""
     fake, board = env
     stored = fake.state["boards"][board["id"]]
-    for version, needle in ((None, "kankan migrate"), ("3", "upgrade kankan")):
-        fields = {"registry-id": "a" * 32, "host": "h", "clone": str(git_repo)}
-        if version:
-            fields["board-version"] = version
-        stored["desc"] = write_registry_block("Our board.", fields)
-        desc = stored["desc"]
-        with pytest.raises(KankanError) as err:
-            run(git_repo, board, takeover=True)
-        assert err.value.status == Status.CONFIG_ERROR and needle in err.value.message
-        assert stored["desc"] == desc and not fake.state["lists"]
-        assert not (git_repo / ".git" / "kankan" / "config.json").exists()
-    # a clone still configured by version 1 (config.json without schema) is refused as well
-    stored["desc"] = "Our board."
-    (git_repo / ".git" / "kankan").mkdir(exist_ok=True)
-    (git_repo / ".git" / "kankan" / "config.json").write_text('{"board_id": "x"}')
+    fields = {"registry-id": "a" * 32, "host": "h", "clone": str(git_repo), "board-version": "3"}
+    stored["desc"] = write_registry_block("Our board.", fields)
+    desc = stored["desc"]
     with pytest.raises(KankanError) as err:
-        run(git_repo, board)
-    assert "kankan migrate" in err.value.message and stored["desc"] == "Our board."
+        run(git_repo, board, takeover=True)
+    assert err.value.status == Status.CONFIG_ERROR and "upgrade kankan" in err.value.message
+    assert stored["desc"] == desc and not fake.state["lists"]
+    assert not (git_repo / ".git" / "kankan" / "config.json").exists()
 
 
 def test_init_credentials_file_and_reauth(git_repo, env, monkeypatch, tmp_path):
@@ -545,6 +534,22 @@ def test_takeover_with_nothing_stranded_asks_nothing(git_repo, env, tmp_path):
     other = _second_clone(git_repo, tmp_path)
     _, _, asked = run(other, board, takeover=True)
     assert not any("Take over" in q for q in asked.asked)
+
+
+def test_stranded_ignores_waiting_prefix_and_reports_instance_prefixes(git_repo, env):
+    from kankan.boardreader import LIVE
+    fake, board = env
+    cfg, _, _ = run(git_repo, board)
+    waiting = fake.add_card(cfg.lists["analysis"], "\U0001F6A6 Waiting card")
+    waiting_norm = fake.add_card(cfg.lists["impl"], "\u2705 \U0001F6A6 Waiting normalized")
+    held = fake.add_card(cfg.lists["impl"], "\U0001F477 Being implemented")
+    held_waiting = fake.add_card(cfg.lists["review"], "\U0001F477 \U0001F6A6 Both")
+    project = Project.open(git_repo)
+    text = "\n".join(init.stranded(project.paths, cfg, project.board.snapshot(LIVE)))
+    assert waiting["shortLink"] not in text
+    assert waiting_norm["shortLink"] not in text
+    assert held["shortLink"] in text
+    assert held_waiting["shortLink"] in text
 
 
 def test_cli_init_needs_a_url_and_reports(git_repo, env, monkeypatch, capsys):
@@ -691,4 +696,28 @@ def test_init_without_terminal_does_not_explain_release(git_repo, env):
     said: list[str] = []
     run(git_repo, board, interactive=False, said=said)
     assert not any("kankan release" in line for line in said)
+
+
+def test_init_creates_global_commands_with_the_turbo_description_and_no_items(git_repo, env):
+    """turbo-mode F§3, T§7: `init` creates `Global Commands` with the updated description and no checklist items."""
+    fake, board = env
+    cfg, _, _ = run(git_repo, board)
+    [card] = [c for c in fake.state["cards"].values() if c["idList"] == cfg.lists["kankan"]
+              and c["name"] == "Global Commands"]
+    assert card["desc"] == messages.GLOBAL_DESC
+    assert "within one polling cycle" in card["desc"] and "within about half a minute" not in card["desc"]
+    assert "Enable turbo mode 🟢" in card["desc"] and "Enable turbo mode 🔴" in card["desc"]
+    assert not [c for c in fake.state["checklists"].values() if c["idCard"] == card["id"]]
+
+
+def test_init_does_not_disable_turbo_on_a_429_during_board_setup(git_repo, env, virtual_time):
+    """turbo-mode T§4.2: a 429 during step 13 board setup does not disable turbo mode."""
+    fake, board = env
+    fake.inject("POST", "^/1/cards$", "429", times=1)
+    cfg, _, _ = run(git_repo, board)
+    paths = discover(git_repo)
+    assert not (paths.kankan_dir / "turbo.json").exists()
+    from kankan import turbo
+    assert turbo.is_active(Project.open(git_repo))
+    assert kankan_cards(fake, cfg) == ["Alerts", "Global Commands", "Instructions"]
 

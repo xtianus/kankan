@@ -211,8 +211,7 @@ def stranded(paths: Paths, cfg: Config, snap: Snapshot) -> List[str]:
     cards = sorted((card for card in snap.cards.values() if not card.closed), key=lambda card: card.pos)
     journal = fastpoll_titles.view_paths(paths)
     effective = fastpoll_titles.effective_names(cards, journal)
-    held = [card for card in cards if card.list_id in phase_lists and prefix.plain_title(effective[card.id]) != effective[card.id]
-            and not effective[card.id].startswith(prefix.PREFIXES["normalized"].rstrip())]
+    held = [card for card in cards if card.list_id in phase_lists and prefix.has_instance_prefix(effective[card.id])]
     if held:
         lines.append(messages.TAKEOVER_HELD.format(cards=", ".join(f"{card.short} ({snap.lists[card.list_id].name})"
                                                                    if card.list_id in snap.lists else card.short
@@ -674,6 +673,7 @@ def init(cwd: Union[str, Path], url: Optional[str], credentials: Optional[Path] 
     from kankan import settings_setup
     from kankan.project import Project
     project = Project.open(paths.repo)
+    project.trello.on_rate_limit = None
     for done in (settings_setup.ensure_instructions_card(project, write=True),
                  settings_setup.ensure_alerts_card(project, write=True),
                  settings_setup.ensure_global_card(project, write=True)):

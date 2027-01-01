@@ -17,7 +17,8 @@ from kankan.errors import KankanError, Status
 from kankan.model_catalog import AgentType, is_free
 from kankan.trello import Card
 from kankan import boardsettings, checklists, costs, globalcommands, instances, login, messages, partners, reserve as reserves, reviewloop, worktrees
-from kankan.adapters import expand, has_full_access, has_shipped_full_access, load_adapter, saved_teamreview, template_program
+from kankan.adapters import (expand, has_full_access, has_shipped_full_access, load_adapter, program, saved_teamreview,
+                             template_program)
 
 if TYPE_CHECKING:
     from kankan.agentcmds import AgentContext
@@ -198,7 +199,7 @@ class Facts:
 
 def facts(project: Project, card_key: str, prompt: bool, *, reserve: bool) -> Facts:
     """``reserve`` says whether the usage reserve leaves types out; it has no default so that every caller chooses."""
-    return Facts(boardsettings.limit_blocks(project), set(login.out(project.paths)), globalcommands.paused(project),
+    return Facts(boardsettings.limit_blocks(project), login.harnesses_out(project.paths), globalcommands.paused(project),
                  card_key, prompt, reserves.left_out(project) if reserve else {})
 
 
@@ -206,7 +207,7 @@ def with_prompt(argv: list[str], prompt_file: Path, *, harness: str = "") -> lis
     """``argv`` run by the wrapper that gives it ``prompt_file`` on its standard input."""
     from kankan import agy_stream
     import sys
-    if harness == "agy" and agy_stream.is_agy_stream(argv):
+    if program(harness) == "agy" and agy_stream.is_agy_stream(argv):
         argv = [sys.executable, "-m", "kankan.agy_stream", "--", *argv]
     return ["bash", str(WRAPPER), str(prompt_file.expanduser().resolve()), "--", *argv]
 

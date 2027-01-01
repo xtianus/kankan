@@ -1,5 +1,5 @@
 """``kankan status`` and ``kankan adapter check`` of version 0.2 (operations technical §9.1, agents technical §2.4;
-operations functional §10 tests 3, 10 and 20)."""
+operations functional §10 tests 10 and 20)."""
 import json
 import time
 from datetime import datetime, timezone
@@ -12,7 +12,6 @@ from kankan.config import atomic_write_json, save_config
 from kankan.refstore import instance_ref
 from kankan import cli as v2_cli
 from kankan import diag, dispatcher, dispatcherstate, ibranches, instances, instancestate, messages, tune, workflow
-from tests.fixtures.v1_board import build_v1_board
 from tests.helpers import bind_project
 
 OPUS = "claude-opus55-medium"
@@ -170,20 +169,6 @@ def test_status_and_doctor_show_integration_branches(project, fake_trello, capsy
     assert any(text.startswith("26-gone: deleted") for text in details)
 
 
-def test_status_on_a_version_1_board_names_migrate(git_repo, fake_trello, monkeypatch, capsys):
-    """Operations F§10 test 3: `kankan status` in a clone of a version-1 board reports it with "run `kankan
-    migrate`"."""
-    build_v1_board(git_repo, fake_trello, monkeypatch)
-    monkeypatch.chdir(git_repo)
-    code, out, err = run(capsys, ["status"])
-    assert code == 0, err
-    assert "Board: version 1" in out and "run `kankan migrate`" in out
-    assert "teamreview" not in out and "partners" not in out
-    code, out, err = run(capsys, ["status", "--json"])
-    assert code == 0, err
-    assert "teamreview" not in out and "partners" not in out
-
-
 def test_status_reports_a_board_of_another_version(project, fake_trello, capsys):
     """A schema-2 clone whose board says another version: status still runs and states it."""
     from kankan.config import registry_block, write_registry_block
@@ -198,12 +183,9 @@ def test_status_reports_a_board_of_another_version(project, fake_trello, capsys)
 CLAUDE_READY = "╭────╮\n│ > │\n╰────╯\n  ? for shortcuts\n"
 
 
-def test_adapter_check_file_runs_offline_on_v1_board(git_repo, fake_trello, monkeypatch, capsys, tmp_path):
-    """Operations F§10 test 20, agents T§2.4: `adapter check` on a saved screen runs on a version-1 board and offline
-    (no Trello request), needs `--harness`, and an override in `kankan.tune/agents.json` changes the
-    classification."""
-    build_v1_board(git_repo, fake_trello, monkeypatch)
-    monkeypatch.chdir(git_repo)
+def test_adapter_check_file_runs_offline(project, fake_trello, capsys, tmp_path):
+    """Operations F§10 test 20, agents T§2.4: `adapter check` on a saved screen runs offline (no Trello request),
+    needs `--harness`, and an override in `kankan.tune/agents.json` changes the classification."""
     screen = tmp_path / "screen.txt"
     screen.write_text("Working on it... MAGIC-MARKER\n")
     before = len(fake_trello.requests)
@@ -212,9 +194,8 @@ def test_adapter_check_file_runs_offline_on_v1_board(git_repo, fake_trello, monk
     code, out, err = run(capsys, ["adapter", "check", str(screen), "--harness", "claude", "--json"])
     assert code == 0, err
     assert json.loads(out)["data"]["state"] == "unknown"
-    tune_dir = git_repo / "kankan.tune"
-    tune_dir.mkdir(exist_ok=True)
-    (tune_dir / "agents.json").write_text(json.dumps({"claude": {"ready": ["MAGIC-MARKER"]}}))
+    (project.main_checkout / "kankan.tune" / "agents.json").write_text(
+        json.dumps({"claude": {"ready": ["MAGIC-MARKER"]}}))
     code, out, err = run(capsys, ["adapter", "check", str(screen), "--harness", "claude"])
     assert code == 0, err
     assert out.startswith("ready (pattern: MAGIC-MARKER)")
@@ -500,6 +481,120 @@ def test_instance_limit_reason_in_both_status_formats(project, fake_trello, caps
     finally:
         for fd in fds:
             os.close(fd)
+
+
+# ---------------------------------------------------------------------- Antigravity quota recovery (agy-quota-resume)
+
+AGY_TYPE = "agy-geminihelium-high"
+RESET = datetime(2026, 12, 31, 3, 16).astimezone()
+ASSIGNMENT = "a" * 16
+
+
+@pytest.fixture
+def quota_stall(project, fake_trello, agent_path):
+    """A running ``impl-agy-1``, stalled with the card it holds: ``show(state, **recovery)`` changes its saved state
+    and returns its status row and the text lines of `kankan status` below the instance."""
+    import os
+    from kankan.cards import Record
+    from kankan.refstore import card_ref
+    from tests.helpers import enable_agy
+    from tests.test_dispatcher_cycle import idle_instance
+
+    enable_agy(agent_path)
+    project.cfg.agents = {"phases": {"impl": [{"type": AGY_TYPE, "max": 1}]}}
+    save_config(project.paths, project.cfg)
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Stalled")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder="impl-agy-1",
+                    holder_type=AGY_TYPE, assignment=ASSIGNMENT, held="assigned")
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
+    fds = [idle_instance(project, "impl-agy-1", AGY_TYPE)]
+
+    def stall(state):
+        state.state, state.launcher_state = "stalled", "limited"
+        state.task = {"id": "t-0", "card": card["id"], "assignment": ASSIGNMENT, "phase": "impl"}
+        state.agy_recovery = {
+            "card": card["id"], "assignment": ASSIGNMENT, "pid": 1, "start": 1, "token": "3:16 AM", "missing": False,
+            "observed_at": "2026-12-30T23:42:00Z", "reset_at": RESET.isoformat(), "attempted": None,
+            "not_before": None, "previous": "working", "declined": False, "released": False, "reason": None}
+    instancestate.update_state(project.paths, "impl-agy-1", stall)
+
+    def show(change=None, **recovery):
+        def apply(state):
+            if change is not None:
+                change(state)
+            if recovery:
+                state.agy_recovery.update(recovery)
+        instancestate.update_state(project.paths, "impl-agy-1", apply)
+        [row] = [row for phase in diag.status(project)["phases"] for row in phase["instances"]]
+        lines = diag._instance_text(row)
+        return row, lines[1:]
+    yield show, fds
+    for fd in fds:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("reason", [None, *messages.QUOTA_RECOVERY_REASONS])
+def test_status_says_what_a_stalled_agy_instance_waits_for(quota_stall, capsys, reason):
+    show, _ = quota_stall
+    missing = reason == "unknown_reset"
+    row, lines = show(reason=reason, missing=missing)
+    assert row["quota_recovery"] == {"reason": reason, "reset_at": None if missing else RESET.isoformat()}
+    expected = messages.STATUS_QUOTA_RECOVERY.format(reset="2026-12-31 03:16") if reason is None else \
+        messages.STATUS_QUOTA_WAITING.format(reason=messages.QUOTA_RECOVERY_REASONS[reason])
+    assert lines == [expected]
+    code, output, error = run(capsys, ["status", "--json"])
+    assert code == 0, error
+    [printed] = [item for phase in json.loads(output)["data"]["phases"] for item in phase["instances"]]
+    assert printed["quota_recovery"] == row["quota_recovery"]
+    code, output, error = run(capsys, ["status"])
+    assert code == 0, error
+    assert expected in output.splitlines()
+
+
+@pytest.mark.parametrize("case", ["another assignment", "another card", "released", "not stalled", "logged out",
+                                  "no record", "dead"])
+def test_status_omits_a_quota_recovery_that_is_not_the_stall_of_the_running_instance(quota_stall, case):
+    import os
+    show, fds = quota_stall
+    assert "quota_recovery" in show()[0]
+    change, fields = None, {}
+    if case == "another assignment":
+        fields = {"assignment": "b" * 16}
+    elif case == "another card":
+        fields = {"card": "0" * 24}
+    elif case == "released":
+        fields = {"released": True}
+    elif case == "not stalled":
+        def change(state):
+            state.state, state.launcher_state = "working", "working"
+    elif case == "logged out":
+        def change(state):
+            state.state, state.launcher_state = "stalled", "logged_out"
+    elif case == "no record":
+        def change(state):
+            state.agy_recovery = None
+    else:
+        os.close(fds.pop())
+    row, lines = show(change, **fields)
+    assert "quota_recovery" not in row and lines == []
+
+
+def test_status_has_no_quota_recovery_for_a_stalled_instance_of_another_harness(project, fake_trello):
+    import os
+    from tests.test_dispatcher_cycle import idle_instance
+
+    fd = idle_instance(project, "impl-claude-1", "claude-opus55-medium")
+    project.cfg.agents = {"phases": {"impl": [{"type": "claude-opus55-medium", "max": 1}]}}
+    save_config(project.paths, project.cfg)
+    try:
+        def limited(state):
+            state.state, state.launcher_state = "stalled", "limited"
+        instancestate.update_state(project.paths, "impl-claude-1", limited)
+        [row] = [row for phase in diag.status(project)["phases"] for row in phase["instances"]]
+        assert row["state"] == "stalled" and "quota_recovery" not in row
+        assert diag._instance_text(row)[1:] == []
+    finally:
+        os.close(fd)
 
 
 # ---------------------------------------------------------------------- team review and partner lines (status-settings)
@@ -937,3 +1032,66 @@ def test_status_has_no_reserve_line_without_a_reserve_on(project, monkeypatch):
     cache_reading(project, "claude", window("5h", 90))
     assert diag.status(project)["usage_reserve"] == []
     assert reserve_line(project) is None
+
+
+# ---------------------------------------------------------------------- turbo mode (turbo-mode F§7, T§7)
+
+def test_status_shows_the_turbo_line_after_paused_and_reserve_and_before_usage(project, monkeypatch):
+    """turbo-mode F§7, T§7: `turbo` in the data, and the `Turbo:` line after `Paused:`/`Usage reserve:` and before
+    `Usage:`."""
+    serve(monkeypatch, "claude")
+    cache_reading(project, "claude", window("5h", 90, int(clock.now().timestamp()) + 7200))
+    data = diag.status(project)
+    assert "turbo" in data and data["turbo"]["state"] == "on" and data["turbo"]["active"] is True
+    lines = diag.status_text(data).splitlines()
+    turbo_line = messages.STATUS_TURBO_ON_IDLE.format(remaining=30)
+    assert turbo_line in lines and lines.index(turbo_line) < lines.index(messages.STATUS_USAGE)
+
+    globalcommands.save(project.paths, {"devin": {"always": {"until": None, "name": None}}})
+    pauses = json.loads(globalcommands.state_path(project.paths).read_text())["pauses"]
+    atomic_write_json(globalcommands.state_path(project.paths), {"pauses": pauses, "reserves": ["claude"]})
+    lines = diag.status_text(diag.status(project)).splitlines()
+    reserve = next(line for line in lines if line.startswith("Usage reserve:"))
+    assert lines.index("Paused: devin") < lines.index(reserve) < lines.index(turbo_line) \
+        < lines.index(messages.STATUS_USAGE)
+
+    atomic_write_json(globalcommands.state_path(project.paths), {"pauses": pauses, "reserves": []})
+    lines = diag.status_text(diag.status(project)).splitlines()
+    assert lines.index("Paused: devin") < lines.index(turbo_line) < lines.index(messages.STATUS_USAGE)
+
+
+@pytest.mark.parametrize("groups, expected", [
+    ([{"name": "Gemini Models", "buckets": [{"id": "gemini-5h", "remaining_fraction": 0}]},
+      {"name": "Claude and GPT models", "buckets": [{"id": "3p-5h", "remaining_fraction": 0.75}]}],
+     ["  agy: 5h 0% left (read 1 min ago)", "  agy3p: 5h 75% left (read 1 min ago)"]),
+    ([{"name": "Gemini Models", "buckets": [{"id": "gemini-5h", "remaining_fraction": 0.6}]},
+      {"name": "Claude and GPT models", "buckets": [{"id": "3p-5h", "remaining_fraction": 0}]}],
+     ["  agy: 5h 60% left (read 1 min ago)", "  agy3p: 5h 0% left (read 1 min ago)"]),
+    ([{"name": "Other", "buckets": [{"window": "5h", "remaining_fraction": 0.5}]},
+      {"name": "New quota", "buckets": [{"window": "5h", "remaining_fraction": 0.25}]}],
+     ["  agy: 5h 25% left (read 1 min ago)", "  agy3p: 5h 25% left (read 1 min ago)"]),
+    ([{"name": "Claude and GPT models", "buckets": [{"id": "3p-5h", "remaining_fraction": 0.75}]}],
+     ["  agy: unknown (not reported by the harness)", "  agy3p: 5h 75% left (read 1 min ago)"]),
+])
+def test_antigravity_group_usage_lines(project, monkeypatch, agent_path, tmp_path, groups, expected):
+    """agy-quota-groups F§8 tests 4 and 10: both lines come from one Antigravity reading."""
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    scenario = tmp_path / "usage.json"
+    scenario.write_text(json.dumps({"agy": {"agy_usage": {"status": "SUCCESS", "command": {"data": {
+        "groups": groups}}}}}))
+    monkeypatch.setenv("FAKE_AGENT_SCENARIO", str(scenario))
+    serve(monkeypatch, "agy", "agy3p")
+    adapter = boardsettings.adapters_for(project)["agy"]
+    reading = usage.read(adapter)
+    usage._store(usage.cache_key(adapter), {**reading, "at": clock.now().timestamp() - 65})
+    assert usage_lines(project) == expected
+
+
+def test_reports_ambiguous_power_up_ids(project):
+    atomic_write_json(project.paths.kankan_dir / "fast-poll.json",
+                      {"windows": {}, "ambiguous_power_up": ["app2", "app1"]})
+    data = diag.status(project)
+    assert data["fast_poll_power_up_ambiguous"] == ["app1", "app2"]
+    assert "Multiple kankan Power-Ups match (app1, app2). Select one with fast_poll_power_up_id." in diag.status_text(data)

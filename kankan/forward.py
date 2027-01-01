@@ -81,12 +81,14 @@ def poll(launcher: Launcher) -> None:
     pending = state.pending_forward
     if pending and pending.get("card") == card_id and pending.get("task_id") == task["id"]:
         return
-    cursor = state.comment_cursor.get(card_id) or ""
-    fresh = max_age(launcher.setting("wait_poll_seconds"))
+    from kankan import normalization_reset
+    boundary = normalization_reset.historical_boundary(project.refs, card_id)
+    cursor = max(state.comment_cursor.get(card_id) or "", boundary)
+    fresh = max_age(launcher.card_poll_interval())
     try:
         new, newest = project.board.new_comments(card_id, cursor, fresh)
         wanted = notify.answers(project, new, fresh, recheck=True) if new else []
-        attachment_cursor = state.attachment_cursor.get(card_id) or cursor
+        attachment_cursor = max(state.attachment_cursor.get(card_id) or cursor, boundary)
         added, attachment_newest = new_attachments(launcher, card_id, attachment_cursor, fresh)
     except KankanError as err:
         launcher.log("comments_failed", error=err.message)
@@ -118,14 +120,16 @@ def has_new_input(launcher: Launcher, record: Record) -> bool:
             card = project.board.card(card_id, LIVE)
             if card is not None and unheld._ticked(card, waiting[0]):
                 return True
-        cursor = launcher.load().comment_cursor.get(card_id) or ""
-        fresh = max_age(launcher.setting("wait_poll_seconds"))
+        from kankan import normalization_reset
+        boundary = normalization_reset.historical_boundary(project.refs, card_id)
+        cursor = max(launcher.load().comment_cursor.get(card_id) or "", boundary)
+        fresh = max_age(launcher.card_poll_interval())
         new, _ = project.board.new_comments(card_id, cursor, fresh)
         if new and notify.answers(project, new, fresh):
             return True
         card = project.board.card(card_id, fresh)
         members = notify.input_members(project, fresh)
-        after = launcher.load().attachment_cursor.get(card_id) or cursor
+        after = max(launcher.load().attachment_cursor.get(card_id) or cursor, boundary)
         return card is not None and any(att.member_id in members and (att.date or "") > after
                                         for att in card.attachment_items)
     except KankanError as err:
@@ -308,8 +312,9 @@ def step(launcher: Launcher, cls: Classification) -> None:
             _clear_waiting_labels(launcher)
         return
     now = clock.monotonic()
-    if now >= launcher.next_comment_poll:
-        launcher.next_comment_poll = now + launcher.setting("wait_poll_seconds")
+    if now >= min(launcher.next_comment_poll, launcher.last_comment_poll + launcher.card_poll_interval()):
+        launcher.last_comment_poll = now
+        launcher.next_comment_poll = now + launcher.card_poll_interval()
         if launcher.held_task.get("kind") == "question":
             from kankan import qa  # workflow T§11.3: new input starts the next turn
             token = qa.waiting_poll(launcher)

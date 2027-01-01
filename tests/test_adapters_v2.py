@@ -1,6 +1,7 @@
 """The v0.2 adapters (agents technical §2, §3.6, §5.4, §5.9; skills technical §9.1): the layers of overrides, the new keys,
 the shipped defaults and the catalog cache of the versioned v2 cache directory."""
 import json
+import re
 import sys
 from dataclasses import replace
 from datetime import datetime, timedelta, timezone
@@ -11,7 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from kankan.errors import KankanError, Status
-from kankan import adapters, model_catalog
+from kankan import adapters, agy_quota_resume, model_catalog
 from kankan.adapters import adapter_types, classify, expand, load_adapter, parse_resume, saved_teamreview, tail
 
 SCREENS = Path(__file__).parent / "fixtures" / "screens"
@@ -218,8 +219,10 @@ def test_new_keys_are_validated(tmp_path):
 
 def test_shipped_defaults_are_versioned_and_carry_the_new_keys(shipped):
     data = json.loads(resources.files("kankan").joinpath("adapters_default.json").read_text())
-    assert [key for key in data if not key.startswith("_")] == ["claude", "codex", "devin", "agy"]
+    assert [key for key in data if not key.startswith("_")] == ["claude", "codex", "devin", "agy", "agy3p"]
     assert (data["agy"]["optional"], data["agy"]["label_color"]) == (True, "yellow")
+    assert (data["agy"]["quota_group"], data["agy"]["model_families"]) == ("gemini", ["gemini", "gemma", "orchestrator"])
+    assert data["agy3p"] == {"based_on": "agy", "quota_group": "3p", "label_color": "yellow_dark"}
     assert (data["devin"]["optional"], data["devin"]["label_color"]) == (True, "purple")
     claude, codex = load_adapter(None, "claude"), load_adapter(None, "codex")
     assert (claude.label_color, codex.label_color) == ("orange", "green")
@@ -1522,3 +1525,440 @@ def test_agy_screen_classification_and_submitted_prompt():
     assert trust.state == "trust"
     assert trust.answer == ["Enter"]
     assert adapters.last_submitted_prompt(adapter, "> earlier\n> resume\n> \n") == "resume"
+
+
+@pytest.mark.parametrize("fixture, row, reset", [
+    ("limit__agy_quota_dialog", "  Wait until quota resets 10:16 PM", "10:16 PM"),
+    ("limit__agy_quota_limit", "⚠ You've reached your Google AI Pro quota limit. Resets 3:16 AM.", "3:16 AM"),
+])
+def test_agy_quota_classification_names_the_row_that_states_the_reset(shipped, fixture, row, reset):
+    """agy-quota-resume T§1: the row of the blocking limit, without the menu and footer text joined to it."""
+    adapter = load_adapter(None, "agy")
+    result = classify(adapter, (SCREENS / f"{fixture}.txt").read_text())
+    assert (result.state, result.limit_row) == ("limit", row)
+    assert adapters.limit_line(adapter, row)
+    assert agy_quota_resume.reset_token(result.limit_row) == reset
+
+
+def test_agy_resume_echo_is_told_from_a_draft_of_the_same_text(shipped):
+    """agy-quota-resume T§4, on the live captures: a submitted `resume` is the last prompt, a draft is not."""
+    adapter = load_adapter(None, "agy")
+    echo = (SCREENS / "working__agy_quota_resume_echo.txt").read_text()
+    draft = (SCREENS / "unknown__agy_quota_resume_draft.txt").read_text()
+    assert adapters.last_submitted_prompt(adapter, echo) == "resume"
+    assert adapters.last_submitted_prompt(adapter, draft) != "resume"
+    assert classify(adapter, echo).limit_row is None and classify(adapter, draft).limit_row is None
+
+
+@pytest.mark.parametrize("hour, expected_day", [(20, 30), (23, 31)])
+def test_agy_quota_menu_limit_reset_and_freshness(shipped, hour, expected_day):
+    adapter = load_adapter(None, "agy")
+    zone = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 30, hour, tzinfo=zone)
+    screen = (SCREENS / "limit__agy_quota_dialog.txt").read_text()
+    result = classify(adapter, screen, tail_lines=30, now=now, tz=zone)
+    assert result.state == "limit"
+    assert result.resume_at == datetime(2026, 12, expected_day, 22, 16, tzinfo=zone)
+    assert result.limit_resumes == 0
+
+
+@pytest.mark.parametrize("warning", ["⚠", "⚠️"])
+def test_agy_quota_warning_closed_and_resumed(shipped, warning):
+    adapter = load_adapter(None, "agy")
+    zone = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 30, 20, tzinfo=zone)
+    line = f"{warning} You've reached your Google AI Pro quota limit. Resets 10:16 PM."
+    result = classify(adapter, line + "\n> \n? for shortcuts", now=now, tz=zone)
+    assert result.state == "limit"
+    assert result.resume_at == datetime(2026, 12, 30, 22, 16, tzinfo=zone)
+    assert classify(adapter, line + "\n> resume\n> \n? for shortcuts", now=now, tz=zone).state == "ready"
+    assert classify(adapter, line + "\n> resume\nGenerating...", now=now, tz=zone).state == "working"
+
+
+def test_agy_quota_menu_requires_reset_time_and_ignores_prose(shipped):
+    adapter = load_adapter(None, "agy")
+    zone = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 30, 20, tzinfo=zone)
+    for screen in ("The agent mentioned a quota limit reached during its response.",
+                   "  Wait until quota resets sometime later"):
+        assert classify(adapter, screen, now=now, tz=zone).state != "limit"
+    result = classify(adapter, "  Wait until quota resets Jan 2, 2027 10:16 PM",
+                      now=now, tz=zone)
+    assert result.state == "limit"
+    assert result.resume_at == datetime(2027, 1, 2, 22, 16, tzinfo=zone)
+
+
+@pytest.mark.parametrize("reset", [
+    "99:99",
+    "24:00",
+    "12:60 PM",
+    "13:16 PM",
+    "10:16 pmish",
+    "janitor 2 10:16 PM",
+    "Jan 32 10:16 PM",
+])
+def test_agy_quota_menu_rejects_malformed_reset(shipped, reset):
+    adapter = load_adapter(None, "agy")
+    now = datetime(2026, 12, 30, 20, tzinfo=ZoneInfo("Europe/Rome"))
+    result = classify(adapter, f"  Wait until quota resets {reset}", now=now, tz=now.tzinfo)
+    assert result.state != "limit"
+
+
+@pytest.mark.parametrize("reset, expected", [
+    ("00:16", datetime(2026, 12, 31, 0, 16)),
+    ("23:59", datetime(2026, 12, 30, 23, 59)),
+    ("12 AM", datetime(2026, 12, 31, 0, 0)),
+    ("January 2, 2027 at 10:16 PM", datetime(2027, 1, 2, 22, 16)),
+    ("Sept 2, 2027 10:16 PM", datetime(2027, 9, 2, 22, 16)),
+])
+def test_agy_quota_menu_valid_reset_with_following_row(shipped, reset, expected):
+    adapter = load_adapter(None, "agy")
+    zone = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 30, 20, tzinfo=zone)
+    screen = f"  Wait until quota resets {reset}\n? for shortcuts"
+    result = classify(adapter, screen, now=now, tz=zone)
+    assert result.state == "limit"
+    assert result.resume_at == expected.replace(tzinfo=zone)
+
+
+@pytest.mark.parametrize("warning", ["⚠", "⚠️", ""])
+@pytest.mark.parametrize("hour, expected", [
+    (2, datetime(2026, 12, 31, 3, 16, tzinfo=ZoneInfo("Europe/Rome"))),
+    (4, datetime(2027, 1, 1, 3, 16, tzinfo=ZoneInfo("Europe/Rome"))),
+])
+def test_agy_captured_quota_notice_reset(shipped, warning, hour, expected):
+    adapter = load_adapter(None, "agy")
+    zone = ZoneInfo("Europe/Rome")
+    screen = (SCREENS / "limit__agy_quota_limit.txt").read_text()
+    prefix = "⚠ "
+    assert screen.startswith(prefix)
+    screen = (f"{warning} " if warning else "") + screen[len(prefix):]
+    result = classify(adapter, screen, tail_lines=30,
+                      now=datetime(2026, 12, 31, hour, tzinfo=zone), tz=zone)
+    assert (result.state, result.resume_at, result.limit_resumes) == ("limit", expected, 0)
+    assert adapters.partner_failure(adapter, screen) == "usage_limit"
+
+
+def test_agy_captured_quota_notice_freshness_and_prose(shipped):
+    adapter = load_adapter(None, "agy")
+    screen = (SCREENS / "limit__agy_quota_limit.txt").read_text()
+    rule = "─" * 10
+    position = screen.index(rule)
+    stale = screen[:position] + "> resume\n" + screen[position:]
+    fresh = "> resume\n" + screen
+    prose = screen.replace("⚠ ", "The agent quoted ⚠ ", 1)
+    zone = ZoneInfo("Europe/Rome")
+    now = datetime(2026, 12, 31, 2, tzinfo=zone)
+    assert classify(adapter, stale, now=now, tz=zone).state == "ready"
+    result = classify(adapter, fresh, now=now, tz=zone)
+    assert (result.state, result.limit_resumes) == ("limit", 0)
+    assert classify(adapter, prose, now=now, tz=zone).state == "ready"
+    assert adapters.partner_failure(adapter, prose) is None
+
+
+@pytest.mark.parametrize("warning", ["⚠", "⚠️"])
+def test_agy_warning_prefix_stays_on_its_row(shipped, warning):
+    adapter = load_adapter(None, "agy")
+    diagnostic = "  You've reached your Google AI Pro quota limit. Resets 3:16 AM."
+    text = f"{warning}\n{diagnostic}"
+    matches = [re.search(pattern, text, adapters._FLAGS) for pattern in adapter.limit_lines]
+    diagnostic_start = len(warning) + 1
+    assert any(match and match.start() == diagnostic_start for match in matches)
+    assert all(not match or match.start() >= diagnostic_start for match in matches)
+
+
+@pytest.mark.parametrize("harness, lead_in", [
+    ("agy", ""),
+    ("claude", "one two three "),
+    ("codex", "one two three "),
+    ("devin", ""),
+])
+def test_agy_warning_prefix_is_specific_to_agy(shipped, harness, lead_in):
+    prefix = load_adapter(None, harness).limit_line_prefix
+    assert re.fullmatch(prefix, f"  {lead_in}")
+    for warning in ("⚠", "⚠️"):
+        assert bool(re.fullmatch(prefix, f"  {warning}")) == (harness == "agy")
+        # Use the entire generic word allowance so it cannot hide a rule
+        # that consumes the warning marker separately.
+        assert bool(re.fullmatch(prefix, f"  {warning} {lead_in}")) == (harness == "agy")
+
+
+# ---------------------------------------------------------------------- agy quota groups (agy-quota-groups T§2, T§3)
+
+AGY_MODELS_TSV = Path(__file__).parent / "fixtures" / "models" / "agy-models.tsv"
+AGY_GEMINI_TSV = "tests/fixtures/models/agy-gemini-models.tsv"
+
+
+def _add_user_override(home: Path, agents: dict) -> None:
+    path = home / ".config" / "kankan" / "agents.json"
+    current = json.loads(path.read_text()) if path.exists() else {}
+    current.update(agents)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(current))
+
+
+def _fake_agy_run(monkeypatch, stdout: str, version: str = "fake-v2"):
+    """Fake ``subprocess.run`` for ``agy`` catalog probes, recording every call."""
+    import subprocess
+    calls: list[list[str]] = []
+
+    def run(argv, **kwargs):
+        calls.append(list(argv))
+        if list(argv) == ["agy", "models"]:
+            return subprocess.CompletedProcess(argv, 0, stdout, "")
+        if list(argv) == ["agy", "--version"]:
+            return subprocess.CompletedProcess(argv, 0, f"{version}\n", "")
+        raise AssertionError(f"unexpected command: {argv}")
+
+    monkeypatch.setattr(model_catalog.subprocess, "run", run)
+    return calls
+
+
+def test_agy_fixture_catalog_splits_between_agy_and_agy3p(agent_path):
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    assert adapters.program("agy") == "agy"
+    assert adapters.program("agy3p") == "agy"
+    assert adapters.program("claude") == "claude"
+    assert adapters.program_harnesses("agy") == ["agy", "agy3p"]
+    assert adapters.program_harnesses("agy3p") == ["agy", "agy3p"]
+
+    agy = load_adapter(None, "agy")
+    agy3p = load_adapter(None, "agy3p")
+    cached = model_catalog.cached("agy")
+    assert cached is not None
+    assert (agy.label_color, agy3p.label_color) == ("yellow", "yellow_dark")
+    assert (agy.quota_group, agy3p.quota_group) == ("gemini", "3p")
+    assert not (set(agy.models) & set(agy3p.models))
+    assert set(agy.models) | set(agy3p.models) == set(cached["models"])
+    assert "orchestrator" in agy.models and "orchestrator" not in agy3p.models
+    assert "gemini-helium-xhigh" in agy.models
+    assert set(agy3p.models) == {"claude-opus-5-5-high", "claude-sonnet-5-5-medium"}
+    assert all(item.name.startswith("agy-") for item in model_catalog.offered_types(agy))
+    assert all(item.name.startswith("agy3p-") for item in model_catalog.offered_types(agy3p))
+
+    gemini_group = ("gemini-4-neon-xhigh", "gemma-3-high", "Gemma.3-high",
+                    "orchestrator", "gemini-pro-orchestrator-neon", "orchestrator-neon")
+    other_group = ("claude-opus-5-5-high", "gpt-6-high", "other-model-low")
+    claude = load_adapter(None, "claude")
+    for uid in gemini_group:
+        assert adapters.in_group(agy, uid) and not adapters.in_group(agy3p, uid)
+        assert adapters.in_group(claude, uid)
+    for uid in other_group:
+        assert not adapters.in_group(agy, uid) and adapters.in_group(agy3p, uid)
+        assert adapters.in_group(claude, uid)
+
+
+def test_agy3p_inheritance_overrides_null_deletion_drop_and_order(tmp_path, isolated_home, agent_path):
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    all_types = adapter_types(None, installed_only=False)
+    installed_types = adapter_types(None, installed_only=True)
+    assert all_types.index("agy3p") == all_types.index("agy") + 1
+    assert installed_types.index("agy3p") == installed_types.index("agy") + 1
+    assert adapters.optional_harness("agy3p") is True
+
+    _add_user_override(isolated_home, {
+        "agy": {"ready": ["user-ready"], "working": ["user-working"]},
+        "agy3p": {"working": ["user-3p-working"], "usage": None, "skills_dir": None,
+                  "prompt_cache": {"lifetime_minutes": None}},
+    })
+    checkout = project(tmp_path, {
+        "agy": {"ready": ["proj-ready"], "working": ["proj-working"], "skills_dir": "~/shared",
+                "prompt_cache": {"lifetime_minutes": 20}},
+        "agy3p": {"ready": ["proj-3p-ready"]},
+    })
+    agy = load_adapter(checkout, "agy")
+    agy3p = load_adapter(checkout, "agy3p")
+    assert agy.ready == ["proj-ready"] and agy.working == ["proj-working"]
+    assert agy.skills_dir == "~/shared" and agy.usage
+    assert agy.prompt_cache["lifetime_minutes"] == 20
+    # agy3p inherits the project agy override, applies its own user/project layers, and deletes inherited keys with null
+    assert agy3p.ready == ["proj-3p-ready"] and agy3p.working == ["user-3p-working"]
+    assert agy3p.skills_dir == "" and agy3p.usage == {}
+    # null deletes the inherited 20 (from project's agy override), leaving the field default (30)
+    assert agy3p.prompt_cache["lifetime_minutes"] == adapters.DEFAULT_PROMPT_CACHE["lifetime_minutes"] == 30
+    assert agy3p.prompt_cache["expiry"] == "estimated"
+    assert adapters.has_shipped_full_access("agy3p", agy3p.partner)
+
+    # an agy override with no agy3p override reaches both
+    only_parent = project(tmp_path, {"agy": {"ready": ["shared-ready"]}})
+    assert load_adapter(only_parent, "agy").ready == ["shared-ready"]
+    assert load_adapter(only_parent, "agy3p").ready == ["shared-ready"]
+
+    # agy3p: null drops only agy3p
+    drop_child = project(tmp_path, {"agy3p": None})
+    assert "agy" in adapter_types(drop_child, installed_only=False)
+    assert "agy3p" not in adapter_types(drop_child, installed_only=False)
+    assert "no adapter defined" in refused(checkout=drop_child, harness="agy3p")
+
+    # agy: null drops both
+    drop_parent = project(tmp_path, {"agy": None})
+    assert "agy" not in adapter_types(drop_parent, installed_only=False)
+    assert "agy3p" not in adapter_types(drop_parent, installed_only=False)
+    assert "no adapter defined" in refused(checkout=drop_parent, harness="agy")
+    assert "no adapter defined" in refused(checkout=drop_parent, harness="agy3p")
+
+
+@pytest.mark.parametrize("override", [
+    {"agy3p": {"based_on": "claude"}},
+    {"agy": {"based_on": "claude"}},
+    {"custom": {"based_on": "agy"}},
+    {"agy3p": {"based_on": None}},
+])
+def test_based_on_override_is_refused(tmp_path, override):
+    assert "based_on" in refused(checkout=project(tmp_path, override), harness=next(iter(override)))
+
+
+@pytest.mark.parametrize("bad_uid, bad_harness, good_harness", [
+    ("claude-opus-5-5-high", "agy3p", "agy"),
+    ("gemini-4-neon-xhigh", "agy", "agy3p"),
+])
+def test_invalid_agy_names_entry_stops_only_its_harness_and_keeps_refresh(
+        isolated_home, agent_path, monkeypatch, bad_uid, bad_harness, good_harness):
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    _add_user_override(isolated_home, {"agy": {"names": {bad_uid: {"name": "Bad-Name"}}}})
+    assert load_adapter(None, good_harness).type == good_harness
+    refused(harness=bad_harness)
+    assert load_adapter(None, bad_harness, names=False).type == bad_harness
+
+    calls = _fake_agy_run(monkeypatch, AGY_MODELS_TSV.read_text())
+    refreshed = model_catalog.refresh(None, "agy", force=True)
+    assert refreshed["source"] == "command"
+    assert calls.count(["agy", "models"]) == 1
+    assert model_catalog.refresh(None, "agy3p", force=True)["models"] == refreshed["models"]
+    assert calls.count(["agy", "models"]) == 1
+
+
+@pytest.mark.parametrize("bad_uid, expected_synced", [
+    (None, ["agy", "agy3p"]),
+    ("claude-opus-5-5-high", ["agy"]),
+    ("gemini-4-neon-xhigh", ["agy3p"]),
+])
+def test_dispatcher_catalog_refresh_runs_agy_models_once_and_survives_invalid_name(
+        git_repo, fake_trello, monkeypatch, isolated_home, agent_path, bad_uid, expected_synced):
+    import time
+    from kankan import dispatcher, settings_setup
+    from tests.helpers import bind_project, enable_agy
+
+    enable_agy(agent_path)
+    if bad_uid is not None:
+        _add_user_override(isolated_home, {"agy": {"names": {bad_uid: {"name": "Bad-Name"}}}})
+    old = time.time_ns() - (dispatcher.CATALOG_DAY_SECONDS + 3600) * 10**9
+    cached = model_catalog.cached("agy")
+    assert cached is not None
+    # write directly: model_catalog._save keeps an entry whose observed_at is newer
+    model_catalog.cache_path("agy").write_text(json.dumps({**cached, "ok_at": old, "observed_at": old}))
+    age = model_catalog.catalog_age_seconds("agy")
+    assert age is not None and age >= dispatcher.CATALOG_DAY_SECONDS
+    proj = bind_project(git_repo, fake_trello, monkeypatch)
+    monkeypatch.setattr(dispatcher, "_CATALOG_TRIED", {})
+    monkeypatch.setattr(dispatcher, "_CATALOG_RUNNING", {})
+    monkeypatch.setattr(dispatcher, "_CATALOG_SYNCED", {})
+    synced: list[str] = []
+    monkeypatch.setattr(settings_setup, "sync_catalog", lambda project, harness: synced.append(harness) or True)
+    calls = _fake_agy_run(monkeypatch, AGY_MODELS_TSV.read_text())
+
+    thread = dispatcher.catalog_refresh(proj)
+    assert thread is not None
+    thread.join(30)
+    assert calls.count(["agy", "models"]) == 1
+    assert synced == expected_synced
+
+
+def test_valid_claude_name_gives_agy3p_type_and_maker_does_not_move_model(isolated_home, agent_path):
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    _add_user_override(isolated_home, {"agy": {"names": {"claude-opus-5-5-high": {"name": "myopus", "maker": "google"}}}})
+    agy = load_adapter(None, "agy")
+    agy3p = load_adapter(None, "agy3p")
+    selected = model_catalog.parse_type("agy3p-myopus-high", {"agy": agy, "agy3p": agy3p})
+    assert selected.model == "claude-opus-5-5-high"
+    assert agy3p.models["claude-opus-5-5-high"]["maker"] == "google"
+    assert "claude-opus-5-5-high" not in agy.models
+    assert "claude-opus-5-5-high" not in agy.unlisted_names
+
+
+def test_gemini_only_account_hides_agy3p_until_catalog_gains_a_model(agent_path):
+    import time
+    from kankan import agy_catalog
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path, catalog=AGY_GEMINI_TSV)
+    assert "agy" in adapter_types(None)
+    assert "agy3p" not in adapter_types(None)
+    assert "agy3p" in adapter_types(None, installed_only=False)
+    assert adapters.absent_harness(None, "agy3p")
+
+    enable_agy(agent_path)
+    types = adapter_types(None)
+    assert types.index("agy3p") == types.index("agy") + 1
+    assert not adapters.absent_harness(None, "agy3p")
+
+    # an unnamed Claude model alone also makes agy3p known (T§2)
+    models, skipped, colliding, unnamed = agy_catalog.parse_all("gemini-4-flash-high\tFlash\nclaude--bad\tBad\n")
+    model_catalog._save("agy", {
+        "version": "fake-v1", "source": "command", "models": models, "observed_at": time.time_ns(),
+        "protocol": "agy-tsv", "skipped": [list(row) for row in skipped],
+        "colliding": colliding, "unnamed": unnamed, "ok_at": time.time_ns(),
+    })
+    assert "agy3p" in adapter_types(None)
+
+
+@pytest.mark.parametrize("parent, child, missing", [
+    ("missing-agy", sys.executable, "missing-agy"),
+    ("missing-agy", "missing-agy3p", "missing-agy"),
+    (sys.executable, "missing-agy3p", "missing-agy3p"),
+])
+@pytest.mark.parametrize("required", [None, "agy", "agy3p"])  # the entry whose configuration says `optional: false`
+def test_agy3p_needs_both_commands(isolated_home, agent_path, parent, child, missing, required):
+    from types import SimpleNamespace
+    from kankan import boardsettings
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    full_access = "--dangerously-skip-permissions"
+    agents = {"agy": {"command": [parent, full_access]}, "agy3p": {"command": [child, full_access]}}
+    if required:
+        agents[required]["optional"] = False
+    _add_user_override(isolated_home, agents)
+
+    assert "agy3p" not in adapter_types(None)
+    assert "agy3p" in adapter_types(None, installed_only=False)
+    # whichever command is missing, the models are not what is missing
+    assert not adapters.lacks_models(None, "agy3p")
+    assert adapters.absent_reason(None, "agy3p") == "the agy3p harness is not installed"
+    assert boardsettings._program(SimpleNamespace(main_checkout=None), "agy3p") == missing
+
+
+@pytest.mark.parametrize("catalog, expected", [
+    ("uninstalled", "the agy3p harness is not installed"),
+    (None, "agy's catalog has not been read yet"),
+    (AGY_GEMINI_TSV, "the agy3p harness is not available: Antigravity offers no Claude or GPT model to this account"),
+])
+def test_agy3p_refusals_in_parse_type(agent_path, catalog, expected):
+    from tests.helpers import enable_agy
+
+    if catalog != "uninstalled":
+        enable_agy(agent_path, catalog=catalog)
+    with pytest.raises(KankanError) as error:
+        model_catalog.parse_type("agy3p-opus55-high", {})
+    assert error.value.status is Status.CONFIG_ERROR
+    assert error.value.message == expected
+
+
+def test_refresh_for_doctor_agy3p_is_none(tmp_path, agent_path, monkeypatch):
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    cache = model_catalog.cache_path("agy")
+    saved = cache.read_bytes()
+    run = FakeRun(monkeypatch, {})
+    assert model_catalog.refresh_for_doctor(tmp_path, "agy3p") is None
+    assert run.calls == []
+    assert cache.read_bytes() == saved

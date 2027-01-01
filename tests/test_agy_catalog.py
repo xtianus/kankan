@@ -68,10 +68,16 @@ def test_catalog_cache_names_and_selection_survive_reload(isolated_home):
         "gemini-4-flash-high": {"name": "spark"},
         "bad--model": {"name": "rescued", "effort": "low"},
     }}}))
-    first = adapters.load_adapter(None, "agy")
-    second = adapters.load_adapter(None, "agy")
-    selected = model_catalog.parse_type("agy-spark-high", {"agy": first})
-    reloaded = model_catalog.parse_type("agy-spark-high", {"agy": second})
+    agy = adapters.load_adapter(None, "agy")
+    agy3p = adapters.load_adapter(None, "agy3p")
+    loaded = {"agy": agy, "agy3p": agy3p}
+    selected = model_catalog.parse_type("agy-spark-high", loaded)
+    reloaded = model_catalog.parse_type("agy-spark-high", {"agy": adapters.load_adapter(None, "agy")})
     assert selected.model == reloaded.model == "gemini-4-flash-high"
-    assert model_catalog.parse_type("agy-rescued-low", {"agy": second}).model == "bad--model"
+    # bad--model is not in agy's model_families, so agy's names entry rescues it under agy3p
+    assert model_catalog.parse_type("agy3p-rescued-low", loaded).model == "bad--model"
+    with pytest.raises(Exception, match="offers no model `rescued`"):
+        model_catalog.parse_type("agy-rescued-low", {"agy": agy})
+    assert model_catalog.cache_path("agy3p") == model_catalog.cache_path("agy")
+    assert model_catalog.cached("agy3p") == model_catalog.cached("agy")
     assert model_catalog.cached("agy")["protocol"] == "agy-tsv"

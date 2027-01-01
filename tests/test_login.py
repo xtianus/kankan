@@ -409,3 +409,187 @@ def test_agy_login_recovers_on_the_board_or_in_the_terminal(
         coord.next_check = {}
     assert run(coord, lambda: login.out(project.paths) == [])
     assert signed_in.exists()
+
+
+def _install_fake_agy_login(agent_path, tmp_path):
+    signed_in = tmp_path / "signed-in"
+    url = "https://accounts.google.com/o/oauth2/auth?client_id=fixture"
+    agy = agent_path / "agy"
+    agy.write_text(
+        "#!/bin/sh\n"
+        'case "$*" in\n'
+        '  "login --status")\n'
+        f'    if [ -f "{signed_in}" ]; then echo "Signed in as fixture (Google OAuth)."; exit 0; fi\n'
+        '    echo "Error: not signed in; run agy login to sign in" >&2; exit 1 ;;\n'
+        '  "login --no-browser")\n'
+        f'    echo "{url}"\n'
+        '    echo "Paste the authorization code (or full callback URL) and press Enter:"\n'
+        '    read -r code\n'
+        f'    [ "$code" = fixture-code ] && touch "{signed_in}" ;;\n'
+        '  *) exit 2 ;;\n'
+        'esac\n'
+    )
+    agy.chmod(0o755)
+    return signed_in, url
+
+
+def test_agy3p_sign_out_and_model_check_store_program_agy(project, agent_path):
+    from kankan import boardsettings
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    assert login.mark_out(project, "agy3p", "impl-agy3p-1")
+    assert not login.mark_out(project, "agy", "impl-agy-1")  # same program, same episode
+    assert list(login.load(project.paths)["harnesses"]) == ["agy"]
+    assert login.out(project.paths) == ["agy"]
+    assert login.harness_out(project, "agy") and login.harness_out(project, "agy3p")
+    assert not login.harness_out(project, "claude")
+    assert login.harnesses_out(project.paths) == {"agy", "agy3p"}
+
+    assert login.mark_out(project, "claude", "impl-claude-1")
+    assert login.out(project.paths) == ["agy", "claude"]
+    assert login.harnesses_out(project.paths) == {"agy", "agy3p", "claude"}
+
+    assert login.recover(project, "agy3p", "check")
+    assert not login.harness_out(project, "agy") and not login.harness_out(project, "agy3p")
+    assert login.harnesses_out(project.paths) == {"claude"}
+
+    boardsettings._mark_logged_out(project, "agy3p", {"agy3p-opus55-high": {"started": time.time(), "status": "logged_out"}})
+    assert "agy3p" not in login.load(project.paths)["harnesses"]
+    assert login.out(project.paths) == ["agy", "claude"]
+    assert login.harnesses_out(project.paths) == {"agy", "agy3p", "claude"}
+    assert boardsettings._login_entry(project, "agy3p").get("since")
+    events = [json.loads(line) for line in (project.paths.kankan_dir / "log.jsonl").read_text().splitlines()]
+    assert any(ev.get("event") == "agent_logged_out" and ev.get("harness") == "agy" and ev.get("instance") is None
+               and ev.get("excerpt") == messages.MODEL_CHECK_LOGGED_OUT for ev in events)
+
+
+def test_agy_and_agy3p_share_one_login_card_entry_and_waiting_cards(project, agent_path):
+    from kankan.refstore import Create, card_ref
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    cards = [
+        (f"{1:024x}", {"schema": 2, "short": "a1", "holder": "impl-agy-1", "stage": "impl"}),
+        (f"{2:024x}", {"schema": 2, "short": "a2", "holder": "impl-agy3p-1", "stage": "impl"}),
+        (f"{3:024x}", {"schema": 2, "short": "a3", "holder": None, "implementer_type": "agy-gemini4neon-xhigh", "stage": "impl"}),
+        (f"{4:024x}", {"schema": 2, "short": "a4", "holder": None, "implementer_type": "agy3p-opus55-high", "stage": "impl"}),
+        (f"{5:024x}", {"schema": 2, "short": "c1", "holder": "impl-claude-1", "stage": "impl"}),
+    ]
+    assert project.refs.transaction([Create(card_ref(cid), project.refs.write_blob(meta)) for cid, meta in cards])
+
+    login.mark_out(project, "agy3p", "impl-agy3p-1")
+    expected_urls = sorted(f"https://trello.com/c/{short}" for short in ("a1", "a2", "a3", "a4"))
+    assert sorted(login.waiting_cards(project, "agy")) == expected_urls
+    assert sorted(login.waiting_cards(project, "agy3p")) == expected_urls
+    assert "agy" in login.project_harnesses(project) and "agy3p" not in login.project_harnesses(project)
+    assert list(login.status_lines(project)["logged_out"]) == ["agy"]
+
+    desc = login.card_desc(project, login.load(project.paths))
+    assert desc.count("agy is logged out") == 1 and "agy3p is logged out" not in desc
+    assert "reply `login`" in desc and "login agy3p" not in desc
+    for url in expected_urls:
+        assert url in desc
+    assert "https://trello.com/c/c1" not in desc
+
+    login.mark_out(project, "claude", "impl-claude-1")
+    desc = login.card_desc(project, login.load(project.paths))
+    assert "`login agy`" in desc and "`login claude`" in desc and "`login agy3p`" not in desc
+
+
+def test_login_agy3p_comment_starts_agy_attempt(coord, project, fake_trello, agent_path, tmp_path):
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    signed_in, url = _install_fake_agy_login(agent_path, tmp_path)
+    login.mark_out(project, "agy3p", "impl-agy3p-1")
+    login.mark_out(project, "claude", "impl-claude-1")  # bare `login` would be ambiguous
+    assert run(coord, lambda: login_cards(project, fake_trello))
+    [card] = login_cards(project, fake_trello)
+    fake_trello.user_comment(card["id"], "login agy3p")
+    assert run(coord, lambda: any(url in comment for comment in fake_trello.card_comments(card["id"])))
+    assert list(login.load(project.paths)["attempts"]) == ["agy"]
+    fake_trello.user_comment(card["id"], "code: fixture-code")
+    assert run(coord, lambda: not login.harness_out(project, "agy") and not login.harness_out(project, "agy3p"))
+    assert login.out(project.paths) == ["claude"]
+    assert signed_in.exists()
+
+
+def test_agy_login_works_with_invalid_names_entry(coord, project, fake_trello, agent_path, isolated_home, tmp_path):
+    from kankan.errors import KankanError
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    signed_in, url = _install_fake_agy_login(agent_path, tmp_path)
+    overrides = isolated_home / ".config" / "kankan" / "agents.json"
+    current = json.loads(overrides.read_text()) if overrides.exists() else {}
+    current.setdefault("agy", {})["names"] = {
+        "gemini-4-neon-xhigh": {"name": "Bad-Name"},
+        "claude-opus-5-5-high": {"name": "Bad-Name"},
+    }
+    overrides.write_text(json.dumps(current))
+    with pytest.raises(KankanError):
+        load_adapter(project.main_checkout, "agy")
+    with pytest.raises(KankanError):
+        load_adapter(project.main_checkout, "agy3p")
+
+    login.mark_out(project, "agy3p", "impl-agy3p-1")
+    assert run(coord, lambda: login_cards(project, fake_trello))
+    [card] = login_cards(project, fake_trello)
+    assert "agy login --no-browser" in card["desc"]
+    fake_trello.user_comment(card["id"], "login agy3p")
+    assert run(coord, lambda: any(url in comment for comment in fake_trello.card_comments(card["id"])))
+    fake_trello.user_comment(card["id"], "code: fixture-code")
+    assert run(coord, lambda: login.harnesses_out(project.paths) == set())
+    assert signed_in.exists()
+
+
+def test_no_usage_reading_of_agy_or_agy3p_while_signed_out(project, agent_path, monkeypatch):
+    from kankan import usage
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    monkeypatch.delenv("KANKAN_SKIP_PREFLIGHT", raising=False)
+    monkeypatch.setattr(usage, "_DISABLED", set())
+    monkeypatch.setattr(usage, "_STEPS", {})
+    started = []
+    monkeypatch.setattr(usage, "_start", lambda project, adapter: started.append(adapter.type) or adapter.type)
+    monkeypatch.setattr(usage, "_load", lambda: {})
+
+    login.mark_out(project, "agy3p", "impl-agy3p-1")
+    usage.refresh(project, ["agy", "agy3p"])
+    usage.refresh_due(project)
+    assert not ({"agy", "agy3p"} & set(started))
+    assert not ({"agy", "agy3p"} & usage.view(project).stale)
+
+    # once signed back in, both are stale and refreshing both starts one shared reading (Step 2 cache_key)
+    login.recover(project, "agy", "check")
+    started.clear()
+    assert {"agy", "agy3p"} <= usage.view(project).stale
+    usage.refresh(project, ["agy", "agy3p"])
+    assert started == ["agy"]
+    assert set(usage._step(project).requested) == {"agy", "agy3p"}
+
+
+def test_login_presence_advances_an_existing_card_check(project, fake_trello, monkeypatch):
+    from kankan import fastpoll
+    from kankan.config import atomic_write_json
+    from tests.helpers import write_settings
+
+    write_settings(project.main_checkout, {"turbo_mode": "no", "wait_poll_seconds": 30, "fast_poll_seconds": 3})
+    card = fake_trello.add_card(project.cfg.lists["kankan"], messages.LOGIN_TITLE)
+    checks = []
+    coordinator = login.Coordinator(project, object(), lambda *args, **kwargs: None)
+    monkeypatch.setattr(coordinator, "card_needed", lambda *args: True)
+    monkeypatch.setattr(coordinator, "commands", checks.append)
+    monkeypatch.setattr(login.clock, "monotonic", lambda: 100.0)
+    coordinator.card_step()
+    assert checks == [card["id"]]
+    assert coordinator.next_card == 130.0
+    atomic_write_json(project.paths.kankan_dir / "fast-poll.json",
+                      {"windows": {card["id"]: {"kind": fastpoll.LOGIN, "name": messages.LOGIN_TITLE,
+                                               "presence_at": time.time() * 1000, "presence_origin": time.time()}}})
+    monkeypatch.setattr(login.clock, "monotonic", lambda: 103.0)
+    coordinator.card_step()
+    assert checks == [card["id"], card["id"]]
+    assert coordinator.next_card == 106.0

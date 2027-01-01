@@ -532,14 +532,7 @@ ACCEPTANCE = {
             "init:init_takeover_lists_stranded",
             "reconcile:reconcile_fix_moves_stranded_to_analysis",
         ),
-        3: (
-            "board_version:v1_board_refuses_up_with_migrate_step",
-            "status:status_on_a_version_1_board_names_migrate",
-            "stop_start:stop_on_v1_board_stops_seats",
-            "migrate:migrate_refuses_live_seat",
-            "migrate:migrate_full",
-            "migrate:migrate_interrupted_after_each_step_reruns_cleanly",
-        ),
+        3: (),
         4: ("board_version:v3_board_says_upgrade",),
         5: (
             "doctor:doctor_recreates_archived_list_setting_card_instructions",
@@ -560,7 +553,8 @@ ACCEPTANCE = {
             "destroy:destroy_leaves_a_board_bound_to_another_clone_alone",
         ),
         9: (
-            "board_version:version_runs_on_v1_board",
+            "board_version:version_runs_outside_project",
+            "board_version:version_runs_on_newer_board",
             "board_version:exempt_commands_need_no_project",
         ),
         10: (
@@ -608,7 +602,7 @@ ACCEPTANCE = {
         20: (
             "launcher_delivery:attached_user_typing_postpones_writes",
             "agentcmds:late_command_of_previous_task_has_no_effect",
-            "status:adapter_check_file_runs_offline_on_v1_board",
+            "status:adapter_check_file_runs_offline",
         ),
         21: (
             "destroy:destroy_work_at_risk_prints_commands_and_needs_the_discard_phrase",
@@ -630,7 +624,6 @@ ACCEPTANCE = {
             "init:init_prefix_change_adopts_old_titles",
             "doctor:doctor_leaves_list_names_alone",
             "doctor:doctor_recreates_a_deleted_list_and_label_with_new_ids_in_the_config",
-            "migrate:migrate_carries_a_v1_list_prefix_over",
             "destroy_run:bare_list_names_are_not_reported_renamed",
         ),
     },
@@ -871,7 +864,7 @@ ACCEPTANCE = {
         6: ("fastpoll_step:f9_6_control_card_moved_to_done_closes_its_window",
             "fastpoll_step:f9_6_card_leaving_the_kankan_list_loses_its_window"),
         7: ("fastpoll:f9_7_description_label_and_comment_edits_open_nothing",),
-        8: ("fastpoll:f9_8_other_cards_never_have_a_window",),
+        8: ("fastpoll:f9_8_activity_opens_windows_only_on_eligible_cards",),
         9: ("fastpoll_step:f9_9_failure_backs_off_and_the_window_still_expires",
             "fastpoll_step:f9_9_a_429_waits_and_sends_no_fast_check_meanwhile"),
         10: ("fastpoll_step:f9_10_all_windows_cost_one_snapshot_and_one_activity_read",),
@@ -1588,6 +1581,160 @@ ACCEPTANCE = {
         20: ("force_start:integration_offers_an_idle_reserved_integrator",
              "force_start:integration_offers_nothing_while_the_reserved_integrator_works"),
     },
+    "trello-power-up": {
+        1: ("powerup_js:section_loads_presence_controller",
+            "powerup_presence:discovers_and_reads_card_presence_in_one_board_snapshot"),
+        2: ("powerup_presence:same_cached_timestamp_expires_and_new_presence_refreshes",
+            "powerup_js:presence_storage_concurrency_and_failure_scenarios"),
+        3: ("powerup_presence:same_cached_timestamp_expires_and_new_presence_refreshes",
+            "powerup_js:presence_storage_concurrency_and_failure_scenarios"),
+        4: ("powerup_js:presence_refresh_reload_visibility_and_observer",
+            "powerup_js:presence_storage_concurrency_and_failure_scenarios",
+            "powerup_js:section_handles_throwing_local_storage_getter_and_missing_status",
+            "powerup_js:presence_read_failures_and_page_restoration"),
+        5: ("powerup_js:presence_refresh_reload_visibility_and_observer",
+            "powerup_js:presence_storage_concurrency_and_failure_scenarios"),
+        6: ("powerup_presence:discovery_priority_and_ambiguity",
+            "powerup_presence:opt_out_and_zero_duration_skip_power_up_reads",
+            "powerup_presence:disabling_power_up_stops_presence_reads_after_poll_seconds",
+            "config:an_invalid_power_up_id_takes_the_default_and_is_reported",
+            "status:reports_ambiguous_power_up_ids"),
+        7: ("powerup_presence:filters_presence_and_caps_future_skew",
+            "dispatcher_cycle:cycle_survives_plugin_discovery_permission_refusal",
+            "dispatcher_cycle:cycle_continues_settings_after_refused_activity",
+            "dispatcher_cycle:refused_activity_keeps_presence_acceleration",
+            "trello:card_plugin_data_permission_fallback_preserves_board_auth_errors",
+            "fastpoll_step:discovery_refusal_preserves_comment_trigger",
+            "powerup_presence:quiet_period_unaffected_by_presence_refreshes",
+            "powerup_presence:activity_triggers_keep_working_when_power_up_is_refused"),
+        8: ("powerup_presence:discovers_and_reads_card_presence_in_one_board_snapshot",
+            "powerup_presence:presence_scope_includes_normalization_and_duplicate_controls",
+            "powerup_presence:moved_setting_requires_a_new_timestamp_to_open_as_workflow",
+            "fastpoll:f9_8_activity_opens_windows_only_on_eligible_cards",
+            "powerup_presence:normalization_fire_prefix_lifecycle",
+            "fastpoll_titles:reconcile_fix_preserves_owned_fire_on_workflow_card"),
+        9: ("powerup_presence:workflow_activity_extends_window_without_power_up",),
+        10: ("powerup_presence:login_global_and_workflow_windows_choose_fast_intervals",
+             "powerup_presence:held_card_shortens_an_already_scheduled_launcher_poll",
+             "dispatcher_cycle:unheld_fast_poll_window_wakes_the_dispatcher_early",
+             "dispatcher_cycle:due_title_runs_before_shortened_dispatcher_deadline",
+             "dispatcher_cycle:dispatcher_transient_errors_back_off_open_windows",
+             "fastpoll_step:global_commands_fast_check_and_transient_backoff",
+             "fastpoll_step:check_windows_backs_off_on_observation_error",
+             "login:login_presence_advances_an_existing_card_check",
+             "fastpoll_step:f9_10_all_windows_cost_one_snapshot_and_one_activity_read"),
+        11: (),
+    },
+    "turbo-mode": {
+        1: ("turbo:init_creates_global_card_only_and_first_cycle_adds_ticked_item_first",
+            "turbo:upgrade_adds_item_and_doctor_updates_description_and_settings",
+            "tune_settings:turbo_settings_defaults_order_and_overrides",
+            "tune_settings:invalid_turbo_settings_fall_back_and_are_reported",
+            "tune_settings:turbo_settings_rendered_in_config_files"),
+        2: ("turbo:poll_interval_math_and_non_polling_exclusions",
+            "turbo:open_fast_poll_window_keeps_remaining_duration_across_pause_and_disable"),
+        3: ("turbo:manual_toggle_persists_across_restart",),
+        4: ("turbo:config_ceiling_silent_untick_and_single_plain_comment_per_tick",
+            "turbo:config_ceiling_pending_list_preserves_earlier_comment",
+            "turbo:config_ceiling_restoration_evaluates_elapsed_inactivity",
+            "turbo:config_ceiling_initial_untick_missing_card_no_false_refusal"),
+        5: ("turbo:config_ceiling_respects_prior_user_untick_and_rate_limit",
+            "turbo:fresh_board_started_with_turbo_mode_no"),
+        6: ("turbo:rate_limit_disables_active_and_paused_with_comment",
+            "turbo:rate_limit_comment_notifies_card_members_when_joined",
+            "turbo:rate_limit_redacts_query_and_percent_encoded_secrets",
+            "turbo:rate_limit_download_same_origin_vs_third_party_redirect",
+            "trello:download_429_same_origin_reports_and_retries",
+            "trello:download_429_cross_origin_and_bounce_back_ignored"),
+        7: ("turbo:rate_limit_concurrent_threads_single_event_and_comment",
+            "turbo:rate_limit_stale_tick_ignored_while_untick_pending",
+            "turbo:rate_limit_merge_on_save_mid_reconcile",
+            "turbo:rate_limit_lost_comment_response_recovers_without_duplicate",
+            "turbo:rate_limit_stopped_readonly_command_defers_to_dispatcher",
+            "turbo:rate_limit_destroy_and_init_step13_excluded",
+            "turbo:rate_limit_missing_card_recreated_unticked_and_respects_retry_after",
+            "turbo:rate_limit_duplicate_cards_and_archived_kankan_list_deferred"),
+        8: ("turbo:local_rate_bucket_pacing_does_not_disable_turbo",),
+        9: ("turbo:inactivity_pause_and_resume_via_board_actions",
+            "turbo:activity_read_failure_spaces_retries_via_activity_read_at"),
+        10: ("turbo:restart_event_time_vs_observation_time",),
+        11: ("turbo:powerup_presence_wakes_and_handles_clock_skew",
+             "powerup_js:registers_capabilities_and_writes_activity",
+             "powerup_js:throttle_in_memory_and_independent_boards",
+             "powerup_js:throttle_via_session_storage_across_reloads",
+             "powerup_js:prevents_concurrent_inflight_race",
+             "powerup_js:registers_no_periodic_timer",
+             "powerup_js:section_loads_presence_controller",
+             "powerup_js:presence_redraws_do_not_keep_turbo_awake",
+             "boardreader_view:plugin_data_cached_on_normal_and_cold_members_only_reads"),
+        12: ("turbo:fallback_without_powerup_and_refused_activity_read",
+             "powerup_js:respects_readonly_member_and_clears_inflight",
+             "boardreader_view:plugin_data_capability_refused_independently_of_memberships",
+             "boardreader_view:plugin_data_ignore_does_not_refuse_and_unbound_omits"),
+        13: ("turbo:idle_minutes_live_tuning_and_zero",),
+        14: ("turbo:untick_while_paused_disables_permanently",),
+        15: ("turbo:item_deletion_checklist_deletion_rename_emoji_and_archive",
+             "turbo:duplicate_matching_items_and_duplicate_global_cards",
+             "turbo:transient_write_failure_recovers_indicator"),
+        16: ("turbo:status_text_and_json_all_states_precedence_rounding_order",),
+    },
+    "waiting-prefix": {
+        1: ("waiting_prefix:slot_wait_gets_waiting_prefix_and_replaced_on_start",),
+        2: ("waiting_prefix:integration_slot_wait_gets_prefix_without_force_start",),
+        3: ("waiting_prefix:usage_reserve_wait_gets_prefix_until_force_start",),
+        4: ("waiting_prefix:forced_card_still_waiting_for_slot_dependency_overlap_or_used_up",),
+        5: ("waiting_prefix:overlapping_card_gets_prefix_even_with_idle_implementer",),
+        6: ("waiting_prefix:dependency_wait_in_analysis_and_impl_and_transition",),
+        7: ("waiting_prefix:card_taken_immediately_never_gets_waiting_prefix",),
+        8: ("waiting_prefix:non_qualifying_cards_never_get_waiting_prefix_and_hold_toggles_it",),
+        9: ("waiting_prefix:unavailable_harnesses_vs_dependency_overlap_and_mixed",),
+        10: ("waiting_prefix:reading_harness_usage_leaves_waiting_prefix_unchanged",),
+        11: ("waiting_prefix:question_merge_request_and_control_cards",),
+        12: ("waiting_prefix:manual_removal_deduplication_user_prefix_and_stale_replacement",),
+        13: ("waiting_prefix:leaving_phase_to_blocked_done_or_normalization",
+             "reconcile:reconcile_reports_and_removes_waiting_prefix_in_blocked_and_done",
+             "dispatcher_cycle:stale_prefixes_refreshes_snapshot_so_done_waiting_and_normalized_clears_in_one_cycle"),
+        14: ("waiting_prefix:waiting_prefix_in_analysis_left_alone_by_stale_cleanup",
+             "reconcile:reconcile_ignores_waiting_prefix_in_phase_lists"),
+        15: ("waiting_prefix:user_list_kankan_list_and_archived_cards_untouched",
+             "reconcile:reconcile_reports_and_removes_waiting_prefix_in_blocked_and_done"),
+        16: ("waiting_prefix:startup_keeps_waiting_prefix_until_activated_or_returned",),
+        17: ("waiting_prefix:waiting_card_moved_between_phase_lists",),
+        18: ("waiting_prefix:user_fire_and_owned_fast_poll_fire_composition",),
+        19: ("waiting_prefix:waiting_prefix_omitted_from_status_overlap_and_dependency_comments",
+             "deps:snapshot_target_titles_use_lazy_cached_journal",
+             "deps:fetched_target_titles_read_fresh_journal_after_fetch"),
+        20: ("waiting_prefix:trello_rename_failure_continues_and_retries",),
+    },
+    "normalization-reset": {
+        1: ("normalization_reset:reset_fences_held_record_and_preserves_dirty_checkout",),
+        2: ("normalization_reset:unhold_preserves_comments_and_ticks",
+            "normalization_reset:force_start_survives_setup_offer_and_preserve_in_dispatcher_cycle"),
+        3: ("normalization_reset:authorized_reset_restores_defaults_and_removes_comments",
+            "normalization_reset:second_destructive_reset_removes_prior_recovery_worktree_after_preserve",
+            "normalization_reset:retained_question_done_does_not_reroute_after_destructive_reset",
+            "normalization_reset:destructive_reset_removes_old_hold_before_fresh_hold_and_recovers_if_interrupted",
+            "normalization_reset:fresh_cost_ledger_ignores_pre_reset_activation_and_keeps_audit_log",
+            "normalization_cleanup:purge_deletes_bot_attachments_and_preserves_user_attachments"),
+        4: ("normalization_reset:cleanup_resumes_after_manual_departure",
+            "normalization_reset:unhold_preserves_comments_and_ticks"),
+        5: ("normalization_cleanup:purge_reports_refused_comment_then_continues_after_author_removes_it",
+            "normalization_reset:unknown_remote_card_branch_stops_inventory",
+            "normalization_reset:confirmed_remote_branch_deletion_timeout_and_uncertain_push",
+            "normalization_reset:remote_delete_timeout_with_branch_still_present_raises_obstacle",
+            "normalization_reset:destructive_reset_removes_old_hold_before_fresh_hold_and_recovers_if_interrupted",
+            "normalization_reset:setup_interruption_during_tracked_item_creation_avoids_duplicates",
+            "normalization_reset:finalization_interruption_after_comment_post_adopts_without_duplicate",
+            "normalization_reset:lost_stay_file_keeps_settled_reset_epoch"),
+        6: ("normalization_reset:new_card_does_not_get_a_reset_offer",
+            "normalization_reset:question_handoff_normalizes_and_routes_in_dispatcher_cycle",
+            "normalization_reset:legacy_return_from_done_with_missing_history_stays_held",
+            "normalization_reset:prior_phase_return_with_missing_history_holds_and_user_only_move_normalizes"),
+        7: ("normalization_reset:preserve_offer_names_removed_integration_label",),
+        8: ("normalization_reset:authorized_reset_restores_defaults_and_removes_comments",
+            "normalization_reset:reset_restores_all_default_edge_cases_and_updated_defaults"),
+        9: ("normalization_reset:reset_merge_request_uses_task_defaults_and_routing",),
+    },
 }
 
 SECTIONS = {'agy-harness': 12, 'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
@@ -1599,15 +1746,18 @@ SECTIONS = {'agy-harness': 12, 'release': 8, 'workflow': 15, 'workflowagents': 1
             'unavailable-agents': 5, 'harness-items': 5, 'harness-usage': 6, 'global-pause': 6, 'card-members': 4,
             'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'release-install': 7, 'renormalize': 6, 'usage-reserve': 8,
             'branch-check': 5, 'teamreview-loop': 9, 'force-start': 7, 'card-cost': 8,
-            'question-slots': 4, 'disabled-harness-normalization': 4}
+            'question-slots': 4, 'disabled-harness-normalization': 4, 'turbo-mode': 9, 'trello-power-up': 11,
+            'waiting-prefix': 6, 'normalization-reset': 4}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
-LIVE_CHECKS = {("workflowskills", 7): "Security finding and user decision",
+LIVE_CHECKS = {("trello-power-up", 11): "Cadence and live disposable-board verification",
+               ("workflowskills", 7): "Security finding and user decision",
                ("strong-weak", 8): "Partner cache check",
                ("thorough-review", 3): "Thorough review report",
                ("thorough-review", 9): "Repeated review passes",
                ("review-skip", 6): "Skipped review objections",
                ("devin-delivery", 6): "Devin delivery and live prompt delivery",
                ("devin-echo", 7): "Devin delivery and live prompt delivery"}
+RETIRED_CHECKS = {("workflowops", 3)}
 
 @cache
 def _test_functions(module: str) -> set[str]:
@@ -1633,16 +1783,22 @@ def test_acceptance_index_has_every_number() -> None:
 def test_acceptance_index_names_test_functions_or_a_live_check() -> None:
     manual = (ROOT / "docs/developer-manual.md").read_text(encoding="utf-8")
     manual_review = set()
+    retired = set()
     for spec, entries in ACCEPTANCE.items():
         for number, targets in entries.items():
             case = spec, number
             if not targets:
-                manual_review.add(case)
-                assert LIVE_CHECKS[case] in manual, case
+                if case in RETIRED_CHECKS:
+                    retired.add(case)
+                else:
+                    manual_review.add(case)
+                    assert LIVE_CHECKS[case] in manual, case
             for target in targets:
                 module, function = target.split(":", 1)
                 assert f"test_{function}" in _test_functions(module), (case, target)
+    assert retired == RETIRED_CHECKS
     assert manual_review == LIVE_CHECKS.keys()
+    assert RETIRED_CHECKS.isdisjoint(LIVE_CHECKS)
 
 
 def config_reference_rows() -> Iterator[str]:

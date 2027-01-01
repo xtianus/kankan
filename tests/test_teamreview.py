@@ -876,11 +876,12 @@ def test_a_round_that_cannot_be_recorded_keeps_the_unsaved_arguments(agents, tmp
     assert "--no-session-persistence" in claude["argv"] and "--ephemeral" in codex["argv"]
 
 
-def test_analysis_teamreview_reads_the_agy_response(agents, agent_path, tmp_path, monkeypatch):
+@pytest.mark.parametrize("name", ["agy-geminihelium-high", "agy3p-opus55-high"])
+def test_analysis_teamreview_reads_the_agy_response(agents, agent_path, tmp_path, monkeypatch, name):
     from tests.helpers import enable_agy
 
     enable_agy(agent_path)
-    select(agents.project, "agy-geminihelium-high")
+    select(agents.project, name)
     captured = tmp_path / "captured-prompt.json"
     scenario = tmp_path / "agy-teamreview.json"
     scenario.write_text(json.dumps({"agy": {"stream_response": "review response", "stream_prompt": str(captured)}}))
@@ -888,7 +889,7 @@ def test_analysis_teamreview_reads_the_agy_response(agents, agent_path, tmp_path
     _, agent = activate(agents, "analysis")
     result = round_of(agent, tmp_path)
     [teammate] = result["teammates"]
-    assert teammate["type"] == "agy-geminihelium-high"
+    assert teammate["type"] == name
     answer = subprocess.run(teammate["argv"], cwd=result["cwd"], capture_output=True, timeout=30, text=True)
     assert answer.returncode == 0 and answer.stdout == "review response"
     assert "request" in json.loads(captured.read_text())["message"]["content"]

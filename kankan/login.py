@@ -26,17 +26,18 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, TypeVar
 
-from kankan import clock, procutil
+from kankan import clock, procutil, fastpoll, fastpoll_titles
+from kankan import turbo
 from kankan.boardreader import LIVE, max_age
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
 from kankan.errors import KankanError
 from kankan.refstore import INSTANCE_PREFIX
 from kankan.tmux import Tmux
 from kankan import messages, notify, tmux_names
-from kankan.adapters import Adapter, adapter_types, classify, load_adapter, tail
+from kankan.adapters import Adapter, adapter_types, classify, load_adapter, program, shipped_types, tail
 
 if TYPE_CHECKING:
-    from kankan.trello import Comment
+    from kankan.trello import Card, Comment
     from kankan.project import Project
 
 T = TypeVar("T")
@@ -74,15 +75,21 @@ def _harnesses(data: Dict[str, Any]) -> Dict[str, Dict[str, Any]]:
 
 
 def out(paths: Paths, data: Optional[Dict[str, Any]] = None) -> List[str]:
-    """The logged-out harnesses, sorted."""
+    """The logged-out programs, sorted, as the `Login` card and ``kankan status`` name them (agy-quota-groups T§6)."""
     data = load(paths) if data is None else data
     return sorted(name for name, entry in (data.get("harnesses") or {}).items()
                   if isinstance(entry, dict) and entry.get("since"))
 
 
+def harnesses_out(paths: Paths) -> set[str]:
+    """Every harness of the logged-out programs: harnesses that share a program share its login (agy-quota-groups T§6)."""
+    programs = set(out(paths))
+    return programs | {harness for harness in shipped_types() if program(harness) in programs}
+
+
 def harness_out(project: Project, harness: str) -> bool:
     """Whether ``harness`` is logged out: its agents wait, the dispatcher gives its types no card (agents T§8)."""
-    return harness in out(project.paths)
+    return program(harness) in out(project.paths)
 
 
 def host() -> str:
@@ -118,7 +125,7 @@ def mark_out(project: Project, harness: str, instance: Optional[str], *, excerpt
              pattern: Optional[str] = None, login_files: Optional[List[str]] = None) -> bool:
     """``harness`` is logged out (found by ``instance``'s launcher): True when this starts an episode. A new episode
     within ``NO_LOOP_SECONDS`` of a recovery sets ``resend_blocked``: no automatic restart."""
-    stamp = now_iso()
+    harness, stamp = program(harness), now_iso()
 
     def mark(data: Dict[str, Any]) -> bool:
         entry = _harnesses(data).setdefault(harness, {})
@@ -138,7 +145,7 @@ def mark_out(project: Project, harness: str, instance: Optional[str], *, excerpt
 def recover(project: Project, harness: str, means: str, *, force: bool = False) -> bool:
     """``harness`` is logged in again: True when its ``since`` was cleared. With ``resend_blocked`` only a forced
     recovery (a successful attempt, ``resume``) clears it."""
-    stamp = now_iso()
+    harness, stamp = program(harness), now_iso()
 
     def clear(data: Dict[str, Any]) -> bool:
         entry = _harnesses(data).get(harness)
@@ -158,7 +165,7 @@ def recover(project: Project, harness: str, means: str, *, force: bool = False) 
 def note_expiring(paths: Paths, harness: str, left: str) -> None:
     """An advance login warning seen on a screen (agents T§8 "Advance warning")."""
     def note(data: Dict[str, Any]) -> None:
-        entry = _harnesses(data).setdefault(harness, {})
+        entry = _harnesses(data).setdefault(program(harness), {})
         if entry.get("since"):
             return
         old = entry.get("expiring") or {}
@@ -301,12 +308,13 @@ def kill_sessions(tmux: Tmux, project: Project) -> List[str]:
 
 
 def _instances(project: Project, harness: str) -> List[str]:
+    """The instances of every harness that has ``harness``'s program."""
     from kankan.instances import parse_name
     names = []
     for ref in project.refs.list_raw(INSTANCE_PREFIX):
         name = ref[len(INSTANCE_PREFIX):]
         try:
-            if parse_name(name)[1] == harness:
+            if program(parse_name(name)[1]) == program(harness):
                 names.append(name)
         except KankanError:
             continue
@@ -314,8 +322,8 @@ def _instances(project: Project, harness: str) -> List[str]:
 
 
 def waiting_cards(project: Project, harness: str) -> List[str]:
-    """The cards that wait for ``harness`` (agents F§8): held by its instances, or unheld with its implementer label.
-    Their URLs."""
+    """The cards that wait for ``harness``'s program (agents F§8): held by an instance of one of its harnesses, or
+    unheld with the implementer label of one. Their URLs."""
     from kankan.cards import parse_records
     from kankan.instances import parse_name
     found = []
@@ -325,10 +333,11 @@ def waiting_cards(project: Project, harness: str) -> List[str]:
         meta = value.meta
         holder, implementer = meta.get("holder"), meta.get("implementer_type")
         try:
-            held = isinstance(holder, str) and parse_name(holder)[1] == harness
+            held = isinstance(holder, str) and program(parse_name(holder)[1]) == program(harness)
         except KankanError:
             held = False
-        labelled = not holder and isinstance(implementer, str) and implementer.split("-", 1)[0] == harness \
+        labelled = not holder and isinstance(implementer, str) \
+            and program(implementer.split("-", 1)[0]) == program(harness) \
             and meta.get("stage") == "impl"
         if held or labelled:
             found.append(f"https://trello.com/c/{meta.get('short')}")
@@ -380,14 +389,14 @@ def card_desc(project: Project, data: Dict[str, Any], now: Optional[float] = Non
 
 def _adapter(project: Project, harness: str) -> Optional[Adapter]:
     try:
-        return load_adapter(project.main_checkout, harness)
+        return load_adapter(project.main_checkout, harness, names=False)
     except KankanError:
         return None
 
 
 def project_harnesses(project: Project) -> List[str]:
-    """The harnesses kankan knows for this project (its adapters)."""
-    return sorted(adapter_types(project.main_checkout))
+    """The harnesses kankan knows for this project (its adapters) that have a login of their own."""
+    return sorted(harness for harness in adapter_types(project.main_checkout) if program(harness) == harness)
 
 
 def dispatcher_alive(paths: Paths) -> bool:
@@ -419,6 +428,7 @@ class Coordinator:
         self.next_check: Dict[str, float] = {}
         self.probes: Dict[str, Dict[str, Any]] = {}
         self.next_card: float = 0.0
+        self.last_card: float = 0.0
         self.retry_at: float = 0.0
         self.pid: int = os.getpid()
         self.start: Optional[int] = procutil.start_time(self.pid)
@@ -428,7 +438,7 @@ class Coordinator:
         return self.project.paths
 
     def interval(self) -> float:
-        return float(self.project.settings.get("wait_poll_seconds"))
+        return fastpoll.login_interval(self.project)
 
     # ------------------------------------------------------------ election
     @staticmethod
@@ -724,9 +734,10 @@ class Coordinator:
             if data.get("login_card"):
                 self.archive(data)
             return
-        if clock.monotonic() < self.next_card:
+        if clock.monotonic() < min(self.next_card, self.last_card + self.interval()):
             return
-        self.next_card = clock.monotonic() + self.interval()
+        self.last_card = clock.monotonic()
+        self.next_card = self.last_card + self.interval()
         card = self.ensure_card()
         if card is not None:
             self.commands(card)
@@ -744,14 +755,21 @@ class Coordinator:
         read = self.project.board.settings_cards(list_id, LIVE)
         if not read.list_available:
             return None
-        found = sorted((c for c in read.cards if c.name == messages.LOGIN_TITLE and not c.closed), key=lambda c: c.pos)
+        journal = fastpoll_titles.view(self.project)
+        found = sorted((c for c in read.cards if fastpoll_titles.effective_name(c, journal) == messages.LOGIN_TITLE and not c.closed), key=lambda c: c.pos)
         card = next((c for c in found if c.id == known), None) or (found[0] if found else None)
         desc = card_desc(self.project, data)
         if card is None:
+            def find_created() -> Optional[Card]:
+                fresh = self.project.board.settings_cards(list_id, LIVE)
+                current_journal = fastpoll_titles.view(self.project)
+                return next((candidate for candidate in fresh.cards
+                             if fastpoll_titles.effective_name(candidate, current_journal) == messages.LOGIN_TITLE
+                             and not candidate.closed), None)
+
             created = self.project.trello._write_once(
                 lambda: self.project.trello.create_card(list_id, messages.LOGIN_TITLE, desc, pos="top"),
-                lambda: next((c for c in self.project.board.settings_cards(list_id, LIVE).cards
-                              if c.name == messages.LOGIN_TITLE and not c.closed), None))
+                find_created)
             self.log("login_card_created", card=created.id)
             card_id = created.id
         else:
@@ -816,7 +834,7 @@ class Coordinator:
         change(self.paths, advance)
 
     def is_admin(self, member_id: str) -> bool:
-        members = self.project.board.members(max_age(self.project.settings.get("poll_seconds")))
+        members = self.project.board.members(max_age(turbo.poll_interval(self.project, "poll_seconds")))
         return any(mid == member_id and kind == "admin" for mid, _, kind in members)
 
     def run_command(self, comment: Comment, command: Tuple[str, Optional[str]]) -> None:
@@ -838,7 +856,7 @@ class Coordinator:
             self.send_code(value or "", reply)
             return
         concerned = [n for n, e in harnesses.items() if isinstance(e, dict) and (e.get("since") or expiring_fresh(e))]
-        chosen = value.lower() if value else (concerned[0] if len(concerned) == 1 else None)
+        chosen = program(value.lower()) if value else (concerned[0] if len(concerned) == 1 else None)
         if chosen is None:
             choices = ", ".join(f"`login {name}`" for name in (concerned or project_harnesses(self.project)))
             self.post(messages.LOGIN_WHICH_HARNESS.format(choices=choices), reply)
@@ -915,7 +933,8 @@ def card_orphan(project: Project) -> Optional[str]:
             or any(expiring_fresh(e) for e in (data.get("harnesses") or {}).values() if isinstance(e, dict)):
         return None
     read = project.board.settings_cards(project.cfg.lists["kankan"], LIVE)
-    found = [c for c in read.cards if c.name == messages.LOGIN_TITLE and not c.closed] if read.list_available else []
+    journal = fastpoll_titles.view(project)
+    found = [c for c in read.cards if fastpoll_titles.effective_name(c, journal) == messages.LOGIN_TITLE and not c.closed] if read.list_available else []
     return found[0].id if found else None
 
 

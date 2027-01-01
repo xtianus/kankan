@@ -1,10 +1,15 @@
+import contextlib
 import os
 import pty
+import signal
 import subprocess
+import sys
 import time
+from pathlib import Path
 
 import pytest
 
+from kankan import agy_quota_resume as recovery
 from kankan.errors import KankanError, Status
 from kankan.tmux import Tmux, session_name
 
@@ -143,3 +148,286 @@ def test_session_activity_retains_terminal_input_after_detach(tmux_server, tmp_p
         os.close(terminal)
         os.close(master)
     assert tmux_server.session_activity("missing") is None
+
+
+# ---------------------------------------------------------------------- guarded input (agy-quota-resume T§3)
+
+SCREENS = Path(__file__).parent / "fixtures" / "screens"
+# Shows the screen file in raw mode (again on SIGUSR1) and appends every byte it reads to the log.
+RECORDER = """
+import os, signal, sys, tty
+def draw(*_):
+    with open(sys.argv[1], encoding="utf-8", newline="") as handle:
+        os.write(1, ("\\x1b[2J\\x1b[3J\\x1b[H" + handle.read().replace("\\n", "\\r\\n")).encode())
+tty.setraw(0)
+log = os.open(sys.argv[2], os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+signal.signal(signal.SIGUSR1, draw)
+draw()
+while data := os.read(0, 1024):
+    os.write(log, data)
+"""
+
+
+class Recorder:
+    """A pane running ``RECORDER`` on a fixture, its cursor in the composer; ``screen`` is the parsed capture."""
+
+    def __init__(self, server, tmp_path, fixture):
+        self.server = server
+        self.source, self.log = tmp_path / "screen.txt", tmp_path / "keys.log"
+        self.text = (SCREENS / f"{fixture}.txt").read_text(encoding="utf-8").rstrip("\n")
+        self.cursor = self.composer_cursor()
+        self.write(self.text)
+        server.new_session("agy", str(tmp_path), [sys.executable, "-c", RECORDER, str(self.source), str(self.log)])
+        self.pane = server.pane_of_session("agy")
+        self.settle()
+        assert wait_for(self.log.exists)
+
+    def composer_cursor(self):
+        composer = recovery.parse(self.text).composer
+        assert composer is not None
+        return len(composer.text[0].rstrip()) if not composer.empty else 2, composer.top + 1
+
+    def write(self, text):
+        column, row = self.cursor
+        self.source.write_text(f"{text}\x1b[{row + 1};{column + 1}H", encoding="utf-8")
+
+    def settle(self):
+        """Wait until the pane shows the screen file's last row with its cursor in place."""
+        last = [row for row in self.text.split("\n") if row.strip()][-1].rstrip()
+        assert wait_for(lambda: last in self.server.capture(self.pane) and self.position() == self.cursor)
+        self.screen = recovery.parse(self.server.capture(self.pane))
+
+    def redraw(self, text):
+        self.text = text
+        self.write(text)
+        os.kill(self.server.pane_pid(self.pane), signal.SIGUSR1)
+        self.settle()
+
+    def position(self):
+        out = self.server.run(["display-message", "-p", "-t", self.pane, "#{cursor_x} #{cursor_y}"]).stdout.split()
+        return int(out[0]), int(out[1])
+
+    def activity(self):
+        return self.server.watchers(self.pane)[1]
+
+    def send(self, step, **changes):
+        args = {"checks": step.checks, "cursor": step.cursor, "activity": self.activity()}
+        args.update({"text": recovery.PROMPT} if step.kind == "paste" else
+                    {"key": "Down" if step.kind == "move" else "Enter"})
+        args.update(changes)
+        return self.server.guarded_input(self.pane, **args)
+
+    def received(self):
+        """Every byte the pane's program got: a sentinel key sent last shows that nothing else is under way."""
+        self.server.send_keys(self.pane, ["z"])
+        assert wait_for(lambda: self.log.read_bytes().endswith(b"z"))
+        data = self.log.read_bytes()[:-1]
+        self.log.write_bytes(b"")
+        return data
+
+
+@pytest.fixture
+def utf8(monkeypatch):
+    """The screens' box drawing must reach the captures as it is (the server starts with this locale)."""
+    monkeypatch.setenv("LC_ALL", "C.UTF-8")
+
+
+@pytest.fixture
+def menu(tmux_server, tmp_path, utf8):
+    return Recorder(tmux_server, tmp_path, "limit__agy_quota_dialog")
+
+
+@contextlib.contextmanager
+def attached(server, session):
+    """A client attached to ``session``; yields the terminal's side, to type on."""
+    master, terminal = pty.openpty()
+    try:
+        with subprocess.Popen(["tmux", "-L", server.socket, "attach-session", "-t", session],
+                              stdin=terminal, stdout=terminal, stderr=terminal,
+                              env={**os.environ, "TERM": "xterm"}) as client:
+            try:
+                assert wait_for(lambda: server.client_activity(session) is not None)
+                yield master
+                server.run(["detach-client", "-s", session])
+                assert client.wait(timeout=5) == 0
+            finally:
+                if client.poll() is None:
+                    client.terminate()
+    finally:
+        os.close(terminal)
+        os.close(master)
+
+
+# which of a move's guard patterns match: the selected option alone of the four, the heading, the footer, the composer
+MOVE_ROWS_SEEN = [True, False, False, False, True, True, True]
+
+
+def test_guarded_input_sends_one_key_to_the_screen_it_was_built_for(menu):
+    step = recovery._step("move", menu.screen)
+    assert menu.screen.selected == 0 and [bool(row) for _, row in step.checks] == MOVE_ROWS_SEEN
+    assert menu.send(step) == "sent"
+    assert menu.received() == b"\x1b[B"
+
+
+def test_guarded_input_withholds_when_another_row_got_selected(menu):
+    step = recovery._step("move", menu.screen)
+    menu.redraw(menu.text.replace("> Upgrade to AI Ultra", "  Upgrade to AI Ultra")
+                .replace("  Add AI credits", "> Add AI credits"))
+    assert menu.send(step) == "withheld"
+    assert menu.received() == b""
+    assert menu.send(recovery._step("move", menu.screen)) == "sent"
+    assert menu.received() == b"\x1b[B"
+
+
+def test_guarded_input_withholds_a_moved_selection_below_a_quoted_one(tmux_server, tmp_path, utf8):
+    """The transcript above the menu quotes the selected row: its first match does not move with the selection."""
+    pane = Recorder(tmux_server, tmp_path, "limit__agy_quota_dialog")
+    quoted = pane.text.replace("Upgrade to AI Ultra:\n\n", "Upgrade to AI Ultra:\n> Not now\n")
+    assert quoted != pane.text
+    selected = quoted.replace("> Upgrade to AI Ultra", "  Upgrade to AI Ultra").replace("  Not now\n", "> Not now\n")
+    pane.redraw(selected)
+    step = recovery._step("confirm", pane.screen)
+    assert pane.screen.selected == 3
+    pane.redraw(quoted)
+    assert pane.screen.selected == 0
+    assert pane.send(step) == "withheld"
+    assert pane.received() == b""
+
+
+def test_guarded_input_withholds_a_key_once_the_composer_behind_the_menu_has_text(menu):
+    step = recovery._step("move", menu.screen)
+    drafted = menu.text.replace("\n>\n", "\n> half a thought\n")
+    assert drafted != menu.text
+    menu.redraw(drafted)
+    assert menu.screen.selected == 0 and not menu.screen.composer.empty
+    assert menu.send(step) == "withheld"
+    assert menu.received() == b""
+
+
+def test_guarded_input_withholds_when_the_menu_is_only_in_the_scrollback(menu):
+    step = recovery._step("move", menu.screen)
+    menu.redraw(menu.text + "\n" * 60 + "later output")
+    assert "> Upgrade to AI Ultra" in menu.server.capture_history(menu.pane)
+    assert "> Upgrade to AI Ultra" not in menu.server.capture(menu.pane)
+    assert menu.send(step) == "withheld"
+    assert menu.received() == b""
+
+
+def test_guarded_input_withholds_for_another_activity_or_cursor(menu):
+    step = recovery._step("move", menu.screen)
+    assert menu.send(step, activity=menu.activity() - 1) == "withheld"
+    column, row = menu.position()
+    assert menu.send(step, cursor=(column + 1, row)) == "withheld"
+    assert menu.send(step, cursor=(column, row + 1)) == "withheld"
+    assert menu.received() == b""
+    assert menu.send(step, cursor=(column, row)) == "sent"
+    assert menu.received() == b"\x1b[B"
+
+
+def test_guarded_input_withholds_while_a_client_is_attached(menu):
+    server = menu.server
+    server.run(["set-option", "-w", "-t", "=agy:", "window-size", "manual"])  # the client must not reflow the screen
+    step = recovery._step("move", menu.screen)
+    with attached(server, "agy"):
+        assert server.watchers(menu.pane)[0] == 1
+        assert recovery.parse(server.capture(menu.pane)).rows == menu.screen.rows
+        assert menu.send(step) == "withheld"
+    assert menu.received() == b""
+    assert server.watchers(menu.pane)[0] == 0
+    assert menu.send(step) == "sent"
+    assert menu.received() == b"\x1b[B"
+
+
+def test_guarded_input_withholds_in_copy_mode(menu):
+    step = recovery._step("move", menu.screen)
+    menu.server.run(["copy-mode", "-t", menu.pane])
+    assert menu.send(step) == "withheld"
+    menu.server.run(["send-keys", "-X", "-t", menu.pane, "cancel"])
+    assert menu.received() == b""
+    assert menu.send(step) == "sent"
+    assert menu.received() == b"\x1b[B"
+
+
+def test_guarded_input_withholds_on_a_dead_pane(menu):
+    server = menu.server
+    step = recovery._step("move", menu.screen)
+    server.run(["set-option", "-w", "-t", "=agy:", "remain-on-exit", "on"])
+    os.kill(server.pane_pid(menu.pane), signal.SIGKILL)
+
+    def shown(value):
+        return server.run(["display-message", "-p", "-t", menu.pane, value]).stdout.strip()
+    assert wait_for(lambda: shown("#{pane_dead}") == "1")
+    # tmux's own line may have scrolled the screen: the rows as they are now, so that only the death withholds
+    rows = recovery.parse(server.capture(menu.pane)).rows
+    checks = tuple((pattern, recovery._first(rows, pattern)) for pattern, _ in step.checks)
+    assert [bool(row) for _, row in checks] == MOVE_ROWS_SEEN
+    assert all(shown("#{C/r:" + pattern + "}") == str(row) for pattern, row in checks)
+    assert menu.send(step, checks=checks) == "withheld"
+
+
+def test_guarded_paste_has_no_enter_and_leaves_no_buffer(tmux_server, tmp_path, utf8):
+    pane = Recorder(tmux_server, tmp_path, "limit__agy_quota_limit")
+    step = recovery._step("paste", pane.screen)
+    assert step.cursor == pane.position()
+    assert pane.send(step, activity=pane.activity() - 1) == "withheld"
+    assert not [name for name in tmux_server.buffers() if name.startswith("kankan-")]
+    assert pane.received() == b""
+    assert pane.send(step) == "sent"
+    assert not [name for name in tmux_server.buffers() if name.startswith("kankan-")]
+    assert pane.received() == b"resume"
+
+
+def test_guarded_submit_needs_exactly_the_draft(tmux_server, tmp_path, utf8):
+    pane = Recorder(tmux_server, tmp_path, "unknown__agy_quota_resume_draft")
+    step = recovery._step("submit", pane.screen)
+    pane.redraw(pane.text.replace("\n> resume\n", "\n> resume now\n"))
+    assert pane.send(step) == "withheld"
+    assert pane.received() == b""
+    pane.redraw(pane.text.replace("\n> resume now\n", "\n> resume\n"))
+    assert pane.send(step) == "sent"
+    assert pane.received() == b"\r"
+
+
+def test_guarded_input_sends_nothing_without_the_pane_or_the_server(menu):
+    """tmux evaluates the guard of a missing pane to false; a text it cannot load is withheld, a failed guarded
+    command is uncertain."""
+    step = recovery._step("move", menu.screen)
+    activity = menu.activity()
+    assert menu.server.watchers("%999") is None
+    assert menu.server.guarded_input("%999", checks=step.checks, activity=activity, key="Down") == "withheld"
+    assert menu.server.guarded_input("%999", checks=step.checks, activity=activity, text="resume") == "withheld"
+    assert menu.received() == b""
+    menu.server.run(["kill-server"])
+    assert menu.server.watchers(menu.pane) is None
+    assert menu.server.guarded_input(menu.pane, checks=step.checks, activity=activity, key="Down") == "uncertain"
+    assert menu.server.guarded_input(menu.pane, checks=step.checks, activity=activity, text="resume") == "withheld"
+
+
+@pytest.mark.parametrize("arguments", [
+    {"key": "Escape"}, {"key": "C-c"}, {}, {"key": "Down", "text": "resume"},
+    {"key": "Down", "checks": [("a,b", 1)]}, {"key": "Down", "checks": [("a}", 1)]},
+    {"key": "Down", "checks": [("#{pane_id}", 1)]}])
+def test_guarded_input_refuses_forbidden_keys_and_patterns_before_any_tmux_command(monkeypatch, arguments):
+    tmux = Tmux()
+    monkeypatch.setattr(tmux, "run", lambda *args, **kwargs: pytest.fail("a tmux command was run"))
+    with pytest.raises(KankanError):
+        tmux.guarded_input("%1", **{"checks": [], "activity": 0, **arguments})
+
+
+def test_kankans_keys_and_pastes_leave_the_session_activity_alone(tmux_server, tmp_path):
+    tmux_server.new_session("quiet", str(tmp_path), ["cat"])
+    pane = tmux_server.pane_of_session("quiet")
+    clients, created = tmux_server.watchers(pane)
+    assert clients == 0
+    assert wait_for(lambda: time.time() >= created + 1)
+    tmux_server.send_keys(pane, ["a", "Down", "Enter"])
+    tmux_server.paste(pane, "automated input", None)
+    assert tmux_server.watchers(pane) == (0, created)
+    with attached(tmux_server, "quiet") as master:
+        clients, joined = tmux_server.watchers(pane)
+        assert clients == 1
+        assert wait_for(lambda: time.time() >= joined + 1)
+        os.write(master, b" ")
+        assert wait_for(lambda: tmux_server.watchers(pane)[1] > joined)
+        typed = tmux_server.watchers(pane)[1]
+    assert tmux_server.watchers(pane) == (0, typed)

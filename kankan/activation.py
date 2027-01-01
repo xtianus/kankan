@@ -22,7 +22,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from kankan import gitutil
+from kankan import gitutil, normalization_reset
 from kankan.boardreader import LIVE
 from kankan.config import check_registry, project_lock
 from kankan.errors import KankanError, Status
@@ -337,6 +337,8 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
         notify.kankan_member_id(project)  # Resolve the account before taking the project lock.
     failure: Optional[Failure] = None
     with project_lock(project.paths):
+        if normalization_reset.gated(project.refs, card_id):
+            return None
         fresh = project.board.card(card_id, LIVE)
         value, record = _read(project, card_id)
         if record is None or value is None or not _mine(record, instance, assignment):
@@ -399,9 +401,11 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
                 state.main_moved_count = 0
                 state.policy_seen, state.verify_seen, state.synced_with = None, None, None
                 state.verifications = {}
+            started = normalization_reset.started_op(project.refs, card_id, fresh.board_id, fresh.short)
             instancestate.update_state(project.paths, instance, put)
             oid = project.refs.write_blob(new.to_dict())
-            if not project.refs.transaction([*cards._verify(lease.actor()), Update(card_ref(card_id), oid, value.oid)]):
+            if not project.refs.transaction([*cards._verify(lease.actor()), Update(card_ref(card_id), oid, value.oid),
+                                             started]):
                 instancestate.update_state(project.paths, instance, _forget_task(ident))
                 project.log("activation_failed", instance=instance, card=card_id, status="already_claimed")
                 return None
@@ -531,6 +535,16 @@ def finish(project: Project, lease: Lease, record: Record, task: dict[str, Any],
     phases ``phase_label``, listed for every task and merge request card, phase-labels T§2), ``claim`` (the claim
     comment, op-id ``claim-<assignment>``, idempotent) and ``force_start`` (force-start T§5, independent of ``claim``).
     The steps left are written back to the task (here and in the instance state) and returned."""
+    with project_lock(project.paths):
+        _, current = _read(project, record.card)
+        if (normalization_reset.gated(project.refs, record.card) or current is None
+                or current.assignment != record.assignment or current.session != lease.session):
+            return []
+        return _finish_bound(project, lease, record, task, activated)
+
+
+def _finish_bound(project: Project, lease: Lease, record: Record, task: dict[str, Any],
+                  activated: Optional[Activated]) -> list[str]:
     pending = [step for step in task.get("after_lock") or [] if step in AFTER_LOCK_STEPS]
     done: list[str] = []
     for step in pending:

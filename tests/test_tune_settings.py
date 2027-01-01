@@ -61,7 +61,7 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     assert all(s.default == "no" and not s.local for s in workflow)
     setting = by_key()["workflow.skip-affected-files-check"]
     assert (setting.default, setting.local, setting.kind) == ("no", False, "bool")
-    assert len(keys) == 17 + 48  # the 17 workflow defaults and the 48 other rows of the table
+    assert len(keys) == 17 + 51  # the 17 workflow defaults and the 51 other rows of the table
 
 
 def test_table_defaults_and_local_markers_are_those_of_the_specification():
@@ -76,7 +76,8 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                 "teamreview_timeout_minutes": "15", "inspector_enabled": "no", "partner_timeout_minutes": "20", "partner_max_parallel": "4",
                 "login_poll_minutes": "2", "login_attempt_minutes": "15",
                 "login_probe_seconds": "20", "poll_seconds": "60", "wait_poll_seconds": "20",
-                "settings_poll_seconds": "20", "fast_poll_seconds": "3", "fast_window_seconds": "60", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
+                "settings_poll_seconds": "20", "fast_poll_seconds": "3", "fast_window_seconds": "60",
+                "fast_poll_power_up_id": "", "turbo_mode": "yes", "turbo_idle_minutes": "30", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
                 "attachment_max_bytes": "26214400", "list_prefix": "kk:", "add_card_members": "no",
                 "overlap_ignore": "", "overlap_small_bytes": "100", "skip_objections_when": SKIP_DEFAULT,
                 "phase_check_command": "",
@@ -89,7 +90,8 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
     assert local == {"suite_turn_folder", "push_main", "project_name", "worktree_root", "session_prefix", "idle_exit_minutes",
                      "screen_blocked_minutes", "ready_settle_seconds", "start_failure_threshold", "harness_ready_seconds",
                      "write_quiet_seconds", "tail_lines", "login_poll_minutes", "login_attempt_minutes", "login_probe_seconds",
-                     "poll_seconds", "wait_poll_seconds", "settings_poll_seconds", "fast_poll_seconds", "fast_window_seconds", "trello_timeout",
+                     "poll_seconds", "wait_poll_seconds", "settings_poll_seconds", "fast_poll_seconds", "fast_window_seconds",
+                     "turbo_mode", "turbo_idle_minutes", "trello_timeout", "fast_poll_power_up_id",
                      "alert_min_interval_minutes", "usage_limits", "usage_reserve_short_minutes",
                      "usage_reserve_week_minutes"}
     assert all(s.description and s.values and "\n" not in s.description for s in tune.SETTINGS)
@@ -704,3 +706,79 @@ def test_maintain_adds_the_usage_section_to_an_existing_file(main):
     for line in ("#usage_limits=claude: 80, codex: 80, devin: 80", "#usage_reserve_short_minutes=30",
                  "#usage_reserve_week_minutes=60"):
         assert after.splitlines().count(line) == 1
+
+
+def test_turbo_settings_defaults_order_and_overrides(main):
+    """turbo-mode F§2, T§1: local non-strict settings right after fast_window_seconds."""
+    keys = [s.key for s in tune.SETTINGS]
+    fast_idx = keys.index("fast_window_seconds")
+    assert keys[fast_idx + 1:fast_idx + 4] == ["turbo_mode", "turbo_idle_minutes", "trello_timeout"]
+    mode, idle = by_key()["turbo_mode"], by_key()["turbo_idle_minutes"]
+    assert (mode.section, mode.values, mode.default, mode.local, mode.kind) == (
+        "Board polling", "yes, no", "yes", True, "bool")
+    assert (idle.section, idle.values, idle.default, idle.local, idle.kind, idle.minimum) == (
+        "Board polling", "minutes, >= 0; 0 turns inactivity pausing off", "30", True, "int", 0)
+    assert "turbo_mode" not in tune.STRICT_KEYS and "turbo_idle_minutes" not in tune.STRICT_KEYS
+
+    settings = tune.Settings.load(main)
+    assert settings.get("turbo_mode") is True and settings.get("turbo_idle_minutes") == 30
+    assert settings.source("turbo_mode") is None and settings.source("turbo_idle_minutes") is None
+    assert settings.problems() == []
+
+    put(main, COMMITTED, "turbo_mode=no\nturbo_idle_minutes=0\n")
+    settings = tune.Settings.load(main)
+    assert settings.get("turbo_mode") is False and settings.get("turbo_idle_minutes") == 0
+    assert settings.source("turbo_mode") == "kankan.tune/config.properties"
+    assert settings.source("turbo_idle_minutes") == "kankan.tune/config.properties"
+    assert settings.problems() == []
+
+    put(main, LOCAL, "turbo_mode=yes\nturbo_idle_minutes=15\n")
+    settings = tune.Settings.load(main)
+    assert settings.get("turbo_mode") is True and settings.get("turbo_idle_minutes") == 15
+    assert settings.source("turbo_mode") == "kankan.tune/config.local.properties"
+    assert settings.source("turbo_idle_minutes") == "kankan.tune/config.local.properties"
+    assert settings.problems() == []
+
+
+@pytest.mark.parametrize("key, value, default", [
+    ("turbo_mode", "true", True),
+    ("turbo_mode", "maybe", True),
+    ("turbo_mode", "1", True),
+    ("turbo_mode", "", True),
+    ("turbo_idle_minutes", "-1", 30),
+    ("turbo_idle_minutes", "1.5", 30),
+    ("turbo_idle_minutes", "abc", 30),
+    ("turbo_idle_minutes", "", 30),
+])
+def test_invalid_turbo_settings_fall_back_and_are_reported(main, key, value, default):
+    """turbo-mode F§2, T§1: invalid values fall back to defaults and appear in problems()."""
+    put(main, LOCAL, f"{key}={value}\n")
+    settings = tune.Settings.load(main)
+    assert settings.get(key) is default if isinstance(default, bool) else settings.get(key) == default
+    assert settings.source(key) is None
+    problems = settings.problems()
+    assert len(problems) == 1 and f"`{key}`" in problems[0] and f"`{value}`" in problems[0]
+
+
+def test_turbo_settings_rendered_in_config_files(main):
+    """turbo-mode T§1: maintain_file inserts both keys with descriptions and defaults, matching repo config."""
+    path = main / "kankan.tune" / COMMITTED
+    tune.maintain_file(path, local=False)
+    rendered = path.read_text().splitlines()
+    for key, default in (("turbo_mode", "yes"), ("turbo_idle_minutes", "30")):
+        default_line = f"#{key}={default}"
+        idx = rendered.index(default_line)
+        assert rendered[idx - 1] == f"# {messages.TUNE_DESCRIPTIONS[key]} {messages.TUNE_LOCAL_MARK}"
+    assert rendered.index("#turbo_mode=yes") > rendered.index("#fast_window_seconds=60")
+    assert rendered.index("#turbo_idle_minutes=30") > rendered.index("#turbo_mode=yes")
+    assert rendered.index("#trello_timeout=5.0") > rendered.index("#turbo_idle_minutes=30")
+
+    repo_config = Path(__file__).resolve().parent.parent / "kankan.tune" / COMMITTED
+    repo_lines = repo_config.read_text().splitlines()
+    for key, default in (("turbo_mode", "yes"), ("turbo_idle_minutes", "30")):
+        default_line = f"#{key}={default}"
+        idx = repo_lines.index(default_line)
+        assert repo_lines[idx - 1] == f"# {messages.TUNE_DESCRIPTIONS[key]} {messages.TUNE_LOCAL_MARK}"
+    assert repo_lines.index("#fast_window_seconds=60") < repo_lines.index("#turbo_mode=yes")
+    assert repo_lines.index("#turbo_mode=yes") < repo_lines.index("#turbo_idle_minutes=30")
+    assert repo_lines.index("#turbo_idle_minutes=30") < repo_lines.index("#trello_timeout=5.0")
