@@ -18,10 +18,10 @@ Add both layouts and their guard patterns (T§3–4), reusing the Devin helpers 
 
 ## 3. Resume Codex and Devin after a usage limit
 
-Enable the layouts. Add the token from `resume_window`, Devin's `/usage` through the sequence, the delivery answered by a limit and the rule for a notice older than the card (T§5).
+Enable the layouts. Add the token from `resume_window`, Devin's `/usage` through the sequence, the delivery answered by a limit and the rule for a notice older than the card (T§5). Keep the approval turn when `resume` is typed (T§4). Extend the live card read before a recovery input to both harnesses in `aispecs/kanban_requirements.md`, in the same commit.
 
 - **Files:** `kankan/auto_resume.py`, `kankan/launcher.py`, `kankan/devindelivery.py`, `kankan/limit_reassign.py`.
-- **Tests:** F§7 tests 1–7, 9 and 13–15. Write each new test first. Reduce `test_other_harnesses_get_no_automatic_quota_recovery` to Claude Code. Adapt the tests that end a Codex or Devin stall with one ready screen (T§11): run `tests/test_limits.py`, `tests/test_limit_reassign.py`, `tests/test_resume_prompt.py`, `tests/test_adapters_v2.py` and the `test_launcher*`, `test_devin*` and `test_login*` files to find them. Change what such a test shows on the screen, never what it asserts about the card.
+- **Tests:** F§7 tests 1–6, 9, 14 and 15, and the usage-limit parts of 7 and 13; an approval turn interrupted by a limit; a card taken by an idle instance that still shows a limit. Write each new test first. Reduce `test_other_harnesses_get_no_automatic_quota_recovery` to Claude Code. Adapt the tests that end a Codex or Devin stall with one ready screen (T§11): run `tests/test_limits.py`, `tests/test_limit_reassign.py`, `tests/test_resume_prompt.py`, `tests/test_adapters_v2.py` and the `test_launcher*`, `test_devin*` and `test_login*` files to find them. Change what such a test shows on the screen, never what it asserts about the card.
 
 ## 4. Suspend a card at the reset
 
@@ -32,14 +32,14 @@ Type the suspension request in place of `resume` for all three harnesses, keep i
 
 ## 5. Recover from temporary errors
 
-Add the adapter key, the recognition and `kankan/overload_resume.py`, and place it in the step (T§7–8). Add the status object and its texts.
+Add the adapter key, the recognition and `kankan/overload_resume.py`, and place it in the step (T§7–8). Add the status object and its texts. Add this recovery's card read to `aispecs/kanban_requirements.md`, in the same commit.
 
 - **Files:** `kankan/overload_resume.py`, `kankan/adapters.py`, `kankan/adapters_default.json`, `kankan/launcher.py`, `kankan/instancestate.py`, `kankan/diag.py`, `kankan/messages.py`, `tests/fixtures/screens/`.
-- **Tests:** classification tests for every row of T§1, with the content filter as the negative case. F§7 tests 10–13 in `tests/test_overload_resume.py`, including: a draft and an attached user; an approval turn and a forgotten test wait hit by an error; a question card; a board outage; `Error` removed after a restart; `Error` of another cause left alone.
+- **Tests:** classification tests for every row of T§1, with the content filter as the negative case. F§7 tests 10–12 and the remaining parts of 7 and 13 in `tests/test_overload_resume.py`. One test for each way out of the record: a paste that never appears, or a user attaching between paste and submission, six times; an error that returns a poll after the echo, also at the sixth attempt; a signal, also from a question card's answer; a second give-up, which posts its own comment; 10 minutes of idle screen between two errors, which do not reset the count. Also: an open full test run, for which nothing is typed; an approval turn; a graceful stop during a board outage that began before the error; `Error` removed after a restart; `Error` of another cause left alone.
 
 ## 6. Documents and the references to the script
 
-Delete every reference to the script that the card names, in documents, comments and tests, keeping the explanations of T§10. Rename the two tests in `tests/test_session_names.py` and their entries in `tests/test_acceptance_index.py`. Describe the recovery once in the user manual, in place of the section on Antigravity, and correct the links to it. Amend the specifications named in F and T, mark both titles of this feature as implemented and add the observations of T§1 to the adapter notes, with the method of the local server. Revise `aispecs/kanban_requirements.md`. Raise `kankan/VERSION`.
+Delete every reference to the script that the card names, in documents, comments and tests, keeping the explanations of T§10. Rename the two tests in `tests/test_session_names.py` and their entries in `tests/test_acceptance_index.py`. Describe the recovery once in the user manual, in place of the section on Antigravity, and correct the links to it. Amend the specifications named in F and T, mark both titles of this feature as implemented and add the observations of T§1 to the adapter notes, with the method of the local server. Raise `kankan/VERSION`.
 
 - **Check:** `git grep -i` for the script's name without its extension prints nothing. No link to a renamed heading, module or test is left: search for `agy_quota_resume`, `agy_recovery` and `antigravity-resumes-by-itself`; the only allowed hit is the migration of step 1 and its test.
 
@@ -61,6 +61,7 @@ Create the worktree's `.venv` if it is missing. Run `.venv/bin/mypy`, then the t
 - `kankan/messages.py`
 - `kankan/adapters.py`
 - `kankan/adapters_default.json`
+- `kankan/approvalwait.py`
 - `kankan/forward.py`
 - `kankan/supervisor.py`
 - `kankan/tmux_names.py`
@@ -73,6 +74,7 @@ Create the worktree's `.venv` if it is missing. Run `.venv/bin/mypy`, then the t
 - `tests/test_overload_resume.py`
 - `tests/test_acceptance_index.py`
 - `tests/test_adapters_v2.py`
+- `tests/test_approval_wait*.py`
 - `tests/test_devin*.py`
 - `tests/test_instances.py`
 - `tests/test_launcher*.py`
@@ -91,6 +93,7 @@ Create the worktree's `.venv` if it is missing. Run `.venv/bin/mypy`, then the t
 - `aispecs/auto-resume_spec_functional.md`
 - `aispecs/auto-resume_spec_technical.md`
 - `aispecs/agy-quota-*.md`
+- `aispecs/approval-wait_spec_*.md`
 - `aispecs/devin-*.md`
 - `aispecs/false-usage-limits_spec_*.md`
 - `aispecs/kanban_requirements.md`
