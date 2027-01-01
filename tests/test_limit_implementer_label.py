@@ -7,7 +7,7 @@ import pytest
 
 from kankan import (analysis, auditlog, boardsettings, checklists, clock, deps, dispatcher, globalcommands,
                     inspector_publish, instances, instancestate, limit_reassign, login, model_catalog,
-                    normalization_reset, usage, worktrees)
+                    normalization_reset, usage, workflow, worktrees)
 from kankan.boardreader import LIVE
 from kankan.cards import Record
 from kankan.errors import KankanError, Status
@@ -748,6 +748,86 @@ def test_live_recheck_keeps_label_after_board_change(project, fake, virtual_time
     assert changed
     assert not removed(report, raw)
     assert label_present(fake, raw, label)
+
+
+@pytest.mark.parametrize("change", ["dependency", "normalization_reset", "inspector_publish"])
+def test_live_recheck_keeps_label_after_late_gate(project, fake, virtual_time, monkeypatch, change):
+    """T§2: a new dependency or gate after the pre-lock eligibility check wins under the lock."""
+    both_types(project)
+    reading(project, "claude", short=100)
+    reading(project, "codex", short=10)
+    dep = fake.add_card(project.cfg.lists["review"], "Dependency")
+    raw, label = sent_back(project, fake, "Late " + change)
+    changed = False
+    if change == "normalization_reset":
+        monkeypatch.setattr(normalization_reset, "gated", lambda _refs, cid: changed and cid == raw["id"])
+    elif change == "inspector_publish":
+        monkeypatch.setattr(inspector_publish, "gated", lambda _project, card: changed and card.id == raw["id"])
+    real = workflow.eligibility
+    verdicts = []
+
+    # Not `_replaceable`: its first call precedes the pre-lock gates, which would then never reach the recheck.
+    def change_after_check(card, record, phase, snapshot, ctx):
+        nonlocal changed
+        result = real(card, record, phase, snapshot, ctx)
+        if card.id == raw["id"]:
+            verdicts.append(result)
+            if not changed:
+                changed = True
+                if change == "dependency":
+                    fake.add_attachment(raw["id"], dep["url"])
+        return result
+
+    monkeypatch.setattr(workflow, "eligibility", change_after_check)
+    report = run_implementer_labels(project)
+    assert changed
+    # One call only: eligible before the lock, then stopped under it before the second eligibility check.
+    assert verdicts == [workflow.ELIGIBLE]
+    assert not removed(report, raw)
+    assert label_present(fake, raw, label)
+    assert not any(event["event"] == "implementer_label_failed" for event in auditlog.read(project.paths))
+
+
+@pytest.mark.parametrize("first_card", ["eligible", "awaiting_approval"])
+def test_waiting_cards_share_the_pre_lock_branch_view(project, fake, virtual_time, monkeypatch, first_card):
+    """T§2: one `BranchView` serves every pre-lock check; each removal reads a fresh one under the lock."""
+    both_types(project)
+    reading(project, "claude", short=100)
+    reading(project, "codex", short=10)
+    extra = {}
+    if first_card == "awaiting_approval":
+        extra["plan"] = {"path": "aiplans/p.md", "revised": True, "revised_approved": False,
+                         "approval_requested_at": datetime.now(timezone.utc).isoformat()}
+    first = sent_back(project, fake, "First", **extra)
+    if first_card == "awaiting_approval":
+        add_item(project, first[0]["id"], checklists.USER_COMMANDS, analysis.REVISED_PLAN_ITEM, False)
+    others = [sent_back(project, fake, f"Waiting {n}") for n in range(2)]
+    real_lock = dispatcher.project_lock
+    in_lock = False
+    views_under_lock = []
+
+    @contextmanager
+    def spy_lock(paths):
+        nonlocal in_lock
+        with real_lock(paths):
+            in_lock = True
+            try:
+                yield
+            finally:
+                in_lock = False
+
+    class SpyView(workflow.BranchView):
+        def __init__(self, repo, worktree_root):
+            views_under_lock.append(in_lock)
+            super().__init__(repo, worktree_root)
+
+    monkeypatch.setattr(dispatcher, "project_lock", spy_lock)
+    monkeypatch.setattr(workflow, "BranchView", SpyView)
+    report = run_implementer_labels(project)
+    freed = others if first_card == "awaiting_approval" else [first, *others]
+    assert all(removed(report, raw) for raw, _ in freed)
+    assert removed(report, first[0]) is (first_card == "eligible")
+    assert views_under_lock == [False] + [True] * len(freed)
 
 
 def test_late_force_start_on_reserve_plus_limit_defers_without_extra_locked_reads(project, fake, virtual_time,
