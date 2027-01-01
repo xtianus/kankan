@@ -465,7 +465,9 @@ def test_instance_limit_reason_in_both_status_formats(project, fake_trello, caps
         assert code == 0, error
         data = json.loads(output)["data"]
         assert any(row["reason"] == reason for phase in data["phases"] for row in phase["waiting"])
-        assert reason in inspector_line()
+        code, output, error = run(capsys, ["status"])
+        assert code == 0, error
+        assert reason in output
 
         def recovered(state):
             state.state = "waitinguser"
@@ -607,7 +609,7 @@ def test_inspector_status_reads_saved_harness_blockers(project, fake_trello, cap
         login.mark_out(project, "codex", "impl-codex-1")
         reason = "codex logged out"
     else:
-        reason = "codex model check quota"
+        reason = "Codex model check quota"
 
     def inspector_line():
         code, output, error = run(capsys, ["status"])
