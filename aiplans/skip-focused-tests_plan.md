@@ -22,6 +22,7 @@ Checked against `kankan-agents` at `8f78913`, merged into the card branch: the p
 - `aispecs/branch-check_spec_functional.md`
 - `aispecs/kanban_requirements.md`
 - `aispecs/release_spec_functional.md`
+- `aispecs/release_spec_technical.md`
 - `aispecs/renormalize_spec_functional.md`
 - `aispecs/skip-focused-tests_spec_functional.md`
 - `aispecs/skip-focused-tests_spec_technical.md`

@@ -138,7 +138,7 @@ From the user's answers of 2026-12-25:
 4. The suite is not skipped for documentation-only changes or for a commit already tested. A project without a test command can ask an agent for it.
 5. kankan completes the merge by itself and never pushes.
 6. A user branch with commits of its own is refused at once in favour of `kankan merge-request`. This replaces the merge conflicts the card speaks of: they are resolved on the merge request's card.
-7. A failure creates one card in `Analysis`, whose agents run only the failing tests.
+7. A failure creates one card in `Analysis`, whose agents run the failing tests and, unless the card skips focused tests, those of what they change, never the full suite.
 8. No command of the project runs after the merge.
 
 Choices of this specification, confirmed by its approval:

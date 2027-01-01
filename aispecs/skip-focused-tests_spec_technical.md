@@ -50,8 +50,8 @@ A tick of `SKIP_FOCUSED` during integration changes the policy only when `SKIP_F
 
 - In a project's own `config.properties`, the commented documentation lines of `workflow.skip-all-tests` stay, because the maintenance of the file only adds the lines of missing keys. They have no effect. This repository's file is corrected by hand.
 - kankan does not check that an agent makes no focused runs, as it does not check today which tests an agent runs.
-
 - A card of an earlier version that is normalized again keeps its former box beside the new one, so its `Workflow` checklist needs one more place ([requirement C8](kanban_requirements.md)). When the checklist already has the 200 items Trello allows, the normalization cannot finish until the user deletes another item. Deleting the former box instead also frees a place, but the new item then takes the workflow default and not the tick of the former box.
+- A fix card that `kankan release` created before the upgrade and that is still open keeps the instructions written in its description, which also ask for the tests of what the agent changes. Card instructions prevail over the option, so its agents may make these focused runs although the card or the project skips them, as they did before the upgrade. kankan does not rewrite the text of an existing card: the user can edit it.
 
 ## 7. Test strategy
 
