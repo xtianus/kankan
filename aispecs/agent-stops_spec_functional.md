@@ -82,7 +82,7 @@ Text C:
 - opened the agent's terminal or typed in it less than a minute before the agent stopped, or at any time since (the user may have interrupted it on purpose); or
 - set the agent to work with a message typed in its terminal, after the last message of kankan (the user may have told it to wait).
 
-`Error` then follows as today ([§4](#4-when-it-stops-again)). Having the terminal open while the agent works changes nothing.
+`Error` then follows as today ([§4](#4-when-it-stops-again)). Having the terminal open while the agent works changes nothing. kankan cannot tell a message from another key, so any key pressed in the open terminal counts as one, scrolling included.
 
 **Who gets none.** No reminder goes to an agent that:
 

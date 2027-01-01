@@ -11,7 +11,7 @@ import pytest
 
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
-from kankan import boardsettings, checklists, clock, dispatcher, instancestate, labels, limit_reassign, login
+from kankan import agentcmds, boardsettings, checklists, clock, dispatcher, instancestate, labels, limit_reassign, login
 from kankan.cards import Record
 from kankan.config import save_config
 from tests.helpers import bind_project, enable_agy
@@ -1902,6 +1902,23 @@ def test_stop_is_reported_while_a_suspension_cannot_be_written(project, fake, la
     assert launcher.load().suspend_requested is not None and launcher.state == "working"
     advance(launcher, 61)
     assert launcher.load().stopped is not None
+    assert comments_with(fake, card["id"], messages.NO_SIGNAL.format(session=launcher.session))
+
+
+def test_stop_is_reported_while_a_suspension_cannot_be_confirmed(project, fake, launchers, monkeypatch):
+    """T§3.5: a request whose live check keeps failing leaves the stop shown and reported, without a reminder."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+
+    def offline(*args):
+        raise KankanError(Status.NETWORK_ERROR, "offline")
+    monkeypatch.setattr(agentcmds, "live_suspension", offline)
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.tmux.show("ready")
+    run_steps(launcher, 7)
+    assert launcher.load().suspend_requested is not None and launcher.state == "working"
+    advance(launcher, 61)
+    assert launcher.load().stopped is not None and not stop_pastes(launcher)
     assert comments_with(fake, card["id"], messages.NO_SIGNAL.format(session=launcher.session))
 
 

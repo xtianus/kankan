@@ -305,10 +305,11 @@ def test_typing_in_terminal_returns_to_working_then_waits_again(project, launche
     ticket(project, launcher)
     enter(launcher)
     run_steps(launcher, 2)
+    launcher.tmux.attached_at = 1.0  # detached since, so that only the input itself marks the turn as the user's
     launcher.tmux.activity = time.time() + 5
     launcher.tmux.show("working")
     run_steps(launcher, 2)
-    assert launcher.state == "working"
+    assert launcher.state == "working" and launcher.terminal_turn  # no reminder when it stops (agent-stops F§3)
     launcher.tmux.show("ready")
     run_steps(launcher, 10)
     assert launcher.state == "working"

@@ -2366,8 +2366,10 @@ class Launcher:
         cause = agentcmds._delivered_suspend_cause(self.load(), str(self.task["id"]))
         idle = self.setting("idle_ready_minutes") * 60
         limit = idle * (3 if self.state == "suspending" or cause is not None else 1)
-        if not self.reminder_attempted and now - self.ready_since >= min(REMINDER_DELAY_SECONDS, idle) \
-                and not self.user_at_terminal():
+        # a queued suspension goes before a reminder, also while the board cannot confirm it: the stop is still reported
+        queued = self.state == "working" and self.suspend_pending() is not None
+        if not self.reminder_attempted and not queued \
+                and now - self.ready_since >= min(REMINDER_DELAY_SECONDS, idle) and not self.user_at_terminal():
             if self.send_reminder(cls, now) in ("sent", "abort"):
                 return
         if not self.stopped_published and now - self.stopped_mono >= STOPPED_STATUS_SECONDS:

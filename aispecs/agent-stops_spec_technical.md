@@ -157,7 +157,7 @@ Stop state is cleared (both in-memory fields and persisted `state.stopped = None
 ### 3.5 Precedence before `check_inactivity`
 
 `Launcher.working(cls)` runs `track_terminal_input()`, then keeps its existing order: `take_signal` → `send_suspension` → `harness_step` → `suitewait.forgotten` → `approvalwait.step` → `check_inactivity`:
-- **Suspension that cannot be written.** When `send_suspension` cannot write the request (the user is typing, a draft in the composer), `harness_step` and then `check_inactivity` still run, so a harness prompt becomes its question and the stop is published and reported. Its reminder branch cannot send anything: `send_reminder` aborts while `suspend_requested` is set.
+- **Suspension that cannot be written.** When `send_suspension` does not write the request (the user is typing, a draft in the composer, a live check that fails), `harness_step` and then `check_inactivity` still run, so a harness prompt becomes its question and the stop is published and reported. Its reminder branch is skipped while the request is queued in state `working`, and `send_reminder` aborts when one arrives in between.
 - **Unstarted tasks.** `check_inactivity` returns early (calling `clear_stopped()`) whenever `self.unstarted()` is true (for example, when `give_back` failed on a dirty worktree and set `unsent_pending` with `writes` cleared, so an agent that never received the task prompt is never reminded or reported).
 - **Harness prompts.** `check_inactivity` returns early (calling `clear_stopped()`) whenever `self.harness_episode is not None`, so a stop after a harness prompt always becomes a harness question after `harness_ready_seconds` and never gets a reminder or `Error`, however long `harness_ready_seconds` is set (F§8 test 15).
 - **Forgotten suite wait.** `idle_ready_minutes` is an integer with minimum 1 (`kankan/tune.py`), so the shortest possible reminder delay is 60 s — equal to `suitewait.FORGOTTEN_SECONDS` (60 s). To prevent the 1 s `next_suite_check` throttle in `suitewait.forgotten` from letting a 60 s reminder slip ahead of `forgotten` when `idle_ready_minutes == 1`, `suitewait.forgotten` bypasses the `next_suite_check` throttle on the first step that crosses `FORGOTTEN_SECONDS` (or `RESUMED_SECONDS` when a wait is active); `suitewait.enter` then transitions to `waiting_tests` and clears stop state.
@@ -184,7 +184,7 @@ In `Launcher.check_inactivity(self, cls)`:
    - `idle_seconds = self.setting("idle_ready_minutes") * 60`
    - `limit = idle_seconds * (3 if (self.state == "suspending" or suspend_cause is not None) else 1)`
    - `reminder_delay = min(REMINDER_DELAY_SECONDS, idle_seconds)`
-6. **Reminder branch.** When `not self.reminder_attempted` and `now - self.ready_since >= reminder_delay` and `not self.user_at_terminal()`:
+6. **Reminder branch.** When `not self.reminder_attempted`, no suspension request is queued in state `working` and `now - self.ready_since >= reminder_delay` and `not self.user_at_terminal()`:
    - Call `outcome = self.send_reminder(cls, now)` returning one of `"sent"`, `"abort"`, `"cant_write"`, or `"user"`:
      - If `not self.can_write(cls)`: return `"user"` if `self.user_at_terminal()` else `"cant_write"`.
      - Re-capture and re-classify the pane (`fresh = self.screen()`). If `fresh.state != "ready"`: return `"abort"`.

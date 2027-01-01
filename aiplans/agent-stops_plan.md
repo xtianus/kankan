@@ -93,6 +93,7 @@ The card branch starts at `75f529a`; `kankan-agents` is 251 commits ahead (versi
 - `tests/test_instances.py`
 - `tests/test_limits.py`
 - `tests/test_partners.py`
+- `tests/test_resume_prompt.py`
 - `tests/test_skill_texts.py`
 - `tests/test_status.py`
 - `tests/test_suitewait.py`
