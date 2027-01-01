@@ -390,8 +390,8 @@ def _reconcile_one(project: Project, card_id: str, *, force: bool = False,
             fresh = project.board.card(card_id, LIVE)
             archived = archived_lists or set()
             if fresh is not None and fresh.board_id == project.cfg.board_id and card_id in metadata:
-                kind = metadata[card_id][1]
-                leaving_kankan = kind in fastpoll.KANKAN_KINDS and fresh.list_id != project.cfg.lists["kankan"]
+                previous_kind = metadata[card_id][1]
+                leaving_kankan = previous_kind in fastpoll.KANKAN_KINDS and fresh.list_id != project.cfg.lists["kankan"]
                 current_list_seen = observed is not None and observed.list_id == fresh.list_id
                 if archived_lists is None or not current_list_seen:
                     fresh_presence = leaving_kankan and not current_list_seen and fastpoll.plugin_data_wanted(project)

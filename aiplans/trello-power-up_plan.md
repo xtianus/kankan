@@ -103,6 +103,7 @@ Files: `docs/developer-manual.md`, `docs/user-manual.md`, `aiknowledge/trello.md
 - tests/fakes/fake_trello.py
 - tests/live/test_trello_live.py
 - tests/test_acceptance_index.py
+- tests/test_agy_quota_resume.py
 - tests/test_boardreader_reads.py
 - tests/test_config.py
 - tests/test_dispatcher_cycle.py
@@ -110,6 +111,7 @@ Files: `docs/developer-manual.md`, `docs/user-manual.md`, `aiknowledge/trello.md
 - tests/test_fastpoll_step.py
 - tests/test_fastpoll_titles.py
 - tests/test_inspector_dispatch.py
+- tests/test_limit_reassign.py
 - tests/test_login.py
 - tests/test_powerup_js.py
 - tests/test_powerup_presence.py

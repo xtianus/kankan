@@ -1387,6 +1387,7 @@ def test_estimate_changes_keep_the_same_offer(project, fake, launchers, ticked, 
     show(launcher, NO_RESET)
     assert resume_labels(fake, card["id"]) == []
     if ticked:
+        launcher.last_reassign_poll = float("inf")
         launcher.next_reassign_poll = float("inf")
         tick(fake, card["id"])
     identity = offer_identity(project, fake, launcher, card["id"])
