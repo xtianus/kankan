@@ -254,13 +254,15 @@ def test_readiness_must_be_continuous(project, fake, launchers):
     launcher, card = holding(project, fake, launchers)
     forward(launcher, fake, card)
     launcher.tmux.show("ready")
-    run_steps(launcher, 10)
+    run_steps(launcher, 1, seconds=10)  # few long steps: little real time adds to the virtual time
     launcher.tmux.show("working")
     run_steps(launcher, 2)
     launcher.tmux.show("ready")
-    run_steps(launcher, 13)
+    run_steps(launcher, 1, seconds=8)
+    run_steps(launcher, 1)
     assert launcher.state == "working" and not events(project, "approval_wait_recovered")
-    run_steps(launcher, 4)
+    run_steps(launcher, 1, seconds=7)
+    run_steps(launcher, 1)
     assert launcher.state == "waiting_human"
 
 
