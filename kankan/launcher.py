@@ -191,8 +191,8 @@ class Launcher:
         self.next_worktree_check = 0.0
         self.qa_prompted = False  # the agent process got the question task's prompt (workflow T§11.3)
         self.qa_resume_record: Optional[cards.Record] = None
-        self.next_reassign_poll = 0.0
-        self.last_reassign_poll = 0.0  # limit-reassign T§1: the offer's poll, on the held-card schedule
+        self.next_reassign_poll = 0.0  # limit-reassign T§1: the offer's poll, on the held-card schedule
+        self.last_reassign_poll = 0.0
         self.steps = 0  # the passes of ``step``: a screen of the pass that confirmed a forward is stale
         # approval-wait T§2: the forwarded turn that may return to its approval wait, its grace and the throttle of its
         # checks; after a recovery, what tells a classifier reversal from a new turn
@@ -1670,7 +1670,8 @@ class Launcher:
                     or (pending and pending.get("status") == "sending" and pending.get("recovery_published")))
 
     def retry_delivery_cleanup(self, *, immediate: bool = False) -> None:
-        """Remove the journaled delivery `Error` once the board accepts it, at most every ``wait_poll_seconds``; the
+        """Remove the journaled delivery `Error` once the board accepts it, at most every ``wait_poll_seconds`` (or
+        ``fast_poll_seconds``, clamped to ``wait_poll_seconds``, while the held card has a fast-poll window); the
         obligation is dropped, never executed, when the task or card changed or a newer delivery error exists."""
         now = clock.monotonic()
         if not immediate and now < min(self.next_cleanup_retry, self.last_cleanup_retry + self.card_poll_interval()):
@@ -1695,9 +1696,10 @@ class Launcher:
 
     # ------------------------------------------------------------------ the card (agents T§5.2 step 9)
     def board_check(self, *, force: bool = False) -> None:
-        """Every ``wait_poll_seconds``: the card's convergence, `HOLD`, user moves, the `question` label on a held
-        analysis card, a removed delivery `Error`, and the title prefix (refreshed when the cache expiry passes). A
-        task whose card is lost removes the prefix when no other holder has the card (done-prefix T§2)."""
+        """Every ``wait_poll_seconds`` (or ``fast_poll_seconds``, clamped to ``wait_poll_seconds``, while the held card
+        has a fast-poll window): the card's convergence, `HOLD`, user moves, the `question` label on a held analysis
+        card, a removed delivery `Error`, and the title prefix (refreshed when the cache expiry passes). A task whose
+        card is lost removes the prefix when no other holder has the card (done-prefix T§2)."""
         now = clock.monotonic()
         if not force and now < min(self.next_board_check, self.last_board_check + self.card_poll_interval()):
             return

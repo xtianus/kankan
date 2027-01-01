@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import time
@@ -32,7 +33,7 @@ NESTED_COMMENTS = "nested_comments"  # C1 with the card's comments
 BOARD_MEMBERSHIPS = "board_memberships"  # B3 with the memberships and the cards' members
 BOARD_PLUGIN_DATA = "board_plugin_data"  # B3 with pluginData=true (turbo-mode T§5.2)
 CARD_PLUGIN_DATA = "card_plugin_data"  # B3 with card_pluginData=true (trello-power-up T§3.2)
-UNSUPPORTED_RETRY = 86400  # a refused read of the board's Power-Ups (B10) is tried again after a day
+UNSUPPORTED_RETRY = 86400  # retry unsupported Power-Up discovery and card-data permission refusals after a day
 CACHE = "board-cache"
 REFETCH_LIMIT = 3  # a fetch overtaken by writes this many times in a row is returned as it is
 BOARD_PATCH_MAX = 0  # stale cards of a fresh board view: the whole board is read again (board-reads T§5.4)
@@ -227,10 +228,18 @@ class BoardReader:
                 data = json.load(handle)
         except (OSError, ValueError):
             return True
-        return not (isinstance(data, dict) and data.get("format") == FORMAT and data.get("board_id") == self.board_id
-                    and isinstance(data.get(name), dict))
+        if not (isinstance(data, dict) and data.get("format") == FORMAT and data.get("board_id") == self.board_id
+                and isinstance(data.get(name), dict)):
+            return True
+        refusal = data[name]
+        # Older records lack an HTTP status. Probe them again to recover from old permission refusals.
+        if name == CARD_PLUGIN_DATA and refusal.get("status") in (None, 401, 403):
+            refused_at = refusal.get("refused_at")
+            if isinstance(refused_at, (int, float)) and 0 <= time.time() - refused_at >= UNSUPPORTED_RETRY:
+                return True
+        return False
 
-    def _refuse(self, name: str) -> None:
+    def _refuse(self, name: str, status: Optional[int] = None) -> None:
         """Record that the board refused the combined read ``name``, for every process of the project."""
         if self.state_dir is None:
             return
@@ -244,8 +253,12 @@ class BoardReader:
             if not isinstance(data, dict) or data.get("format") != FORMAT or data.get("board_id") != self.board_id:
                 data = {"format": FORMAT, "board_id": self.board_id}
             data[name] = {"refused_at": time.time()}
+            if status is not None:
+                data[name]["status"] = status
             self.state_dir.mkdir(parents=True, exist_ok=True)
             atomic_write_json(path, data, sort_keys=False)
+            if name == CARD_PLUGIN_DATA:
+                logging.getLogger(__name__).warning("Trello refused card plugin data (HTTP %s)", status)
 
     # ------------------------------------------------------------------ marks
     def on_write(self, effect: WriteEffect) -> None:
@@ -430,7 +443,7 @@ class BoardReader:
         if read.plugin_data_refused:
             self._refuse(BOARD_PLUGIN_DATA)
         if read.card_plugin_data_refused:
-            self._refuse(CARD_PLUGIN_DATA)
+            self._refuse(CARD_PLUGIN_DATA, read.card_plugin_data_refusal_status)
         if read.refused and read.payload is None:
             return _Fetched([("members", self.client.read_members(self._bound_board_id))], refuse=BOARD_MEMBERSHIPS)
         fetched = _Fetched([("board", read)])

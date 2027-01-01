@@ -215,6 +215,7 @@ class Read:
     plugin_data_refused: bool = False  # the board refused ``pluginData=true`` (turbo-mode T§5.2)
     card_plugin_data_refused: bool = False  # the board refused ``card_pluginData=true`` (trello-power-up T§3.2)
     card_plugin_data: bool = False  # the payload answers a request with ``card_pluginData=true``
+    card_plugin_data_refusal_status: Optional[int] = None  # HTTP status of a confirmed refusal
 
 
 @dataclass(frozen=True)
@@ -917,9 +918,10 @@ class TrelloClient:
 
     def _board_read(self, board_id: str, members: bool = False, retry: bool = True, plugin_data: bool = False,
                     card_plugin_data: bool = False
-                    ) -> Tuple[Any, Optional[datetime], bool, bool, bool, bool]:
+                    ) -> Tuple[Any, Optional[datetime], bool, bool, bool, bool, Optional[int]]:
         """The nested board read behind ``snapshot``, with every label when the first page is full: ``(payload,
-        response date, refused, plugin_data_refused, card_plugin_data_refused, card_plugin_data_given)``. ``members``
+        response date, refused, plugin_data_refused, card_plugin_data_refused, card_plugin_data_given,
+        card_plugin_data_refusal_status)``. ``members``
         adds the memberships and the cards' members (board-reads T§5.1); ``plugin_data`` adds ``pluginData=true``
         (turbo-mode T§5.2); ``card_plugin_data`` adds ``card_pluginData=true`` (trello-power-up T§3.2). HTTP 400, 401 or 403
         with ``card_plugin_data`` is retried once without it. A 200 marks card data refused, a 401 or 403 surfaces
@@ -935,10 +937,14 @@ class TrelloClient:
         else:
             response = self._request("GET", path, params)
         card_refused = False
+        card_refusal_status = None
         card_given = card_plugin_data and response.status == 200
         if card_plugin_data and response.status in (400, 401, 403):
+            initial_status = response.status
             response = self._request("GET", path, params)
             card_refused = response.status == 200
+            if card_refused:
+                card_refusal_status = initial_status
         refused = False
         plugin_data_refused = False
         if plugin_data and response.status == 400:
@@ -947,7 +953,7 @@ class TrelloClient:
                 plugin_data_refused = True
         if members and response.status == 400:
             if not retry:
-                return None, response.response_date, True, False, False, False
+                return None, response.response_date, True, False, False, False, None
             response, refused = self._request("GET", path, _BOARD_PARAMS), True
         if response.status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello board read: HTTP {response.status}")
@@ -959,7 +965,7 @@ class TrelloClient:
             data, plugin_data_refused = {k: v for k, v in data.items() if k != "pluginData"}, True
         if isinstance(data, dict) and isinstance(data.get("labels"), list) and len(data["labels"]) >= 1000:
             data = dict(data, labels=self._all_labels(board_id))
-        return data, response.response_date, refused, plugin_data_refused, card_refused, card_given
+        return data, response.response_date, refused, plugin_data_refused, card_refused, card_given, card_refusal_status
 
     def board_payload(self, board_id: str) -> Any:
         """The raw payload of ``snapshot``'s read, undecoded and unvalidated, for callers that check each field."""
@@ -981,9 +987,9 @@ class TrelloClient:
         that the payload answers a request with it. Without ``retry``, a refusal of memberships by 400 is not read
         again plainly: ``refused`` with no payload."""
         sent_at = time.time()
-        data, response_date, refused, plugin_data_refused, card_refused, card_given = self._board_read(
+        data, response_date, refused, plugin_data_refused, card_refused, card_given, card_status = self._board_read(
             board_id, members, retry, plugin_data, card_plugin_data=card_plugin_data)
-        return Read(data, sent_at, response_date, refused, plugin_data_refused, card_refused, card_given)
+        return Read(data, sent_at, response_date, refused, plugin_data_refused, card_refused, card_given, card_status)
 
     def read_board_plugins(self, board_id: str) -> Read:
         """B10: the Power-Ups enabled on the board, undecoded; ``refused`` on HTTP 400, 401, 403 or 404."""

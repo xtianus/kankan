@@ -453,3 +453,27 @@ def test_discovery_refusal_preserves_comment_trigger(project, fake, clock, statu
     fake.user_comment(card["id"], "hello")
     fastpoll.observe(project, project.board.snapshot(LIVE))
     assert card["id"] in {window.card_id for window in fastpoll.windows(project)}
+
+
+@pytest.mark.parametrize(("wait", "settings"), [(20, 40), (40, 20)])
+def test_activity_read_caps_fast_interval_at_ordinary_cadence(project, fake, clock, wait, settings):
+    from kankan import boardconfig
+
+    write_settings(project.main_checkout, {
+        "fast_poll_seconds": 100, "wait_poll_seconds": wait, "settings_poll_seconds": settings,
+    })
+    card = fake.add_card(project.cfg.lists["kankan"], next(iter(boardconfig.TITLES.values())))
+    fake.user_comment(card["id"], "before the first read", date="2020-01-01T00:00:00.000Z")
+    observe(project)
+    reads = len(activity_reads(fake))
+
+    fake.user_comment(card["id"], "hello")
+    clock.advance(min(wait, settings) - 1)
+    observe(project)
+    assert len(activity_reads(fake)) == reads
+    assert fastpoll.windows(project) == []
+
+    clock.advance(2)
+    observe(project)
+    assert len(activity_reads(fake)) == reads + 1
+    assert card["id"] in {window.card_id for window in fastpoll.windows(project)}

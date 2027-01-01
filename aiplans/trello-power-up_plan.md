@@ -75,6 +75,7 @@ Files: `docs/developer-manual.md`, `docs/user-manual.md`, `aiknowledge/trello.md
 - aiknowledge/architecture.md
 - aiplans/trello-power-up_plan.md
 - aiknowledge/trello.md
+- aispecs/board-reads_spec_technical.md
 - aispecs/fast-poll_spec_technical.md
 - aispecs/kanban_requirements.md
 - aispecs/trello-power-up_spec_functional.md
@@ -110,6 +111,7 @@ Files: `docs/developer-manual.md`, `docs/user-manual.md`, `aiknowledge/trello.md
 - tests/test_config.py
 - tests/test_dispatcher_cycle.py
 - tests/test_fastpoll.py
+- tests/test_fastpoll_cadence.py
 - tests/test_fastpoll_step.py
 - tests/test_fastpoll_titles.py
 - tests/test_inspector_dispatch.py

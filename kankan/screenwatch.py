@@ -166,8 +166,9 @@ def _recover(launcher: Launcher, episode: Dict[str, Any]) -> None:
 
 
 def _keys_poll(launcher: Launcher, episode: Dict[str, Any]) -> None:
-    """Every ``wait_poll_seconds`` while the episode's `Error` is on the card: board members' `keys:` comments
-    since the blocking comment, each used once. Other comments wait for the forwarding poll."""
+    """Every ``wait_poll_seconds`` (or ``fast_poll_seconds``, clamped to ``wait_poll_seconds``, while the held card
+    has a fast-poll window) while the episode's `Error` is on the card: board members' `keys:` comments since the
+    blocking comment, each used once. Other comments wait for the forwarding poll."""
     now = clock.monotonic()
     if now < min(launcher.next_keys_poll, launcher.last_keys_poll + launcher.card_poll_interval()) or launcher.task is None:
         return

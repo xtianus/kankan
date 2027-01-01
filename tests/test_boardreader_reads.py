@@ -582,6 +582,45 @@ def test_card_plugin_data_refusal_is_recorded_alone(env):
     reader.snapshot(LIVE)
     reader.snapshot(max_age(60))  # the board kept without the data is no miss once refused
     assert fake.request_count - before == 1 and "card_pluginData" not in board_queries(fake, board)[-1]
+    path = reader.state_dir / "board-capabilities.json"
+    stored = json.loads(path.read_text())
+    stored["card_plugin_data"]["refused_at"] -= 86401
+    path.write_text(json.dumps(stored))
+    assert not reader.card_plugin_data_available()
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_card_plugin_permission_refusal_expires_and_cached_board_is_refetched(env, status, caplog):
+    fake, _, reader, board, card = env
+    fake.set_card_plugin_data(card["id"], "plug1", {"presenceAt": 5})
+    fake.inject("GET", f"/1/boards/{board['id']}$", str(status), times=1)
+    reader.wants_plugin_data = lambda: True
+    assert not reader.snapshot(max_age(3600)).has_card_plugin_data
+    assert capabilities(reader)["card_plugin_data"]["status"] == status
+    assert f"HTTP {status}" in caplog.text
+    before = len(board_queries(fake, board))
+    assert not reader.snapshot(max_age(3600)).has_card_plugin_data
+    assert len(board_queries(fake, board)) == before
+
+    path = reader.state_dir / "board-capabilities.json"
+    stored = json.loads(path.read_text())
+    stored["card_plugin_data"]["refused_at"] -= 86401
+    path.write_text(json.dumps(stored))
+    snap = reader.snapshot(max_age(3600))
+    assert snap.has_card_plugin_data and snap.cards[card["id"]].plugin_data == PRESENCE
+    assert len(board_queries(fake, board)) == before + 1
+    assert board_queries(fake, board)[-1]["card_pluginData"] == "true"
+
+
+def test_old_card_plugin_refusal_is_retried_after_cooldown(env):
+    _, _, reader, _, _ = env
+    reader._refuse("card_plugin_data")
+    assert not reader.card_plugin_data_available()
+    path = reader.state_dir / "board-capabilities.json"
+    stored = json.loads(path.read_text())
+    stored["card_plugin_data"]["refused_at"] -= 86401
+    path.write_text(json.dumps(stored))
+    assert reader.card_plugin_data_available()
 
 
 def test_memberships_refusal_does_not_record_card_plugin_data(env):

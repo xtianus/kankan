@@ -554,7 +554,9 @@ def _observe_presence(project: Project, watched: dict[str, tuple[str, str]], tim
                     if record.get("presence_at") is None or timestamp > record["presence_at"]:
                         record.update(presence_at=timestamp,
                                       presence_origin=max(record.get("presence_origin") or origin, origin))
-        due = state["read_at"] is None or now - state["read_at"] >= _interval(project)
+        interval = min(_interval(project), turbo.poll_interval(project, "wait_poll_seconds"),
+                       turbo.poll_interval(project, "settings_poll_seconds"))
+        due = state["read_at"] is None or now - state["read_at"] >= interval
         refused = state["unsupported"] is not None and now - state["unsupported"] < UNSUPPORTED_RETRY
         cursor = None
         if due and not backoff and not refused:
