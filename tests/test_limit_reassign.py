@@ -35,8 +35,11 @@ def run_steps(launcher, count):
 
 @pytest.fixture
 def project(git_repo, fake_trello, monkeypatch, virtual_time):
+    # No fast-poll windows: fastpoll uses wall-clock time.time(), not virtual_time, so under load it would add the
+    # 🔥 indicator to the asserted card titles.
     project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False, ready_settle_seconds=2,
-                           wait_poll_seconds=5, poll_seconds=5, idle_ready_minutes=1, harness_ready_seconds=3)
+                           wait_poll_seconds=5, poll_seconds=5, idle_ready_minutes=1, harness_ready_seconds=3,
+                           fast_window_seconds=0)
     project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 3}, {"type": CODEX, "max": 3}]
                                      for phase in ("analysis", "impl", "review", "integration")}}
     save_config(project.paths, project.cfg)
@@ -1387,6 +1390,7 @@ def test_estimate_changes_keep_the_same_offer(project, fake, launchers, ticked, 
     show(launcher, NO_RESET)
     assert resume_labels(fake, card["id"]) == []
     if ticked:
+        launcher.last_reassign_poll = float("inf")
         launcher.next_reassign_poll = float("inf")
         tick(fake, card["id"])
     identity = offer_identity(project, fake, launcher, card["id"])

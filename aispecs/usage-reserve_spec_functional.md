@@ -79,7 +79,7 @@ While the reserve of a harness holds, its paid types take **no new card** in any
 
 - **Types with a free model** ([harness-usage F§4](harness-usage_spec_functional.md#4-which-type-takes-a-card)) go on taking cards, because they do not use the allowance.
 - **Cards already given to an agent go on to their end**, also above the limit. The usage can therefore end higher than the limit: the reserve decides who starts a card and does not stop anyone.
-- **The implementer label.** A task card that no instance holds in `Implementation`, with the implementer label of a paid type whose reserve holds, loses the label, as for a paused harness ([global-pause F§3](global-pause_spec_functional.md#3-pausing-a-harness)), but only when the card allows another implementer whose harness is not reserved, used up or paused. That implementer can then take it, for example after a review that asks for fixes. Otherwise the card keeps its label and waits.
+- **The implementer label.** A task card that no instance holds in `Implementation`, with the implementer label of a paid type whose reserve holds, loses the label, as for a paused harness ([global-pause F§3](global-pause_spec_functional.md#3-pausing-a-harness)), but only when the card allows another implementer whose harness is not reserved, used up or paused. An implementer stopped by a usage limit or by another obstacle of its harness or model (logged out, model check not verified, model no longer free, agent type not starting) does not count, while a busy one does. That implementer can then take it, for example after a review that asks for fixes. Otherwise the card keeps its label and waits. A usage limit or a used-up allowance also removes the label from an otherwise eligible card when another implementer can take over, even when the card's `Force start` is ticked ([limit-implementer-label F§4](limit-implementer-label_spec_functional.md#4-interaction-with-force-start-usage-reserves-and-other-rules)).
 - **A pause prevails:** a harness that is paused takes no card, whatever its reserve.
 
 When the reserve no longer holds, the waiting cards are taken by the usual rules within about two minutes.
@@ -95,7 +95,7 @@ When the reserve no longer holds, the waiting cards are taken by the usual rules
 
 - In `Analysis`, `Implementation` and `Review` the item appears also on a card that waits because of a reserve, alone or together with a lack of free agents. A tick ignores both.
 - In `Integration` the item appears only when the reserve alone keeps the card waiting: without it, an integrator would take the card now. A tick there ignores the reserve, but never starts a second integrator of a harness that is already at work.
-- A ticked card goes to a harness that is free and not reserved, if there is one. Otherwise it is given to an agent as if no reserve were on. It keeps its implementer label.
+- A ticked card goes to a harness that is free and not reserved, if there is one. Otherwise it is given to an agent as if no reserve were on. The reserve does not remove its implementer label.
 - A harness that is paused or used up still takes no card.
 - As for any forced card, a tick is good for one start. The reserve stays on for the other cards, for the next phases of the same card, and for the team reviews and partners of the agent that was started.
 

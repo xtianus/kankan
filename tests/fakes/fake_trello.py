@@ -74,6 +74,10 @@ class FakeTrello:
         self.board_memberships = "serve"
         # B3 with pluginData=true (turbo-mode T§5.2): "serve", "refuse" (400) or "ignore" (answered without it)
         self.board_plugin_data = "serve"
+        # B3 with card_pluginData=true (trello-power-up T§3.2): "serve", "refuse" (400) or "ignore" (answered without)
+        self.card_plugin_data = "serve"
+        # B10, the board's Power-Ups (trello-power-up T§3.3): True answers 400
+        self.refuse_board_plugins = False
         self.workspace_board_limit = None
         self.board_list_limit = None
         self.nested_reads = 0  # card reads answered with nested comments
@@ -134,6 +138,31 @@ class FakeTrello:
                      "idModel": board_id, "value": encoded}
             entries.append(entry)
             return entry
+
+    def set_card_plugin_data(self, card_id: str, plugin_id: str, value: dict, *,
+                             scope: str = "card", access: str = "shared") -> dict:
+        """Store or replace a card ``pluginData`` entry (trello-power-up T§3.2); a string ``value`` is kept as it is.
+        As on Trello, the card's last activity does not move."""
+        with self.lock:
+            entries = self.state.setdefault("card_plugin_data", {}).setdefault(card_id, [])
+            encoded = json.dumps(value) if isinstance(value, dict) else value
+            for entry in entries:
+                if entry.get("idPlugin") == plugin_id and entry.get("scope") == scope and entry.get("access") == access:
+                    entry["value"] = encoded
+                    return entry
+            entry = {"id": self.new_id(), "idPlugin": plugin_id, "scope": scope, "access": access,
+                     "idModel": card_id, "value": encoded}
+            entries.append(entry)
+            return entry
+
+    def add_board_plugin(self, board_id: str, plugin_id: str, name: str, connector_url: str, *,
+                         enabled: bool = True) -> dict:
+        """Add or replace a Power-Up of the board (trello-power-up T§3.3)."""
+        with self.lock:
+            plugins = self.state.setdefault("board_plugins", {}).setdefault(board_id, {})
+            plugins[plugin_id] = {"id": plugin_id, "name": name, "iframeConnectorUrl": connector_url,
+                                  "enabled": enabled}
+            return plugins[plugin_id]
 
     def pass_time(self, seconds: float) -> None:
         """Let ``seconds`` pass on the server's clock: what is already recorded becomes that much older, and later
@@ -702,6 +731,11 @@ class FakeTrello:
                     if self.board_plugin_data == "refuse":
                         return 400, "invalid value for pluginData"
                     out["pluginData"] = copy.deepcopy(board.get("pluginData", []))
+                if p.get("card_pluginData") == "true" and self.card_plugin_data != "ignore":
+                    if self.card_plugin_data == "refuse":
+                        return 400, "invalid value for card_pluginData"
+                    for row in out.get("cards", []):
+                        row["pluginData"] = copy.deepcopy(st.get("card_plugin_data", {}).get(row["id"], []))
                 if p.get("labels"):
                     limit = int(p.get("labels_limit", 50))
                     out["labels"] = [{k: l[k] for k in ("id", "name", "color")}
@@ -751,6 +785,12 @@ class FakeTrello:
                                           if c.get("board") == board["id"]], p)
             if len(parts) == 3 and parts[2] == "actions" and method == "GET" and p.get("filter") == "commentCard":
                 return self._comment_actions({c["id"] for c in st["cards"].values() if c["idBoard"] == board["id"]}, p)
+            if len(parts) == 3 and parts[2] == "plugins" and method == "GET":
+                if self.refuse_board_plugins:
+                    return 400, "invalid value for plugins"
+                return 200, [{k: v for k, v in plugin.items() if k != "enabled"}
+                             for plugin in st.get("board_plugins", {}).get(board["id"], {}).values()
+                             if plugin["enabled"] or p.get("filter") != "enabled"]
             if len(parts) == 3 and parts[2] == "memberships" and method == "GET":
                 return 200, self._memberships_out(board)
             if len(parts) == 4 and parts[2:] == ["cards", "closed"] and method == "GET":

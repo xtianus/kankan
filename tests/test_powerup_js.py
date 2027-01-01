@@ -98,7 +98,7 @@ function createEnv(initialStorage, startNow, options = {}) {
         const calls = { set: [], canWrite: [], signed: [] };
         const t = {
             getContext() {
-                return boardId === undefined ? {} : { board: boardId };
+                return boardId === undefined ? {} : { board: boardId, card: extra.card };
             },
             signUrl(path) {
                 calls.signed.push(path);
@@ -138,6 +138,10 @@ function createEnv(initialStorage, startNow, options = {}) {
     };
 }
 
+function turboStorage(storage) {
+    return Object.fromEntries([...storage].filter(([key]) => key.startsWith('kankan.turboActivitySentAt:')));
+}
+
 async function run() {
     let result;
     if (scenario === 'capabilities') {
@@ -155,7 +159,7 @@ async function run() {
             canWriteCalls: calls.canWrite,
             signed: calls.signed,
             timers: env.timers,
-            storage: Object.fromEntries(env.storage),
+            storage: turboStorage(env.storage),
         };
     } else if (scenario === 'card_open_writes_and_missing_helpers') {
         const env = createEnv(null, 200000);
@@ -169,7 +173,7 @@ async function run() {
         result = {
             section,
             setCalls: calls.set,
-            storage: Object.fromEntries(env.storage),
+            storage: turboStorage(env.storage),
             timers: env.timers,
         };
     } else if (scenario === 'throttle_memory_and_boards') {
@@ -221,7 +225,7 @@ async function run() {
             secondSet: second.calls.set,
             otherSet: other.calls.set,
             thirdSet: third.calls.set,
-            storage: Object.fromEntries(sharedStorage),
+            storage: turboStorage(sharedStorage),
         };
     } else if (scenario === 'inflight_race') {
         const env = createEnv(null, 800000);
@@ -274,7 +278,7 @@ async function run() {
             roSet: ro.calls.set,
             rwCanWrite: rw.calls.canWrite,
             rwSet: rw.calls.set,
-            storage: Object.fromEntries(env.storage),
+            storage: turboStorage(env.storage),
         };
     } else if (scenario === 'swallows_errors_and_clears_inflight') {
         const env = createEnv(null, 1200000);
@@ -298,13 +302,13 @@ async function run() {
         caps['card-back-section'](rejectSet.t);
         await flush();
 
-        const storageAfterRejectSet = Object.fromEntries(env.storage);
+        const storageAfterRejectSet = turboStorage(env.storage);
 
         const immediateRetry = env.makeT('board-err');
         caps['board-buttons'](immediateRetry.t);
         await flush();
 
-        const storageAfterRetry = Object.fromEntries(env.storage);
+        const storageAfterRetry = turboStorage(env.storage);
 
         env.advance(10000);
         const throttledRetry = env.makeT('board-err');
@@ -338,7 +342,7 @@ async function run() {
         const afterMemJump = env1.makeT('board-clock');
         caps1['card-back-section'](afterMemJump.t);
         await flush();
-        const storageAfterMemJump = Object.fromEntries(sharedStorage);
+        const storageAfterMemJump = turboStorage(sharedStorage);
 
         env1.advance(10000);
         const throttledAfterJump = env1.makeT('board-clock');
@@ -350,7 +354,7 @@ async function run() {
         const afterStorageJump = env2.makeT('board-clock');
         caps2['board-buttons'](afterStorageJump.t);
         await flush();
-        const storageAfterStorageJump = Object.fromEntries(sharedStorage);
+        const storageAfterStorageJump = turboStorage(sharedStorage);
 
         env2.advance(29999);
         const stillThrottled = env2.makeT('board-clock');
@@ -385,6 +389,29 @@ async function run() {
             timers: env.timers,
             setCount: actor.calls.set.length,
         };
+    } else if (scenario === 'presenceRedraw') {
+        const env = createEnv(null, 100000);
+        const open = env.getCapabilities()['card-back-section'];
+        const buttons = env.getCapabilities()['board-buttons'];
+        const actor = env.makeT('board-a', { card: 'card-a' });
+        buttons(actor.t);
+        open(actor.t);
+        await flush();
+        for (let count = 0; count < 4; count++) {
+            env.advance(16000);
+            buttons(actor.t);
+            open(actor.t);
+            await flush();
+        }
+        const redrawWrites = actor.calls.set.length;
+        env.advance(45000);
+        open(actor.t);
+        await flush();
+        const anotherTab = createEnv(null, env.getNow());
+        const secondActor = anotherTab.makeT('board-a', { card: 'card-a' });
+        anotherTab.getCapabilities()['card-back-section'](secondActor.t);
+        await flush();
+        result = { redrawWrites, writesAfterReopen: actor.calls.set.length, secondTabWrites: secondActor.calls.set.length };
     } else {
         throw new Error(`Unknown scenario: ${scenario}`);
     }
@@ -429,7 +456,7 @@ def test_registers_capabilities_and_writes_activity() -> None:
         "content": {
             "type": "iframe",
             "url": "signed:./section.html",
-            "height": 54,
+            "height": 40,
         },
     }
     assert result["signed"] == ["./section.html"]
@@ -577,10 +604,526 @@ def test_registers_no_periodic_timer() -> None:
     assert "setInterval" not in CONNECTOR_JS.read_text(encoding="utf-8")
 
 
-def test_section_html_probe_unchanged() -> None:
+def test_presence_redraws_do_not_keep_turbo_awake() -> None:
+    assert _run_scenario("presenceRedraw") == {"redrawWrites": 1, "writesAfterReopen": 2, "secondTabWrites": 1}
+
+
+def test_section_loads_presence_controller() -> None:
     html = SECTION_HTML.read_text(encoding="utf-8")
-    assert (
-        'window.TrelloPowerUp.iframe().set("card", "shared", "presenceProbeAt", Date.now())'
-        in html
-    )
+    assert 'src="./presence.js"' in html
+    assert 'src="./section.js"' in html
+    assert 'id="status"' in html
+    assert 'id="probe"' not in html
+    assert "presenceProbeAt" not in html
     assert "turboActivityAt" not in html
+    # The status line must fit the 40px frame without the browser's default spacing.
+    assert "html, body, p { margin: 0; padding: 0; }" in html
+    assert "font: 12px/16px " in html
+
+
+def test_presence_refresh_reload_visibility_and_observer() -> None:
+    script = r"""
+const assert = require('node:assert/strict');
+const {create} = require(process.env.PRESENCE_PATH);
+let time = 100000;
+let remote = 0;
+const values = new Map();
+const storage = {
+    getItem: key => values.get(key) ?? null,
+    setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key),
+};
+const handlers = {};
+const doc = {
+    hidden: false,
+    visibilityState: 'visible',
+    addEventListener: (name, fn) => { handlers[name] = fn; },
+    removeEventListener: () => {},
+};
+let calls = 0;
+let permitted = true;
+const t = {
+    getContext: () => ({board: 'b', card: 'c'}),
+    memberCanWriteToModel: async () => permitted,
+    card: async () => ({closed: false}),
+    get: async () => remote,
+    set: async (_scope, _access, _key, value) => { calls++; remote = value; },
+};
+const statuses = [];
+const options = {
+    t, document: doc, storage, now: () => time, random: () => 0,
+    setTimeout: () => 1, clearTimeout: () => {},
+    onStatus: status => statuses.push(status),
+};
+const flush = () => new Promise(resolve => setImmediate(resolve));
+(async () => {
+    const first = create(options);
+    await flush();
+    assert.equal(calls, 1);
+    first.dispose();
+    for (let i = 0; i < 3; i++) {
+        const reload = create(options);
+        await flush();
+        reload.dispose();
+    }
+    assert.equal(calls, 1);
+    const active = create(options);
+    await flush();
+    doc.hidden = true;
+    doc.visibilityState = 'hidden';
+    handlers.visibilitychange();
+    time += 16000;
+    await flush();
+    assert.equal(calls, 1);
+    doc.hidden = false;
+    doc.visibilityState = 'visible';
+    handlers.visibilitychange();
+    await flush();
+    assert.equal(calls, 2);
+    active.dispose();
+    permitted = false;
+    create(options);
+    await flush();
+    assert.equal(statuses.at(-1), 'readonly');
+    doc.hidden = true;
+    handlers.visibilitychange();
+    assert.equal(statuses.at(-1), 'readonly');
+    assert.equal(calls, 2);
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+    assert NODE is not None
+    proc = subprocess.run(
+        [NODE, "-e", script],
+        env={"PRESENCE_PATH": str(POWERUP_DIR / "presence.js")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_presence_storage_concurrency_and_failure_scenarios() -> None:
+    script = r"""
+const assert = require('node:assert/strict');
+const {create} = require(process.env.PRESENCE_PATH);
+const flush = () => new Promise(resolve => setImmediate(resolve));
+function fixture(opts = {}) {
+    let clock = 100000;
+    let nextId = 0;
+    const timers = new Map(), values = new Map(), shared = new Map();
+    const statuses = [], writes = [], listeners = {};
+    let writable = true, closed = false, reject = false, gate = null;
+    const renders = [];
+    const storage = {
+        getItem(key) { if (opts.blocked) throw Error('blocked'); return values.get(key) ?? null; },
+        setItem(key, value) { if (opts.blocked) throw Error('blocked'); values.set(key, value); },
+        removeItem(key) { if (opts.blocked) throw Error('blocked'); values.delete(key); },
+    };
+    const doc = {
+        hidden: false, visibilityState: 'visible',
+        addEventListener(name, fn) { listeners[name] = fn; },
+        removeEventListener() {},
+    };
+    function options(board = 'b', card = 'c') {
+        const id = board + '/' + card;
+        return {
+            t: {
+                getContext: () => ({board, card}),
+                memberCanWriteToModel: async () => { if (gate) await gate; return writable; },
+                card: async () => ({closed}),
+                render: fn => { renders.push(fn); },
+                get: async () => shared.get(id) || 0,
+                set: async (_s, _v, _k, value) => {
+                    writes.push([id, value]);
+                    if (reject) throw Error('failed');
+                    shared.set(id, value);
+                },
+            },
+            document: doc, storage, now: () => clock, random: () => 0,
+            setTimeout: (fn, delay) => { const id = ++nextId; timers.set(id, {fn, delay}); return id; },
+            clearTimeout: id => timers.delete(id),
+            onStatus: s => statuses.push(s),
+        };
+    }
+    return {
+        options, timers, values, shared, writes, statuses, listeners, doc,
+        render() { renders.forEach(fn => fn()); },
+        advance(ms) { clock += ms; },
+        setClosed(value) { closed = value; },
+        setReject(value) { reject = value; },
+        setGate(value) { gate = value; },
+        fire() { const [id, timer] = timers.entries().next().value; timers.delete(id); timer.fn(); return timer.delay; },
+    };
+}
+(async () => {
+    // Shared Trello state prevents reload loops even without browser storage.
+    const blocked = fixture({blocked: true});
+    for (let i = 0; i < 4; i++) {
+        const view = create(blocked.options());
+        await flush();
+        view.dispose();
+    }
+    assert.equal(blocked.writes.length, 1);
+
+    // Every board/card gets its own storage key, and views share a card.
+    const f = fixture();
+    const one = create(f.options());
+    const same = create(f.options());
+    await flush();
+    assert.equal(f.writes.length, 1);
+    const second = create(f.options('b', 'd'));
+    const third = create(f.options('other', 'c'));
+    await flush();
+    assert.deepEqual([...f.values.keys()].sort(), [
+        'kankan:presence:b:c', 'kankan:presence:b:d', 'kankan:presence:other:c'
+    ]);
+    one.dispose();
+    f.advance(15000);
+    await same.sync();
+    assert.equal(f.shared.get('b/c'), 115000);
+    same.dispose(); second.dispose(); third.dispose();
+    assert.equal(f.shared.get('b/c'), 115000);
+
+    const archive = fixture();
+    archive.setClosed(true);
+    const archivedView = create(archive.options());
+    await flush();
+    assert.equal(archive.writes.length, 0);
+    assert.equal(archive.timers.size, 0);
+    assert.equal(archive.statuses.at(-1), 'archived');
+    archive.setClosed(false);
+    archive.render();
+    await flush();
+    assert.equal(archive.writes.length, 1);
+    assert.equal(archive.statuses.at(-1), 'active');
+    assert.equal(archive.timers.size, 1);
+
+    // Archiving while open stops the timer; a redraw after the restore resumes it.
+    archive.setClosed(true);
+    archive.advance(15000);
+    archive.fire();
+    await flush();
+    assert.equal(archive.writes.length, 1);
+    assert.equal(archive.statuses.at(-1), 'archived');
+    assert.equal(archive.timers.size, 0);
+    archive.render();
+    await flush();
+    assert.equal(archive.timers.size, 0);
+    archive.doc.hidden = true;
+    archive.listeners.visibilitychange();
+    assert.equal(archive.statuses.at(-1), 'archived');
+    archive.doc.hidden = false;
+    archive.setClosed(false);
+    archive.render();
+    await flush();
+    assert.equal(archive.writes.length, 2);
+    assert.equal(archive.statuses.at(-1), 'active');
+    assert.equal(archive.timers.size, 1);
+    archivedView.dispose();
+
+    // A section loaded in an already hidden tab publishes nothing until it is shown.
+    const background = fixture();
+    background.doc.hidden = true;
+    background.doc.visibilityState = 'hidden';
+    const backgroundView = create(background.options());
+    await flush();
+    background.render();
+    await flush();
+    assert.equal(background.writes.length, 0);
+    assert.equal(background.values.size, 0);
+    assert.equal(background.timers.size, 0);
+    assert.equal(background.statuses.at(-1), 'paused');
+    background.doc.hidden = false;
+    background.doc.visibilityState = 'visible';
+    background.listeners.visibilitychange();
+    await flush();
+    assert.equal(background.writes.length, 1);
+    backgroundView.dispose();
+
+    const skew = fixture();
+    skew.shared.set('b/c', 9000000);
+    const skewView = create(skew.options());
+    await flush();
+    assert.equal(skew.writes.length, 0);
+    assert.equal(skew.fire(), 15000);
+    skew.advance(15000);
+    await flush();
+    assert.equal(skew.shared.get('b/c'), 115000);
+    skewView.dispose();
+
+    const remount = fixture();
+    for (let i = 0; i < 4; i++) {
+        remount.shared.set('b/c', 9000000 + i * 5000);
+        const view = create(remount.options());
+        await flush();
+        view.dispose();
+        remount.advance(5000);
+    }
+    assert.equal(remount.writes.length, 1);
+    assert.equal(remount.writes[0][1], 115000);
+
+    const fail = fixture();
+    fail.setReject(true);
+    const failed = create(fail.options());
+    await flush();
+    assert.equal(fail.values.size, 0);
+    assert.equal(fail.statuses.at(-1), 'error');
+    fail.setReject(false);
+    fail.advance(15000);
+    fail.fire();
+    await flush();
+    assert.equal(fail.shared.get('b/c'), 115000);
+    failed.dispose();
+
+    // A failed in-flight write must not overwrite another tab's newer value.
+    const restore = fixture();
+    let rejectWrite;
+    const restoreOptions = restore.options();
+    restoreOptions.t.set = () => new Promise((_resolve, reject) => { rejectWrite = reject; });
+    const restoreView = create(restoreOptions);
+    await flush();
+    restore.values.set('kankan:presence:b:c', '120000');
+    rejectWrite(Error('failed'));
+    await flush();
+    assert.equal(restore.values.get('kankan:presence:b:c'), '120000');
+    restoreView.dispose();
+
+    // Missing context must never produce a shared undefined storage key.
+    const missing = fixture();
+    const missingOptions = missing.options();
+    missingOptions.t.getContext = () => ({board: 'b'});
+    const missingView = create(missingOptions);
+    await flush();
+    assert.equal(missing.values.size, 0);
+    assert.equal(missing.writes.length, 1);
+    missingView.dispose();
+
+    const race = fixture();
+    let release;
+    race.setGate(new Promise(resolve => { release = resolve; }));
+    const racing = create(race.options());
+    void racing.sync();
+    void racing.sync();
+    release();
+    await flush();
+    assert.equal(race.writes.length, 1);
+    racing.dispose();
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+    assert NODE is not None
+    proc = subprocess.run(
+        [NODE, "-e", script],
+        env={"PRESENCE_PATH": str(POWERUP_DIR / "presence.js")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_presence_read_failures_and_page_restoration() -> None:
+    script = r"""
+const assert = require('node:assert/strict');
+const {create} = require(process.env.PRESENCE_PATH);
+const flush = () => new Promise(resolve => setImmediate(resolve));
+// storage is 'ok', 'blocked' (every access throws) or 'full' (only reads work).
+function fixture(storage = 'ok') {
+    let clock = 100000;
+    let nextId = 0;
+    const timers = new Map(), values = new Map(), writes = [], statuses = [];
+    const page = {}, handlers = {};
+    const doc = {
+        hidden: false, visibilityState: 'visible',
+        addEventListener(name, fn) { handlers[name] = fn; },
+        removeEventListener(name) { delete handlers[name]; },
+    };
+    const t = {
+        getContext: () => ({board: 'b', card: 'c'}),
+        memberCanWriteToModel: async () => true,
+        card: async () => ({closed: false}),
+        get: async () => 0,
+        set: async (_scope, _access, _key, value) => { writes.push(value); },
+    };
+    const options = {
+        t, document: doc, now: () => clock, random: () => 0,
+        window: {
+            addEventListener(name, fn) { page[name] = fn; },
+            removeEventListener(name) { delete page[name]; },
+        },
+        storage: {
+            getItem(key) { if (storage === 'blocked') throw Error('blocked'); return values.get(key) ?? null; },
+            setItem(key, value) { if (storage !== 'ok') throw Error('blocked'); values.set(key, value); },
+            removeItem(key) { if (storage !== 'ok') throw Error('blocked'); values.delete(key); },
+        },
+        setTimeout: (fn, delay) => { const id = ++nextId; timers.set(id, {fn, delay}); return id; },
+        clearTimeout: id => timers.delete(id),
+        onStatus: status => statuses.push(status),
+    };
+    return {
+        t, options, doc, page, handlers, timers, writes, statuses,
+        advance(ms) { clock += ms; },
+        setHidden(value) {
+            doc.hidden = value;
+            doc.visibilityState = value ? 'hidden' : 'visible';
+            handlers.visibilitychange();
+        },
+        async tick() {
+            assert.equal(timers.size, 1);
+            const [id, timer] = timers.entries().next().value;
+            timers.delete(id);
+            clock += timer.delay;
+            timer.fn();
+            await flush();
+            return timer.delay;
+        },
+    };
+}
+(async () => {
+    // With no record of the last report, reloading the section must not publish.
+    for (const storage of ['blocked', 'full']) {
+        const f = fixture(storage);
+        f.t.get = () => { throw Error('read failed'); };
+        for (let i = 0; i < 4; i++) {
+            const view = create(f.options);
+            await flush();
+            view.dispose();
+            f.advance(5000);
+        }
+        assert.deepEqual(f.writes, []);
+
+        let view = create(f.options);
+        await flush();
+        assert.equal(f.statuses.at(-1), 'error');
+        f.advance(5000);
+        await view.sync();
+        assert.equal(f.writes.length, 0);
+        assert.equal(await f.tick(), 10000);
+        assert.equal(f.writes.length, 1);
+
+        // The reload caused by that write waits a whole interval again.
+        view.dispose();
+        view = create(f.options);
+        await flush();
+        assert.equal(f.writes.length, 1);
+        assert.equal(await f.tick(), 15000);
+        assert.equal(f.writes.length, 2);
+        assert.equal(await f.tick(), 15000);
+        assert.equal(f.writes.length, 3);
+        view.dispose();
+    }
+
+    // Working browser storage is record enough to publish at once.
+    const stored = fixture();
+    stored.t.get = async () => { throw Error('read failed'); };
+    for (let i = 0; i < 3; i++) {
+        const view = create(stored.options);
+        await flush();
+        view.dispose();
+    }
+    assert.equal(stored.writes.length, 1);
+
+    const cached = fixture();
+    const restored = create(cached.options);
+    await flush();
+    cached.page.pagehide({persisted: true});
+    assert.equal(cached.timers.size, 0);
+    cached.advance(20000);
+    cached.setHidden(false);
+    await restored.sync();
+    cached.page.pageshow({persisted: false});
+    await flush();
+    assert.equal(cached.writes.length, 1);
+    cached.page.pageshow({persisted: true});
+    await flush();
+    assert.equal(cached.writes.length, 2);
+    assert.equal(cached.timers.size, 1);
+    cached.page.pagehide({persisted: true});
+    cached.advance(20000);
+    cached.page.pageshow({persisted: true});
+    await flush();
+    assert.equal(cached.writes.length, 3);
+    restored.dispose();
+    assert.deepEqual(Object.keys(cached.page), []);
+    assert.equal(cached.timers.size, 0);
+
+    // A check left unanswered across a restore neither blocks the next one nor acts late.
+    const late = fixture('blocked');
+    const answers = [];
+    late.t.get = () => new Promise(resolve => answers.push(resolve));
+    const lateView = create(late.options);
+    await flush();
+    late.page.pagehide({persisted: true});
+    late.page.pageshow({persisted: true});
+    await flush();
+    assert.equal(answers.length, 2);
+    answers[1](0);
+    await flush();
+    assert.equal(late.writes.length, 1);
+    answers[0](0);
+    await flush();
+    assert.equal(late.writes.length, 1);
+    assert.equal(late.timers.size, 1);
+    lateView.dispose();
+
+    // Showing the tab while a write is pending does not repeat it.
+    const pending = fixture('blocked');
+    let rejectWrite;
+    pending.t.set = (_scope, _access, _key, value) => {
+        pending.writes.push(value);
+        return new Promise((_resolve, reject) => { rejectWrite = reject; });
+    };
+    const pendingView = create(pending.options);
+    await flush();
+    pending.setHidden(true);
+    pending.setHidden(false);
+    await flush();
+    assert.equal(pending.writes.length, 1);
+    assert.equal(pending.timers.size, 1);
+    rejectWrite(Error('failed'));
+    await flush();
+    assert.equal(pending.timers.size, 1);
+    await pending.tick();
+    assert.equal(pending.writes.length, 2);
+    pendingView.dispose();
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+    assert NODE is not None
+    proc = subprocess.run(
+        [NODE, "-e", script],
+        env={"PRESENCE_PATH": str(POWERUP_DIR / "presence.js")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
+def test_section_handles_throwing_local_storage_getter_and_missing_status() -> None:
+    script = r"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+let passed;
+const window = {
+    TrelloPowerUp: {iframe: () => ({})},
+    KankanPresence: {create: options => { passed = options; }},
+    setTimeout() {}, clearTimeout() {},
+};
+Object.defineProperty(window, 'localStorage', {
+    get() { throw new Error('SecurityError'); },
+});
+const document = {querySelector: () => null};
+vm.runInNewContext(fs.readFileSync(process.env.SECTION_PATH, 'utf8'), {
+    window, document, Date, Math,
+});
+if (!passed || passed.storage !== null) process.exit(1);
+passed.onStatus('active');
+"""
+    assert NODE is not None
+    proc = subprocess.run(
+        [NODE, "-e", script],
+        env={"SECTION_PATH": str(POWERUP_DIR / "section.js")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr

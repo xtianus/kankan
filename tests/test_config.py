@@ -8,7 +8,7 @@ import pytest
 
 from kankan.config import Paths, atomic_write_json, project_lock, read_json, registry_block, write_registry_block
 from kankan.errors import KankanError, Status
-from kankan import auditlog, faults, messages
+from kankan import auditlog, faults, messages, tune
 from kankan.config import BOARD_VERSION, BoardVersionError, Config, check_registry, load_config
 from tests.helpers import bind_project
 
@@ -172,3 +172,28 @@ def test_auditlog_append(git_repo):
     auditlog.append(paths, "x")
     lines = (paths.kankan_dir / "log.jsonl").read_text().splitlines()
     assert len(lines) == 2 and '"seat_recovered"' in lines[0]
+
+
+def power_up_settings(root, value):
+    (root / tune.TUNE_DIR).mkdir()
+    (root / tune.TUNE_DIR / tune.LOCAL_FILE).write_text(f"fast_poll_power_up_id={value}\n")
+    return tune.Settings.load(root)
+
+
+def test_the_power_up_id_is_empty_by_default_and_local(tmp_path):
+    settings = tune.Settings.load(tmp_path)
+    assert settings.get("fast_poll_power_up_id") == "" and settings.problems() == []
+    assert tune.BY_KEY["fast_poll_power_up_id"].local
+
+
+@pytest.mark.parametrize("value", ["", "off", "5f0000000000000000000001", "my_power-up"])
+def test_a_valid_power_up_id_is_taken(tmp_path, value):
+    settings = power_up_settings(tmp_path, value)
+    assert settings.get("fast_poll_power_up_id") == value and settings.problems() == []
+
+
+@pytest.mark.parametrize("value", ["OFF", "Off", "two words", "a/b", "id!"])
+def test_an_invalid_power_up_id_takes_the_default_and_is_reported(tmp_path, value):
+    settings = power_up_settings(tmp_path, value)
+    assert settings.get("fast_poll_power_up_id") == ""
+    assert any("fast_poll_power_up_id" in problem and value in problem for problem in settings.problems())

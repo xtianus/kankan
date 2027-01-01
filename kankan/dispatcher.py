@@ -175,13 +175,21 @@ def _stalled(agent_type: AgentType, ctx: Context) -> Optional[InstanceView]:
                     (lambda view: ctx.free(view.type)) if ctx.free(agent_type.name) else None)
 
 
+def _check_limited(agent_type: AgentType, ctx: Context) -> bool:
+    """Whether a model-check usage limit stops this type (limit-implementer-label T§1): a free type only when a free
+    type of its harness met it."""
+    harness = agent_type.harness
+    return harness in ctx.check_limits and (not ctx.free(agent_type.name) or
+                                            any(ctx.free(name) for name in ctx.limit_types.get(harness, [])))
+
+
 def _obstacle(phase: str, agent_type: AgentType, ctx: Context) -> Optional[Obstacle]:
     """Rule 2 of agents T§6.3 for one type, before the room. A free type (harness-usage F§4) is stopped by a usage limit
     only when a free type of its harness met it."""
-    harness, free = agent_type.harness, ctx.free(agent_type.name)
+    harness = agent_type.harness
     if harness in ctx.logged_out:
         return Obstacle(_LOGIN, LOGGED_OUT)
-    if harness in ctx.check_limits and (not free or any(ctx.free(name) for name in ctx.limit_types.get(harness, []))):
+    if _check_limited(agent_type, ctx):
         return Obstacle(_CHECK_LIMIT, ctx.check_limits[harness])  # claude-model-checks T§2: it paused the new work
     status = ctx.check(agent_type)
     if status != "ok":
@@ -561,6 +569,15 @@ def maxima(project: Project) -> dict[tuple[str, str], int]:
     return result
 
 
+def _label_branch(project: Project, snapshot: Snapshot) -> Callable[[Card, Optional[cards.Record]], Optional[str]]:
+    """The integration branch lookup of ``workflow.overlaps``, with label names resolved through ``snapshot``."""
+    def label_branch(card: Card, record: Optional[cards.Record]) -> Optional[str]:
+        names = [snapshot.labels[label].name for label in card.label_ids if label in snapshot.labels]
+        return ibranches.label_branch(names, record, default=project.cfg.integration_branch,
+                                      user=project.cfg.user_branch, store=project.refs)[0]
+    return label_branch
+
+
 def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Union[RefValue, KankanError]]] = None,
             *, restarted: frozenset[str] = frozenset()) -> Context:
     """The facts of one cycle, from ``snapshot`` and the records (``raw``, as ``cards.parse_records`` gives them;
@@ -571,7 +588,6 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
     offered = [agent_type.name for harness in harnesses for agent_type in offered_types(adapters[harness])]
     wait = max_age(turbo.poll_interval(project, "wait_poll_seconds"))
     members = notify.input_members(project, max_age(turbo.poll_interval(project, "poll_seconds")))
-    cfg = project.cfg
 
     def label_type(name: str) -> Optional[AgentType]:
         text = labels.implementer_label_type(name)
@@ -581,11 +597,6 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
             return parse_type(text, adapters)
         except KankanError:
             return None
-
-    def label_branch(card: Card, record: Optional[cards.Record]) -> Optional[str]:
-        names = [snapshot.labels[label].name for label in card.label_ids if label in snapshot.labels]
-        return ibranches.label_branch(names, record, default=cfg.integration_branch, user=cfg.user_branch,
-                                      store=project.refs)[0]
 
     def free(name: str) -> bool:
         if _harness_of(name) not in adapters:
@@ -601,7 +612,7 @@ def context(project: Project, snapshot: Snapshot, raw: Optional[Mapping[str, Uni
     return Context(
         project=project, snapshot=snapshot, records=records, oids=oids, members=members, harnesses=harnesses,
         offered=offered, named=[h for h, a in adapters.items() if named_catalog(a)], control_cards=controlcards.card_ids(project.paths),
-        overlaps=workflow.overlaps(project, snapshot, records, label_branch),
+        overlaps=workflow.overlaps(project, snapshot, records, _label_branch(project, snapshot)),
         comments=lambda card_id: notify.answers(project, project.board.thread(card_id, wait), wait),
         phase_types={phase: boardsettings.phase_types(project, phase) for phase in instances.PHASES},
         unserved=[phase for phase in instances.PHASES if not boardsettings.serving(project, phase)],
@@ -655,14 +666,8 @@ def _fresh_context(project: Project, ctx: Context, fresh: Card,
     reads Trello: under the project lock only the live read of the card itself is made (workflow T§3.4)."""
     snapshot = replace(ctx.snapshot, cards={**ctx.snapshot.cards, fresh.id: fresh})
     records, oids = workflow.parse_records(cards.parse_records(project))
-    cfg = project.cfg
-
-    def label_branch(card: Card, record: Optional[cards.Record]) -> Optional[str]:
-        names = [snapshot.labels[label].name for label in card.label_ids if label in snapshot.labels]
-        return ibranches.label_branch(names, record, default=cfg.integration_branch, user=cfg.user_branch,
-                                      store=project.refs)[0]
     fresh_ctx = replace(ctx, snapshot=snapshot, records=records, oids=oids,
-                        overlaps=workflow.overlaps(project, snapshot, records, label_branch),
+                        overlaps=workflow.overlaps(project, snapshot, records, _label_branch(project, snapshot)),
                         instances=instance_views(project, records, restarted=frozenset(
                             view.name for view in ctx.instances if view.restarted)),
                         _deps={**ctx._deps, **dict(deps_of or {})}, _branches=None)
@@ -1461,59 +1466,163 @@ def _global_commands(cycle: Cycle) -> None:
     globalcommands.run(cycle.project, cycle.snapshot)
 
 
-def _replaceable(card: Card, labelled: AgentType, ctx: Context) -> bool:
-    """Whether the reserve holds ``labelled``, the type of the card's implementer label, and a type of another harness
-    can take over: one that the card allows, not paused, not held and not known to be used up (usage-reserve T§6). A card
-    with a ticked `Force start` keeps its label."""
-    if not _held(labelled, ctx) or "impl" in ctx.unserved or forcestart.ticked(card):
+def _limit_stopped(agent_type: AgentType, ctx: Context) -> bool:
+    """Whether a usage limit or a known used-up allowance stops the type (limit-implementer-label T§1)."""
+    return _stalled(agent_type, ctx) is not None or _check_limited(agent_type, ctx) or _known_used_up(agent_type, ctx)
+
+
+def _other_can_take_over(card: Card, labelled: AgentType, ctx: Context, *, ignore_reserve: bool = False) -> bool:
+    """Whether an allowed type of another harness can take the card when room opens (limit-implementer-label T§1,
+    usage-reserve T§6): not paused, reserved (unless ``ignore_reserve``), stopped or used up; busy types count."""
+    if "impl" in ctx.unserved:
         return False
     allowed = static_types(card, "impl", ctx.phase_types.get("impl", []))
     return not isinstance(allowed, str) and any(
         agent_type.harness != labelled.harness and agent_type.harness not in ctx.paused
-        and not _held(agent_type, ctx) and not _known_used_up(agent_type, ctx) for agent_type in allowed)
+        and (ignore_reserve or not _held(agent_type, ctx)) and _obstacle("impl", agent_type, ctx) is None
+        and not _known_used_up(agent_type, ctx) for agent_type in allowed)
+
+
+def _reserve_replaceable(card: Card, labelled: AgentType, ctx: Context) -> bool:
+    """Whether a reserve permits removing the label (usage-reserve T§6, limit-implementer-label T§1); a ticked
+    ``Force start`` keeps it (force-start T§6)."""
+    return (_held(labelled, ctx) and not forcestart.ticked(card)
+            and _other_can_take_over(card, labelled, ctx))
+
+
+def _limit_replaceable(card: Card, labelled: AgentType, ctx: Context) -> bool:
+    """Whether a usage limit or used-up allowance permits removing the label without hiding a restriction conflict
+    (limit-implementer-label T§1); with ``Force start`` ticked a reserved type can take over (force-start T§6)."""
+    return (_limit_stopped(labelled, ctx)
+            and not isinstance(static_types(card, "impl", ctx.phase_types.get("impl", []), [labelled]), str)
+            and _other_can_take_over(card, labelled, ctx, ignore_reserve=forcestart.ticked(card)))
+
+
+def _replaceable(card: Card, labelled: AgentType, ctx: Context) -> bool:
+    """Whether a reserve or usage limit permits another implementer to take over (limit-implementer-label T§1,
+    usage-reserve T§6)."""
+    return _reserve_replaceable(card, labelled, ctx) or _limit_replaceable(card, labelled, ctx)
 
 
 def _implementer_labels(cycle: Cycle) -> None:
-    """Workflow T§8.1: an unheld task card in `Implementation` whose one agent type label names a type that no longer
-    serves the phase (not the effective type of its harness in `impl`), or whose harness is paused (global-pause T§5), or
-    whose usage is reserved while another type can take over (usage-reserve T§6), loses the label and ``implementer_type``,
-    under the project lock from a live read, before it is considered; after the settings, so that it and
-    ``agent_reports`` use the same values in force."""
+    """An unheld task card in `Implementation` with one agent type label loses the label and ``implementer_type`` when:
+    the type no longer serves the phase (not the effective type of its harness in `impl`; workflow T§8.1); its harness
+    is paused (global-pause T§5); its usage is reserved while another type can take over (usage-reserve T§6); or a usage
+    limit or used-up allowance stops it while another type can take over (limit-implementer-label T§1–§2). The removal
+    is made under the project lock from a live read, before the card is considered; after the settings, so that it and
+    ``agent_reports`` use the same values in force, and before ``agent_reports``, so that a removed label raises no
+    transient `Error`. Only the usage-limit path also needs the card to be eligible: checked before the lock, where
+    dependencies and comments may be read, and repeated under it without further Trello reads
+    (limit-implementer-label T§1–§2)."""
     project = cycle.project
     ctx = context(project, cycle.snapshot, cycle.raw, restarted=cycle.report.restarted)
     serving = {agent_type.name for agent_type in ctx.phase_types.get("impl", [])}
     impl = project.cfg.lists["impl"]
     for card in [card for card in cycle.snapshot.cards.values() if card.list_id == impl and not card.closed]:
-        record = cycle.records.get(card.id)
-        if (record is not None and record.holder) or ctx.kind(card, record) != "task":
-            continue
-        labelled = label_types(card, ctx)
-        if len(labelled) != 1:
-            continue
-        kept = labelled[0].name in serving and labelled[0].harness not in ctx.paused
-        if kept and not _replaceable(card, labelled[0], ctx):
-            continue
-        with project_lock(project.paths):
-            fresh = project.board.card(card.id, LIVE)
-            value = project.refs.read(card_ref(card.id))
-            current = cards.Record.from_blob(value.meta) if value is not None else None
-            if fresh is None or fresh.list_id != impl or (current is not None and current.holder):
+        try:
+            record = cycle.records.get(card.id)
+            if (record is not None and record.holder) or ctx.kind(card, record) != "task":
                 continue
-            if kept and not _replaceable(fresh, labelled[0], ctx):
+            labelled = label_types(card, ctx)
+            if len(labelled) != 1:
                 continue
-            if current is not None and value is not None and current.implementer_type is not None:
-                oid = project.refs.write_blob(current.evolve(implementer_type=None).to_dict())
-                if not project.refs.transaction([Verify(dispatcher_ref(), cycle.actor.ref_oid),
-                                                 Update(card_ref(card.id), oid, value.oid)]):
-                    # the record changed or this dispatcher was fenced: the label stays, the next cycle decides
-                    project.log("implementer_label_kept", card=card.id, reason="record_changed")
+            kept = labelled[0].name in serving and labelled[0].harness not in ctx.paused
+            prechecked = False
+            reserve_now = False
+            cached_comments: tuple[trello.Comment, ...] = ()
+            dep_status: Optional[deps.DepStatus] = None
+            decided: Optional[tuple[object, ...]] = None
+            if kept:
+                if not _replaceable(card, labelled[0], ctx):
                     continue
-            ids = [label for label in fresh.label_ids if label in ctx.snapshot.labels
-                   and labels.implementer_label_type(ctx.snapshot.labels[label].name) == labelled[0].name]
-            for label in ids:
-                project.trello.remove_label(card.id, label)
-        project.log("implementer_label_removed", card=card.id, type=labelled[0].name)
-        cycle.report.unheld.append((card.id, "implementer_label_removed"))
+                reserve_snap = _reserve_replaceable(card, labelled[0], ctx)
+                if not reserve_snap:
+                    if (record is not None and (record.stage != "impl" or record.target_list is not None)
+                            or normalization_reset.gated(project.refs, card.id)
+                            or inspector_publish.gated(project, card)):
+                        continue
+                    comments_read = False
+
+                    def _comments(cid: str) -> tuple[trello.Comment, ...]:
+                        nonlocal cached_comments, comments_read
+                        if not comments_read:
+                            cached_comments = tuple(ctx.comments(cid)) if ctx.comments is not None else ()
+                            comments_read = True
+                        return cached_comments
+
+                    pre_ctx = replace(ctx, comments=_comments, _deps={k: v for k, v in ctx._deps.items()
+                                                                      if k != card.id})
+                    pre_ctx._dep_evaluator = ctx._dep_evaluator
+                    try:
+                        eligible = workflow.eligibility(card, record, "impl", ctx.snapshot, pre_ctx)
+                    finally:
+                        ctx._dep_evaluator = pre_ctx._dep_evaluator  # created lazily: shared with later waiting cards
+                        ctx._branches = pre_ctx._branches  # likewise; `lock_ctx` reads a fresh view under the lock
+                    if eligible != workflow.ELIGIBLE:
+                        continue
+                    dep_status = pre_ctx._deps[card.id]
+                    decided = ctx.dependency_input(card, record)
+                    prechecked = True
+            with project_lock(project.paths):
+                fresh = project.board.card(card.id, LIVE)
+                value = project.refs.read(card_ref(card.id))
+                current = cards.Record.from_blob(value.meta) if value is not None else None
+                if (fresh is None or fresh.closed or fresh.list_id != impl
+                        or (current is not None and current.holder) or ctx.kind(fresh, current) != "task"):
+                    continue
+                if label_types(fresh, ctx) != labelled:
+                    continue
+                if kept:
+                    if not _replaceable(fresh, labelled[0], ctx):
+                        continue
+                    reserve_now = _reserve_replaceable(fresh, labelled[0], ctx)
+                    if not reserve_now:
+                        if not prechecked:
+                            continue
+                        if (current is not None and (current.stage != "impl" or current.target_list is not None)
+                                or normalization_reset.gated(project.refs, fresh.id)
+                                or inspector_publish.gated(project, fresh)
+                                or ctx.dependency_input(fresh, current) != decided):
+                            continue
+                        assert dep_status is not None
+                        lock_snapshot = replace(ctx.snapshot, cards={**ctx.snapshot.cards, fresh.id: fresh})
+                        lock_records = {**ctx.records, fresh.id: current} if current is not None else {
+                            k: v for k, v in ctx.records.items() if k != fresh.id}
+
+                        lock_ctx = replace(ctx, snapshot=lock_snapshot, records=lock_records,
+                                           overlaps=workflow.overlaps(project, lock_snapshot, lock_records,
+                                                                      _label_branch(project, lock_snapshot)),
+                                           comments=lambda _cid: cached_comments,
+                                           _deps={**ctx._deps, card.id: dep_status}, _branches=None)
+                        if workflow.eligibility(fresh, current, "impl", lock_ctx.snapshot, lock_ctx) != workflow.ELIGIBLE:
+                            continue
+                if current is not None and value is not None and current.implementer_type is not None:
+                    oid = project.refs.write_blob(current.evolve(implementer_type=None).to_dict())
+                    if not project.refs.transaction([Verify(dispatcher_ref(), cycle.actor.ref_oid),
+                                                     Update(card_ref(card.id), oid, value.oid)]):
+                        # the record changed or this dispatcher was fenced: the label stays, the next cycle decides
+                        project.log("implementer_label_kept", card=card.id, reason="record_changed")
+                        continue
+                ids = [label for label in fresh.label_ids if label in ctx.snapshot.labels
+                       and labels.implementer_label_type(ctx.snapshot.labels[label].name) == labelled[0].name]
+                for label in ids:
+                    project.trello.remove_label(card.id, label)
+            if labelled[0].name not in serving:
+                reason = "not_serving"
+            elif labelled[0].harness in ctx.paused:
+                reason = "paused"
+            elif reserve_now:
+                reason = "reserved"
+            elif _stalled(labelled[0], ctx) is not None or _check_limited(labelled[0], ctx):
+                reason = "usage_limit"
+            else:
+                reason = "used_up"
+            project.log("implementer_label_removed", card=card.id, type=labelled[0].name, reason=reason)
+            cycle.report.unheld.append((card.id, "implementer_label_removed"))
+        except KankanError as err:
+            if err.status == Status.CONFIG_ERROR:
+                raise
+            project.log("implementer_label_failed", card=card.id, error=err.message)
     cycle.refresh()
 
 
@@ -1589,7 +1698,13 @@ def _resume_gc(cycle: Cycle) -> None:
 def _settings(cycle: Cycle) -> None:
     """The setting cards (agents T§3.2), their programs not installed (harness-enable T§8), the model checks (run in a background thread, never holding the project lock) and the login coordinator (T§9)."""
     project = cycle.project
-    boardsettings.poll(project)
+    try:
+        fastpoll.observe(project, cycle.snapshot)
+    except KankanError as err:
+        fastpoll.failed(project, err)
+    error = boardsettings.poll(project, observe=False)
+    if error is not None and error.status in fastpoll.TRANSIENT and fastpoll.windows(project):
+        fastpoll.failed(project, error)
     boardsettings.record_installed(project)
     boardsettings.run_needed_checks(project)
     catalog_refresh(project)
@@ -2163,6 +2278,9 @@ def cycle(project: Project, actor: Optional[cards.DispatcherActor] = None, *, st
         except (KankanError, OSError) as err:
             if isinstance(err, KankanError) and err.status == Status.CONFIG_ERROR:
                 raise
+            if (name in ("control_cards", "global_commands", "settings") and isinstance(err, KankanError)
+                    and err.status in fastpoll.TRANSIENT and fastpoll.windows(project)):
+                fastpoll.failed(project, err)
             message = err.message if isinstance(err, KankanError) else str(err)
             run.report.errors[name] = message
             project.log("dispatcher_step_failed", step=name, error=message)
@@ -2196,12 +2314,16 @@ def wait_next_cycle(project: Project, actor: cards.DispatcherActor, report: Opti
     fast_started = started
     while True:
         deadline = started + turbo.poll_interval(project, "wait_poll_seconds")
+        if fastpoll.needs_dispatcher_cycle(project):
+            deadline = min(deadline, started + turbo.poll_interval(project, "fast_poll_seconds"))
         if clock.monotonic() >= deadline or dispatcherstate.load(project.paths).stop_requested \
                 or readings_ended(project, report):
             break
         clock.sleep(min(1.0, max(0.0, deadline - clock.monotonic())))
         now = clock.monotonic()
         deadline = started + turbo.poll_interval(project, "wait_poll_seconds")
+        if fastpoll.needs_dispatcher_cycle(project):
+            deadline = min(deadline, started + turbo.poll_interval(project, "fast_poll_seconds"))
         fast_due = fast_started + turbo.poll_interval(project, "fast_poll_seconds")
         # fast-poll-indicator T§3: a final window's expiry or a retry does not wait for the next fast step
         due_at = fastpoll_titles.next_due_at(project)
@@ -2262,6 +2384,8 @@ def main(cwd: Optional[str] = None) -> int:
                     raise
                 # agents T§6.1: only a binding, board-version or list error stops the dispatcher; the board being
                 # unreachable is retried at the next poll (an exit would make the supervisor give up in a minute)
+                if fastpoll.windows(project):
+                    fastpoll.failed(project, err)
                 project.log("dispatcher_cycle_failed", status=err.status.value, error=err.message)
             next_title = wait_next_cycle(project, actor, report, next_title)
     except KankanError as err:

@@ -1112,9 +1112,10 @@ def test_a_late_adoption_never_overwrites_a_recorded_fix_card():
 
 def test_brief_distinguishes_owned_and_user_fire(project, fake, monkeypatch):
     from kankan import fastpoll, fastpoll_titles
-    owned = fake.add_card(project.cfg.lists["kankan"], "Owned")
+    owned = fake.add_card(project.cfg.lists["analysis"], "Owned")
     user = fake.add_card(project.cfg.lists["kankan"], "🔥 User")
-    monkeypatch.setattr(fastpoll, "open_openings", lambda project, now=None: {owned["id"]: "opening"})
+    monkeypatch.setattr(fastpoll, "open_windows_meta",
+                        lambda project, now=None: {owned["id"]: ("opening", fastpoll.WORKFLOW)})
     fastpoll_titles.reconcile(project)
     fastpoll_titles.mutate_workflow_title(project, owned["id"], lambda name: "👷 " + name)
     assert owned["name"] == "🔥 👷 Owned"
