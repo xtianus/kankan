@@ -1,4 +1,4 @@
-# kankan Trello Power-Up and card-open fast polling — functional specification (not implemented)
+# kankan Trello Power-Up and card-open fast polling — functional specification
 
 Completes optional open-card presence for kankan using the static Power-Up hosted on GitHub Pages and Trello's shared Power-Up card data, and expands fast-poll windows to all active kankan lists. Companion technical specification: [trello-power-up technical](trello-power-up_spec_technical.md). Changes [fast-poll F§1–§10](fast-poll_spec_functional.md#1-purpose), [fast-poll-indicator F§1–§3](fast-poll-indicator_spec_functional.md#1-scope), [workflow F§4.6](workflow_spec_functional.md#46-card-title-prefix), [operations F§2.5](workflowops_spec_functional.md#25-workflow-customization), [operations F§5.1](workflowops_spec_functional.md#51-reconciliation) and [operations F§6](workflowops_spec_functional.md#6-board-reader).
 

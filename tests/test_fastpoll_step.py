@@ -221,8 +221,8 @@ def test_f9_10_all_windows_cost_one_snapshot_and_one_activity_read(project, fake
     monkeypatch.delenv("KANKAN_TEST_NO_CACHE", raising=False)
     polls = []
     real_poll = boardsettings.poll
-    monkeypatch.setattr(boardsettings, "poll", lambda project, interval=None: polls.append(interval) or real_poll(
-        project, interval=interval))
+    monkeypatch.setattr(boardsettings, "poll", lambda project, interval=None, **kwargs: polls.append(interval) or real_poll(
+        project, interval=interval, **kwargs))
     clock.advance(FAST + 1)
     before_activity = len(activity_reads(fake))
     before = len(fake.requests)

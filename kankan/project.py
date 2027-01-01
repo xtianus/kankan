@@ -11,7 +11,7 @@ from os import PathLike
 from pathlib import Path
 from typing import Any
 
-from kankan import auditlog, turbo
+from kankan import auditlog, fastpoll, turbo
 from kankan.boardreader import BoardReader
 from kankan.config import Paths
 from kankan.refstore import RefStore
@@ -43,6 +43,7 @@ class Project:
         trello.on_write = board.on_write
         project = cls(paths=paths, cfg=cfg, main_checkout=paths.repo,
                       refs=RefStore(paths.repo, cfg.integration_branch, schema=2), trello=trello, board=board)
+        board.wants_plugin_data = partial(fastpoll.plugin_data_wanted, project)
         trello.on_rate_limit = partial(turbo.on_rate_limit, project)
         return project
 

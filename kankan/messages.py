@@ -242,8 +242,11 @@ TUNE_DESCRIPTIONS = {
     "poll_seconds": "Seconds between polls of the board for new cards.",
     "wait_poll_seconds": "Seconds between polls of the cards that agents hold and of the replies to waiting agents.",
     "settings_poll_seconds": "Seconds between polls of the setting cards.",
-    "fast_poll_seconds": "Seconds between checks of a setting or control card while its fast-poll window is open.",
-    "fast_window_seconds": "Seconds after kankan noticed the last activity at which a fast-poll window closes; 0 turns the window off.",
+    "fast_poll_seconds": "Seconds between checks of a card of kankan's active lists, setting and control cards included, while its fast-poll window is open.",
+    "fast_window_seconds": ("Seconds after the last activity kankan noticed on a card, or the last time the Power-Up "
+                            "reported it open, at which its fast-poll window closes; 0 turns the window off."),
+    "fast_poll_power_up_id": ("ID of the kankan Trello Power-Up whose report of open cards opens fast-poll windows; "
+                              "`off` ignores it; empty: kankan looks for it among the board's enabled Power-Ups."),
     "turbo_mode": "Allow turbo mode on this board, reducing the four board polling intervals to one third (rounded down, minimum 1 second) while active; `no` turns turbo mode off even on an existing board.",
     "turbo_idle_minutes": "Minutes of user inactivity on the board after which turbo mode pauses; 0 turns inactivity pausing off.",
     "trello_timeout": "Seconds before a request to Trello times out (decimal).",

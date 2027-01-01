@@ -1297,3 +1297,101 @@ def test_read_board_user_activity_params_types_and_refusals(fake, board, monkeyp
         c.read_board_user_activity(b["id"], since=None)
     assert exc.value.status == Status.TRELLO_ERROR
     monkeypatch.setattr(c, "_request", original)
+
+
+# ---------------------------------------------------------------------- card pluginData and board Power-Ups
+def test_board_read_card_plugin_data_params_and_decode(fake, board, monkeypatch):
+    b, _, card = board
+    fake.set_card_plugin_data(card["id"], "plug1", {"presenceAt": 123456})
+    c = client(fake)
+    sent = _spy(monkeypatch, c)
+    plain = c.read_board(b["id"])
+    with_cards = c.read_board(b["id"], members=True, plugin_data=True, card_plugin_data=True)
+    assert "card_pluginData" not in sent[0][2]
+    assert sent[1][2] == dict(trello_mod.BOARD_WITH_MEMBERS_PARAMS, pluginData="true", card_pluginData="true")
+    assert not plain.card_plugin_data and not plain.card_plugin_data_refused
+    assert with_cards.card_plugin_data and not with_cards.card_plugin_data_refused
+
+    snap = trello_mod.decode_snapshot(with_cards.payload, with_cards.response_date, b["id"], with_cards.sent_at,
+                                      with_cards.card_plugin_data)
+    assert snap.sent_at == with_cards.sent_at and snap.has_card_plugin_data
+    assert snap.cards[card["id"]].plugin_data == [trello_mod.PluginData("plug1", '{"presenceAt": 123456}')]
+    assert snap.plugin_data == []  # the board's own entries are apart
+    without = trello_mod.decode_snapshot(plain.payload, None, b["id"])
+    assert without.sent_at is None and not without.has_card_plugin_data
+    assert without.cards[card["id"]].plugin_data == []
+
+
+def test_card_plugin_data_decoding_keeps_only_well_formed_entries():
+    entries = ["bad", {"idPlugin": "", "value": "{}"}, {"idPlugin": "p", "value": 1}, {"value": "{}"},
+               {"idPlugin": "p", "value": "{}"}, {"idPlugin": "q", "value": "x", "scope": "card", "access": "private"}]
+    card = trello_mod.decode_card({"id": "c1", "pluginData": entries})
+    assert card.plugin_data == [trello_mod.PluginData("p", "{}", "", ""),
+                                trello_mod.PluginData("q", "x", "card", "private")]
+    assert trello_mod.decode_card({"id": "c1", "pluginData": {"idPlugin": "p"}}).plugin_data == []
+
+
+@pytest.mark.parametrize("members, retry", [(False, True), (True, True), (True, False)])
+def test_card_plugin_data_refusal_is_dropped_first(fake, board, members, retry):
+    b = board[0]
+    fake.card_plugin_data = "refuse"
+    c = client(fake)
+    before = fake.request_count
+    read = c.read_board(b["id"], members=members, retry=retry, plugin_data=True, card_plugin_data=True)
+    assert fake.request_count - before == 2
+    assert read.card_plugin_data_refused and not read.card_plugin_data
+    assert not read.plugin_data_refused and not read.refused and read.payload["pluginData"] == []
+    assert isinstance(read.payload.get("memberships"), list) == members
+
+
+@pytest.mark.parametrize("attribute, flags, requests", [
+    ("board_plugin_data", (False, True), 3),
+    ("board_memberships", (True, False), 4),
+])
+def test_another_refusal_does_not_mark_card_plugin_data(fake, board, attribute, flags, requests):
+    b = board[0]
+    setattr(fake, attribute, "refuse")
+    c = client(fake)
+    before = fake.request_count
+    read = c.read_board(b["id"], members=True, plugin_data=True, card_plugin_data=True)
+    assert fake.request_count - before == requests
+    assert not read.card_plugin_data_refused and not read.card_plugin_data
+    assert (read.refused, read.plugin_data_refused) == flags
+
+
+def test_card_plugin_data_retry_validates_memberships(fake, board, monkeypatch):
+    b = board[0]
+    fake.card_plugin_data = "refuse"
+    c = client(fake)
+    original = c._request
+
+    def bad_memberships(method, path, params=None, *args, **kwargs):
+        resp = original(method, path, params, *args, **kwargs)
+        if resp.status == 200:
+            return type(resp)(resp.status, dict(resp.payload, memberships="invalid"), resp.response_date)
+        return resp
+    monkeypatch.setattr(c, "_request", bad_memberships)
+    read = c.read_board(b["id"], members=True, card_plugin_data=True)
+    assert read.refused and read.card_plugin_data_refused and "memberships" not in read.payload
+
+
+def test_read_board_plugins_params_refusals_and_errors(fake, board, monkeypatch):
+    b = board[0]
+    fake.add_board_plugin(b["id"], "p1", "kankan", "https://example.com/power-up/index.html")
+    fake.add_board_plugin(b["id"], "p2", "off", "https://example.com/other", enabled=False)
+    c = client(fake)
+    read = c.read_board_plugins(b["id"])
+    assert not read.refused and read.response_date is not None and [p["id"] for p in read.payload] == ["p1"]
+    assert fake.request_params[-1][1:] == (f"/1/boards/{b['id']}/plugins", {"filter": "enabled"})
+
+    fake.refuse_board_plugins = True
+    refused = c.read_board_plugins(b["id"])
+    assert refused.refused and refused.payload == []
+    fake.refuse_board_plugins = False
+    fake.inject("GET", f"/1/boards/{b['id']}/plugins$", "404")
+    assert c.read_board_plugins(b["id"]).refused
+
+    monkeypatch.setattr(c, "_request", lambda *a, **kw: trello_mod.Response(200, {"not": "a list"}))
+    with pytest.raises(KankanError) as exc:
+        c.read_board_plugins(b["id"])
+    assert exc.value.status == Status.TRELLO_ERROR

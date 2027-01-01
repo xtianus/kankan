@@ -87,7 +87,7 @@
 				content: {
 					type: 'iframe',
 					url: t.signUrl('./section.html'),
-					height: 54
+					height: 40
 				}
 			};
 		}

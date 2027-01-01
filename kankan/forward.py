@@ -84,7 +84,7 @@ def poll(launcher: Launcher) -> None:
     from kankan import normalization_reset
     boundary = normalization_reset.historical_boundary(project.refs, card_id)
     cursor = max(state.comment_cursor.get(card_id) or "", boundary)
-    fresh = max_age(launcher.setting("wait_poll_seconds"))
+    fresh = max_age(launcher.card_poll_interval())
     try:
         new, newest = project.board.new_comments(card_id, cursor, fresh)
         wanted = notify.answers(project, new, fresh, recheck=True) if new else []
@@ -123,7 +123,7 @@ def has_new_input(launcher: Launcher, record: Record) -> bool:
         from kankan import normalization_reset
         boundary = normalization_reset.historical_boundary(project.refs, card_id)
         cursor = max(launcher.load().comment_cursor.get(card_id) or "", boundary)
-        fresh = max_age(launcher.setting("wait_poll_seconds"))
+        fresh = max_age(launcher.card_poll_interval())
         new, _ = project.board.new_comments(card_id, cursor, fresh)
         if new and notify.answers(project, new, fresh):
             return True
@@ -312,8 +312,9 @@ def step(launcher: Launcher, cls: Classification) -> None:
             _clear_waiting_labels(launcher)
         return
     now = clock.monotonic()
-    if now >= launcher.next_comment_poll:
-        launcher.next_comment_poll = now + launcher.setting("wait_poll_seconds")
+    if now >= min(launcher.next_comment_poll, launcher.last_comment_poll + launcher.card_poll_interval()):
+        launcher.last_comment_poll = now
+        launcher.next_comment_poll = now + launcher.card_poll_interval()
         if launcher.held_task.get("kind") == "question":
             from kankan import qa  # workflow T§11.3: new input starts the next turn
             token = qa.waiting_poll(launcher)

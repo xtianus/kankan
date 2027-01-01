@@ -20,9 +20,9 @@ from typing import Any, Callable, Collection, Dict, List, Optional, Set, Tuple, 
 
 from kankan.config import atomic_write_json, file_lock
 from kankan.errors import KankanError, Status
-from kankan.trello import (NESTED_COMMENTS_MAX, Action, ActivityRead, Card, Comment, Read, SettingsRead, Snapshot, TList,
-                           TrelloClient, WriteEffect, comment_order, decode_card, decode_comment, decode_snapshot,
-                           just_after)
+from kankan.trello import (NESTED_COMMENTS_MAX, Action, ActivityRead, BoardPlugin, Card, Comment, PluginsRead, Read,
+                           SettingsRead, Snapshot, TList, TrelloClient, WriteEffect, comment_order, decode_card,
+                           decode_comment, decode_snapshot, just_after)
 
 FORMAT = 1
 STORE_LOCK = "board-store.lock"
@@ -31,6 +31,8 @@ CAPABILITIES = "board-capabilities.json"  # the combined reads the board refused
 NESTED_COMMENTS = "nested_comments"  # C1 with the card's comments
 BOARD_MEMBERSHIPS = "board_memberships"  # B3 with the memberships and the cards' members
 BOARD_PLUGIN_DATA = "board_plugin_data"  # B3 with pluginData=true (turbo-mode T§5.2)
+CARD_PLUGIN_DATA = "card_plugin_data"  # B3 with card_pluginData=true (trello-power-up T§3.2)
+UNSUPPORTED_RETRY = 86400  # a refused read of the board's Power-Ups (B10) is tried again after a day
 CACHE = "board-cache"
 REFETCH_LIMIT = 3  # a fetch overtaken by writes this many times in a row is returned as it is
 BOARD_PATCH_MAX = 0  # stale cards of a fresh board view: the whole board is read again (board-reads T§5.4)
@@ -111,10 +113,14 @@ def _effect_keys(effect: WriteEffect) -> List[str]:
 
 
 class BoardReader:
-    def __init__(self, state_dir: Optional[Path], client: TrelloClient, board_id: Optional[str]) -> None:
+    def __init__(self, state_dir: Optional[Path], client: TrelloClient, board_id: Optional[str],
+                 wants_plugin_data: Optional[Callable[[], bool]] = None) -> None:
+        """``wants_plugin_data`` says whether the board reads should carry the cards' ``pluginData``; it is asked at
+        every board read, so it must send no request and take no lock (trello-power-up T§3.4)."""
         self.state_dir: Optional[Path] = Path(state_dir) if state_dir is not None else None
         self.client: TrelloClient = client
         self.board_id: Optional[str] = board_id
+        self.wants_plugin_data: Optional[Callable[[], bool]] = wants_plugin_data
 
     def card_mark(self, card_id: str) -> Optional[float]:
         return self._marks().get(f"card:{card_id}") if self.state_dir is not None else None
@@ -158,7 +164,8 @@ class BoardReader:
             response_date = datetime.fromisoformat(date) if isinstance(date, str) else None
         except ValueError:
             response_date = None
-        return Read(data.get("payload"), float(data["sent_at"]), response_date)
+        return Read(data.get("payload"), float(data["sent_at"]), response_date,
+                    card_plugin_data=data.get("card_plugin_data") is True)
 
     def _marks(self) -> Dict[str, float]:
         if self.state_dir is None:
@@ -196,6 +203,8 @@ class BoardReader:
                 document = {"format": FORMAT, "board_id": self.board_id, "sent_at": read.sent_at,
                             "response_date": read.response_date.isoformat() if read.response_date else None,
                             "payload": read.payload}
+                if read.card_plugin_data:
+                    document["card_plugin_data"] = True
                 for _ in range(2):  # the cache directory may be deleted meanwhile: harmless, write it again
                     try:
                         self._ensure_cache()
@@ -395,21 +404,30 @@ class BoardReader:
         return _Fetched([], {key: self.client.read_comments(card_id, after or None)})
 
     # ------------------------------------------------------------------ board view (operations T§6)
+    def _wants_card_plugin_data(self) -> bool:
+        """Whether board reads carry the cards' ``pluginData``: a bound reader asked for it, on a board that has not
+        refused it."""
+        return self.wants_plugin_data is not None and self._capable(CARD_PLUGIN_DATA) and self.wants_plugin_data()
+
     def _fetch_board(self, members_only: bool = False) -> _Fetched:
         """B3, with the memberships and the cards' members while the board allows it, and ``pluginData=true`` while
         the board allows it (board-reads T§5.2, turbo-mode T§5.2): the board unit, and the members unit from the same
-        request. With ``members_only`` a refusal of memberships by 400 is not read again plainly: B6 answers instead,
-        and the refusal is recorded once it did; an answer without the memberships is followed by B6 as well; once the
-        board refused memberships, B6 alone is sent. All happen under the caller's board fetch lock, so a process
-        waiting for it finds the members."""
+        request. It also asks for the cards' ``pluginData`` when ``wants_plugin_data`` says so (trello-power-up
+        T§3.2), never with ``members_only``. With ``members_only`` a refusal of memberships by 400 is not read again
+        plainly: B6 answers instead, and the refusal is recorded once it did; an answer without the memberships is
+        followed by B6 as well; once the board refused memberships, B6 alone is sent. All happen under the caller's
+        board fetch lock, so a process waiting for it finds the members."""
         members = self._capable(BOARD_MEMBERSHIPS)
         plugin_data = self._capable(BOARD_PLUGIN_DATA)
         if members_only and not members:  # refused meanwhile, by another process
             return _Fetched([("members", self.client.read_members(self._bound_board_id))])
         read = self.client.read_board(self._bound_board_id, members=members, retry=not members_only,
-                                      plugin_data=plugin_data)
+                                      plugin_data=plugin_data,
+                                      card_plugin_data=not members_only and self._wants_card_plugin_data())
         if read.plugin_data_refused:
             self._refuse(BOARD_PLUGIN_DATA)
+        if read.card_plugin_data_refused:
+            self._refuse(CARD_PLUGIN_DATA)
         if read.refused and read.payload is None:
             return _Fetched([("members", self.client.read_members(self._bound_board_id))], refuse=BOARD_MEMBERSHIPS)
         fetched = _Fetched([("board", read)])
@@ -426,7 +444,34 @@ class BoardReader:
         return fetched
 
     def _board(self, fresh: Freshness) -> Read:
-        return self._read_units(["board"], fresh, "board", self._fetch_board)["board"]
+        """The board unit; a cached one read without the cards' ``pluginData`` is a miss for a reader that wants it."""
+        def cached(not_before: float) -> Optional[Dict[str, Read]]:
+            found = self._cached_units(["board"], not_before)
+            if found is not None and not found["board"].card_plugin_data and self._wants_card_plugin_data():
+                return None
+            return found
+        return self._read_units(["board"], fresh, "board", self._fetch_board, cached)["board"]
+
+    # ------------------------------------------------------------------ Power-Ups (trello-power-up T§3.3)
+    def _fetch_plugins(self) -> Read:
+        """B10, or the stored refusal while it is younger than ``UNSUPPORTED_RETRY``: checked here so that a live
+        read does not repeat the refused request either."""
+        sent_at = time.time()
+        stored = self._load("plugins")
+        kept = stored.payload if stored is not None else None
+        if isinstance(kept, dict) and kept.get("unsupported") \
+                and sent_at - kept.get("checked_at", 0) < UNSUPPORTED_RETRY:
+            return Read(kept, sent_at)
+        read = self.client.read_board_plugins(self._bound_board_id)
+        return Read({"unsupported": read.refused, "checked_at": sent_at, "plugins": read.payload}, read.sent_at,
+                    read.response_date)
+
+    def board_plugins(self, fresh: Freshness) -> PluginsRead:
+        """The Power-Ups enabled on the board; ``refused`` when Trello does not give them."""
+        unit = self._read_units(["plugins"], _fresh(fresh), "plugins",
+                                lambda: _Fetched([("plugins", self._fetch_plugins())]))["plugins"].payload
+        return PluginsRead([_board_plugin(entry) for entry in unit["plugins"] if isinstance(entry, dict)],
+                           bool(unit["unsupported"]))
 
     def _prune(self, payload: Any) -> None:
         state_dir = self.state_dir
@@ -468,7 +513,8 @@ class BoardReader:
         board = self._board(fresh)
         for attempt in range(2):
             marks = self._marks()
-            snap = decode_snapshot(board.payload, board.response_date, self.board_id, board.sent_at)
+            snap = decode_snapshot(board.payload, board.response_date, self.board_id, board.sent_at,
+                                   board.card_plugin_data)
             dates = [board.response_date]
             stale = []
             for card_id in list(snap.cards):
@@ -495,10 +541,14 @@ class BoardReader:
         raise AssertionError("unreachable")
 
     def _apply(self, snap: Snapshot, card_id: str, card: Optional[Card]) -> None:
-        """A fresher card replaces the board's; one archived, deleted or on another board leaves the view."""
+        """A fresher card replaces the board's, keeping the board's ``pluginData``, which a card read does not bring;
+        one archived, deleted or on another board leaves the view."""
         if card is None or card.closed or card.board_id != self.board_id:
             snap.cards.pop(card_id, None)
         else:
+            replaced = snap.cards.get(card_id)
+            if replaced is not None and not card.plugin_data:
+                card.plugin_data = list(replaced.plugin_data)
             snap.cards[card_id] = card
 
     def _card_read(self, card_id: str, fresh: Freshness = LIVE) -> Read:
@@ -893,6 +943,15 @@ def _write_cache_file(path: Path, document: Dict[str, Any]) -> None:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
+
+
+def _board_plugin(entry: Dict[str, Any]) -> BoardPlugin:
+    """One entry of B10; a field absent or not a string is empty, and the name falls back to the listing's."""
+    def text(value: Any) -> str:
+        return value if isinstance(value, str) else ""
+    listing = entry.get("listing")
+    name = text(entry.get("name")) or (text(listing.get("name")) if isinstance(listing, dict) else "")
+    return BoardPlugin(text(entry.get("id")), name, text(entry.get("iframeConnectorUrl")))
 
 
 def _gone(card_id: str) -> KankanError:

@@ -1601,3 +1601,17 @@ def test_title_fast_step_uses_interval_at_each_step(project, monkeypatch, virtua
     next_title = dispatcher.wait_next_cycle(project, None, None)
     assert steps == [1, 3, 9]
     assert next_title == 15
+
+
+def test_unheld_fast_poll_window_wakes_the_dispatcher_early(project, monkeypatch, virtual_time):
+    from kankan import fastpoll, fastpoll_titles, turbo
+    write_settings(project.main_checkout, {"wait_poll_seconds": 30, "fast_poll_seconds": 3})
+    monkeypatch.setattr(clock, "monotonic", lambda: virtual_time[0])
+    monkeypatch.setattr(turbo, "is_active", lambda project, now=None: False)
+    monkeypatch.setattr(fastpoll, "needs_dispatcher_cycle", lambda project: True)
+    monkeypatch.setattr(fastpoll_titles, "next_due_at", lambda project: None)
+    steps = []
+    monkeypatch.setattr(dispatcher, "_fast_step", lambda project, actor: steps.append(virtual_time[0]))
+    dispatcher.wait_next_cycle(project, None, None)
+    assert virtual_time[0] == 3
+    assert steps == []

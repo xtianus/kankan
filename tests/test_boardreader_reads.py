@@ -6,7 +6,7 @@ import pytest
 
 from kankan.boardreader import LIVE, NESTED_COMMENTS, BoardReader, max_age
 from kankan.errors import KankanError
-from kankan.trello import TrelloClient
+from kankan.trello import PluginData, TrelloClient, WriteEffect
 from tests.fakes.fake_trello import KEY, TOKEN
 
 
@@ -521,3 +521,135 @@ def test_board_user_activity_reads_live_with_since_limit_and_refusal(env):
     fake.refuse_board_user_activity = True
     refused = reader.board_user_activity(None)
     assert refused.refused and refused.actions == []
+
+
+# ---------------------------------------------------------------------- card pluginData and board Power-Ups
+PRESENCE = [PluginData("plug1", '{"presenceAt": 5}')]
+
+
+def board_queries(fake, board):
+    return [q for method, path, q in fake.request_params if method == "GET" and path == f"/1/boards/{board['id']}"]
+
+
+def capabilities(reader):
+    path = reader.state_dir / "board-capabilities.json"
+    return json.loads(path.read_text()) if path.exists() else {}
+
+
+def test_card_plugin_data_is_asked_only_when_wanted(env):
+    fake, _, reader, board, card = env
+    fake.set_card_plugin_data(card["id"], "plug1", {"presenceAt": 5})
+    snap = reader.snapshot(LIVE)  # no callback
+    assert not snap.has_card_plugin_data and snap.cards[card["id"]].plugin_data == []
+    reader.wants_plugin_data = lambda: False
+    assert not reader.snapshot(LIVE).has_card_plugin_data
+    assert all("card_pluginData" not in q for q in board_queries(fake, board))
+    assert gets(fake, "/plugins") == 0
+
+
+def test_board_cached_without_plugin_data_is_a_miss_once_wanted(env):
+    fake, client, reader, board, card = env
+    fake.set_card_plugin_data(card["id"], "plug1", {"presenceAt": 5})
+    wanted = [False]
+    reader.wants_plugin_data = lambda: wanted[0]
+    first = reader.snapshot(max_age(60))
+    wanted[0] = True
+    second = reader.snapshot(max_age(60))
+    third = reader.snapshot(max_age(60))
+    assert len(board_queries(fake, board)) == 2 and board_queries(fake, board)[1]["card_pluginData"] == "true"
+    assert second.has_card_plugin_data and second.cards[card["id"]].plugin_data == PRESENCE
+    assert third.has_card_plugin_data and third.sent_at == second.sent_at > first.sent_at
+    wanted[0] = False  # a board with the data serves a reader that does not want it
+    reader.snapshot(max_age(60))
+    assert len(board_queries(fake, board)) == 2
+
+
+def test_members_only_read_asks_no_card_plugin_data(env):
+    fake, _, reader, board, _ = env
+    reader.wants_plugin_data = lambda: True
+    reader.members(max_age(60))
+    assert "card_pluginData" not in board_queries(fake, board)[0]
+    assert reader.snapshot(max_age(60)).has_card_plugin_data and len(board_queries(fake, board)) == 2
+
+
+def test_card_plugin_data_refusal_is_recorded_alone(env):
+    fake, _, reader, board, _ = env
+    fake.card_plugin_data = "refuse"
+    reader.wants_plugin_data = lambda: True
+    assert not reader.snapshot(LIVE).has_card_plugin_data
+    assert set(capabilities(reader)) - {"format", "board_id"} == {"card_plugin_data"}
+    before = fake.request_count
+    reader.snapshot(LIVE)
+    reader.snapshot(max_age(60))  # the board kept without the data is no miss once refused
+    assert fake.request_count - before == 1 and "card_pluginData" not in board_queries(fake, board)[-1]
+
+
+def test_memberships_refusal_does_not_record_card_plugin_data(env):
+    fake, _, reader, board, _ = env
+    fake.board_memberships = "refuse"
+    reader.wants_plugin_data = lambda: True
+    reader.snapshot(LIVE)
+    assert set(capabilities(reader)) - {"format", "board_id"} == {"board_memberships"}
+    assert reader.snapshot(LIVE).has_card_plugin_data
+
+
+def test_unbound_reader_asks_no_card_plugin_data(env):
+    fake, client, _, board, _ = env
+    unbound = BoardReader(None, client, board["id"], wants_plugin_data=lambda: True)
+    unbound.snapshot(LIVE)
+    assert "card_pluginData" not in board_queries(fake, board)[-1]
+
+
+def test_snapshot_patched_from_a_newer_card_unit_keeps_plugin_data(env):
+    fake, _, reader, _, card = env
+    fake.set_card_plugin_data(card["id"], "plug1", {"presenceAt": 5})
+    reader.wants_plugin_data = lambda: True
+    reader.snapshot(max_age(60))
+    fake.user_rename(card["id"], "renamed")
+    reader.card(card["id"], LIVE)
+    patched = reader.snapshot(max_age(60)).cards[card["id"]]
+    assert patched.name == "renamed" and patched.plugin_data == PRESENCE
+
+
+def test_snapshot_patched_card_by_card_keeps_plugin_data(env, monkeypatch):
+    fake, client, reader, board, card = env
+    fake.set_card_plugin_data(card["id"], "plug1", {"presenceAt": 5})
+    reader.wants_plugin_data = lambda: True
+    original = client.read_board
+
+    def overtaken(*args, **kwargs):
+        read = original(*args, **kwargs)
+        reader.on_write(WriteEffect("card", card["id"]))
+        return read
+    monkeypatch.setattr(client, "read_board", overtaken)
+    patched = reader.snapshot(max_age(60)).cards[card["id"]]
+    assert len(board_queries(fake, board)) == 2 and gets(fake, f"/1/cards/{card['id']}") == 1
+    assert patched.plugin_data == PRESENCE
+
+
+def test_board_plugins_decoded_and_cached(env):
+    fake, _, reader, board, _ = env
+    fake.add_board_plugin(board["id"], "p1", "kankan", "https://example.com/index.html")
+    fake.add_board_plugin(board["id"], "p2", "", "")["listing"] = {"name": "Listed"}
+    read = reader.board_plugins(max_age(60))
+    assert not read.refused
+    assert [(p.id, p.name, p.connector_url) for p in read.plugins] == [
+        ("p1", "kankan", "https://example.com/index.html"), ("p2", "Listed", "")]
+    assert reader.board_plugins(max_age(60)) == read and gets(fake, "/plugins") == 1
+    reader.board_plugins(LIVE)
+    assert gets(fake, "/plugins") == 2
+
+
+def test_refused_board_plugins_are_asked_again_after_a_day(env, monkeypatch):
+    fake, _, reader, _, _ = env
+    fake.refuse_board_plugins = True
+    assert reader.board_plugins(max_age(60)).refused
+    fake.refuse_board_plugins = False
+    assert reader.board_plugins(LIVE).refused
+    monkeypatch.setenv("KANKAN_TEST_NO_CACHE", "1")
+    assert reader.board_plugins(max_age(60)).refused and gets(fake, "/plugins") == 1
+    path = reader.state_dir / "board-cache" / "plugins.json"
+    stored = json.loads(path.read_text())
+    stored["payload"]["checked_at"] -= 86401
+    path.write_text(json.dumps(stored))
+    assert not reader.board_plugins(LIVE).refused and gets(fake, "/plugins") == 2

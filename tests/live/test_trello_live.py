@@ -530,3 +530,34 @@ def test_live_board_plugin_data_and_user_activity(live_board):
     assert all(isinstance(a, Action) for a in activity.actions)
     assert len(activity.actions) <= 10
     assert [a.date for a in activity.actions] == sorted((a.date for a in activity.actions), reverse=True)
+
+
+def test_live_board_card_plugin_data_and_plugins(live_board):
+    """Trello Power-Up T§8.3 (B3 card_pluginData, B10): read-only check that `read_board` accepts
+    `card_plugin_data=True` alongside Turbo's `plugin_data=True` and decodes card `plugin_data`, and
+    `read_board_plugins` returns the board's enabled plugins list."""
+    from kankan.trello import PluginData, decode_snapshot
+
+    client, board, _ = live_board
+    board_read = client.read_board(board["id"], members=True, plugin_data=True, card_plugin_data=True)
+    assert not board_read.refused
+    assert not board_read.plugin_data_refused
+    assert not board_read.card_plugin_data_refused
+    assert board_read.card_plugin_data
+    snap = decode_snapshot(board_read.payload, board_read.response_date, board["id"], board_read.sent_at)
+    assert snap.sent_at == board_read.sent_at
+    assert isinstance(snap.plugin_data, list)
+    assert all(isinstance(entry, dict) for entry in snap.plugin_data)
+    assert all(
+        isinstance(card.plugin_data, list) and all(isinstance(entry, PluginData) for entry in card.plugin_data)
+        for card in snap.cards.values()
+    )
+
+    plugins_read = client.read_board_plugins(board["id"])
+    assert not plugins_read.refused
+    assert isinstance(plugins_read.payload, list)
+    for plugin in plugins_read.payload:
+        assert isinstance(plugin, dict)
+        assert isinstance(plugin.get("id"), str) and plugin["id"]
+        assert plugin.get("name") is None or isinstance(plugin["name"], str)
+        assert plugin.get("iframeConnectorUrl") is None or isinstance(plugin["iframeConnectorUrl"], str)

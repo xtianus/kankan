@@ -84,6 +84,30 @@ def _date(value: Any) -> Optional[datetime]:
         return None
 
 
+@dataclass(frozen=True)
+class PluginData:
+    """One Power-Up's ``pluginData`` entry of a card (trello-power-up T§3.1): ``value`` is the Power-Up's JSON text."""
+    plugin_id: str
+    value: str
+    scope: str = "card"
+    access: str = "shared"
+
+
+@dataclass(frozen=True)
+class BoardPlugin:
+    """A Power-Up enabled on the board (trello-power-up T§3.3)."""
+    id: str
+    name: str
+    connector_url: str
+
+
+@dataclass(frozen=True)
+class PluginsRead:
+    """The board's enabled Power-Ups; ``refused`` when Trello does not give them (``plugins`` is then empty)."""
+    plugins: List[BoardPlugin]
+    refused: bool = False
+
+
 @dataclass
 class Card:
     id: str
@@ -103,6 +127,8 @@ class Card:
     member_ids: Optional[List[str]] = None  # ``idMembers``; None when the read did not ask for it
     # local time just before the request that read this row was sent; None for the answer of a write
     sent_at: Optional[float] = field(default=None, compare=False)
+    # the Power-Ups' data of the card: filled only by a board read with ``card_pluginData=true``
+    plugin_data: List[PluginData] = field(default_factory=list)
 
 
 @dataclass
@@ -128,7 +154,9 @@ class Snapshot:
     cards: Dict[str, Card] = field(default_factory=dict)
     labels: Dict[str, Label] = field(default_factory=dict)
     response_date: Optional[datetime] = None
-    plugin_data: List[Dict[str, Any]] = field(default_factory=list)
+    plugin_data: List[Dict[str, Any]] = field(default_factory=list)  # the board's own entries, not the cards'
+    sent_at: Optional[float] = None  # local time just before the board read was sent
+    has_card_plugin_data: bool = False  # the board read asked for ``card_pluginData`` and was given it
 
 
 @dataclass(frozen=True)
@@ -185,6 +213,8 @@ class Read:
     response_date: Optional[datetime] = None
     refused: bool = False  # the board refused the combined read asked for: the payload is the plain read's (board-reads T§7)
     plugin_data_refused: bool = False  # the board refused ``pluginData=true`` (turbo-mode T§5.2)
+    card_plugin_data_refused: bool = False  # the board refused ``card_pluginData=true`` (trello-power-up T§3.2)
+    card_plugin_data: bool = False  # the payload answers a request with ``card_pluginData=true``
 
 
 @dataclass(frozen=True)
@@ -403,7 +433,25 @@ def _card(data: dict[str, Any]) -> Card:
                 attachments=[a.get("url", "") for a in raw_attachments],
                 closed=bool(data.get("closed", False)), last_activity=data.get("dateLastActivity", ""),
                 checklists=[_checklist(c, data["id"]) for c in data.get("checklists", [])], attachment_items=items,
-                member_ids=list(data["idMembers"]) if isinstance(data.get("idMembers"), list) else None)
+                member_ids=list(data["idMembers"]) if isinstance(data.get("idMembers"), list) else None,
+                plugin_data=_card_plugin_data(data.get("pluginData")))
+
+
+def _card_plugin_data(raw: Any) -> List[PluginData]:
+    """The well-formed entries of a card's ``pluginData``; anything else is left out."""
+    if not isinstance(raw, list):
+        return []
+    entries = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        plugin_id, value = entry.get("idPlugin"), entry.get("value")
+        if not isinstance(plugin_id, str) or not plugin_id or not isinstance(value, str):
+            continue
+        scope, access = entry.get("scope"), entry.get("access")
+        entries.append(PluginData(plugin_id, value, scope if isinstance(scope, str) else "",
+                                  access if isinstance(access, str) else ""))
+    return entries
 
 
 def decode_card(payload: Any, sent_at: Optional[float] = None) -> Optional[Card]:
@@ -417,9 +465,11 @@ def decode_card(payload: Any, sent_at: Optional[float] = None) -> Optional[Card]
 
 
 def decode_snapshot(data: Any, response_date: Optional[datetime], board_id: Optional[str],
-                    sent_at: Optional[float] = None) -> "Snapshot":
-    """A nested board read, as ``TrelloClient.snapshot`` returns it; ``sent_at`` is the send time of that read."""
-    snap = Snapshot(board_id=data.get("id", board_id), desc=data.get("desc", ""), response_date=response_date)
+                    sent_at: Optional[float] = None, card_plugin_data: bool = False) -> "Snapshot":
+    """A nested board read, as ``TrelloClient.snapshot`` returns it; ``sent_at`` is the send time of that read and
+    ``card_plugin_data`` whether it was given the cards' ``pluginData``."""
+    snap = Snapshot(board_id=data.get("id", board_id), desc=data.get("desc", ""), response_date=response_date,
+                    sent_at=sent_at, has_card_plugin_data=card_plugin_data)
     snap.lists = {l["id"]: _tlist(l) for l in data.get("lists", [])}
     snap.cards = {c["id"]: _card(c) for c in data.get("cards", [])}
     for card in snap.cards.values():
@@ -865,27 +915,37 @@ class TrelloClient:
         return cast(dict[str, Any], self._ok("GET", f"/1/boards/{urllib.parse.quote(short_or_id)}",
                                              {"fields": "id,name,desc,shortLink,url"}))
 
-    def _board_read(self, board_id: str, members: bool = False, retry: bool = True, plugin_data: bool = False
-                    ) -> Tuple[Any, Optional[datetime], bool, bool]:
+    def _board_read(self, board_id: str, members: bool = False, retry: bool = True, plugin_data: bool = False,
+                    card_plugin_data: bool = False
+                    ) -> Tuple[Any, Optional[datetime], bool, bool, bool, bool]:
         """The nested board read behind ``snapshot``, with every label when the first page is full: ``(payload,
-        response date, refused, plugin_data_refused)``. ``members`` adds the memberships and the cards' members
-        (board-reads T§5.1); ``plugin_data`` adds ``pluginData=true`` (turbo-mode T§5.2). A 400 with ``plugin_data``
-        is retried once without it (keeping ``members``); if that still answers 400, ``members`` falls back as before
-        without falsely marking ``pluginData`` refused. Without ``retry`` (the caller needs only the memberships) a
-        400 after dropping ``pluginData`` is answered ``(None, date, True, False)`` at once."""
+        response date, refused, plugin_data_refused, card_plugin_data_refused, card_plugin_data_given)``. ``members``
+        adds the memberships and the cards' members (board-reads T§5.1); ``plugin_data`` adds ``pluginData=true``
+        (turbo-mode T§5.2); ``card_plugin_data`` adds ``card_pluginData=true`` (trello-power-up T§3.2). A 400 with
+        ``card_plugin_data`` is retried once without it: it is refused when that answers 200, and otherwise the read
+        goes on as if it had never been asked. A 400 with ``plugin_data`` is retried once without it (keeping
+        ``members``); if that still answers 400, ``members`` falls back as before without falsely marking
+        ``pluginData`` refused. Without ``retry`` (the caller needs only the memberships) a 400 after dropping
+        ``pluginData`` is answered ``(None, date, True, False, False, False)`` at once."""
         base_params = BOARD_WITH_MEMBERS_PARAMS if members else _BOARD_PARAMS
         params = dict(base_params, pluginData="true") if plugin_data else base_params
-        response = self._request("GET", f"/1/boards/{board_id}", params)
+        path = f"/1/boards/{board_id}"
+        response = self._request("GET", path, dict(params, card_pluginData="true") if card_plugin_data else params)
+        card_refused = False
+        card_given = card_plugin_data and response.status == 200
+        if card_plugin_data and response.status == 400:
+            response = self._request("GET", path, params)
+            card_refused = response.status == 200
         refused = False
         plugin_data_refused = False
         if plugin_data and response.status == 400:
-            response = self._request("GET", f"/1/boards/{board_id}", base_params)
+            response = self._request("GET", path, base_params)
             if response.status == 200:
                 plugin_data_refused = True
         if members and response.status == 400:
             if not retry:
-                return None, response.response_date, True, False
-            response, refused = self._request("GET", f"/1/boards/{board_id}", _BOARD_PARAMS), True
+                return None, response.response_date, True, False, False, False
+            response, refused = self._request("GET", path, _BOARD_PARAMS), True
         if response.status != 200:
             raise KankanError(Status.TRELLO_ERROR, f"Trello board read: HTTP {response.status}")
         data = response.payload
@@ -896,7 +956,7 @@ class TrelloClient:
             data, plugin_data_refused = {k: v for k, v in data.items() if k != "pluginData"}, True
         if isinstance(data, dict) and isinstance(data.get("labels"), list) and len(data["labels"]) >= 1000:
             data = dict(data, labels=self._all_labels(board_id))
-        return data, response.response_date, refused, plugin_data_refused
+        return data, response.response_date, refused, plugin_data_refused, card_refused, card_given
 
     def board_payload(self, board_id: str) -> Any:
         """The raw payload of ``snapshot``'s read, undecoded and unvalidated, for callers that check each field."""
@@ -905,18 +965,33 @@ class TrelloClient:
     def snapshot(self, board_id: str) -> Snapshot:
         """One nested board read: description, all lists, open cards with attachments, labels."""
         sent_at = time.time()
-        data, response_date, _, _ = self._board_read(board_id)
+        data, response_date = self._board_read(board_id)[:2]
         return decode_snapshot(data, response_date, board_id, sent_at)
 
     # ------------------------------------------------------------------ raw reads for the board reader
-    def read_board(self, board_id: str, members: bool = False, retry: bool = True, plugin_data: bool = False) -> Read:
+    def read_board(self, board_id: str, members: bool = False, retry: bool = True, plugin_data: bool = False,
+                   card_plugin_data: bool = False) -> Read:
         """B3; ``members`` asks for the memberships too (board-reads T§5.1), ``plugin_data`` asks for
-        ``pluginData=true`` (turbo-mode T§5.2). ``refused`` is set when the board refused memberships,
-        ``plugin_data_refused`` when it refused ``pluginData``. Without ``retry``, a refusal of memberships by 400 is
-        not read again plainly: ``refused`` with no payload."""
+        ``pluginData=true`` (turbo-mode T§5.2), ``card_plugin_data`` for ``card_pluginData=true`` (trello-power-up
+        T§3.2). ``refused`` is set when the board refused memberships, ``plugin_data_refused`` when it refused
+        ``pluginData``, ``card_plugin_data_refused`` when it refused ``card_pluginData``; ``card_plugin_data`` says
+        that the payload answers a request with it. Without ``retry``, a refusal of memberships by 400 is not read
+        again plainly: ``refused`` with no payload."""
         sent_at = time.time()
-        data, response_date, refused, plugin_data_refused = self._board_read(board_id, members, retry, plugin_data)
-        return Read(data, sent_at, response_date, refused, plugin_data_refused)
+        data, response_date, refused, plugin_data_refused, card_refused, card_given = self._board_read(
+            board_id, members, retry, plugin_data, card_plugin_data=card_plugin_data)
+        return Read(data, sent_at, response_date, refused, plugin_data_refused, card_refused, card_given)
+
+    def read_board_plugins(self, board_id: str) -> Read:
+        """B10: the Power-Ups enabled on the board, undecoded; ``refused``, with none, on HTTP 400 or 404."""
+        sent_at = time.time()
+        response = self._request("GET", f"/1/boards/{board_id}/plugins", {"filter": "enabled"})
+        if response.status in (400, 404):
+            return Read([], sent_at, response.response_date, refused=True)
+        if response.status != 200 or not isinstance(response.payload, list):
+            raise KankanError(Status.TRELLO_ERROR, f"Trello board Power-Ups: HTTP {response.status}, invalid response",
+                              {"status": response.status})
+        return Read(response.payload, sent_at, response.response_date)
 
     def read_card(self, id_or_short: str, comments: bool = False, retry: bool = True) -> Read:
         """C1; ``comments`` nests the card's comments, up to ``NESTED_COMMENTS_MAX`` and newest first, in ``actions``

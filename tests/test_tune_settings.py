@@ -61,7 +61,7 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     assert all(s.default == "no" and not s.local for s in workflow)
     setting = by_key()["workflow.skip-affected-files-check"]
     assert (setting.default, setting.local, setting.kind) == ("no", False, "bool")
-    assert len(keys) == 17 + 50  # the 17 workflow defaults and the 50 other rows of the table
+    assert len(keys) == 17 + 51  # the 17 workflow defaults and the 51 other rows of the table
 
 
 def test_table_defaults_and_local_markers_are_those_of_the_specification():
@@ -77,7 +77,7 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                 "login_poll_minutes": "2", "login_attempt_minutes": "15",
                 "login_probe_seconds": "20", "poll_seconds": "60", "wait_poll_seconds": "20",
                 "settings_poll_seconds": "20", "fast_poll_seconds": "3", "fast_window_seconds": "60",
-                "turbo_mode": "yes", "turbo_idle_minutes": "30", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
+                "fast_poll_power_up_id": "", "turbo_mode": "yes", "turbo_idle_minutes": "30", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
                 "attachment_max_bytes": "26214400", "list_prefix": "kk:", "add_card_members": "no",
                 "overlap_ignore": "", "overlap_small_bytes": "100", "skip_objections_when": SKIP_DEFAULT,
                 "phase_check_command": "",
@@ -91,7 +91,7 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                      "screen_blocked_minutes", "ready_settle_seconds", "start_failure_threshold", "harness_ready_seconds",
                      "write_quiet_seconds", "tail_lines", "login_poll_minutes", "login_attempt_minutes", "login_probe_seconds",
                      "poll_seconds", "wait_poll_seconds", "settings_poll_seconds", "fast_poll_seconds", "fast_window_seconds",
-                     "turbo_mode", "turbo_idle_minutes", "trello_timeout",
+                     "turbo_mode", "turbo_idle_minutes", "trello_timeout", "fast_poll_power_up_id",
                      "alert_min_interval_minutes", "usage_limits", "usage_reserve_short_minutes",
                      "usage_reserve_week_minutes"}
     assert all(s.description and s.values and "\n" not in s.description for s in tune.SETTINGS)

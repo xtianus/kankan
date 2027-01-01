@@ -1,4 +1,4 @@
-# kankan Trello Power-Up and card-open fast polling — implementation plan (not implemented)
+# kankan Trello Power-Up and card-open fast polling — implementation plan
 
 Implements [trello-power-up functional](../aispecs/trello-power-up_spec_functional.md) and [trello-power-up technical](../aispecs/trello-power-up_spec_technical.md).
 
@@ -115,3 +115,4 @@ Files: `docs/developer-manual.md`, `docs/user-manual.md`, `aiknowledge/trello.md
 - tests/test_static_reads.py
 - tests/test_status.py
 - tests/test_trello.py
+- tests/test_tune_settings.py

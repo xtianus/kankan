@@ -1,4 +1,4 @@
-# kankan Trello Power-Up and card-open fast polling — technical specification (not implemented)
+# kankan Trello Power-Up and card-open fast polling — technical specification
 
 Implements [trello-power-up F§1–§11](trello-power-up_spec_functional.md). Changes [fast-poll T§1–§7](fast-poll_spec_technical.md), [fast-poll-indicator T§2–§4](fast-poll-indicator_spec_technical.md#2-ownership-and-title-updates), [board-reads T§5, T§7](board-reads_spec_technical.md#5-the-board-read), [operations T§2.5, T§6, T§9.1](workflowops_spec_technical.md#25-settings), [agents T§5.2, T§6.1–§6.2, T§8](workflowagents_spec_technical.md#61-process), [turbo-mode T§5.2 and T§9](turbo-mode_spec_technical.md#52-optional-power-up-passive-presence) (the connector keeps turbo mode's board-level `turboActivityAt` signal; `section.html` loses its `presenceProbeAt` probe) and [kanban requirements](kanban_requirements.md) (B3, B10, M13, Power-Up section).
 
@@ -174,7 +174,7 @@ Top-level additions to `fast-poll.json` (loaded/validated in `_load`):
 - `discovered_power_up_id`: `str | None` (latest discovered ID when `fast_poll_power_up_id == ""`, read locally by `plugin_data_wanted()`);
 - `ambiguous_power_up`: `list[str]` (empty unless discovery matched >1 app; surfaced by `diag.status` without Trello calls);
 - `plugins_unsupported_logged`: `bool` (logs `fast_poll_plugins_unsupported` once);
-- `suppressed_presence`: `dict[str, float]` (`card_id -> presence_at_ms` suppressed when a `KANKAN_KINDS` card leaves `kankan`).
+- `suppressed_presence`: `dict[str, float]` (`card_id -> presence_at_ms` suppressed when a `KANKAN_KINDS` card leaves `kankan` or when an expired window’s last stamp is still fresh by server time because of the future-skew clamp).
 
 **Expiry calculation (`_open`):** For each window, `base = max(v for v in (record.get("noticed_at"), record.get("presence_origin")) if v is not None)`. `expires_at = base + duration`. A window is open iff `duration > 0` and `expires_at > now`. Backward compatibility: existing records with `noticed_at` only load seamlessly; legacy records with only `activity_at` are dropped as before.
 

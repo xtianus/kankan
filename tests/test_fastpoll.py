@@ -159,7 +159,7 @@ def test_kankan_account_and_marked_comments_open_nothing(board, fake_trello, clo
     assert fastpoll.windows(board) == []
 
 
-def test_f9_8_other_cards_never_have_a_window(board, fake_trello, clock):
+def test_f9_8_activity_opens_windows_only_on_eligible_cards(board, fake_trello, clock):
     prime(board, clock)
     kankan_list = board.cfg.lists["kankan"]
     other = fake_trello.add_card(board.cfg.lists["analysis"], "a task card")
@@ -169,8 +169,11 @@ def test_f9_8_other_cards_never_have_a_window(board, fake_trello, clock):
     question = fake_trello.add_card(board.cfg.lists["analysis"], "a question")
     fake_trello.state["cards"][question["id"]]["idLabels"].append(board.cfg.labels["question"])
     fake_trello.user_comment(question["id"], "why?")
-    observe(board, clock)
-    assert fastpoll.windows(board) == []
+    done = fake_trello.add_card(board.cfg.lists["done"], "Done")
+    fake_trello.user_comment(done["id"], "hello")
+    clock.offset += board.settings.get("fast_poll_seconds") + 0.1
+    fastpoll.observe(board, board.board.snapshot(LIVE))
+    assert {window.card_id for window in fastpoll.windows(board)} == {other["id"], question["id"]}
 
 
 def test_activity_older_than_the_window_still_opens_a_window_counted_from_noticing(board, fake_trello, clock):
