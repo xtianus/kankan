@@ -323,6 +323,32 @@ def test_an_attached_user_or_a_draft_holds_the_resume_back(project, fake, launch
     assert launcher.tmux.inputs == TYPED
 
 
+@pytest.mark.parametrize("line", ["  attempt 2/3 passed", '  The text "esc to interrupt" is matched.',
+                                  "• It shows Working (0s • esc to interrupt) during a turn."])
+def test_progress_text_in_the_transcript_does_not_block_recovery(launcher, held, line):
+    launcher.tmux.finish("", line)
+    fail_turn(launcher)
+    assert launcher.overload.active and launcher.overload.work_since is None
+    step_until(launcher, lambda: launcher.tmux.inputs == TYPED)
+
+
+@pytest.mark.parametrize("blocked", ["paste", "submit"])
+def test_persistent_guard_refusal_counts_toward_give_up(project, fake, launcher, held, monkeypatch, blocked):
+    original = launcher.tmux.guarded_input
+
+    def guard(*args, **kwargs):
+        step = "paste" if kwargs.get("text") is not None else "submit"
+        return "withheld" if step == blocked else original(*args, **kwargs)
+
+    monkeypatch.setattr(launcher.tmux, "guarded_input", guard)
+    fail_turn(launcher)
+    step_until(launcher, lambda: launcher.overload.reason == "withheld")
+    assert shown(project, launcher)[0]["overload_recovery"]["reason"] == "withheld"
+    step_until(launcher, lambda: has_error(project, fake, held), step=30, limit=200)
+    assert launcher.overload.attempts == overload_resume.ATTEMPTS
+    assert launcher.tmux.inputs == (["resume"] if blocked == "submit" else [])
+
+
 def test_a_screen_the_recovery_does_not_know_is_reported(project, fake, launcher, held):
     """F§7 test 10 (T§7): with the footer gone and an empty composer nothing is typed and the reason is `screen`."""
     fail_turn(launcher)

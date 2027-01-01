@@ -65,6 +65,7 @@ Create the worktree's `.venv` if it is missing. Run `.venv/bin/mypy`, then the t
 - `kankan/diag.py`
 - `kankan/instancestate.py`
 - `kankan/messages.py`
+- `kankan/skills/kankan-workflow/SKILL.md`
 - `kankan/adapters.py`
 - `kankan/adapters_default.json`
 - `kankan/approvalwait.py`
@@ -72,6 +73,7 @@ Create the worktree's `.venv` if it is missing. Run `.venv/bin/mypy`, then the t
 - `kankan/suitewait.py`
 - `kankan/supervisor.py`
 - `kankan/tmux_names.py`
+- `kankan/tmux.py`
 - `kankan/VERSION`
 - `tests/fixtures/screens/*`
 - `tests/launcher_fakes.py`

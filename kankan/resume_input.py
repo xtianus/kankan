@@ -184,7 +184,7 @@ class _Codex(Layout):
     idle_guard = "^ *← for agents"
     RULE = re.compile(r"^─{5,}")
     FOOTER = re.compile(r"^\s*← for agents · \? for shortcuts")
-    WORKING = re.compile(r"^[•◦] .*\([^()]*\besc to interrupt\b[^()]*\)")
+    WORKING = re.compile(r"^[•◦] .*\([^()]*\besc to interrupt\b[^()]*\)\s*$")
 
     def parse(self, text: str) -> Screen:
         rows = plain(text).split("\n")
@@ -194,7 +194,8 @@ class _Codex(Layout):
         top, bottom = rules[-2], rules[-1]
         composer = Composer(top, tuple(rows[top + 1:bottom]))
         idle = len(composer.text) == 1 and any(self.FOOTER.match(row) for row in rows[bottom + 1:])
-        working = any(self.WORKING.match(row) for row in rows[:top])
+        progress = _last(rows[:top])
+        working = progress is not None and self.WORKING.match(rows[progress]) is not None
         return Screen(self, tuple(rows), composer, idle=idle and not working, working=working)
 
     def echoes(self, rows: tuple[str, ...], text: str) -> list[int]:
@@ -258,16 +259,13 @@ def first_row(rows: tuple[str, ...], pattern: str) -> int:
 
 def _literal_row(rows: tuple[str, ...], index: int) -> Optional[tuple[str, int]]:
     row = rows[index].rstrip()
-    if any(char in row for char in ",}#"):
-        return None
     escaped = "".join("\\" + char if char in r".[]\*^$+?(){}|" else char for char in row)
     pattern = "^" + escaped + " *$"
     return (pattern, index + 1) if first_row(rows, pattern) == index + 1 else None
 
 
 def make_step(kind: str, screen: Screen, text: str = PROMPT) -> Step:
-    """``kind`` with what the tmux server must still see: patterns read alike by Python and by POSIX, without the
-    characters ``,``, ``}`` and ``#`` of tmux formats."""
+    """Build the tmux guard with patterns read alike by Python and POSIX regex engines."""
     if kind in ("move", "confirm"):
         assert screen.selected is not None
         # every option: a selection that moved is seen also where the transcript quotes the selected row
@@ -326,6 +324,7 @@ class Typing:
     next_try: float = 0.0
     empty_since: Optional[float] = None
     odd_since: Optional[float] = None
+    withheld_since: Optional[float] = None
 
 
 def _nothing() -> None:
@@ -349,6 +348,7 @@ class Request:
     submitted: Callable[[], None] = field(default=_nothing)
     release: Optional[Callable[[], None]] = None
     validate_paste: Optional[Callable[[Screen], bool]] = None
+    bound_withheld: bool = False
 
 
 def drive(launcher: Launcher, typing: Typing, request: Request) -> None:
@@ -399,6 +399,7 @@ def _untouched(launcher: Launcher, typing: Typing, request: Request) -> bool:
         return False
     if typing.activity != activity:
         typing.activity, typing.phase = activity, "idle"
+        typing.withheld_since = None
     return True
 
 
@@ -440,7 +441,8 @@ def _next(launcher: Launcher, typing: Typing, request: Request, screen: Screen, 
             request.reason("screen")
         return None
     typing.odd_since = None
-    request.reason(None)
+    if typing.withheld_since is None:
+        request.reason(None)
     if kind in ("paste", "release"):
         typing.phase = "idle"
         typing.empty_since = typing.empty_since if typing.empty_since is not None else now
@@ -453,7 +455,10 @@ def _send(launcher: Launcher, typing: Typing, request: Request, step: Step, scre
     """One guarded input. A failure of the guarded command is treated as a sent input: only its visible effect goes on
     from here, and nothing is sent twice. A withheld input reached nothing and is tried again."""
     if not step.valid:
-        request.reason("screen")
+        if step.kind == "submit":
+            request.fail("draft")
+        else:
+            request.reason("screen")
         return
     if step.kind == "release":
         assert request.release is not None
@@ -473,10 +478,17 @@ def _send(launcher: Launcher, typing: Typing, request: Request, step: Step, scre
     launcher.log(request.event, card=request.card, step=step.kind, outcome=outcome,
                  **({} if request.text == PROMPT else {"text": request.text}))
     if outcome == "withheld":
-        typing.next_try = clock.monotonic() + RETRY_SECONDS
+        now = clock.monotonic()
+        typing.withheld_since = typing.withheld_since if typing.withheld_since is not None else now
+        request.reason("withheld")
+        typing.next_try = now + RETRY_SECONDS
         if step.kind == "submit":
             request.withheld()
+        if request.bound_withheld and now - typing.withheld_since >= launcher.confirm_seconds():
+            request.fail("withheld")
         return
+    typing.withheld_since = None
+    request.reason(None)
     typing.phase, typing.since, typing.before = step.kind, clock.monotonic(), screen.selected
     if step.kind == "submit":
         launcher.fresh_agent = False

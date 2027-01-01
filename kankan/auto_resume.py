@@ -462,7 +462,7 @@ def act(launcher: Launcher, cls: Classification) -> None:
     if attempt.hold and pending is not None:
         _release(launcher, record)  # nothing to resume: the suspension is delivered as after any restart
         return
-    if typing.failed == "withdrawn" and parse(launcher).idle:
+    if typing.failed in ("withdrawn", "draft") and parse(launcher).idle:
         typing.failed = None  # the unsubmitted request was cleared from the composer
     if typing.failed == "menu" and parse(launcher).idle:
         typing.failed = None  # the user closed the menu
@@ -545,12 +545,23 @@ def _ask_usage(launcher: Launcher, record: LimitRecovery, cls: Classification) -
         return False
 
     def fail(reason: str) -> None:
+        if usage.phase == "paste" and _user_came(launcher, usage):
+            # its submit key was not sent and the report calls no model: asked anew, once ``drive`` allows a paste again
+            attempt.usage = Typing()
+            return
         usage.failed, usage.phase = reason, "idle"
         launcher.log("auto_resume_stopped", card=record["card"], reason="usage")
     resume_input.drive(launcher, usage, Request(
         text=USAGE, reason=lambda reason: _reason(launcher, record, reason), fail=fail, allowed=lambda: True,
         event="auto_resume_usage_asked", card=record["card"]))
     return True
+
+
+def _user_came(launcher: Launcher, typing: Typing) -> bool:
+    """A user is on the pane, or was since the input sequence began."""
+    assert launcher.pane is not None
+    watch = launcher.tmux.watchers(launcher.pane)
+    return watch is not None and (watch[0] > 0 or watch[1] != typing.activity)
 
 
 def _allowed(launcher: Launcher, cls: Classification, suspension: Optional[bool]) -> bool:

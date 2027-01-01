@@ -391,6 +391,18 @@ def test_guarded_submit_needs_exactly_the_draft(tmux_server, tmp_path, utf8):
     assert pane.received() == b"\r"
 
 
+@pytest.mark.parametrize("character", [",", "#", "}"])
+def test_guarded_input_escapes_format_characters(tmux_server, tmp_path, utf8, character):
+    pane = Recorder(tmux_server, tmp_path, "unknown__codex_draft_suspend_80", "codex")
+    pane.redraw(pane.text.replace("fixture-model default", "fixture" + character + "model"))
+    row = next(i for i, value in enumerate(pane.screen.rows) if "fixture" + character + "model" in value)
+    check = resume_input._literal_row(pane.screen.rows, row)
+    assert check is not None
+    step = resume_input.Step("submit", (check,), pane.position())
+    assert pane.send(step) == "sent"
+    assert pane.received() == b"\r"
+
+
 LINES = {"codex": ("ready__codex_ruled_idle", "unknown__codex_draft_resume", "› resume"),
          "devin": ("ready__devin_ruled_idle", "unknown__devin_draft_resume", "❭ resume")}
 
@@ -494,10 +506,8 @@ def test_guarded_input_sends_nothing_without_the_pane_or_the_server(menu):
 
 
 @pytest.mark.parametrize("arguments", [
-    {"key": "Escape"}, {"key": "C-c"}, {}, {"key": "Down", "text": "resume"},
-    {"key": "Down", "checks": [("a,b", 1)]}, {"key": "Down", "checks": [("a}", 1)]},
-    {"key": "Down", "checks": [("#{pane_id}", 1)]}])
-def test_guarded_input_refuses_forbidden_keys_and_patterns_before_any_tmux_command(monkeypatch, arguments):
+    {"key": "Escape"}, {"key": "C-c"}, {}, {"key": "Down", "text": "resume"}])
+def test_guarded_input_refuses_forbidden_keys_before_any_tmux_command(monkeypatch, arguments):
     tmux = Tmux()
     monkeypatch.setattr(tmux, "run", lambda *args, **kwargs: pytest.fail("a tmux command was run"))
     with pytest.raises(KankanError):

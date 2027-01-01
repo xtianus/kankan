@@ -112,7 +112,8 @@ def observe(launcher: Launcher, cls: Classification) -> None:
         return
     record, now = launcher.overload, clock.monotonic()
     signalled = launcher.take_signal_peek()
-    if cls.state == "working":
+    screen = layout.parse(launcher.last_screen)
+    if screen.working:
         record.worked += now - record.polled if record.polled is not None else 0.0
         record.polled = now
         record.work_since = record.work_since if record.work_since is not None else now
@@ -129,10 +130,9 @@ def observe(launcher: Launcher, cls: Classification) -> None:
     if record.active and suitewait.outstanding(launcher):
         _end(launcher, "test_run")  # asked for since the error, which opens no record over one: the agent waits for it
         return
-    screen = layout.parse(launcher.last_screen)
-    error = message(launcher.adapter, screen) if cls.state in ("ready", "unknown") else None
+    error = message(launcher.adapter, screen)
     if error is None:
-        _without_error(launcher, cls)
+        _without_error(launcher, screen.working)
     elif record.active:
         # an empty input line: the error answers the `resume`; the text still in it: the submit key had no effect
         bound = NEW_ERROR_SECONDS if screen.idle else launcher.confirm_seconds()
@@ -171,12 +171,12 @@ def _told(launcher: Launcher, since: float) -> bool:
     return activity is not None and activity["task_id"] == launcher.held_task["id"] and activity["at"] > since
 
 
-def _without_error(launcher: Launcher, cls: Classification) -> None:
+def _without_error(launcher: Launcher, working: bool) -> None:
     """Something else is the last thing shown: the record rests, and keeps its count until the agent got somewhere."""
     record = launcher.overload
     if record.error is None:
         return
-    if record.typing.phase == "submit" or cls.state == "working":
+    if record.typing.phase == "submit" or working:
         record.went_on = True
     if record.went_on and not record.attempts:
         _end(launcher, "went_on")
@@ -219,7 +219,13 @@ def act(launcher: Launcher) -> None:
         record.attempts += 1
         record.submitted_at = clock.now().timestamp()  # an older command of the agent does not reset the count
         launcher.log("overload_input_failed", card=launcher.held_task["card"], reason=reason)
+        typing = record.typing
         _again(launcher, str(record.error))
+        if reason == "withheld" and typing.phase == "paste":
+            # The guarded submit key did not reach tmux. Keep checking the same draft
+            # after the backoff so a withheld submit can reach the limit too.
+            typing.withheld_since = None
+            record.typing = typing
 
     def submitted() -> None:
         record.attempts += 1
@@ -238,7 +244,7 @@ def act(launcher: Launcher) -> None:
     resume_input.drive(launcher, record.typing, Request(
         text=PROMPT, reason=lambda reason: _reason(launcher, reason), fail=fail, allowed=allowed,
         event="overload_input", card=launcher.held_task["card"], submitted=submitted,
-        validate_paste=lambda screen: message(launcher.adapter, screen) is not None))
+        validate_paste=lambda screen: message(launcher.adapter, screen) is not None, bound_withheld=True))
 
 
 def _reason(launcher: Launcher, reason: Optional[str]) -> None:

@@ -62,6 +62,8 @@ This applies to Codex working on a card, also while it carries out a suspension 
 - During a usage limit it shows the `quota:` lines that Antigravity has today, now also for Codex and Devin. For a suspended card (§3) with a known reset, the line is ``quota: the card was put on `HOLD` or moved, its agent is asked to suspend it after <time>``. When something else holds the request back, or the reset is unknown, the line gives that reason as for `resume`.
 - During a temporary error it shows `overload: resumes by itself after <time>`, or the same `resumes by itself once …` texts when an attached user or a draft holds it back. After the last attempt it shows `overload: gave up after 6 attempts, resume it in its terminal`.
 
+If the terminal refuses guarded input, for example when it is left in tmux copy mode, the status line gives the reason. A persistent refusal counts toward the six attempts after a temporary error.
+
 The user manual describes the recovery once for all harnesses, in place of the section about Antigravity alone.
 
 ## 6. Documentation

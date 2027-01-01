@@ -23,7 +23,7 @@ The wall time the wait began is `Launcher.waiting_since_wall`, set at every entr
 
 With a reason, the launcher logs `resume_not_answer` (`card`, `task`, `reason`), sets `waiting_saw_ready` to false (the next ready screen arms the check again) and `ready_since` to `None`, and changes nothing else: no label cleared, no `RESUMED` comment, state still `waiting_human`, prefix unchanged, cursors and `pending_forward` untouched. Without a reason the existing behaviour stays (labels cleared, `RESUMED` comment, `working`).
 
-A `resume` can reach a waiting agent that kankan never saw limited, typed by hand or by a program that drives the terminal. Both checks therefore work without the instance having been `limited`.
+A `resume` typed by hand can reach a waiting agent that kankan never saw limited. Both checks therefore work without the instance having been `limited`.
 
 Because the instance stays `waiting_human`, the inactivity rule ([agents T§5.10](workflowagents_spec_technical.md#510-inactivity)) does not apply to the resume turn, and comments that arrive meanwhile are delivered by the existing pending-forward path once the screen is ready (F§5 test 9). The resume turn's prompt-cache report updates the expiry as any turn does; the expiry note of the earlier waiting comment is not rewritten.
 

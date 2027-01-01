@@ -392,6 +392,8 @@ No special handling means that an agent that stops with its work unfinished gets
 
 **A card you put on `HOLD` or move during the stall.** If you put the card on `HOLD`, move it, archive it or give it the `question` label while its Codex, Devin or Antigravity agent is stalled, kankan waits for the reset and then asks the agent to give the card back, instead of typing `resume`. The agent commits its work and gives the card back. If you undo the change before the reset, the agent gets `resume`. With an unknown reset, continue the agent in its terminal.
 
+If you withdraw or change a suspension while kankan is typing its request after a limit, clear the unsent request in the terminal if it remains in the input line.
+
 **After a temporary error of the model service** (Codex only). Codex retries by itself when its service is overloaded or the connection breaks. When it gives up, it stops with an error message. kankan then waits 10 minutes and types `resume`, again only while nobody is attached and the input line holds no draft. It tries every 10 minutes, at most 6 times in a row. Then it puts `Error` on the card, with a comment that quotes the error and names the tmux session: type `resume` there to go on. kankan removes the `Error` when the agent works again. The attempts are counted anew when the agent has worked for 10 minutes without such an error, when it has run a kankan command for its card, and after a restart. Meanwhile the instance stays `working`: it gets no reminder, no `Error` for inactivity and no `Resume` label, Codex still takes other cards, and `kankan status` does not show the agent as `stopped`. If you put the card on `HOLD` or move it, the agent is asked at once to give it back. kankan types nothing when the agent had already asked you, reported a problem, handed over a file for approval, answered a question card, asked for a full test run or finished its card before the error.
 
 While kankan is going to resume an agent, `kankan status` shows one of these lines under the instance:
@@ -400,6 +402,7 @@ While kankan is going to resume an agent, `kankan status` shows one of these lin
 |---|---|
 | `quota: resumes by itself after <time>` | Nothing to do. |
 | `quota: resumes by itself once every user detached from its terminal` | kankan types nothing while anyone is attached to the agent's tmux session: detach. |
+| `quota: input was withheld, leave scroll mode or continue it in its terminal` | Leave tmux copy mode if it is active, then detach. |
 | `quota: resumes by itself once the text in its composer is sent or cleared` | Send or clear the draft in the agent's input line. |
 | ``quota: the card was put on `HOLD` or moved, its agent is asked to suspend it after <time>`` | Nothing to do. Removing `HOLD`, or moving the card back, lets the agent get `resume` instead. |
 | `quota: the reset time is unknown, resume it in its terminal or reassign the card when offered` | Type `resume` in the agent's session once the limit has ended, or tick `Reassign to another agent`. kankan resumes the agent itself if it reports a reset later. |
@@ -408,6 +411,7 @@ While kankan is going to resume an agent, `kankan status` shows one of these lin
 | ``quota: it is uncertain whether `resume` was received, continue it in its terminal`` | Check the agent's session and type `resume` if it has not continued. kankan does not send it a second time. |
 | `overload: resumes by itself after <time>` | Nothing to do. |
 | `overload: resumes by itself once every user detached from its terminal` | Detach from the agent's tmux session. |
+| `overload: input was withheld, leave scroll mode or continue it in its terminal` | Leave tmux copy mode if it is active, then detach. |
 | `overload: resumes by itself once the text in its composer is sent or cleared` | Send or clear the draft in the agent's input line. |
 | `overload: its screen is not recognized, resume it in its terminal` | Look at the agent's session and type `resume` there. |
 | `overload: gave up after 6 attempts, resume it in its terminal` | Type `resume` in the agent's session once the service works again. |

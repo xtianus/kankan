@@ -145,6 +145,15 @@ def test_wrapped_suspension_checks_the_footer_when_the_rules_match():
     assert len(step.checks) == 2 + len(screen.composer.text)
 
 
+@pytest.mark.parametrize("character", [",", "#", "}"])
+def test_suspension_guard_accepts_special_characters_in_status(character):
+    text = read("unknown__codex_draft_suspend_80").replace("fixture-model default", "fixture" + character + "model")
+    screen = resume_input.LAYOUTS["codex"].parse(text)
+    step = resume_input.make_step("submit", screen, SUSPEND)
+    assert step.valid
+    assert any(character in pattern and row > 0 for pattern, row in step.checks)
+
+
 def test_devin_wrapped_suspension_checks_the_footer_when_the_rules_match():
     text = read("unknown__devin_draft_resume")
     first, second = SUSPEND.split(" run ", 1)

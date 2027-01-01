@@ -1302,6 +1302,19 @@ def test_a_limit_is_waited_out_and_resumed_once(project, fake, harnessed, wall, 
     assert tmux.pastes == [PROMPT]
 
 
+def test_old_codex_progress_text_does_not_block_quota_recovery(project, fake, harnessed, wall):
+    launcher = harnessed("codex")
+    tmux = launcher.tmux
+
+    def exhaust(launcher):
+        tmux.finish("", "• It shows Working (0s • esc to interrupt) during a turn.")
+        quota(launcher)
+
+    stalled_on(project, fake, launcher, reset=exhaust)
+    wall(3, 18)
+    step_until(launcher, lambda: tmux.inputs == RESUMED["codex"])
+
+
 def test_devins_report_gives_the_reset_when_it_pushes_the_notice_off_the_screen(project, fake, harnessed, wall):
     """auto-resume F§7 tests 2 and 4, as seen in a real pane of 19 rows: the report alone stands for the notice, also
     after a limit that answered the `resume`."""
@@ -1351,6 +1364,47 @@ def test_a_draft_defers_devins_report(project, fake, harnessed):
     tmux.render()
     run_steps(launcher, 30)
     assert tmux.inputs == USAGE
+
+
+@pytest.mark.parametrize("trace", ["attached", "detached-again", "at-the-submit-key"])
+def test_devins_report_is_asked_for_again_after_a_user_came_before_its_submit_key(project, fake, harnessed, trace):
+    """auto-resume F§2: the user left and the input line is empty again: kankan goes on by itself."""
+    launcher = harnessed("devin")
+    tmux = launcher.tmux
+    held(project, fake, launcher, holder_type=TYPES["devin"])
+    quota(launcher)
+    step_until(launcher, lambda: tmux.inputs == USAGE[:1])
+
+    def attach():
+        tmux.before_input = None
+        tmux.clients = 1
+    if trace == "attached":
+        tmux.clients = 1
+    elif trace == "detached-again":
+        tmux.activity = clock.now().timestamp()
+    else:
+        tmux.before_input = attach  # between kankan's last capture and the guard
+    run_steps(launcher, 30)
+    tmux.clients = 0
+    run_steps(launcher, 30)
+    assert tmux.inputs == USAGE[:1] and tmux.draft == "/usage"  # not submitted, and nothing typed behind it
+    tmux.draft = ""
+    tmux.render()
+    run_steps(launcher, 60)
+    assert tmux.inputs == [*USAGE[:1], *USAGE] and state_of(project, launcher).limit_recovery["reset_at"] is not None
+
+
+@pytest.mark.parametrize("harness", ["agy", "codex", "devin"])
+def test_a_guard_that_stays_withheld_shows_why_and_sends_nothing(project, fake, harnessed, wall, monkeypatch, harness):
+    """auto-resume F§5: as on a pane left in copy mode: nothing reaches it, and `status` says that the input is
+    withheld, for Devin already at the question for its report."""
+    launcher = harnessed(harness)
+    tmux = launcher.tmux
+    monkeypatch.setattr(tmux, "guarded_input", lambda *args, **kwargs: "withheld")
+    stalled_on(project, fake, launcher)
+    wall(3, 18)
+    run_steps(launcher, 60)
+    assert tmux.inputs == [] and launcher.state == "limited" and reason(project, launcher) == "withheld"
 
 
 @pytest.mark.parametrize("harness", ["codex", "devin"])

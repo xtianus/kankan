@@ -201,7 +201,7 @@ class Tmux:
         """Paste ``text`` or send ``key``, in the tmux command that checks the pane (agy-quota-resume T§3): alive and
         in its normal mode, no client on it, the session's activity still ``activity``, the first visible row matching
         each regular expression of ``checks`` at its 1-based row (0: no row matches), the cursor at ``cursor``. The
-        expressions are fixed texts without ``,``, ``}`` and ``#``. ``sent``, ``withheld`` when a check fails or the
+        expressions are escaped for the tmux format. ``sent``, ``withheld`` when a check fails or the
         text could not be loaded, or ``uncertain`` when tmux failed after the command was given."""
         if (text is None) == (key is None) or (key or "").lower() in FORBIDDEN_KEYS:
             raise KankanError(Status.INTERNAL_ERROR, "a guarded input is one text or one permitted key")
@@ -210,9 +210,8 @@ class Tmux:
         if cursor is not None:
             conditions.append("#{==:#{cursor_x} #{cursor_y}," + f"{cursor[0]} {cursor[1]}" + "}")
         for pattern, row in checks:
-            if re.search(r"[,}#]", pattern):
-                raise KankanError(Status.INTERNAL_ERROR, f"a guard pattern tmux cannot read: {pattern}")
-            conditions.append("#{==:#{C/r:" + pattern + "}," + str(row) + "}")
+            escaped = pattern.replace("#", "##").replace(",", "#,").replace("}", "#}")
+            conditions.append("#{==:#{C/r:" + escaped + "}," + str(row) + "}")
         guard = conditions[0]
         for condition in conditions[1:]:
             guard = "#{&&:" + guard + "," + condition + "}"
