@@ -161,6 +161,7 @@ class Launcher:
         self.next_keys_poll = 0.0
         self.last_keys_poll = 0.0
         self.next_duties = 0.0
+        self.last_duties = 0.0
         self.next_expiring_note = 0.0
         self.login_check: Optional[login.Check] = None
         self.login_in_until = 0.0
@@ -1107,8 +1108,10 @@ class Launcher:
         window is open, the settings read runs every ``fast_poll_seconds`` (fast-poll T§5). Due title work of the
         fast-poll indicator has its own check, apart from the settings read's interval (fast-poll-indicator T§3)."""
         now = clock.monotonic()
-        if now >= self.next_duties:
-            self.next_duties = now + fastpoll.settings_interval(self.project)
+        interval = fastpoll.settings_interval(self.project)
+        if now >= min(self.next_duties, self.last_duties + interval):
+            self.last_duties = now
+            self.next_duties = now + interval
             try:
                 if not login.dispatcher_alive(self.project.paths):
                     boardsettings.poll(self.project)

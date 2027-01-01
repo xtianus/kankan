@@ -653,3 +653,15 @@ def test_refused_board_plugins_are_asked_again_after_a_day(env, monkeypatch):
     stored["payload"]["checked_at"] -= 86401
     path.write_text(json.dumps(stored))
     assert not reader.board_plugins(LIVE).refused and gets(fake, "/plugins") == 2
+
+
+def test_malformed_power_up_cache_does_not_break_discovery(env):
+    fake, _, reader, board, _ = env
+    fake.add_board_plugin(board["id"], "p1", "kankan", "https://example.com/index.html")
+    reader.board_plugins(LIVE)
+    path = reader.state_dir / "board-cache" / "plugins.json"
+    stored = json.loads(path.read_text())
+    stored["payload"] = {"unsupported": True, "checked_at": float("inf"), "plugins": None}
+    path.write_text(json.dumps(stored))
+    assert [plugin.id for plugin in reader.board_plugins(max_age(60)).plugins] == ["p1"]
+    assert gets(fake, "/plugins") == 2

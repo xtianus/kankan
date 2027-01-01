@@ -404,10 +404,13 @@ class BoardReader:
         return _Fetched([], {key: self.client.read_comments(card_id, after or None)})
 
     # ------------------------------------------------------------------ board view (operations T§6)
+    def card_plugin_data_available(self) -> bool:
+        return self._capable(CARD_PLUGIN_DATA)
+
     def _wants_card_plugin_data(self) -> bool:
         """Whether board reads carry the cards' ``pluginData``: a bound reader asked for it, on a board that has not
         refused it."""
-        return self.wants_plugin_data is not None and self._capable(CARD_PLUGIN_DATA) and self.wants_plugin_data()
+        return self.wants_plugin_data is not None and self.card_plugin_data_available() and self.wants_plugin_data()
 
     def _fetch_board(self, members_only: bool = False) -> _Fetched:
         """B3, with the memberships and the cards' members while the board allows it, and ``pluginData=true`` while
@@ -459,17 +462,27 @@ class BoardReader:
         sent_at = time.time()
         stored = self._load("plugins")
         kept = stored.payload if stored is not None else None
-        if isinstance(kept, dict) and kept.get("unsupported") \
-                and sent_at - kept.get("checked_at", 0) < UNSUPPORTED_RETRY:
-            return Read(kept, sent_at)
+        checked_at = kept.get("checked_at") if isinstance(kept, dict) else None
+        if (isinstance(kept, dict) and kept.get("unsupported") is True
+                and isinstance(checked_at, (int, float)) and not isinstance(checked_at, bool)
+                and 0 <= checked_at <= sent_at and sent_at - checked_at < UNSUPPORTED_RETRY):
+            return Read({"unsupported": True, "checked_at": checked_at, "plugins": []}, sent_at)
         read = self.client.read_board_plugins(self._bound_board_id)
         return Read({"unsupported": read.refused, "checked_at": sent_at, "plugins": read.payload}, read.sent_at,
                     read.response_date)
 
     def board_plugins(self, fresh: Freshness) -> PluginsRead:
         """The Power-Ups enabled on the board; ``refused`` when Trello does not give them."""
+        def cached(not_before: float) -> Optional[Dict[str, Read]]:
+            found = self._cached_units(["plugins"], not_before)
+            payload = found["plugins"].payload if found else None
+            if isinstance(payload, dict) and isinstance(payload.get("plugins"), list) \
+                    and isinstance(payload.get("unsupported"), bool):
+                return found
+            return None
+
         unit = self._read_units(["plugins"], _fresh(fresh), "plugins",
-                                lambda: _Fetched([("plugins", self._fetch_plugins())]))["plugins"].payload
+                                lambda: _Fetched([("plugins", self._fetch_plugins())]), cached)["plugins"].payload
         return PluginsRead([_board_plugin(entry) for entry in unit["plugins"] if isinstance(entry, dict)],
                            bool(unit["unsupported"]))
 

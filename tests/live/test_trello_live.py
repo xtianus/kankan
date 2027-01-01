@@ -544,7 +544,9 @@ def test_live_board_card_plugin_data_and_plugins(live_board):
     assert not board_read.plugin_data_refused
     assert not board_read.card_plugin_data_refused
     assert board_read.card_plugin_data
-    snap = decode_snapshot(board_read.payload, board_read.response_date, board["id"], board_read.sent_at)
+    snap = decode_snapshot(board_read.payload, board_read.response_date, board["id"], board_read.sent_at,
+                           board_read.card_plugin_data)
+    assert snap.has_card_plugin_data
     assert snap.sent_at == board_read.sent_at
     assert isinstance(snap.plugin_data, list)
     assert all(isinstance(entry, dict) for entry in snap.plugin_data)

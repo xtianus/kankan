@@ -39,7 +39,7 @@ ALL_KINDS = (*KANKAN_KINDS, WORKFLOW)
 CANONICAL_CONNECTOR_URL = "https://xtianus.github.io/kankan/power-up/index.html"
 PRESENCE_KEY = "presenceAt"
 MAX_FUTURE_SKEW_SECONDS = 30
-_plugins_failing: set[Path] = set()
+_plugins_retry_at: dict[Path, float] = {}
 
 UNSUPPORTED_RETRY = 24 * 3600  # a refused activity read is tried again after a day (fast-poll T§2)
 ACTIVITY_TYPES = ("commentCard", "updateCheckItemStateOnCard")
@@ -167,15 +167,12 @@ def windows(project: Project) -> list[Window]:
 def _opening_id(record: dict[str, Any]) -> str:
     """The record's opening identifier; a record of an earlier version has one derived from ``noticed_at``, stored
     before that time is first extended."""
-    return str(record.get("opening_id") or f"legacy-{record['noticed_at']}")
+    return str(record.get("opening_id") or f"legacy-{record.get('noticed_at') or record.get('presence_origin')}")
 
 
 def open_openings(project: Project, now: Optional[float] = None) -> dict[str, str]:
     """The opening identifier of each open window, by card ID."""
-    state = _load(project)
-    current = time.time() if now is None else now
-    return {w.card_id: _opening_id(state["windows"][w.card_id])
-            for w in _open(state, _duration(project), current)}
+    return {card_id: metadata[0] for card_id, metadata in open_windows_meta(project, now).items()}
 
 
 def open_windows_meta(project: Project, now: Optional[float] = None) -> dict[str, tuple[str, str]]:
@@ -246,15 +243,16 @@ def _workflow_list_ids(project: Project) -> set[str]:
 
 
 def classify_card(project: Project, card: Card, *, journal: JournalView, judged_ids: set[str],
-                  control_ids: set[str], archived_lists: Iterable[str]) -> Optional[tuple[str, str]]:
+                  control_ids: set[str], control_names: set[str], archived_lists: Iterable[str]) -> Optional[tuple[str, str]]:
     from kankan import boardconfig, fastpoll_titles
     if card.closed or card.board_id != project.cfg.board_id or card.list_id in archived_lists:
         return None
+    name = fastpoll_titles.effective_name(card, journal)
+    is_control = card.id in control_ids or name in control_names
     if card.list_id == project.cfg.lists["kankan"]:
-        name = fastpoll_titles.effective_name(card, journal)
         if name in (boardconfig.ALERTS_TITLE, boardconfig.INSTRUCTIONS_TITLE):
             return None
-        if card.id in control_ids:
+        if is_control:
             return CONTROL, name
         if name.strip() in boardconfig.BY_TITLE or card.id in judged_ids:
             return SETTINGS, name
@@ -262,7 +260,7 @@ def classify_card(project: Project, card: Card, *, journal: JournalView, judged_
             return GLOBAL_COMMANDS, name
         if name == boardconfig.LOGIN_TITLE:
             return LOGIN, name
-    elif card.list_id in _workflow_list_ids(project) and card.id not in control_ids:
+    elif card.list_id in _workflow_list_ids(project) and not is_control:
         return WORKFLOW, fastpoll_titles.effective_title(project, card, journal)
     return None
 
@@ -273,11 +271,14 @@ def _watched(project: Project, cards: Iterable[Card], *,
     journal = fastpoll_titles.view(project)
     judged = {str(record["card_id"]) for record in boardsettings.load(project).settings.values()
               if isinstance(record, dict) and record.get("card_id")}
-    control = set(controlcards.load(project.paths)["cards"].values())
+    control = controlcards.load(project.paths)["cards"]
+    control_ids = set(control.values())
+    control_names = {controlcards.title(branch) for branch in control}
     result = {}
     for card in cards:
         classification = classify_card(project, card, journal=journal, judged_ids=judged,
-                                       control_ids=control, archived_lists=archived_lists)
+                                       control_ids=control_ids, control_names=control_names,
+                                       archived_lists=archived_lists)
         if classification is not None:
             result[card.id] = classification
     return result
@@ -352,17 +353,23 @@ def resolve_power_up(project: Project) -> PowerUpResolution:
     if raw:
         return PowerUpResolution(plugin_id=raw)
     path = _path(project)
+    interval = turbo.poll_interval(project, "poll_seconds")
+    now = time.time()
+    state = _load(project)
+    previous = state["discovered_power_up_id"]
+    fallback = PowerUpResolution(previous, previous, tuple(state["ambiguous_power_up"]))
+    if now < _plugins_retry_at.get(path, 0):
+        return fallback
     try:
-        read = project.board.board_plugins(max_age(turbo.poll_interval(project, "poll_seconds")))
+        read = project.board.board_plugins(max_age(interval))
     except KankanError as err:
         if err.status not in TRANSIENT:
             raise
-        if path not in _plugins_failing:
+        if path not in _plugins_retry_at:
             project.log("fast_poll_plugins_failed", error=err.message)
-            _plugins_failing.add(path)
-        previous = _load(project)["discovered_power_up_id"]
-        return PowerUpResolution(previous, previous)
-    _plugins_failing.discard(path)
+        _plugins_retry_at[path] = now + interval
+        return fallback
+    _plugins_retry_at.pop(path, None)
     if read.refused:
         return PowerUpResolution(unsupported=True)
     plugin_id, ambiguous = match_kankan_plugin(read.plugins)
@@ -453,18 +460,23 @@ def observe(project: Project, cards_or_snapshot: Iterable[Card] | Snapshot, *,
     from kankan import fastpoll_titles
     snap = cards_or_snapshot if isinstance(cards_or_snapshot, Snapshot) else None
     duration = _duration(project)
-    previous = _load(project)["discovered_power_up_id"]
+    state = _load(project)
+    previous = state["discovered_power_up_id"]
+    backed_off = state["backoff_until"] is not None and time.time() < state["backoff_until"]
     # Iterable callers supply card data directly and do not initiate discovery.
-    resolution = (resolve_power_up(project) if snap is not None
-                  else PowerUpResolution(active_power_up_id(project), previous))
-    if (snap is not None and not snap.has_card_plugin_data and resolution.discovered_id
-            and resolution.discovered_id != previous):
+    if snap is not None and not backed_off:
+        resolution = resolve_power_up(project)
+    else:
+        resolution = PowerUpResolution(active_power_up_id(project), previous, tuple(state["ambiguous_power_up"]))
+    if (snap is not None and not backed_off and not snap.has_card_plugin_data
+            and resolution.discovered_id and resolution.discovered_id != previous):
         with _lock(project):
             state = _load(project)
             state["discovered_power_up_id"] = resolution.discovered_id
             _save(project, state)
         try:
-            snap = project.board.snapshot(LIVE)
+            if project.board.card_plugin_data_available():
+                snap = project.board.snapshot(LIVE)
         except KankanError as err:
             if err.status not in TRANSIENT:
                 raise
@@ -483,15 +495,17 @@ def observe(project: Project, cards_or_snapshot: Iterable[Card] | Snapshot, *,
     watched = _watched(project, observed, archived_lists=archived)
     reference = response_date.timestamp() if response_date is not None else read_at
     timestamps = {card.id: extract_presence_ms(card, resolution.plugin_id) for card in observed}
-    cursor = _observe_presence(project, watched, timestamps, resolution, duration, now, read_at, reference)
+    have_presence_data = resolution.plugin_id is not None and (snap is None or snap.has_card_plugin_data)
+    cursor = _observe_presence(project, watched, timestamps, resolution, duration, now, read_at, reference,
+                               have_presence_data=have_presence_data)
     if cursor is not None:
-        _observe_activity(project, watched, duration, cursor)
+        _observe_activity(project, watched, cursor)
     fastpoll_titles.reconcile(project, observed, archived_lists=archived)
 
 
 def _observe_presence(project: Project, watched: dict[str, tuple[str, str]], timestamps: dict[str, Optional[float]],
                       resolution: PowerUpResolution, duration: int, now: float, read_at: float,
-                      reference: float) -> Optional[str]:
+                      reference: float, *, have_presence_data: bool) -> Optional[str]:
     with _lock(project):
         state = _load(project)
         before = json.dumps(state)
@@ -517,7 +531,8 @@ def _observe_presence(project: Project, watched: dict[str, tuple[str, str]], tim
         backoff = state["backoff_until"] is not None and now < state["backoff_until"]
         for card in suppressed.copy():
             stamp = timestamps.get(card)
-            if card not in watched or stamp is None or reference - stamp / 1000 >= duration:
+            if card not in watched or (have_presence_data
+                                       and (stamp is None or reference - stamp / 1000 >= duration)):
                 suppressed.pop(card)
         if not backoff:
             for card, (kind, name) in watched.items():
@@ -550,7 +565,7 @@ def _observe_presence(project: Project, watched: dict[str, tuple[str, str]], tim
         return cursor
 
 
-def _observe_activity(project: Project, watched: dict[str, tuple[str, str]], duration: int, cursor: str) -> None:
+def _observe_activity(project: Project, watched: dict[str, tuple[str, str]], cursor: str) -> None:
     try:
         read = project.board.board_activity(cursor or None, 1000 if cursor else 1)  # the first read only places the cursor
         read_at = time.time()
@@ -576,6 +591,10 @@ def _observe_activity(project: Project, watched: dict[str, tuple[str, str]], dur
             # the first read only places the cursor: history never opens a window
             state["cursor"] = newest or (read.response_date.strftime("%Y-%m-%dT%H:%M:%S.000Z")
                                          if read.response_date is not None else "")
+            _save(project, state)
+            return
+        duration = _duration(project)
+        if duration <= 0:
             _save(project, state)
             return
         server_now = read.response_date

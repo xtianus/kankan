@@ -1087,3 +1087,11 @@ def test_antigravity_group_usage_lines(project, monkeypatch, agent_path, tmp_pat
     reading = usage.read(adapter)
     usage._store(usage.cache_key(adapter), {**reading, "at": clock.now().timestamp() - 65})
     assert usage_lines(project) == expected
+
+
+def test_reports_ambiguous_power_up_ids(project):
+    atomic_write_json(project.paths.kankan_dir / "fast-poll.json",
+                      {"windows": {}, "ambiguous_power_up": ["app2", "app1"]})
+    data = diag.status(project)
+    assert data["fast_poll_power_up_ambiguous"] == ["app1", "app2"]
+    assert "Multiple kankan Power-Ups match (app1, app2). Select one with fast_poll_power_up_id." in diag.status_text(data)

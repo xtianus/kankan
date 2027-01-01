@@ -155,7 +155,7 @@ class Snapshot:
     labels: Dict[str, Label] = field(default_factory=dict)
     response_date: Optional[datetime] = None
     plugin_data: List[Dict[str, Any]] = field(default_factory=list)  # the board's own entries, not the cards'
-    sent_at: Optional[float] = None  # local time just before the board read was sent
+    sent_at: Optional[float] = field(default=None, compare=False)  # local send time of the board read
     has_card_plugin_data: bool = False  # the board read asked for ``card_pluginData`` and was given it
 
 

@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from kankan import fastpoll, fastpoll_titles as titles
+from kankan import boardsettings, fastpoll, fastpoll_titles as titles
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
 from tests.helpers import bind_project
@@ -15,7 +15,12 @@ def setup_titles(git_repo, fake_trello, monkeypatch):
     project = bind_project(git_repo, fake_trello, monkeypatch)
     card = fake_trello.add_card(project.cfg.lists["kankan"], "Review Agents")
     openings = {card["id"]: "opening-1"}
-    monkeypatch.setattr(fastpoll, "open_openings", lambda project, now=None: dict(openings))
+    state = boardsettings.load(project)
+    state.settings["review"] = {"card_id": card["id"]}
+    boardsettings._save(project, state)
+    monkeypatch.setattr(fastpoll, "open_windows_meta",
+                        lambda project, now=None: {card_id: (opening, fastpoll.SETTINGS)
+                                                   for card_id, opening in openings.items()})
     return project, fake_trello, card, openings
 
 
@@ -174,7 +179,7 @@ def test_stale_prefix_repair_preserves_owned_fire(setup_titles):
 def test_cleanup_ineligible_or_deleted_card(setup_titles, monkeypatch, disposition):
     project, fake, card, openings = setup_titles
     titles.reconcile(project)
-    monkeypatch.setattr(fastpoll, "drop_window", lambda project, card_id, why: openings.pop(card_id, None))
+    monkeypatch.setattr(fastpoll, "drop_window", lambda project, card_id, why, **kwargs: openings.pop(card_id, None))
     if disposition == "moved":
         card["idList"] = project.cfg.lists["analysis"]
     elif disposition == "archived":
@@ -301,7 +306,7 @@ def test_lost_add_response_with_user_edit_keeping_fire_does_not_add_second_fire(
 
 def test_confirmed_deletion_removes_entire_journal_entry(setup_titles, monkeypatch):
     project, fake, card, openings = setup_titles
-    monkeypatch.setattr(fastpoll, "drop_window", lambda project, card_id, why: openings.pop(card_id, None))
+    monkeypatch.setattr(fastpoll, "drop_window", lambda project, card_id, why, **kwargs: openings.pop(card_id, None))
     titles._update_entry(project, card["id"], lambda entry: entry.update(
         ack={"mark": 1.0}, recent_removal={"decorated": "🔥 Review Agents", "mark": 1.0},
         suppressed_opening_id="opening-1"))
@@ -385,7 +390,7 @@ def test_prune_preserves_suppression_from_window_opened_mid_reconcile(setup_titl
     project, _, card, openings = setup_titles
     new_card = "new-card"
 
-    def reconcile_one(project, card_id, *, force=False):
+    def reconcile_one(project, card_id, *, force=False, archived_lists=None, observed=None):
         openings[new_card] = "new-opening"
         titles._update_entry(project, new_card, lambda entry: entry.update(suppressed_opening_id="new-opening"))
 

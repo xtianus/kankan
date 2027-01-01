@@ -713,9 +713,11 @@ def test_user_fire_and_owned_fast_poll_fire_composition(project, fake, leases, m
     removed beneath it when no longer qualifying."""
     busy_card(project, fake, leases, "impl", "Busy")
     user_fire = add(project, fake, "impl", FIRE + "UserFire")
-    owned = fake.add_card(project.cfg.lists["kankan"], "Setting")
+    owned = fake.add_card(project.cfg.lists["analysis"], "Setting")
     openings = {owned["id"]: "opening-1"}
-    monkeypatch.setattr(fastpoll, "open_openings", lambda project, now=None: dict(openings))
+    monkeypatch.setattr(fastpoll, "open_windows_meta",
+                        lambda project, now=None: {card_id: (opening, fastpoll.WORKFLOW)
+                                                   for card_id, opening in openings.items()})
     fastpoll_titles.reconcile(project)
     assert name_of(fake, owned["id"]) == FIRE + "Setting"
     fake.user_move(owned["id"], project.cfg.lists["impl"])

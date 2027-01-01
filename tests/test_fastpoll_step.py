@@ -285,16 +285,19 @@ def test_launcher_fallback_duties_use_the_fast_interval_during_a_settings_window
     seen = []
     monkeypatch.setattr(login, "dispatcher_alive", lambda paths: False)
     monkeypatch.setattr(boardsettings, "poll", lambda project, interval=None: seen.append(interval))
-    stub = types.SimpleNamespace(project=project, next_duties=0.0, pane=None, tmux=None, coordinator=None,
+    stub = types.SimpleNamespace(project=project, next_duties=0.0, last_duties=0.0, pane=None, tmux=None, coordinator=None,
                                  setting=project.settings.get, log=lambda *a, **k: None)
-    monkeypatch.setattr(launcher.clock, "monotonic", lambda: 100.0)
+    now = [100.0]
+    normal = project.settings.get("settings_poll_seconds")
+    monkeypatch.setattr(launcher.clock, "monotonic", lambda: now[0])
+    monkeypatch.setattr(fastpoll, "settings_interval", lambda project: normal)
+    launcher.Launcher.fallback_duties(stub)  # type: ignore[arg-type]
+    assert stub.next_duties == 100.0 + normal
     monkeypatch.setattr(fastpoll, "settings_interval", lambda project: FAST)
+    now[0] += FAST
     launcher.Launcher.fallback_duties(stub)  # type: ignore[arg-type]
-    assert stub.next_duties == 100.0 + FAST
-    monkeypatch.setattr(fastpoll, "settings_interval", lambda project: project.settings.get("settings_poll_seconds"))
-    stub.next_duties = 0.0
-    launcher.Launcher.fallback_duties(stub)  # type: ignore[arg-type]
-    assert stub.next_duties == 100.0 + project.settings.get("settings_poll_seconds")
+    assert stub.next_duties == now[0] + FAST
+    assert len(seen) == 2
 
 
 # ------------------------------------------------------------ the title indicator (fast-poll-indicator F§3, T§5)
@@ -320,7 +323,7 @@ def title_pass(path, project, monkeypatch):
         return
     monkeypatch.setattr(login, "dispatcher_alive", lambda paths: False)
     monkeypatch.setattr(boardsettings, "poll", lambda project, interval=None: None)
-    stub = types.SimpleNamespace(project=project, next_duties=0.0, pane=None, tmux=None, coordinator=None,
+    stub = types.SimpleNamespace(project=project, next_duties=0.0, last_duties=0.0, pane=None, tmux=None, coordinator=None,
                                  setting=project.settings.get, log=lambda *a, **k: None)
     launcher.Launcher.fallback_duties(stub)  # type: ignore[arg-type]
 

@@ -109,6 +109,7 @@ Files: `docs/developer-manual.md`, `docs/user-manual.md`, `aiknowledge/trello.md
 - tests/test_fastpoll.py
 - tests/test_fastpoll_step.py
 - tests/test_fastpoll_titles.py
+- tests/test_inspector_dispatch.py
 - tests/test_login.py
 - tests/test_powerup_js.py
 - tests/test_powerup_presence.py
@@ -116,3 +117,4 @@ Files: `docs/developer-manual.md`, `docs/user-manual.md`, `aiknowledge/trello.md
 - tests/test_status.py
 - tests/test_trello.py
 - tests/test_tune_settings.py
+- tests/test_waiting_prefix.py

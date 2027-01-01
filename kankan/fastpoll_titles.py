@@ -12,7 +12,7 @@ from kankan.boardconfig import activity
 from kankan.errors import KankanError, Status
 from kankan.trello import Card
 
-from kankan import prefix
+from kankan import prefix, turbo
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
 
 if TYPE_CHECKING:
@@ -389,11 +389,18 @@ def _reconcile_one(project: Project, card_id: str, *, force: bool = False,
         try:
             fresh = project.board.card(card_id, LIVE)
             archived = archived_lists or set()
-            if fresh is not None and card_id in metadata and (archived_lists is None
-                    or observed is None or observed.list_id != fresh.list_id):
-                info = project.board.list_info(fresh.list_id, max_age(project.settings.get("poll_seconds")))
-                if info is not None and info.closed:
-                    archived = archived | {info.id}
+            if fresh is not None and fresh.board_id == project.cfg.board_id and card_id in metadata:
+                kind = metadata[card_id][1]
+                leaving_kankan = kind in fastpoll.KANKAN_KINDS and fresh.list_id != project.cfg.lists["kankan"]
+                current_list_seen = observed is not None and observed.list_id == fresh.list_id
+                if archived_lists is None or not current_list_seen:
+                    fresh_presence = leaving_kankan and not current_list_seen and fastpoll.plugin_data_wanted(project)
+                    freshness = LIVE if fresh_presence else max_age(turbo.poll_interval(project, "poll_seconds"))
+                    snapshot = project.board.snapshot(freshness)
+                    info = snapshot.lists.get(fresh.list_id)
+                    if info is not None and info.closed:
+                        archived = archived | {info.id}
+                    observed = snapshot.cards.get(card_id, observed)
         except KankanError as err:
             if not _is_retryable_error(err):
                 raise

@@ -98,7 +98,7 @@ function createEnv(initialStorage, startNow, options = {}) {
         const calls = { set: [], canWrite: [], signed: [] };
         const t = {
             getContext() {
-                return boardId === undefined ? {} : { board: boardId };
+                return boardId === undefined ? {} : { board: boardId, card: extra.card };
             },
             signUrl(path) {
                 calls.signed.push(path);
@@ -138,6 +138,10 @@ function createEnv(initialStorage, startNow, options = {}) {
     };
 }
 
+function turboStorage(storage) {
+    return Object.fromEntries([...storage].filter(([key]) => key.startsWith('kankan.turboActivitySentAt:')));
+}
+
 async function run() {
     let result;
     if (scenario === 'capabilities') {
@@ -155,7 +159,7 @@ async function run() {
             canWriteCalls: calls.canWrite,
             signed: calls.signed,
             timers: env.timers,
-            storage: Object.fromEntries(env.storage),
+            storage: turboStorage(env.storage),
         };
     } else if (scenario === 'card_open_writes_and_missing_helpers') {
         const env = createEnv(null, 200000);
@@ -169,7 +173,7 @@ async function run() {
         result = {
             section,
             setCalls: calls.set,
-            storage: Object.fromEntries(env.storage),
+            storage: turboStorage(env.storage),
             timers: env.timers,
         };
     } else if (scenario === 'throttle_memory_and_boards') {
@@ -221,7 +225,7 @@ async function run() {
             secondSet: second.calls.set,
             otherSet: other.calls.set,
             thirdSet: third.calls.set,
-            storage: Object.fromEntries(sharedStorage),
+            storage: turboStorage(sharedStorage),
         };
     } else if (scenario === 'inflight_race') {
         const env = createEnv(null, 800000);
@@ -274,7 +278,7 @@ async function run() {
             roSet: ro.calls.set,
             rwCanWrite: rw.calls.canWrite,
             rwSet: rw.calls.set,
-            storage: Object.fromEntries(env.storage),
+            storage: turboStorage(env.storage),
         };
     } else if (scenario === 'swallows_errors_and_clears_inflight') {
         const env = createEnv(null, 1200000);
@@ -298,13 +302,13 @@ async function run() {
         caps['card-back-section'](rejectSet.t);
         await flush();
 
-        const storageAfterRejectSet = Object.fromEntries(env.storage);
+        const storageAfterRejectSet = turboStorage(env.storage);
 
         const immediateRetry = env.makeT('board-err');
         caps['board-buttons'](immediateRetry.t);
         await flush();
 
-        const storageAfterRetry = Object.fromEntries(env.storage);
+        const storageAfterRetry = turboStorage(env.storage);
 
         env.advance(10000);
         const throttledRetry = env.makeT('board-err');
@@ -338,7 +342,7 @@ async function run() {
         const afterMemJump = env1.makeT('board-clock');
         caps1['card-back-section'](afterMemJump.t);
         await flush();
-        const storageAfterMemJump = Object.fromEntries(sharedStorage);
+        const storageAfterMemJump = turboStorage(sharedStorage);
 
         env1.advance(10000);
         const throttledAfterJump = env1.makeT('board-clock');
@@ -350,7 +354,7 @@ async function run() {
         const afterStorageJump = env2.makeT('board-clock');
         caps2['board-buttons'](afterStorageJump.t);
         await flush();
-        const storageAfterStorageJump = Object.fromEntries(sharedStorage);
+        const storageAfterStorageJump = turboStorage(sharedStorage);
 
         env2.advance(29999);
         const stillThrottled = env2.makeT('board-clock');
@@ -385,6 +389,29 @@ async function run() {
             timers: env.timers,
             setCount: actor.calls.set.length,
         };
+    } else if (scenario === 'presenceRedraw') {
+        const env = createEnv(null, 100000);
+        const open = env.getCapabilities()['card-back-section'];
+        const buttons = env.getCapabilities()['board-buttons'];
+        const actor = env.makeT('board-a', { card: 'card-a' });
+        buttons(actor.t);
+        open(actor.t);
+        await flush();
+        for (let count = 0; count < 4; count++) {
+            env.advance(16000);
+            buttons(actor.t);
+            open(actor.t);
+            await flush();
+        }
+        const redrawWrites = actor.calls.set.length;
+        env.advance(45000);
+        open(actor.t);
+        await flush();
+        const anotherTab = createEnv(null, env.getNow());
+        const secondActor = anotherTab.makeT('board-a', { card: 'card-a' });
+        anotherTab.getCapabilities()['card-back-section'](secondActor.t);
+        await flush();
+        result = { redrawWrites, writesAfterReopen: actor.calls.set.length, secondTabWrites: secondActor.calls.set.length };
     } else {
         throw new Error(`Unknown scenario: ${scenario}`);
     }
@@ -577,6 +604,10 @@ def test_registers_no_periodic_timer() -> None:
     assert "setInterval" not in CONNECTOR_JS.read_text(encoding="utf-8")
 
 
+def test_presence_redraws_do_not_keep_turbo_awake() -> None:
+    assert _run_scenario("presenceRedraw") == {"redrawWrites": 1, "writesAfterReopen": 2, "secondTabWrites": 1}
+
+
 def test_section_loads_presence_controller() -> None:
     html = SECTION_HTML.read_text(encoding="utf-8")
     assert 'src="./presence.js"' in html
@@ -764,6 +795,17 @@ function fixture(opts = {}) {
     await flush();
     assert.equal(skew.shared.get('b/c'), 115000);
     skewView.dispose();
+
+    const remount = fixture();
+    for (let i = 0; i < 4; i++) {
+        remount.shared.set('b/c', 9000000 + i * 5000);
+        const view = create(remount.options());
+        await flush();
+        view.dispose();
+        remount.advance(5000);
+    }
+    assert.equal(remount.writes.length, 1);
+    assert.equal(remount.writes[0][1], 115000);
 
     const fail = fixture();
     fail.setReject(true);

@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from kankan import gitutil
+from kankan import gitutil, prefix
 from kankan.boardreader import LIVE, BoardReader
 from kankan.refstore import card_ref, instance_ref
 from kankan import (analysis, boardconfig, boardsettings, checklists, clock, dispatcher, dispatcherstate, globalcommands,
@@ -904,7 +904,7 @@ def both_types(project):
 
 def tick_command(fake, project, name, ticked=True):
     """The user's tick of an item of the `Global Commands` card."""
-    card_id = next(c["id"] for c in fake.state["cards"].values() if c["name"] == boardconfig.GLOBAL_TITLE)
+    card_id = next(c["id"] for c in fake.state["cards"].values() if c["name"].removeprefix(prefix.FAST_POLL) == boardconfig.GLOBAL_TITLE)
     item = next(item for c in fake.state["checklists"].values() if c["idCard"] == card_id and c["name"] == "Commands"
                 for item in c["checkItems"] if item["name"] == name)
     fake.user_tick_check_item(card_id, item["id"], ticked)
@@ -1054,7 +1054,7 @@ def test_one_comment_for_a_reserved_wait_over_cycles_and_a_restart_until_the_ite
     for _ in range(3):
         run(project)  # each takes the dispatcher's lease anew, as a restart does
     [comment] = reserve_comments(fake, raw)
-    commands = next(c for c in fake.state["cards"].values() if c["name"] == boardconfig.GLOBAL_TITLE)
+    commands = next(c for c in fake.state["cards"].values() if c["name"].removeprefix(prefix.FAST_POLL) == boardconfig.GLOBAL_TITLE)
     assert f"- `claude`: reserved above 80%, 5h 85% used; takes new cards again from " \
         f"{messages.local_time(reset - 1800)}" in comment
     assert f"[Global Commands](https://trello.com/c/{commands['shortLink']})" in comment
@@ -1240,7 +1240,7 @@ def test_a_reading_too_old_leaves_the_item_ticked_and_the_harness_free(project, 
     run(project)
     reading(project, "claude", age=usage.KEEP_SECONDS + 60)
     assert assigned_cards(run(project)) == [raw["id"]]
-    commands = next(c for c in fake.state["cards"].values() if c["name"] == boardconfig.GLOBAL_TITLE)
+    commands = next(c for c in fake.state["cards"].values() if c["name"].removeprefix(prefix.FAST_POLL) == boardconfig.GLOBAL_TITLE)
     assert items(fake, commands["id"], "Commands")[reserve_item("claude")] is True
 
 

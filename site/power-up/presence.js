@@ -14,6 +14,7 @@
 		let readonly = false;
 		let inFlight = false;
 		let pendingSync = false;
+		let pendingForce = false;
 		let timer = null;
 		let key = null;
 		try {
@@ -24,14 +25,14 @@
 			}
 		} catch (_error) {}
 
-		function read() {
-			try { return key && storage ? storage.getItem(key) : null; } catch (_error) { return null; }
+		function read(suffix = '') {
+			try { return key && storage ? storage.getItem(key + suffix) : null; } catch (_error) { return null; }
 		}
-		function write(value) {
+		function write(value, suffix = '') {
 			try {
 				if (key && storage) {
-					if (value === null) storage.removeItem(key);
-					else storage.setItem(key, value);
+					if (value === null) storage.removeItem(key + suffix);
+					else storage.setItem(key + suffix, value);
 				}
 			} catch (_error) {}
 		}
@@ -56,6 +57,7 @@
 			}
 			if (inFlight) {
 				pendingSync = true;
+				pendingForce = pendingForce || force;
 				return;
 			}
 			inFlight = true;
@@ -77,11 +79,22 @@
 					if (typeof value === 'number' && Number.isFinite(value) && value > 0) remote = value;
 				} catch (_error) {}
 				if (disposed || hidden()) return;
+				const retryKey = ':skew-retry';
+				const storedRetry = read(retryKey);
 				if (!force && remote > current + SKEW) {
-					onStatus('active');
-					schedule(INTERVAL, true);
-					return;
+					let retryAt = Number(storedRetry);
+					if (!(retryAt > 0 && retryAt <= current + INTERVAL)) {
+						retryAt = current + INTERVAL;
+						write(String(retryAt), retryKey);
+					}
+					if (retryAt > current) {
+						onStatus('active');
+						schedule(retryAt - current, true);
+						return;
+					}
+					force = true;
 				}
+				if (storedRetry !== null) write(null, retryKey);
 				const latest = force ? local : Math.max(local, remote);
 				if (latest > 0 && current - latest < INTERVAL) {
 					onStatus('active');
@@ -121,9 +134,12 @@
 				}
 			} finally {
 				inFlight = false;
-				if (pendingSync && !disposed && !readonly && !hidden()) {
-					pendingSync = false;
-					void sync();
+				const follow = pendingSync;
+				const followForce = pendingForce;
+				pendingSync = false;
+				pendingForce = false;
+				if (follow && !disposed && !readonly && !hidden()) {
+					void sync({ force: followForce });
 				}
 			}
 		}
