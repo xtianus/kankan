@@ -30,6 +30,7 @@ Prepare the implementation worktree's own environment via [developer manual §1]
 - aispecs/inspector-selection_spec_functional.md
 - aispecs/inspector-selection_spec_technical.md
 - docs/user-manual.md
+- kankan.tune/config.properties
 - kankan/VERSION
 - kankan/boardsettings.py
 - kankan/inspector_dispatch.py

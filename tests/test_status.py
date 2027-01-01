@@ -571,6 +571,74 @@ def test_status_explains_why_no_harness_can_inspect_and_then_shows_the_type(proj
     assert CODEX in line and "waiting" not in line
 
 
+
+@pytest.mark.parametrize("blocker", ["instance", "logout", "model check"])
+def test_inspector_status_reads_saved_harness_blockers(project, fake_trello, capsys, monkeypatch, agent_path, blocker):
+    """The real dispatch context exposes each saved blocker in both status formats."""
+    import os
+    from kankan import boardconfig, inspector, inspector_dispatch, inspector_run, labels, login
+    from kankan.boardreader import LIVE
+    from tests.agent_helpers import CODEX, configure
+    from tests.helpers import MemoryState, enable_devin, write_settings
+    from tests.test_dispatcher_cycle import idle_instance
+
+    configure(project, monkeypatch)
+    enable_devin(agent_path)
+    write_settings(project.main_checkout, {"inspector_enabled": True})
+    disabled = {phase: {"value": {"claude": None}} for phase in boardconfig.PHASES}
+    episodes = {}
+    if blocker == "model check":
+        episodes = {"codex": {"id": "codex-1", "contributors": [], "cause": "model check quota"}}
+    atomic_write_json(project.paths.kankan_dir / "board-settings.json",
+                      boardconfig.SettingsState(settings=disabled, limit_episodes=episodes).to_dict())
+    source = fake_trello.add_card(project.cfg.lists["impl"], "Failed")
+    labels.set_label(project, source["id"], project.cfg.labels["error"], "inactivity", MemoryState(),
+                     attribution=inspector.Attribution(detail="no signal", agent_type=CODEX, phase="impl",
+                                                       task_id="t1", screen="screen\n", screen_source="launcher"))
+    launched = []
+    monkeypatch.setattr(inspector_run, "launch", lambda project, occ_id, attempt_id: launched.append(occ_id))
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type, **kwargs: "ok")
+    fd = None
+    if blocker == "instance":
+        fd = idle_instance(project, "impl-codex-1", CODEX)
+
+        def stall(state):
+            state.state, state.launcher_state = "stalled", "limited"
+        instancestate.update_state(project.paths, "impl-codex-1", stall)
+        reason = "codex usage limit (impl-codex-1)"
+    elif blocker == "logout":
+        login.mark_out(project, "codex", "impl-codex-1")
+        reason = "codex logged out"
+    else:
+        reason = "codex model check quota"
+
+    try:
+        inspector_dispatch.step(project, project.board.snapshot(LIVE), {})
+        code, output, error = run(capsys, ["status", "--json"])
+        assert code == 0, error
+        [entry] = json.loads(output)["data"]["inspector"]
+        assert reason in entry["wait"] and entry["agent_type"] is None and not launched
+        code, output, error = run(capsys, ["status"])
+        assert code == 0, error
+        assert reason in output
+
+        if blocker == "instance":
+            def recover(state):
+                state.state, state.launcher_state = "idle", "idle"
+            instancestate.update_state(project.paths, "impl-codex-1", recover)
+            inspector_dispatch.step(project, project.board.snapshot(LIVE), {})
+            code, output, error = run(capsys, ["status", "--json"])
+            assert code == 0, error
+            [entry] = json.loads(output)["data"]["inspector"]
+            assert launched and entry["agent_type"] == CODEX and entry["wait"] is None
+            code, output, error = run(capsys, ["status"])
+            assert code == 0, error
+            assert CODEX in output
+    finally:
+        if fd is not None:
+            os.close(fd)
+
+
 # ---------------------------------------------------------------------- Antigravity quota recovery (agy-quota-resume)
 
 AGY_TYPE = "agy-geminihelium-high"
