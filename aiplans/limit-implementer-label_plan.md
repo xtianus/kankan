@@ -58,6 +58,7 @@ Apply the updates listed in [T§5](../aispecs/limit-implementer-label_spec_techn
 - `tests/test_acceptance_index.py`
 - `tests/test_normalize.py`
 - `tests/test_limit_reassign.py`
+- `tests/test_agent_reports.py`
 - `aispecs/limit-implementer-label_spec_functional.md`
 - `aispecs/limit-implementer-label_spec_technical.md`
 - `aispecs/workflow_spec_functional.md`
