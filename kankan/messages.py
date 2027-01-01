@@ -983,7 +983,8 @@ STOP_REMINDER = ("kankan: you stopped without telling kankan that your task is f
 STOP_REMINDER_QUESTION = ("kankan: you stopped without telling kankan that your task is finished, or why you cannot finish "
                           "it. Go on with the task now, in this turn, until it is finished, then answer with `kankan "
                           "answer`, or run `kankan handoff` when the card is to be implemented. Unfinished work is no "
-                          "reason to stop. If a process you started is still running, wait for it. {way_out} If a kankan command told you to stop, stay stopped: kankan tells the user.")
+                          "reason to stop. If a process you started is still running, wait for it. {way_out} If a kankan "
+                          "command told you to stop, stay stopped: kankan tells the user.")
 REMINDER_APPROVAL = ("kankan: you stopped without telling kankan why, while a file of this card waits for the user's "
                      "approval. Do not go past the approval. If you changed the file, commit it and hand it over again. "
                      "If you only answered a comment, run `kankan wait`. If you need an answer from the user, run "
