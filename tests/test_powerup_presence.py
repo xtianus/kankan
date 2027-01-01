@@ -163,17 +163,21 @@ def test_workflow_activity_extends_window_without_power_up(board, fake_trello, c
 
 
 @pytest.mark.parametrize("title_reconcile_first", [False, True])
-def test_moved_setting_requires_a_new_timestamp_to_open_as_workflow(board, fake_trello, clock, title_reconcile_first):
+def test_moved_setting_requires_a_new_timestamp_to_open_as_workflow(
+    board, fake_trello, clock, title_reconcile_first, monkeypatch,
+):
     from tests.test_fastpoll import IMPL, card
 
+    monkeypatch.delenv("KANKAN_TEST_NO_CACHE", raising=False)
     write_settings(board.main_checkout, {"fast_poll_power_up_id": PLUGIN})
     setting = card(board, fake_trello, IMPL)
     fake_trello.set_card_plugin_data(setting["id"], PLUGIN, {"presenceAt": clock.time() * 1000})
     fastpoll.observe(board, board.board.snapshot(LIVE))
     assert [window.kind for window in fastpoll.windows(board)] == [fastpoll.SETTINGS]
+    board.board.snapshot(LIVE)
     clock.offset += 2
     fake_trello.set_card_plugin_data(setting["id"], PLUGIN, {"presenceAt": clock.time() * 1000})
-    board.trello.move_card(setting["id"], board.cfg.lists["analysis"])
+    fake_trello.user_move(setting["id"], board.cfg.lists["analysis"])
     if title_reconcile_first:
         fastpoll_titles._reconcile_one(board, setting["id"], force=True)
     fastpoll.observe(board, board.board.snapshot(LIVE))

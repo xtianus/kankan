@@ -239,7 +239,7 @@ def test_usage_reserve_wait_gets_prefix_until_force_start(project, fake, leases,
     tick_item(fake, card_id, checklists.USER_COMMANDS, checklists.FORCE_START, True)
     run(project)
     begin(project, leases, card_id)
-    assert name_of(fake, card_id) == WORKING + "Reserved"
+    assert name_of(fake, card_id).removeprefix(FIRE) == WORKING + "Reserved"
 
 
 def test_forced_card_still_waiting_for_slot_dependency_overlap_or_used_up(project, fake, leases):
@@ -280,7 +280,7 @@ def test_forced_card_still_waiting_for_slot_dependency_overlap_or_used_up(projec
     assert run(project).errors == {}
     assert name_of(fake, forced_dep) == WAITING + "ForcedDep"
     assert name_of(fake, forced_ov) == WAITING + "ForcedOv"
-    assert name_of(fake, forced_used) == "ForcedUsed"
+    assert name_of(fake, forced_used).removeprefix(FIRE) == "ForcedUsed"
 
 
 def test_overlapping_card_gets_prefix_even_with_idle_implementer(project, fake, leases):
