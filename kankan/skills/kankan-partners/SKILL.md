@@ -20,7 +20,7 @@ You stay the lead (the card's implementer, reviewer or integrator): you split th
    - the files the partner may change;
    - the decisions and the user's answers that matter;
    - the card instructions that apply;
-   - the tests to run: no focused runs when `workflow.skip_focused_tests` is true, except to repair a failed full run or `kankan verify`, or when a card instruction asks for them (a full run that Test runs gives to a partner is unchanged);
+   - the tests to run: no focused runs when `workflow.skip_focused_tests` is true, except to repair a failed full run or `kankan verify` while `workflow.tests` is `full`, to run a failing test of a full run again on its own to judge load, or when a card instruction asks for them (a full run that Test runs gives to a partner is unchanged);
    - the report you want.
 
    Prefer the types whose `fork` is true for work that needs your conversation's context. At most `max_parallel` attempts run at once. Give attempts files that do not overlap.

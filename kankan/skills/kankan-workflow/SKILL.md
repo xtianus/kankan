@@ -105,12 +105,13 @@ A project can give kankan a check of its own that runs at the end of a phase. `d
 
 `workflow.tests` tells you which tests to run in your phase: `full` (the project's whole test suite), `focused` (tests of the changes and what depends on them) or `none`. When `workflow.partners` is true, run them through partners as `kankan-partners` says. The full policy gives reviewers `focused`, or `none` when `workflow.skip_focused_tests` is true, and gives integrators `none` when `workflow.verify` is true, since `kankan verify` runs the full suite in that case. Documentation-only changes and merges that change no file (such as a merge request with nothing new to merge) have `workflow.tests` set to `none`. `workflow.tests` follows the committed diff: read the task again after committing.
 
-When `workflow.skip_focused_tests` is true, make no focused runs, neither yourself nor through partners or teammates: in implementation, when `workflow.tests` is `full`, the full run is the test of the change. Two exceptions hold:
+When `workflow.skip_focused_tests` is true, make no focused runs, neither yourself nor through partners or teammates: in implementation, when `workflow.tests` is `full`, the full run is the test of the change. Three exceptions hold:
 
-- To repair a failed full run or a failed `kankan verify`, the implementer runs the failing tests and those needed to find the cause and check the fix, without the rest of the suite.
+- To repair a failed full run or a failed `kankan verify`, while `workflow.tests` is `full`, the implementer runs the failing tests and those needed to find the cause and check the fix, without the rest of the suite. When the card skips the full suite too, `workflow.tests` is `none` and the repair runs no tests.
+- After a full run, a failing test can be run again on its own to judge load, in any phase, also by a partner.
 - A card instruction that asks for more tests prevails.
 
-Full runs are unchanged, and so is what other rules attach to them: the run on a new tip after another synchronization, the repeat for load, and a failing test run again on its own to judge load.
+Full runs are unchanged, and so is what other rules attach to them: the run on a new tip after another synchronization, and the repeat of the whole suite for load.
 
 ### Full test runs with the suite warden
 

@@ -658,6 +658,33 @@ def test_renamed_option_keeps_the_tick_of_the_former_box(project, fake, new, for
     assert checklists.option(project.trello.card(raw["id"]), new, project.settings) is not former
 
 
+@pytest.mark.parametrize("former", [True, False])
+@pytest.mark.parametrize("change", ["tick", "delete"])
+@pytest.mark.parametrize("new", ["skip focused tests", "skip partner in implementation"])
+def test_former_box_is_read_when_the_new_one_is_added(project, fake, monkeypatch, new, change, former):
+    """Renormalize F§3, skip-focused-tests F§4 test 8: the user changes the former box after normalization decided which
+    boxes to add. The new box takes its tick as it is when the box is added, or the default when it was deleted."""
+    old = checklists.FORMER_NAMES[new]
+    write_settings(project.paths.repo, {f"workflow.{new.replace(' ', '-')}": not former})
+    raw = fake.add_card(project.cfg.lists["normalization"], "Task")
+    checklist = project.trello.create_checklist(raw["id"], checklists.WORKFLOW)
+    project.trello.create_check_item(checklist.id, old, former, card_id=raw["id"])
+    ensure, changed = checklists.ensure_items, []
+
+    def change_then_ensure(board, card, name, wanted, accept=None):
+        if name == checklists.WORKFLOW and card.id == raw["id"] and not changed:
+            changed.append(card.id)
+            if change == "tick":
+                tick_box(fake, raw["id"], old, not former)
+            else:
+                delete_boxes(fake, raw["id"], old)
+        return ensure(board, card, name, wanted, accept)
+
+    monkeypatch.setattr(checklists, "ensure_items", change_then_ensure)
+    run(project)
+    assert changed and workflow_items(fake, raw["id"])[new] is not former
+
+
 def test_waiting_card_is_left_alone_until_the_prefix_is_removed(project, fake):
     """Renormalize F§6 test 8: a waiting card with a deleted box is not written to over two polls; without `✅ ` it is
     completed, with no second comment."""

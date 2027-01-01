@@ -568,7 +568,7 @@ def test_suite_warden_integration_partners_and_teamreview():
 
 def test_skills_exclude_focused_runs_except_to_repair_a_failed_run():
     """Skip-focused-tests F§4 test 2: a card that skips focused tests makes no focused runs, except to repair a failed
-    full run or verification, or when a card instruction asks for more."""
+    full run or verification, to judge load after a full run, or when a card instruction asks for more."""
     workflow = skill_text("kankan-workflow")
     assert "`skip_focused_tests` (whether the card skips focused tests, see Tests)" in workflow
     assert '"skip_focused_tests": options[' in inspect.getsource(agentcmds.task_data)
@@ -577,13 +577,17 @@ def test_skills_exclude_focused_runs_except_to_repair_a_failed_run():
             "The full policy gives reviewers `focused`, or `none` when `workflow.skip_focused_tests` is true",
             "When `workflow.skip_focused_tests` is true, make no focused runs, neither yourself nor through partners "
             "or teammates",
-            "To repair a failed full run or a failed `kankan verify`, the implementer runs the failing tests and those "
-            "needed to find the cause and check the fix, without the rest of the suite.",
+            "To repair a failed full run or a failed `kankan verify`, while `workflow.tests` is `full`, the implementer "
+            "runs the failing tests and those needed to find the cause and check the fix, without the rest of the suite.",
+            "When the card skips the full suite too, `workflow.tests` is `none` and the repair runs no tests.",
+            "After a full run, a failing test can be run again on its own to judge load, in any phase, also by a "
+            "partner.",
             "A card instruction that asks for more tests prevails.",
             "Full runs are unchanged"):
         assert words in tests, words
     assert ("the tests to run: no focused runs when `workflow.skip_focused_tests` is true, except to repair a failed full "
-            "run or `kankan verify`, or when a card instruction asks for them (a full run that Test runs gives to a "
+            "run or `kankan verify` while `workflow.tests` is `full`, to run a failing test of a full run again on its "
+            "own to judge load, or when a card instruction asks for them (a full run that Test runs gives to a "
             "partner is unchanged);") in skill_text("kankan-partners")
 
 

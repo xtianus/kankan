@@ -42,6 +42,7 @@ Checked against `kankan-agents` at `8f78913`, merged into the card branch: the p
 - `kankan/checklists.py`
 - `kankan/integrate.py`
 - `kankan/messages.py`
+- `kankan/normalize.py`
 - `kankan/skills/kankan-implementation/SKILL.md`
 - `kankan/skills/kankan-partners/SKILL.md`
 - `kankan/skills/kankan-teamreview/SKILL.md`
