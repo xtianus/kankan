@@ -1,6 +1,6 @@
 # Skip focused tests — technical specification (not implemented)
 
-Implements [skip-focused-tests F](skip-focused-tests_spec_functional.md). It amends [workflow T§4.3](workflow_spec_technical.md#43-card-checklists) and [T§10.2](workflow_spec_technical.md#102-verification-policy), [test-runs T§1](test-runs_spec_technical.md#1-the-policy-and-the-phases-tests), [suite warden T§12](suitewarden_spec_technical.md#12-task-and-skills) and [skills T§6](workflowskills_spec_technical.md#6-the-task).
+Implements [skip-focused-tests F](skip-focused-tests_spec_functional.md). It amends [workflow T§4.3](workflow_spec_technical.md#43-checklists) and [T§10.2](workflow_spec_technical.md#102-verification-policy), [test-runs T§1](test-runs_spec_technical.md#1-the-policy-and-the-phases-tests), [suite warden T§12](suitewarden_spec_technical.md#12-task-and-skills), [skills T§4.3](workflowskills_spec_technical.md#43-kankan-implementation) and [T§6](workflowskills_spec_technical.md#6-the-task), and the fix card's instructions of [release F§5](release_spec_functional.md#5-the-fix-card).
 
 ## 1. Approach
 
@@ -38,11 +38,12 @@ A tick of `SKIP_FOCUSED` during integration changes the policy only when `SKIP_F
 
 ## 5. Skills and messages
 
-- **`kankan-workflow`:** the field in the task table. In "Tests": when `workflow.skip_focused_tests` is true, make no focused runs, neither yourself nor through partners or teammates. The full run that `workflow.tests` asks for is the only test run. The exception is the repair of a failed full run or verification, where the implementer runs the failing tests and those needed to find the cause and check the fix. The sentence on the full policy says that it gives reviewers `focused`, or `none` when `workflow.skip_focused_tests` is true. A card instruction that asks for more tests still prevails.
+- **`kankan-workflow`:** the field in the task table. In "Tests": when `workflow.skip_focused_tests` is true, make no focused runs, neither yourself nor through partners or teammates. Full runs are unchanged, and so is what other rules attach to them: the run on a new tip after another synchronization, the repeat for load, and the single failing test run again on its own to judge load. The exception is the repair of a failed full run or verification, where the implementer runs the failing tests and those needed to find the cause and check the fix. A card instruction that asks for more tests still prevails. The sentence on the full policy says that it gives reviewers `focused`, or `none` when `workflow.skip_focused_tests` is true.
 - **`kankan-teamreview`, step 1:** the teammates' test policy is `none` when `workflow.skip_focused_tests` is true. Otherwise it stays as today: `focused` when `workflow.suite_warden` is true and `workflow.tests` is `full`, and `workflow.tests` in the other cases.
 - **`kankan-implementation`, step 6:** the teammates get the test policy that `kankan-teamreview` derives from the refreshed task, instead of `workflow.tests` itself.
-- **`kankan-partners`, the brief of a subtask:** the tests to run are none when `workflow.skip_focused_tests` is true, except to repair a failed full run or verification.
+- **`kankan-partners`, the brief of a subtask:** the tests to run are none when `workflow.skip_focused_tests` is true, except to repair a failed full run or verification, or when a card instruction asks for them.
 - **`kankan-review` and `kankan-integration`** follow `workflow.tests` and do not change.
+- **`messages.RELEASE_CARD_INSTRUCTIONS`:** these are card instructions, so they would prevail over the option. They ask for the failing tests and, unless the card skips focused tests, those of what the agent changes ([F§5](skip-focused-tests_spec_functional.md#5-out-of-scope)).
 - **`messages.INIT_SKIP_FULL_HINT`** takes the text of [F§2](skip-focused-tests_spec_functional.md#2-the-workflow-default).
 
 ## 6. Accepted limitations
@@ -63,8 +64,8 @@ Each acceptance test of [F§4](skip-focused-tests_spec_functional.md#4-acceptanc
 | 7 | `tests/test_integrate.py` | the same tick on a full-suite card, which merges without a new task, and on one that skips the full suite, which is refused until the task is read |
 | 8 | `tests/test_task_json.py`, `tests/test_normalize.py` | tasks of a card with the former box, alone and with the other item; the boxes after a new normalization; the former box ignored beside the new one |
 | 9 | `tests/test_checklists.py`, `tests/test_task_json.py` | an unticked former box prevails over the default `yes`, and the reviewer's task asks for focused tests |
-| 10 | `tests/test_tune_settings.py` | the alias in each file, the new key in the same file, the local file, the reported problem |
+| 10 | `tests/test_tune_settings.py`, `tests/test_doctor.py`, `tests/test_status.py` | the alias in each file, the new key in the same file, the local file; the former key, its line and the new key in the reported problem and in the output of both commands |
 | 11 | `tests/test_init.py` | the questions, their default answers with the former key, the explanation |
 | 12 | `tests/test_skill_texts.py`, `tests/test_task_json.py` | the teammates' policy in the skill with the suite warden on and off; the field from the box and from the workflow default, in analysis and implementation |
 
-`phase_tests` is tested over every policy, phase, `verify` and `skip_focused`.
+`phase_tests` is tested over every policy, phase, `verify` and `skip_focused`. `tests/test_release_card.py` checks the new instructions of the fix card, and `tests/test_skill_texts.py` the exceptions of §5 in `kankan-workflow` and `kankan-partners`.
