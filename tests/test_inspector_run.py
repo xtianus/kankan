@@ -68,7 +68,7 @@ ACTIONABLE = {"verdict": "actionable", "title": "Fix the flaky delivery", "sympt
               "evidence": "e", "prompt": "p", "verification": "v", "responsible": None}
 
 
-def occurrence(project, *, revision=True, deadline=None, status="reserved", harness="codex",
+def occurrence(project, *, card_id="card1", revision=True, deadline=None, status="reserved", harness="codex",
                agent_type="codex-gpt61terra-medium"):
     """An occurrence with a reserved attempt, pinned at the repository's HEAD."""
     head = gitutil.rev(project.main_checkout, "HEAD")
@@ -77,7 +77,7 @@ def occurrence(project, *, revision=True, deadline=None, status="reserved", harn
                       reserved_at=clock.iso(clock.now()), status=status)
 
     def make(journal):
-        occ = journal.new_occurrence("card1", "inactivity", clock.iso(clock.now()), revision=head if revision else None)
+        occ = journal.new_occurrence(card_id, "inactivity", clock.iso(clock.now()), revision=head if revision else None)
         occ.state = inspectorstate.RUNNING
         occ.attempt = attempt
         return occ.id
@@ -541,7 +541,7 @@ def test_unavailable_reason_distinguishes_unsupported_and_missing_program():
     assert inspector_run.unavailable_reason(dataclasses.replace(base, inspector=[sys.executable, "-"])) is None
 
 
-def test_same_harness_worker_isolated_from_running_source(project, harness, tmp_path):
+def test_same_harness_worker_isolated_from_running_source(project, fake_trello, harness, tmp_path):
     source_session = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "source-session.json"
     source_session.write_text('{"session": "source-session-id"}')
     source_input = tmp_path / "source-input"
@@ -559,7 +559,8 @@ while True:
         else:
             break
 """
-    claim = cards.Record(card="card1", short="card1", stage="impl", holder="impl-claude-1",
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Failed source card")
+    claim = cards.Record(card=card["id"], short=card["shortLink"], stage="impl", holder="impl-claude-1",
                          assignment="source-assignment", held="active", session="source-session-id",
                          holder_type="claude-opus55-medium", claim_order=1)
     claim_ref = card_ref(claim.card)
@@ -588,7 +589,7 @@ while not Path({str(release)!r}).exists():
     time.sleep(0.02)
 print({report_block(ACTIONABLE)!r})
 ''', shipped_arguments=True)
-        occ_id, attempt = occurrence(project, harness="claude", agent_type="claude-test-low")
+        occ_id, attempt = occurrence(project, card_id=claim.card, harness="claude", agent_type="claude-test-low")
 
         def attribute(journal):
             occ = journal.occurrences[occ_id]
