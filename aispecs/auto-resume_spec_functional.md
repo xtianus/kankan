@@ -43,7 +43,7 @@ When Codex offers to switch to a cheaper model, kankan chooses to keep the curre
 
 A card can be put on `HOLD`, moved, archived or given the `question` label while its agent is stalled. In this section "suspended" means any of these. Today the agent learns of it only after someone has continued its conversation by hand. With this feature, for Codex, Devin and Antigravity alike, kankan sends the suspension request by itself once the reset has passed, in place of `resume` and under the same conditions (§2). The agent then commits its work and gives the card back as in any suspension.
 
-If the limit is still there, the instance stays `stalled` and the request is sent again after the new reset. Undoing the change while the instance is `stalled` restores the normal recovery: the agent gets `resume` at the next reset. With an unknown reset the user continues the agent by hand, as today.
+If the limit is still there, the instance stays `stalled` and the request is sent again after the new reset. Undoing the change while the instance is `stalled` restores the normal recovery. If kankan had already pasted the request, clear the unsent draft in the terminal so recovery can continue. With an unknown reset the user continues the agent by hand, as today.
 
 ## 4. After a temporary error of the model service
 

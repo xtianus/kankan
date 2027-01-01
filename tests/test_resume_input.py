@@ -145,6 +145,19 @@ def test_wrapped_suspension_checks_the_footer_when_the_rules_match():
     assert len(step.checks) == 2 + len(screen.composer.text)
 
 
+@pytest.mark.parametrize("progress,working", [
+    ("• It shows Working (0s • esc to interrupt)", False),
+    ("• Reconnecting... waiting for network (13s • esc to interrupt)", True),
+    ("• Working (13s • esc to interrupt) · 1 background terminal running · /ps to view · /stop to close", True),
+    ("• Working (13s • esc to interrupt) · 1 background te", True),
+])
+def test_codex_recognizes_current_progress(progress, working):
+    text = read("working__codex_resume_echo").replace("• Working (0s • esc to interrupt)", progress)
+    screen = resume_input.LAYOUTS["codex"].parse(text)
+    assert screen.working is working
+    assert screen.idle is not working
+
+
 @pytest.mark.parametrize("character", [",", "#", "}"])
 def test_suspension_guard_accepts_special_characters_in_status(character):
     text = read("unknown__codex_draft_suspend_80").replace("fixture-model default", "fixture" + character + "model")

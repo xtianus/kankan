@@ -184,7 +184,9 @@ class _Codex(Layout):
     idle_guard = "^ *← for agents"
     RULE = re.compile(r"^─{5,}")
     FOOTER = re.compile(r"^\s*← for agents · \? for shortcuts")
-    WORKING = re.compile(r"^[•◦] .*\([^()]*\besc to interrupt\b[^()]*\)\s*$")
+    WORKING = re.compile(
+        r"^[•◦] (?:Working|Reconnecting(?:\.\.\.|…)[^()]*) \([\dhms ]+ • esc to interrupt\)(?: ·.*)?\s*$"
+    )
 
     def parse(self, text: str) -> Screen:
         rows = plain(text).split("\n")
@@ -441,8 +443,6 @@ def _next(launcher: Launcher, typing: Typing, request: Request, screen: Screen, 
             request.reason("screen")
         return None
     typing.odd_since = None
-    if typing.withheld_since is None:
-        request.reason(None)
     if kind in ("paste", "release"):
         typing.phase = "idle"
         typing.empty_since = typing.empty_since if typing.empty_since is not None else now

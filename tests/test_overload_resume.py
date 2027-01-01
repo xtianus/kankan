@@ -344,9 +344,18 @@ def test_persistent_guard_refusal_counts_toward_give_up(project, fake, launcher,
     fail_turn(launcher)
     step_until(launcher, lambda: launcher.overload.reason == "withheld")
     assert shown(project, launcher)[0]["overload_recovery"]["reason"] == "withheld"
+    step_until(launcher, lambda: launcher.overload.attempts == 1)
+    pass_time(launcher, 60)
+    assert shown(project, launcher)[0]["overload_recovery"]["reason"] == "withheld"
     step_until(launcher, lambda: has_error(project, fake, held), step=30, limit=200)
     assert launcher.overload.attempts == overload_resume.ATTEMPTS
     assert launcher.tmux.inputs == (["resume"] if blocked == "submit" else [])
+    if blocked == "submit":
+        fake.user_label(held["id"], project.cfg.labels["hold"])
+        launcher.tmux.draft = ""
+        launcher.tmux.render()
+        step_until(launcher, lambda: launcher.state == "suspending")
+        assert launcher.tmux.inputs == ["resume"]
 
 
 def test_a_screen_the_recovery_does_not_know_is_reported(project, fake, launcher, held):
