@@ -618,11 +618,11 @@ def _delivered_suspend_cause(state: InstanceState, task_id: str) -> Optional[str
     return cause if isinstance(cause, str) and cause else None
 
 
-def _live_suspension(ctx: AgentContext, record: Record) -> Optional[str]:
-    """Under the project lock: why a live read shows the card suspended, or None (agent-stops T§1.1 step 3). Not through
-    ``locked_card``, which refuses an archived or deleted card."""
-    cfg = ctx.project.cfg
-    fresh = ctx.project.board.card(ctx.card_id, LIVE)
+def live_suspension(project: Project, card_id: str, record: Record) -> Optional[str]:
+    """Why a live read shows the card suspended, or None (agent-stops T§1.1 step 3). Not through ``locked_card``,
+    which refuses an archived or deleted card."""
+    cfg = project.cfg
+    fresh = project.board.card(card_id, LIVE)
     if fresh is None or fresh.closed or fresh.board_id != cfg.board_id:
         return "gone"
     if fresh.list_id != cfg.lists.get(record.stage):
@@ -664,7 +664,7 @@ def yield_(ctx: AgentContext, key: str) -> dict[str, Any]:
         if reason is None:
             with project_lock(project.paths):
                 _, record = _still_bound(ctx)
-                reason = _live_suspension(ctx, record)
+                reason = live_suspension(project, ctx.card_id, record)
         if reason is None:
             raise _refuse_yield(ctx)
         cause = YIELD_CAUSES.get(reason, "yield")

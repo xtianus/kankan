@@ -977,17 +977,27 @@ def test_reminder_paste_failure_does_not_claim_delivery(project, fake, launchers
     launcher = launchers()
     card = working(project, fake, launcher)
     launcher.tmux.show("ready")
-    paste = launcher.tmux.paste
+    attempts = []
+    events = []
+    original_log = launcher.log
     def fail(pane, text, submit_key="Enter", submit_delay_seconds=0):
-        raise RuntimeError("paste failed")
+        attempts.append(text)
+        raise KankanError(Status.INTERNAL_ERROR, "paste failed")
+    def log(event, **fields):
+        events.append((event, fields))
+        original_log(event, **fields)
     launcher.tmux.paste = fail
-    with pytest.raises(RuntimeError, match="paste failed"):
-        advance(launcher, 61)
+    launcher.log = log
+    advance(launcher, 61)
     assert launcher.reminder_attempted and launcher.reminded_wall is None
-    assert (launcher.load().stopped or {}).get("reminded_at") is None
-    launcher.tmux.paste = paste
+    assert launcher.load().stopped is not None
+    assert launcher.load().stopped["reminded_at"] is None
     advance(launcher, 60)
+    assert len(attempts) == 1
     assert comments_with(fake, card["id"], messages.NO_SIGNAL.format(session=launcher.session))
+    assert not comments_with(fake, card["id"], messages.NO_SIGNAL_REMINDED.format(session=launcher.session))
+    assert [event for event, _ in events].count("stop_reminder_failed") == 1
+    assert not any(event == "stop_reminder" for event, _ in events)
 
 
 def test_a_false_limit_of_an_idle_instance_ends_at_the_next_screen_check(project, fake, launchers):
@@ -1918,6 +1928,31 @@ def test_uncertain_error_does_not_swallow_the_next_one(project, fake, launchers,
     launcher.tmux.show("ready")
     advance(launcher, 61)
     assert len(stop_comments(fake, card)) == 2 and calls[0] != calls[-1]
+
+
+def test_uncertain_error_survives_unknown_screen(project, fake, launchers, monkeypatch):
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show("ready")
+    launcher.terminal_turn = True
+    actual, calls = labels.set_label, []
+
+    def answer_lost(*args, **kwargs):
+        result = actual(*args, **kwargs)
+        if str(kwargs.get("op_id")).startswith("inactive-"):
+            calls.append(kwargs["op_id"])
+            if len(calls) == 1:
+                raise KankanError(Status.NETWORK_ERROR, "answer lost")
+        return result
+    monkeypatch.setattr(labels, "set_label", answer_lost)
+    advance(launcher, 61)
+    assert len(calls) == 1 and len(stop_comments(fake, card)) == 1
+    launcher.tmux.show("unknown")
+    run_steps(launcher, 1)
+    launcher.tmux.show("ready")
+    advance(launcher, 61)
+    assert len(calls) == 2 and calls[0] == calls[1]
+    assert len(stop_comments(fake, card)) == 1 and launcher.inactivity_reported
 
 
 def test_work_during_a_board_outage_ends_the_stop(project, fake, launchers, monkeypatch):

@@ -150,6 +150,7 @@ class Launcher:
         self.inactivity_reports = 0
         self.pending_inactivity_op: Optional[str] = None
         self.next_inactivity_retry = 0.0
+        self.next_suspension_retry = 0.0
         self.last_cls = "unknown"
         self.turn_recorded = False  # the status path recorded a turn end in this step (it prevails over the screen)
         self.screen_stale = False  # this step's screen predates a turn start confirmed by status: it ends no turn
@@ -954,7 +955,7 @@ class Launcher:
         if not recovering and screenwatch.step(self, cls):  # blocked: no write, no forwarding; the card's checks go on
             if self.state in ("working", "suspending"):
                 self.track_terminal_input()
-            self.clear_stopped()
+            self.clear_stopped(keep_report=True)
             if self.task is not None:
                 self.board_check()
             if self.stop_requested():
@@ -2066,11 +2067,29 @@ class Launcher:
         if pending is None or (self.delivery and self.delivery.get("devin")) or not self.can_write(cls, queue=True):
             return False
         task = self.held_task
-        cause = str(pending.get("reason"))
+        now = clock.monotonic()
+        if now < self.next_suspension_retry:
+            return False
+        try:
+            value = self.project.refs.read(card_ref(task["card"]))
+            record = cards.Record.from_blob(value.meta) if value is not None else None
+            cause = agentcmds.live_suspension(self.project, task["card"], record) if (
+                record is not None and record.holder == self.instance and record.session == self.held_lease.session
+            ) else None
+        except KankanError as err:
+            if err.status == Status.CONFIG_ERROR:
+                raise
+            self.log("board_check_failed", error=err.message)
+            self.next_suspension_retry = now + self.setting("wait_poll_seconds")
+            return False
+        if cause is None:
+            self.next_board_check = 0.0
+            return False
 
         def save(state: InstanceState) -> bool:
             # before the paste: an agent that yields at once finds the request on disk (agent-stops T§1.2)
-            if state.task is None or state.task.get("id") != task["id"]:
+            if (state.task is None or state.task.get("id") != task["id"]
+                    or (state.suspend_requested or {}).get("task_id") != task["id"]):
                 return False
             state.task["suspend_cause"] = cause
             return True
@@ -2231,10 +2250,11 @@ class Launcher:
         return self.stopped_wall is not None and activity is not None \
             and activity >= math.floor(self.stopped_wall - USER_RECENT_SECONDS)
 
-    def clear_stopped(self) -> None:
+    def clear_stopped(self, *, keep_report: bool = False) -> None:
         """The agent is not stopped any more: a later stop begins anew (agent-stops T§3.4)."""
         self.ready_since = self.stopped_mono = self.stopped_wall = None
-        self.pending_inactivity_op = None
+        if not keep_report:
+            self.pending_inactivity_op = None
         if self.stopped_published:
             self.stopped_published = False
             self.update(lambda state: setattr(state, "stopped", None))
@@ -2272,7 +2292,8 @@ class Launcher:
 
     def send_reminder(self, cls: Classification, now: float) -> str:
         """Write the reminder that fits the stopped agent (agent-stops F§3, T§3.6 step 6), after checking everything
-        again: ``sent``, ``abort`` (the next step decides), ``user`` (at the terminal) or ``cant_write``."""
+        again: ``sent``, ``abort`` (the next step decides), ``user`` (at the terminal) or ``cant_write`` (including
+        a failed paste)."""
         if not self.can_write(cls):
             return "user" if self.user_at_terminal() else "cant_write"
         fresh = self.screen()
@@ -2303,7 +2324,11 @@ class Launcher:
                                                             str(task.get("kind") or "task")))
         self.reminder_attempted = True  # before the paste: a failing one is not repeated
         self.ready_since = now
-        self.paste(text)
+        try:
+            self.paste(text)
+        except (KankanError, OSError) as err:
+            self.log("stop_reminder_failed", card=task["card"], task=task["id"], kind=kind, error=str(err))
+            return "cant_write"
         self.reminded_wall = _wall()
         self.publish_stopped()
         fields: Dict[str, Any] = {"card": task["card"], "task": task["id"], "kind": kind, "text": text}
@@ -2316,7 +2341,7 @@ class Launcher:
         """The screen is not ready: the stop is over, and an agent at work has its next stop reported again."""
         if cls.state == "working":
             self.inactivity_reported = False
-        self.clear_stopped()
+        self.clear_stopped(keep_report=cls.state != "working")
 
     def check_inactivity(self, cls: Classification) -> None:
         """An agent whose screen stays ready without a signal gets one reminder per message of kankan, is shown as
