@@ -1,4 +1,4 @@
-# Agents that stop before finishing — functional specification (not implemented)
+# Agents that stop before finishing — functional specification
 
 An agent gives a card back only when the card is suspended. An agent that ends its turn without telling kankan anything is told to go on after two minutes, and the user hears about it only when it stops again. `kankan status` shows that an agent is stopped, and since when.
 

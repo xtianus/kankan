@@ -318,9 +318,11 @@ def test_typing_in_terminal_returns_to_working_then_waits_again(project, launche
 def test_forgotten_wait(project, launcher):
     directory = ticket(project, launcher, wait=0, board={})
     launcher.tmux.show("ready")
-    run_steps(launcher, 50)
+    run_steps(launcher, 1, seconds=40)  # few long steps: little real time adds to the virtual time
+    run_steps(launcher, 1)
     assert launcher.state == "working"
-    run_steps(launcher, 20)
+    run_steps(launcher, 1, seconds=20)
+    run_steps(launcher, 1)
     assert launcher.state == "waiting_tests" and read(directory)["wait"]["automatic"]
 
 
@@ -336,7 +338,9 @@ def test_no_forgotten_wait(project, launcher, monkeypatch, why):
     if why == "background":
         from kankan.adapters import Classification
         monkeypatch.setattr(launcher, "screen", lambda: Classification("ready", background="bg"))
-    run_steps(launcher, 90)
+    for seconds in (20, 20, 20, 5, 5):  # past a forgotten wait, well before the reminder of a stopped agent
+        run_steps(launcher, 1, seconds=seconds)
+    run_steps(launcher, 1)
     assert launcher.state == "working" and launcher.tmux.pastes == []
 
 

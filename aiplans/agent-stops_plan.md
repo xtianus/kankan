@@ -15,7 +15,7 @@ The card branch starts at `75f529a`; `kankan-agents` is 251 commits ahead (versi
 - `kankan/tmux.py` already has `client_activity`, `session_activity` and `watchers` (used by `can_write`, Devin delivery and `guarded_input`); `terminal_activity` is added next to them without changing them. `guarded_input` compares `session_activity`, which the reminder's `paste` does not change.
 - `tests/launcher_fakes.py`: `FakeTmux` now has `client_activity`, `session_activity`, and subclasses (`DraftTmux`, the Antigravity fake with `watchers`/`guarded_input`) set `self.activity` when a person types. `terminal_activity` goes on `FakeTmux` so every subclass inherits it.
 - `tests/test_resume_prompt.py` asserts `launcher.ready_since is None` after a resume that is no answer: `ready_since` keeps its meaning (T§3.2), so it stays green; it is run with the focused tests of step 3.
-- `kankan/VERSION` is raised above `kankan-agents` at the time of the last commit (today `0.3.90`).
+- `kankan/VERSION` is raised above `kankan-agents` at the time of the last commit.
 
 ## Steps
 
@@ -93,6 +93,7 @@ The card branch starts at `75f529a`; `kankan-agents` is 251 commits ahead (versi
 - `tests/test_partners.py`
 - `tests/test_skill_texts.py`
 - `tests/test_status.py`
+- `tests/test_suitewait.py`
 - `tests/test_suitewarden.py`
 - `tests/test_suspension.py`
 - `tests/test_tmux.py`

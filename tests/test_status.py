@@ -483,6 +483,76 @@ def test_instance_limit_reason_in_both_status_formats(project, fake_trello, caps
             os.close(fd)
 
 
+# ---------------------------------------------------------------------- stopped agents (agent-stops T§4)
+
+@pytest.fixture
+def stopped_instance(project):
+    """A live instance whose persisted stop can be changed by a test."""
+    import os
+    from tests.test_dispatcher_cycle import idle_instance
+
+    name = "impl-claude-1"
+    project.cfg.agents = {"phases": {"impl": [{"type": OPUS, "max": 1}]}}
+    save_config(project.paths, project.cfg)
+    fds = [idle_instance(project, name, OPUS)]
+    yield name, fds
+    for fd in fds:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("reminded", [None, "2026-12-27T19:09:00Z"])
+def test_agent_stops_20_status_shows_stop_and_reminder(project, stopped_instance, capsys, reminded):
+    """A stopped working agent shows its stop and any reminder in text and JSON."""
+    name, _ = stopped_instance
+    since = "2026-12-27T19:07:00Z"
+
+    def save(state):
+        state.state = "working"
+        state.stopped = {"since": since, "reminded_at": reminded}
+    instancestate.update_state(project.paths, name, save)
+    code, output, error = run(capsys, ["status", "--json"])
+    assert code == 0, error
+    [row] = [item for phase in json.loads(output)["data"]["phases"] for item in phase["instances"]]
+    assert (row["state"], row["stopped_since"], row["reminded_at"]) == ("working", since, reminded)
+    code, output, error = run(capsys, ["status"])
+    assert code == 0, error
+    [line] = [line for line in output.splitlines() if name in line]
+    expected = messages.STATUS_STOPPED_REMINDED.format(since=diag._clock(since), reminded=diag._clock(reminded)) \
+        if reminded else messages.STATUS_STOPPED.format(since=diag._clock(since))
+    assert line.split()[2] == "stopped"
+    assert expected in line
+    row.update(gave_up=True, stop_requested=True)
+    assert diag._instance_text(row)[0].index(expected) < diag._instance_text(row)[0].index(messages.STATUS_GAVE_UP)
+
+
+@pytest.mark.parametrize("case", ["none", "dead", "not working", "bad since", "bad reminder"])
+def test_agent_stops_21_status_omits_invalid_or_inapplicable_stop(project, stopped_instance, capsys, case):
+    """Absent, inapplicable and malformed stop timestamps are not displayed."""
+    import os
+    name, fds = stopped_instance
+    since = "2026-12-27T19:07:00Z"
+
+    def save(state):
+        state.state = "idle" if case == "not working" else "working"
+        state.stopped = None if case == "none" else {
+            "since": "invalid" if case == "bad since" else since,
+            "reminded_at": "invalid" if case == "bad reminder" else "2026-12-27T19:09:00Z"}
+    instancestate.update_state(project.paths, name, save)
+    if case == "dead":
+        os.close(fds.pop())
+    code, output, error = run(capsys, ["status", "--json"])
+    assert code == 0, error
+    [row] = [item for phase in json.loads(output)["data"]["phases"] for item in phase["instances"]]
+    assert row["stopped_since"] == (since if case == "bad reminder" else None)
+    assert row["reminded_at"] is None
+    code, output, error = run(capsys, ["status"])
+    assert code == 0, error
+    [line] = [line for line in output.splitlines() if name in line]
+    assert ("(stopped since " in line) == (case == "bad reminder")
+    assert "reminded at" not in line
+    assert (line.split()[2] == "stopped") == (case == "bad reminder")
+
+
 # ---------------------------------------------------------------------- Antigravity quota recovery (agy-quota-resume)
 
 AGY_TYPE = "agy-geminihelium-high"

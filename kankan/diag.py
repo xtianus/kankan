@@ -146,8 +146,17 @@ def _instance_row(project: Project, name: str, type_name: str, holds: List[str],
         state = instancestate.InstanceState()
     liveness = instances.liveness(project, name)
     proc = instances.read_proc(project, name) or {}
+    stopped_since = reminded_at = None
+    if liveness == "alive" and state.state == "working" and isinstance(state.stopped, dict):
+        since = state.stopped.get("since")
+        if isinstance(since, str) and _wall(since) is not None:
+            stopped_since = since
+            reminded = state.stopped.get("reminded_at")
+            if isinstance(reminded, str) and _wall(reminded) is not None:
+                reminded_at = reminded
     row: Dict[str, Any] = {"instance": name, "type": type_name, "liveness": liveness,
                            "state": state.state if liveness == "alive" else None,
+                           "stopped_since": stopped_since, "reminded_at": reminded_at,
                            "gave_up": bool(proc.get("gave_up")), "stop_requested": state.stop_requested,
                            "cards": [{"card": card_id, "short": snap.cards[card_id].short if card_id in snap.cards
                                       else None} for card_id in holds],
@@ -420,7 +429,7 @@ def cards_records(project: Project) -> Dict[str, Any]:
 
 def _instance_text(row: Dict[str, Any]) -> List[str]:
     cards_text = ", ".join(str(item["short"] or item["card"]) for item in row["cards"]) or "-"
-    state = row["state"] or "-"
+    state = "stopped" if row.get("stopped_since") is not None else row["state"] or "-"
     parts = [f"    {row['instance']:<22} {row['liveness']:<11} {state:<12} {cards_text}"]
     cache = row.get("cache")
     if cache is not None:
@@ -436,6 +445,12 @@ def _instance_text(row: Dict[str, Any]) -> List[str]:
     if ticket is not None:
         parts.append(messages.STATUS_TEST_TICKET.format(ticket=ticket["ticket"], state=ticket["state"],
                                                         position=ticket["position"] or "-", end=ticket["ends_at"] or "-"))
+    if row.get("stopped_since") is not None:
+        since = _clock(row["stopped_since"])
+        if row.get("reminded_at") is not None:
+            parts.append(messages.STATUS_STOPPED_REMINDED.format(since=since, reminded=_clock(row["reminded_at"])))
+        else:
+            parts.append(messages.STATUS_STOPPED.format(since=since))
     if row["gave_up"]:
         parts.append(messages.STATUS_GAVE_UP)
     if row["stop_requested"]:

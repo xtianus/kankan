@@ -31,6 +31,8 @@ def _pane(pane: Optional[str]) -> str:
 
 @dataclass(frozen=True)
 class TerminalActivity:
+    """Use of a session's terminal by people, in epoch seconds: the last attach, the last input (the attach itself when
+    nothing was typed since), and whether a client is attached. kankan's own pastes and keys do not count."""
     attached_at: Optional[float]
     activity: Optional[float]
     attached: bool
@@ -161,6 +163,7 @@ class Tmux:
             self.run(["send-keys", "-t", pane, key])
 
     def terminal_activity(self, session: str) -> TerminalActivity:
+        """The terminal use of ``session``, kept by tmux after a detach; all empty when nobody ever attached."""
         proc = self.run(["display-message", "-p", "-t", f"={session}:",
                          "#{session_last_attached}\t#{session_activity}\t#{session_attached}"], check=False)
         parts = proc.stdout.rstrip("\n").split("\t")

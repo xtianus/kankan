@@ -2,6 +2,7 @@
 §20.3), in-process with a fake tmux and virtual time: `HOLD` and moves (suspension request, or the direct release of
 a ``waitinguser`` holder), resuming a waiting task, title prefixes, approval ticks, the `question` label on a held
 analysis card, and forwarded comments (review focus 2: the user's action wins)."""
+import dataclasses
 import json
 import os
 import time
@@ -638,6 +639,7 @@ def test_suspension_cause_is_persisted_before_paste(project, fake, launchers):
                                                      ("impl-codex-1", "codex", CODEX)])
 def test_cancel_unsent_suspension_clears_request(project, fake, launchers, name, harness, agent_type):
     launcher = launchers(name, harness=harness, agent_type=agent_type)
+    launcher.adapter = dataclasses.replace(launcher.adapter, status=None)  # the fake terminal has no status channel
     card = working(project, fake, launcher, holder_type=agent_type)
     fake.user_label(card["id"], project.cfg.labels["hold"])
     launcher.next_board_check = 0

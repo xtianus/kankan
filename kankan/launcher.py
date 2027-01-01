@@ -16,13 +16,13 @@ from __future__ import annotations
 
 import dataclasses
 import math
-from datetime import datetime, timezone
 import os
 import signal
 import subprocess
 import time
 from collections import deque
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NoReturn, Optional, Set
 
@@ -60,9 +60,9 @@ SCREEN_POLL = _screen_poll()
 FATAL_EXIT = 3  # configuration problems: the supervisor does not restart the launcher (agents T§5.1)
 LIMIT_STOP_REPORT_SECONDS = 1800  # agents T§5.8: a stop request pending this long in `limited` is reported
 CONFIRM_SECONDS = 15.0  # agents T§5.5, for a harness without a status channel
-REMINDER_DELAY_SECONDS = 120.0
-STOPPED_STATUS_SECONDS = 60.0
-USER_RECENT_SECONDS = 60.0
+REMINDER_DELAY_SECONDS = 120.0  # agent-stops F§3: a stopped agent is reminded after this time (not configurable)
+STOPPED_STATUS_SECONDS = 60.0  # agent-stops F§5: shorter stops are not shown by `kankan status`
+USER_RECENT_SECONDS = 60.0  # agent-stops F§3: terminal use this long before a stop means the user is there
 CLOSING_SECONDS = 60.0
 # agents T§5.3: the derived state of each launcher state (``starting`` depends on the task)
 DERIVED = {"idle": "idle", "working": "working", "suspending": "working", "closing": "working",
@@ -138,6 +138,7 @@ class Launcher:
         self.status_ready_since: Optional[float] = None
         self.start_deadline: Optional[float] = None
         self.ready_since: Optional[float] = None
+        # agent-stops T§3.2: the current stop, its reminder and its `Error`
         self.stopped_mono: Optional[float] = None
         self.stopped_wall: Optional[float] = None
         self.stopped_published = False
@@ -2056,7 +2057,9 @@ class Launcher:
             return False
         task = self.held_task
         cause = str(pending.get("reason"))
+
         def save(state: InstanceState) -> bool:
+            # before the paste: an agent that yields at once finds the request on disk (agent-stops T§1.2)
             if state.task is None or state.task.get("id") != task["id"]:
                 return False
             state.task["suspend_cause"] = cause
@@ -2066,6 +2069,7 @@ class Launcher:
         task["suspend_cause"] = cause
         reason = messages.SUSPEND_REASONS.get(cause, cause)
         self.paste(messages.SUSPEND_REQUEST.format(reason=reason))
+
         def clear(state: InstanceState) -> None:
             if (state.suspend_requested or {}).get("task_id") == task["id"]:
                 state.suspend_requested = None
@@ -2197,6 +2201,8 @@ class Launcher:
         return self.tmux.terminal_activity(self.session_name())
 
     def track_terminal_input(self) -> None:
+        """Note that the user typed in the terminal since kankan's last message: the turn is the user's. Attaching or
+        detaching alone does not count (agent-stops T§2.3)."""
         ta = self.terminal_activity()
         if ta.attached and ta.activity is not None and ta.attached_at is not None and ta.activity > ta.attached_at:
             if self.seen_terminal_activity is None or ta.activity > self.seen_terminal_activity:
@@ -2205,11 +2211,16 @@ class Launcher:
                     self.terminal_turn = True
 
     def user_at_terminal(self) -> bool:
+        """The user deals with the agent directly, so no reminder is written: they started the turn, or opened the
+        terminal or typed in it since shortly before the stop (agent-stops F§3)."""
+        if self.terminal_turn:
+            return True
         activity = self.terminal_activity().activity
-        return self.terminal_turn or (self.stopped_wall is not None and activity is not None
-                                      and activity >= math.floor(self.stopped_wall - USER_RECENT_SECONDS))
+        return self.stopped_wall is not None and activity is not None \
+            and activity >= math.floor(self.stopped_wall - USER_RECENT_SECONDS)
 
     def clear_stopped(self) -> None:
+        """The agent is not stopped any more: a later stop begins anew (agent-stops T§3.4)."""
         self.ready_since = self.stopped_mono = self.stopped_wall = None
         self.pending_inactivity_op = None
         if self.stopped_published:
@@ -2217,6 +2228,7 @@ class Launcher:
             self.update(lambda state: setattr(state, "stopped", None))
 
     def note_kankan_message(self) -> None:
+        """kankan wrote a message that sets the agent to work: it may be reminded again (agent-stops T§3.3)."""
         self.reminder_attempted = False
         self.reminded_wall = None
         self.terminal_turn = False
@@ -2226,8 +2238,10 @@ class Launcher:
         self.clear_stopped()
 
     def publish_stopped(self) -> None:
+        """Save the stop, and its reminder if any, for `kankan status`."""
         if self.stopped_wall is None:
             return
+
         def iso(wall: float) -> str:
             return clock.iso(datetime.fromtimestamp(wall, timezone.utc))
         stopped = {"since": iso(self.stopped_wall),
@@ -2236,6 +2250,7 @@ class Launcher:
         self.stopped_published = True
 
     def _approval_waiting(self, task: Dict[str, Any]) -> bool:
+        """A file of the held card waits for the user's approval, by the local record."""
         from kankan import workflow
         value = self.project.refs.read(card_ref(task["card"]))
         record = cards.Record.from_blob(value.meta) if value is not None else None
@@ -2244,6 +2259,8 @@ class Launcher:
                     and workflow.approval_waiting(record, record.stage) is not None)
 
     def send_reminder(self, cls: Classification, now: float) -> str:
+        """Write the reminder that fits the stopped agent (agent-stops F§3, T§3.6 step 6), after checking everything
+        again: ``sent``, ``abort`` (the next step decides), ``user`` (at the terminal) or ``cant_write``."""
         if not self.can_write(cls):
             return "user" if self.user_at_terminal() else "cant_write"
         fresh = self.screen()
@@ -2252,6 +2269,7 @@ class Launcher:
         if self.user_at_terminal():
             return "user"
         task = self.held_task
+
         def check(state: InstanceState) -> tuple[bool, Optional[str]]:
             valid = (state.task or {}).get("id") == task["id"] and (state.signal or {}).get("task_id") != task["id"]
             if self.state == "working" and (state.suspend_requested or {}).get("task_id") == task["id"]:
@@ -2271,7 +2289,7 @@ class Launcher:
             template = messages.STOP_REMINDER_QUESTION if task.get("kind") == "question" else messages.STOP_REMINDER
             text = template.format(way_out=messages.way_out(str(task.get("phase") or ""),
                                                             str(task.get("kind") or "task")))
-        self.reminder_attempted = True
+        self.reminder_attempted = True  # before the paste: a failing one is not repeated
         self.ready_since = now
         self.paste(text)
         self.reminded_wall = _wall()
@@ -2283,15 +2301,19 @@ class Launcher:
         return "sent"
 
     def check_inactivity(self, cls: Classification) -> None:
+        """An agent whose screen stays ready without a signal gets one reminder per message of kankan, is shown as
+        stopped by `kankan status`, and after ``idle_ready_minutes`` (×3 when asked to give the card back) gets `Error`
+        (cause ``inactivity``), again after each later stop; never on a question card (agent-stops T§3.6)."""
         if not self.task or self.harness_episode is not None or self.unstarted():
             self.clear_stopped()
             return
         if cls.state != "ready":
             if cls.state == "working":
-                ta = self.terminal_activity()
-                if self.stopped_wall is not None and ta.activity is not None and ta.attached_at is not None \
-                        and ta.activity > ta.attached_at and ta.activity >= math.floor(self.stopped_wall):
-                    self.terminal_turn = True
+                if self.stopped_wall is not None:
+                    ta = self.terminal_activity()
+                    if ta.activity is not None and ta.attached_at is not None and ta.activity > ta.attached_at \
+                            and ta.activity >= math.floor(self.stopped_wall):
+                        self.terminal_turn = True  # typed and detached between two steps
                 self.inactivity_reported = False
             self.clear_stopped()
             return
@@ -2317,14 +2339,18 @@ class Launcher:
         if now - self.ready_since < limit:
             return
         if self.task.get("kind") == "question":
-            self.inactivity_reported = True
+            self.inactivity_reported = True  # the conversation goes on (agents T§5.10)
             return
         if now < self.next_inactivity_retry:
             return
         if self.pending_inactivity_op is None:
             self.pending_inactivity_op = f"inactive-{self.task['id']}-{self.inactivity_reports + 1}"
-        comment = messages.NO_SIGNAL_BACKGROUND.format(session=self.session_name(), instance=self.instance) if cls.background else \
-            (messages.NO_SIGNAL_REMINDED if self.reminded_wall is not None else messages.NO_SIGNAL).format(session=self.session_name())
+        if cls.background:
+            comment = messages.NO_SIGNAL_BACKGROUND.format(session=self.session_name(), instance=self.instance)
+        elif self.reminded_wall is not None:
+            comment = messages.NO_SIGNAL_REMINDED.format(session=self.session_name())
+        else:
+            comment = messages.NO_SIGNAL.format(session=self.session_name())
         try:
             labels.set_label(self.project, self.task["card"], self.project.cfg.labels["error"], "inactivity",
                              self.store, comment=comment, op_id=self.pending_inactivity_op,
