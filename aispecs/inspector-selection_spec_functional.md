@@ -1,4 +1,4 @@
-# Inspector selection — functional specification (not implemented)
+# Inspector selection — functional specification
 
 Card [6J61cLsZ](https://trello.com/c/6J61cLsZ) revises selection in [inspector F§1](inspector_spec_functional.md#1-when-kankan-inspects-an-error), replaces the selection expectations in [inspector F§4, acceptance tests 1–2](inspector_spec_functional.md#4-acceptance-tests), and extends the Inspector output of [operations F§9.1](workflowops_spec_functional.md#91-user-commands). See the [technical specification](inspector-selection_spec_technical.md).
 

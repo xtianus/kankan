@@ -1,4 +1,4 @@
-# Inspector selection — technical specification (not implemented)
+# Inspector selection — technical specification
 
 Implements [inspector-selection F§§1–3](inspector-selection_spec_functional.md). It revises candidate selection and wait reporting in [inspector T§2](inspector_spec_technical.md#2-scheduling-and-isolated-runs) and [T§4](inspector_spec_technical.md#4-status-board-contract-and-verification), block tracking in [agy-quota-groups T§8](agy-quota-groups_spec_technical.md#8-the-inspector) and suspended fallback selection in [inspector-without-bubblewrap T§1](inspector-without-bubblewrap_spec_technical.md#1-launch-and-dispatch).
 

@@ -31,7 +31,7 @@ from pathlib import Path
 from uuid import uuid4
 from typing import TYPE_CHECKING, Any, BinaryIO, Optional
 
-from kankan import build, clock, gitutil, inspector, inspector_supervisor, inspectorstate, modelcheck, procutil
+from kankan import build, clock, gitutil, inspector, inspector_supervisor, inspectorstate, messages, modelcheck, procutil
 from kankan.adapters import Adapter, expand, load_adapter, partner_failure, program
 from kankan.config import Paths, atomic_write_json, read_json
 from kankan.config_io import FileLockTimeout
@@ -94,9 +94,19 @@ def attempt_dir(paths: Paths, occ_id: str, attempt_id: str) -> Path:
 CLEANUP_WAIT = "Inspector process cleanup could not be confirmed"
 
 
+def unavailable_reason(adapter: Adapter) -> Optional[str]:
+    """Why ``adapter`` cannot run an Inspector, for status: it has no Inspector invocation, or that invocation's
+    executable is not found (inspector-selection T§2). None when it can."""
+    if not adapter.inspector:
+        return messages.INSPECTOR_UNSUPPORTED.format(harness=adapter.type)
+    if shutil.which(adapter.inspector[0]) is None:
+        return messages.INSPECTOR_NO_EXECUTABLE.format(harness=adapter.type, program=adapter.inspector[0])
+    return None
+
+
 def available(adapter: Adapter) -> bool:
     """Whether the adapter has an Inspector invocation and its program is available."""
-    return bool(adapter.inspector) and shutil.which(adapter.inspector[0]) is not None
+    return unavailable_reason(adapter) is None
 
 
 # ------------------------------------------------------------------------------------------- prepare

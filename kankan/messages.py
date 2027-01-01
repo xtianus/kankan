@@ -202,8 +202,8 @@ TUNE_DESCRIPTIONS = {
     "push_main": "Push the integration branch to origin after each integration.",
     "main_moved_retries": "How many times an integration is retried when the integration branch moved meanwhile.",
     "delete_card_branches": "Delete a card's branch once it is integrated and the card is in Done.",
-    "inspector_enabled": ("Let an Inspector agent of another harness diagnose each new card Error and create a fix "
-                          "card for it."),
+    "inspector_enabled": ("Let an Inspector agent diagnose each new card Error and create a fix card for it, "
+                          "preferring another harness program and using the failed harness only as a last resort."),
     "overlap_ignore": "Paths or globs left out of the check of overlapping cards in Implementation.",
     "overlap_small_bytes": ("Files of at most this many bytes on the integration branch are left out of the check "
                             "of overlapping cards; 0 turns this off."),
@@ -1744,6 +1744,24 @@ STATUS_INSPECTOR_FIX = "fix card {card}"
 STATUS_INSPECTOR_LINK_FAILED = "the link on the source card could not be posted: {reason}"
 STATUS_INSPECTOR_UNCERTAIN = "the fix card's creation is uncertain (kankan reconcile)"
 STATUS_INSPECTOR_WAIT = "waiting: {reason}"
+# inspector-selection F§2: why no agent type can inspect, one group per harness (the reasons of a group joined by ", ",
+# the groups by "; "); every reason names its harness or agent type
+INSPECTOR_NO_CANDIDATE = "no available agent type: {reasons}"
+INSPECTOR_UNSUPPORTED = "{harness} does not support inspections"
+INSPECTOR_NO_EXECUTABLE = "{harness} Inspector executable `{program}` is not installed"
+INSPECTOR_ADAPTER_REMOVED = "{harness} has no adapter any more"
+INSPECTOR_ADAPTER_INVALID = "{harness} adapter is invalid"
+INSPECTOR_SHARED_PROGRAM = "{harness} shares the program of the failed {failed}"
+INSPECTOR_BLOCKED = "{harness} blocked during the last inspection run ({cause})"
+INSPECTOR_BLOCK_CAUSES = {"logout": "logout", "usage_limit": "usage limit"}
+INSPECTOR_LOGGED_OUT = "{harness} logged out"
+INSPECTOR_LIMITED = "{harness} usage limit"
+INSPECTOR_STALLED = "{harness} usage limit ({instance})"
+INSPECTOR_UNVERIFIED = "{type} model not verified"
+INSPECTOR_COST = "{type} refused for its cost on {card}"
+INSPECTOR_DISABLED = "{harness} is disabled on {cards}"
+INSPECTOR_UNCONFIGURED = "{harness} has no agent type configured"
+INSPECTOR_TYPE_UNAVAILABLE = "{type} on {card} is not available"
 STATUS_SETTINGS_PROGRESS = "{harness}: `{value}` in force, choice in progress on {card}"
 STATUS_FAST_POLL_WINDOW = "{name} ({left} s left)"
 ADAPTER_NEEDS_HARNESS = "a saved screen needs --harness <harness>"

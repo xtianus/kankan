@@ -11,7 +11,7 @@ from kankan import globalcommands
 from kankan.config import atomic_write_json, save_config
 from kankan.refstore import instance_ref
 from kankan import cli as v2_cli
-from kankan import diag, dispatcher, dispatcherstate, ibranches, instances, instancestate, messages, tune, workflow
+from kankan import diag, dispatcher, dispatcherstate, ibranches, inspectorstate, instances, instancestate, messages, tune, workflow
 from tests.helpers import bind_project
 
 OPUS = "claude-opus55-medium"
@@ -481,6 +481,71 @@ def test_instance_limit_reason_in_both_status_formats(project, fake_trello, caps
     finally:
         for fd in fds:
             os.close(fd)
+
+
+# ---------------------------------------------------------------------- why no Inspector starts (inspector-selection F§2)
+
+def test_status_explains_why_no_harness_can_inspect_and_then_shows_the_type(project, fake_trello, capsys, monkeypatch,
+                                                                           agent_path):
+    """inspector-selection F§3 tests 3–4: dispatch judges the saved settings and the active blockers; both status
+    formats show its wait, its changes, and the selected type once the inspection starts."""
+    from kankan import boardconfig, inspector, inspector_dispatch, inspector_run, labels
+    from kankan.boardreader import LIVE
+    from tests.agent_helpers import CODEX, configure
+    from tests.helpers import MemoryState, enable_devin, write_settings
+
+    configure(project, monkeypatch)
+    enable_devin(agent_path)
+    write_settings(project.main_checkout, {"inspector_enabled": True})
+    disabled = {phase: {"value": {"claude": None}} for phase in boardconfig.PHASES}
+    atomic_write_json(project.paths.kankan_dir / "board-settings.json",
+                      boardconfig.SettingsState(settings=disabled).to_dict())
+    source = fake_trello.add_card(project.cfg.lists["impl"], "Failed")
+    labels.set_label(project, source["id"], project.cfg.labels["error"], "inactivity", MemoryState(),
+                     attribution=inspector.Attribution(detail="no signal", agent_type=CODEX, phase="impl",
+                                                       task_id="t1", screen="screen\n", screen_source="launcher"))
+    launched = []
+    monkeypatch.setattr(inspector_run, "launch", lambda project, occ_id, attempt_id: launched.append(occ_id))
+
+    def step():
+        inspector_dispatch.step(project, project.board.snapshot(LIVE), {})
+
+    def shown():
+        """The wait and the type of the one inspection, as the JSON form and the text form give them."""
+        code, output, error = run(capsys, ["status", "--json"])
+        assert code == 0, error
+        [entry] = json.loads(output)["data"]["inspector"]
+        code, output, error = run(capsys, ["status"])
+        assert code == 0, error
+        lines = output.splitlines()
+        line = lines[lines.index(messages.STATUS_INSPECTOR) + 1]
+        assert source["shortLink"] in line
+        return entry["wait"], entry["agent_type"], line
+
+    globalcommands.save(project.paths, {"codex": {"always": {"until": None, "name": None}}})
+    step()
+    wait, agent_type, line = shown()
+    assert agent_type is None and not launched
+    for reason in ("claude is disabled on Analysis Agents", "codex paused", "devin does not support inspections",
+                   "agy Inspector executable `agy` is not installed"):
+        assert reason in wait and reason in line, reason
+    assert "\n" not in wait
+
+    def limited(journal):
+        [occ] = journal.occurrences.values()
+        occ.blocks = {"codex": {"usage_limit": time.time() + 600}}
+    inspectorstate.update(project.paths, limited)
+    globalcommands.save(project.paths, {})
+    step()
+    wait, agent_type, line = shown()
+    blocked = "codex blocked during the last inspection run (usage limit)"
+    assert blocked in wait and blocked in line and "codex paused" not in wait and not launched
+
+    inspectorstate.update(project.paths, lambda journal: [occ.blocks.clear() for occ in journal.occurrences.values()])
+    step()
+    wait, agent_type, line = shown()
+    assert launched and wait is None and agent_type == CODEX
+    assert CODEX in line and "waiting" not in line
 
 
 # ---------------------------------------------------------------------- Antigravity quota recovery (agy-quota-resume)

@@ -10,7 +10,8 @@ from pathlib import Path
 
 import pytest
 
-from kankan import adapters, clock, gitutil, inspector_run, inspectorstate, procutil
+from kankan import adapters, cards, clock, gitutil, inspector_run, inspectorstate, procutil
+from kankan.refstore import card_ref
 from kankan.inspectorstate import Attempt
 from tests.helpers import bind_project
 
@@ -62,10 +63,11 @@ ACTIONABLE = {"verdict": "actionable", "title": "Fix the flaky delivery", "sympt
               "evidence": "e", "prompt": "p", "verification": "v", "responsible": None}
 
 
-def occurrence(project, *, revision=True, deadline=None, status="reserved", harness="codex"):
+def occurrence(project, *, revision=True, deadline=None, status="reserved", harness="codex",
+               agent_type="codex-gpt61terra-medium"):
     """An occurrence with a reserved attempt, pinned at the repository's HEAD."""
     head = gitutil.rev(project.main_checkout, "HEAD")
-    attempt = Attempt(id="a1", agent_type="codex-gpt61terra-medium", harness=harness, model="m", effort="low",
+    attempt = Attempt(id="a1", agent_type=agent_type, harness=harness, model="m", effort="low",
                       settings_key="analysis", deadline=deadline if deadline is not None else time.time() + 120,
                       reserved_at=clock.iso(clock.now()), status=status)
 
@@ -521,3 +523,107 @@ def test_cleanup_record_must_match_the_authorized_supervisor(project, monkeypatc
     assert resumed.wait is None
     inspector_run.cleanup(project.paths, occ_id)
     assert not folder.exists()
+
+
+def test_unavailable_reason_distinguishes_unsupported_and_missing_program():
+    base = adapters.load_adapter(None, "claude")
+    unsupported = inspector_run.unavailable_reason(dataclasses.replace(base, inspector=[]))
+    missing = inspector_run.unavailable_reason(
+        dataclasses.replace(base, inspector=["no-such-inspector-program-xyz"]))
+    assert unsupported
+    assert missing
+    assert unsupported != missing
+    assert inspector_run.unavailable_reason(dataclasses.replace(base, inspector=[sys.executable, "-"])) is None
+
+
+def test_same_harness_worker_isolated_from_running_source(project, harness, tmp_path):
+    source_session = tmp_path / "source-session.json"
+    source_session.write_text('{"session": "source-session-id"}')
+    source_input = tmp_path / "source-input"
+    ready = tmp_path / "source-ready"
+    observed = tmp_path / "inspector-observed.json"
+    release = tmp_path / "inspector-release"
+    source_code = """import os, select, sys, time
+from pathlib import Path
+Path(sys.argv[1]).write_text(str(os.getpid()))
+while True:
+    if select.select([sys.stdin], [], [], 0.05)[0]:
+        data = os.read(0, 4096)
+        if data:
+            Path(sys.argv[2]).write_bytes(data)
+        else:
+            break
+"""
+    claim = cards.Record(card="card1", short="card1", stage="impl", holder="impl-claude-1",
+                         assignment="source-assignment", held="active", session="source-session-id",
+                         holder_type="claude-opus55-medium", claim_order=1)
+    claim_ref = card_ref(claim.card)
+    project.refs.create(claim_ref, project.refs.write_blob(claim.to_dict()))
+    original_claim = project.refs.read(claim_ref)
+    assert original_claim is not None
+    source = subprocess.Popen([sys.executable, "-c", source_code, str(ready), str(source_input)],
+                              stdin=subprocess.PIPE, start_new_session=True)
+    worker = None
+    occ_id = None
+    try:
+        until = time.monotonic() + 5
+        while not ready.exists() and time.monotonic() < until:
+            time.sleep(0.02)
+        assert ready.exists()
+        harness(f'''\
+import json, os
+from pathlib import Path
+Path({str(observed)!r}).write_text(json.dumps({{
+    "pid": os.getpid(), "sid": os.getsid(0), "home": os.environ["HOME"],
+    "config": os.environ["CLAUDE_CONFIG_DIR"], "tmp": os.environ["TMPDIR"],
+    "cwd": os.getcwd(), "argv": sys.argv[1:], "prompt": prompt,
+}}))
+while not Path({str(release)!r}).exists():
+    time.sleep(0.02)
+print({report_block(ACTIONABLE)!r})
+''')
+        occ_id, attempt = occurrence(project, harness="claude", agent_type="claude-test-low")
+
+        def attribute(journal):
+            occ = journal.occurrences[occ_id]
+            occ.harness = "claude"
+            occ.agent_type = claim.holder_type
+            occ.instance = claim.holder
+            occ.task_id = claim.assignment
+        inspectorstate.update(project.paths, attribute)
+        folder, worker = launch_worker(project, occ_id, attempt, "isolation test brief")
+        until = time.monotonic() + 10
+        while not observed.exists() and time.monotonic() < until:
+            time.sleep(0.02)
+        assert observed.exists()
+        assert project.refs.read(claim_ref) == original_claim
+        assert source.poll() is None
+        release.touch()
+        assert worker.wait(timeout=15) == 0
+        assert inspector_run.poll(project, occ_id) == "done"
+        result = json.loads(observed.read_text())
+        assert result["pid"] != source.pid
+        assert result["sid"] != os.getsid(source.pid)
+        assert result["argv"] == ["m", "low"]
+        assert "isolation test brief" in result["prompt"]
+        assert Path(result["home"]).parent == folder / "scratch"
+        assert Path(result["tmp"]).parent == folder / "scratch"
+        assert Path(result["config"]).is_relative_to(Path(result["home"]))
+        assert Path(result["config"]) != Path(os.environ["CLAUDE_CONFIG_DIR"])
+        assert Path(result["cwd"]).name.startswith("kankan-inspector-")
+        assert not Path(result["cwd"]).exists()
+        inspector_run.cleanup(project.paths, occ_id)
+        assert project.refs.read(claim_ref) == original_claim
+        assert source.poll() is None
+        assert source_session.read_text() == '{"session": "source-session-id"}'
+        assert not source_input.exists()
+    finally:
+        try:
+            if worker is not None and worker.poll() is None:
+                release.touch()
+                inspector_run.stop(project, occ_id)
+                worker.wait(timeout=5)
+        finally:
+            source.terminate()
+            source.wait(timeout=5)
+            source.stdin.close()

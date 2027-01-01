@@ -5,8 +5,8 @@ from datetime import datetime
 
 import pytest
 
-from kankan import boardsettings, clock, diag, inspector, inspector_dispatch, inspector_publish, inspector_run, \
-    inspectorstate, labels, usage, workflow
+from kankan import boardconfig, boardsettings, clock, diag, inspector, inspector_dispatch, inspector_publish, \
+    inspector_run, inspectorstate, labels, messages, usage, workflow
 from kankan import globalcommands
 from kankan.config import atomic_write_json
 from kankan.adapters import load_adapter
@@ -14,7 +14,7 @@ from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
 from kankan.model_catalog import parse_type
 from tests.agent_helpers import configure
-from tests.helpers import MemoryState, NoTmux, bind_project, write_settings
+from tests.helpers import MemoryState, NoTmux, bind_project, enable_devin, write_settings
 
 ACTIONABLE = dict(verdict="actionable", title="Fix it", symptom="s", cause="c", evidence="e", prompt="p",
                   verification="v", responsible=None)
@@ -41,6 +41,21 @@ def agent_type(name):
 
 CLAUDE = "claude-opus55-medium"
 CODEX = "codex-gpt61terra-medium"
+SONNET = "claude-sonnet5-medium"
+REAL_LIGHT_CONTEXT = inspector_dispatch.light_context
+
+
+def usable(harness):
+    """Every harness has an Inspector profile."""
+    return None
+
+
+def context(project, **facts):
+    return workflow.Context(project=project, snapshot=None, records={}, **facts)
+
+
+def waiting(*reasons):
+    return messages.INSPECTOR_NO_CANDIDATE.format(reasons="; ".join(reasons))
 
 
 class Worker:
@@ -51,7 +66,7 @@ class Worker:
         self.outcomes = []
         self.launched = []
         self.stopped = []
-        monkeypatch.setattr(inspector_run, "available", lambda adapter: True)
+        monkeypatch.setattr(inspector_run, "unavailable_reason", lambda adapter: None)
         monkeypatch.setattr(inspector_run, "launch", self.launch)
         monkeypatch.setattr(inspector_run, "stop", lambda project, occ_id: self.stopped.append(occ_id))
         monkeypatch.setattr(inspector_run, "poll", self.poll)
@@ -95,12 +110,15 @@ def candidates(project, monkeypatch):
     """The tiers: Analysis has claude and codex unless a test changes ``tiers``."""
     tiers = {"analysis": [CLAUDE, CODEX], "impl": [], "review": [], "integration": [], "teamreview": [],
              "partners": []}
-    monkeypatch.setattr(boardsettings, "phase_types", lambda project, phase: [agent_type(n) for n in tiers[phase]])
-    monkeypatch.setattr(boardsettings, "teammates", lambda project: [agent_type(n) for n in tiers["teamreview"]])
-    monkeypatch.setattr(boardsettings, "partners", lambda project: [agent_type(n) for n in tiers["partners"]])
+    monkeypatch.setattr(boardsettings, "phase_types",
+                        lambda project, phase, seen=None: [agent_type(n) for n in tiers[phase]])
+    monkeypatch.setattr(boardsettings, "teammates",
+                        lambda project, seen=None: [agent_type(n) for n in tiers["teamreview"]])
+    monkeypatch.setattr(boardsettings, "partners",
+                        lambda project, seen=None: [agent_type(n) for n in tiers["partners"]])
     monkeypatch.setattr(inspector_dispatch, "light_context",
-                        lambda project, snapshot, records: workflow.Context(project=project, snapshot=snapshot,
-                                                                            records={}))
+                        lambda project, snapshot, records, seen=None: workflow.Context(project=project,
+                                                                                       snapshot=snapshot, records={}))
     return tiers
 
 
@@ -141,36 +159,88 @@ def comments_on(fake, card_id, needle):
 
 # ------------------------------------------------------------------------------------------ candidates
 
-def test_the_failed_harness_is_excluded_and_ties_go_by_name(project, candidates, worker):
-    ctx = workflow.Context(project=project, snapshot=None, records={})
-    chosen, _ = inspector_dispatch.choose(project, ctx, "claude", lambda t: True)
+def test_another_harness_comes_first_and_ties_go_by_name(project, candidates, worker):
+    chosen, _ = inspector_dispatch.choose(project, context(project), "claude", usable)
     assert chosen.agent_type.name == CODEX and chosen.settings_key == "analysis"
-    chosen, _ = inspector_dispatch.choose(project, ctx, None, lambda t: True)
+    chosen, _ = inspector_dispatch.choose(project, context(project), None, usable)
     assert chosen.agent_type.name == CLAUDE
 
 
-def test_tiers_fall_back_to_implementation_then_any_type(project, candidates, worker):
-    ctx = workflow.Context(project=project, snapshot=None, records={})
+def test_another_harness_in_a_later_tier_comes_before_the_failed_one(project, candidates, worker):
+    """inspector-selection F§3 test 1."""
+    candidates["analysis"] = [CODEX]
+    candidates["impl"] = [SONNET, CLAUDE]
+    candidates["review"] = ["claude-sonnet5-high"]
+    chosen, _ = inspector_dispatch.choose(project, context(project), "codex", usable)
+    assert (chosen.agent_type.name, chosen.settings_key) == (CLAUDE, "impl")
+    unchecked = context(project, check=lambda t: "needed" if t.name in (CLAUDE, SONNET) else "ok")
+    chosen, _ = inspector_dispatch.choose(project, unchecked, "codex", usable)
+    assert (chosen.agent_type.name, chosen.settings_key) == ("claude-sonnet5-high", "review")
+
+
+def test_tiers_fall_back_to_implementation_then_any_type_then_the_failed_harness(project, candidates, worker):
+    ctx = context(project)
     candidates["analysis"] = [CLAUDE]
     candidates["impl"] = [CODEX]
-    chosen, _ = inspector_dispatch.choose(project, ctx, "claude", lambda t: True)
+    chosen, _ = inspector_dispatch.choose(project, ctx, "claude", usable)
     assert chosen.settings_key == "impl"
     candidates["impl"] = []
     candidates["partners"] = [CODEX]
-    chosen, _ = inspector_dispatch.choose(project, ctx, "claude", lambda t: True)
+    chosen, _ = inspector_dispatch.choose(project, ctx, "claude", usable)
     assert chosen.settings_key == "partners"
     candidates["partners"] = []
-    chosen, reason = inspector_dispatch.choose(project, ctx, "claude", lambda t: True)
-    assert chosen is None and "claude" in reason
+    chosen, _ = inspector_dispatch.choose(project, ctx, "claude", usable)
+    assert (chosen.agent_type.name, chosen.settings_key) == (CLAUDE, "analysis")
+    candidates["impl"] = [SONNET, CLAUDE]  # the failed harness ranks by tier, then by name
+    candidates["analysis"] = []
+    chosen, _ = inspector_dispatch.choose(project, ctx, "claude", usable)
+    assert (chosen.agent_type.name, chosen.settings_key) == (CLAUDE, "impl")
 
 
 def test_unavailable_candidates_are_skipped_with_their_reason(project, candidates, worker):
-    ctx = workflow.Context(project=project, snapshot=None, records={}, logged_out={"codex"})
-    chosen, reason = inspector_dispatch.choose(project, ctx, "claude", lambda t: True)
-    assert chosen is None and reason == "codex logged out"
-    ctx = workflow.Context(project=project, snapshot=None, records={})
-    chosen, _ = inspector_dispatch.choose(project, ctx, "claude", lambda t: t.harness != "codex")
-    assert chosen is None  # no verified Inspector profile
+    chosen, reason = inspector_dispatch.choose(project, context(project, logged_out={"claude", "codex"}), "claude",
+                                               usable)
+    assert chosen is None and "claude logged out" in reason and "codex logged out" in reason
+    chosen, reason = inspector_dispatch.choose(project, context(project), "claude",
+                                               lambda harness: f"{harness} has no profile")
+    assert chosen is None and "claude has no profile" in reason and "codex has no profile" in reason
+
+
+def test_every_cause_of_a_candidate_is_reported_once(project, candidates, worker):
+    candidates["analysis"] = [CODEX]
+    candidates["impl"] = [CODEX]
+    stalled = workflow.InstanceView(name="impl-codex-1", phase="impl", harness="codex", type=CODEX, liveness="alive",
+                                    launcher_state="limited")
+    ctx = context(project, paused={"codex": None}, logged_out={"codex"}, instances=[stalled],
+                  check=lambda t: "needed", cost_refused=lambda key, t: key == "analysis")
+    chosen, reason = inspector_dispatch.choose(project, ctx, None, usable, {"codex": {"usage_limit"}})
+    assert chosen is None
+    for expected in ("codex blocked during the last inspection run (usage limit)", "codex paused",
+                     "codex logged out", "codex usage limit (impl-codex-1)", f"{CODEX} model not verified",
+                     f"{CODEX} refused for its cost on Analysis Agents"):
+        assert reason.count(expected) == 1, expected
+    assert "on Implementation Agents" not in reason
+
+
+def test_a_cost_refusal_on_one_card_leaves_the_type_eligible_on_another(project, candidates, worker):
+    candidates["analysis"] = [CODEX]
+    candidates["impl"] = [CODEX]
+    ctx = context(project, cost_refused=lambda key, t: key == "analysis")
+    chosen, _ = inspector_dispatch.choose(project, ctx, None, usable)
+    assert chosen.settings_key == "impl"
+
+
+@pytest.mark.parametrize("status, facts, expected", [
+    ("limit", {}, "codex usage limit"),
+    ("limit", {"check_limits": {"codex": "Codex usage limit"}}, "Codex usage limit"),
+    ("logged_out", {}, "codex logged out"),
+    ("logged_out", {"logged_out": {"codex"}}, "codex logged out")])
+def test_a_check_that_met_a_limit_or_a_logout_is_described_by_its_cause(project, candidates, worker, status, facts,
+                                                                       expected):
+    candidates["analysis"] = [CODEX]
+    chosen, reason = inspector_dispatch.choose(project, context(project, check=lambda t: status, **facts), None, usable)
+    assert chosen is None and reason.count(expected) == 1
+    assert "not verified" not in reason and reason.lower().count(expected.lower()) == 1
 
 
 # ---------------------------------------------------------------------------------------------- the run
@@ -216,15 +286,18 @@ def test_one_unexpected_exit_is_retried_then_the_second_fails(project, fake, can
 
 
 def test_a_usage_limit_requeues_without_spending_the_retry(project, fake, candidates, worker):
+    candidates["analysis"] = [CODEX]
     turn_on(project)
     fail_card(project, fake)
     worker.outcomes += [("blocked", None), ("running", None)]
     step(project)
     step(project)
     occ = only(project)
-    assert occ.state == inspectorstate.QUEUED and not occ.retried and occ.wait == "codex usage limit"
+    assert occ.state == inspectorstate.QUEUED and not occ.retried
+    assert "codex blocked during the last inspection run (usage limit)" in occ.wait
+    assert "claude has no agent type configured" in occ.wait  # the whole explanation, also while it backs off
     assert len(worker.launched) == 1
-    inspectorstate.update(project.paths, lambda j: setattr(j.occurrences[occ.id], "not_before", 0))
+    inspectorstate.update(project.paths, lambda j: setattr(j.occurrences[occ.id], "blocks", {}))
     step(project)
     assert len(worker.launched) == 2
 
@@ -1006,7 +1079,8 @@ def test_a_suspended_attempt_whose_executable_disappeared_returns_to_candidate_s
     first_id = first.attempt.id
     _stopped(project, first.id)
     inspectorstate.update(project.paths, lambda journal: setattr(journal.occurrences[first.id], "retried", retried))
-    monkeypatch.setattr(inspector_run, "available", lambda adapter: adapter.type != "claude")
+    monkeypatch.setattr(inspector_run, "unavailable_reason",
+                        lambda adapter: "claude is gone" if adapter.type == "claude" else None)
     step(project)
     occ = only(project)
     assert len(worker.launched) == 2 and occ.state == inspectorstate.RUNNING
@@ -1052,15 +1126,14 @@ def test_brief_distinguishes_owned_and_user_fire(project, fake, monkeypatch):
 
 def test_a_paused_harness_runs_no_inspector(project, candidates, worker):
     """global-pause T§5: skipped with its reason, also while its pause has an end."""
+    candidates["analysis"] = [CODEX]
     end = datetime(2099, 1, 2, 3, 4).timestamp()
-    ctx = workflow.Context(project=project, snapshot=None, records={}, paused={"codex": None})
-    chosen, reason = inspector_dispatch.choose(project, ctx, "claude", lambda t: True)
-    assert chosen is None and reason == "codex paused"
-    ctx = workflow.Context(project=project, snapshot=None, records={}, paused={"codex": end})
-    assert inspector_dispatch.choose(project, ctx, "claude", lambda t: True) == (
-        None, "codex paused until 2099-01-02 03:04")
-    ctx = workflow.Context(project=project, snapshot=None, records={}, paused={"claude": None})
-    chosen, _ = inspector_dispatch.choose(project, ctx, None, lambda t: True)
+    chosen, reason = inspector_dispatch.choose(project, context(project, paused={"codex": None}), "claude", usable)
+    assert chosen is None and "codex paused" in reason
+    chosen, reason = inspector_dispatch.choose(project, context(project, paused={"codex": end}), "claude", usable)
+    assert chosen is None and "codex paused until 2099-01-02 03:04" in reason
+    candidates["analysis"] = [CLAUDE, CODEX]
+    chosen, _ = inspector_dispatch.choose(project, context(project, paused={"claude": None}), None, usable)
     assert chosen is not None and chosen.agent_type.name == CODEX
 
 
@@ -1110,15 +1183,19 @@ def both_agy(agent_path):
     enable_agy(agent_path)
 
 
-@pytest.mark.parametrize("failed", ["agy", "agy3p"])
-def test_the_program_of_the_failed_harness_is_excluded(project, candidates, worker, both_agy, failed):
+@pytest.mark.parametrize("failed, sibling", [("agy", "agy3p"), ("agy3p", "agy")])
+def test_the_sibling_of_the_failed_harness_is_excluded_but_not_the_failed_one(project, candidates, worker, both_agy,
+                                                                            failed, sibling):
+    """inspector-selection F§3 test 5."""
     candidates["analysis"] = [AGY, AGY3P, CODEX]
-    ctx = workflow.Context(project=project, snapshot=None, records={})
-    chosen, _ = inspector_dispatch.choose(project, ctx, failed, lambda t: True)
+    chosen, _ = inspector_dispatch.choose(project, context(project), failed, usable)
     assert chosen.agent_type.name == CODEX
     candidates["analysis"] = [AGY, AGY3P]
-    chosen, reason = inspector_dispatch.choose(project, ctx, failed, lambda t: True)
-    assert chosen is None and "than agy and agy3p" in reason
+    chosen, _ = inspector_dispatch.choose(project, context(project), failed, usable)
+    assert chosen.agent_type.harness == failed
+    chosen, reason = inspector_dispatch.choose(project, context(project, paused={failed: None}), failed, usable)
+    assert chosen is None and f"{failed} paused" in reason
+    assert f"{sibling} shares the program of the failed {failed}" in reason
 
 
 @pytest.mark.parametrize("outcome, next_harness", [("signed_out", "codex"), ("blocked", "agy3p")])
@@ -1133,7 +1210,8 @@ def test_a_sign_out_blocks_both_harnesses_and_a_usage_limit_only_its_own(project
     step(project)
     occ = only(project)
     assert occ.attempt.harness == next_harness and not occ.retried and len(worker.launched) == 2
-    assert occ.blocked_login == (outcome == "signed_out")
+    assert list(occ.blocks) == ["agy"]
+    assert list(occ.blocks["agy"]) == ["logout" if outcome == "signed_out" else "usage_limit"]
 
 
 def test_a_sign_out_waits_while_only_the_same_program_is_left(project, fake, candidates, worker, both_agy):
@@ -1144,20 +1222,154 @@ def test_a_sign_out_waits_while_only_the_same_program_is_left(project, fake, can
     step(project)
     step(project)
     step(project)
-    assert len(worker.launched) == 1 and only(project).wait == "agy logout"
+    assert len(worker.launched) == 1
+    for harness in ("agy", "agy3p"):
+        assert f"{harness} blocked during the last inspection run (logout)" in only(project).wait
 
 
-def test_the_wait_of_a_gemini_only_account_does_not_name_agy3p(project, candidates, worker, agent_path):
+def test_the_wait_of_a_gemini_only_account_reports_the_group_without_a_model(project, candidates, worker, agent_path):
     from tests.helpers import enable_agy
 
     enable_agy(agent_path, catalog="tests/fixtures/models/agy-gemini-models.tsv")
     candidates["analysis"] = [AGY]
-    ctx = workflow.Context(project=project, snapshot=None, records={})
-    chosen, reason = inspector_dispatch.choose(project, ctx, "agy", lambda t: True)
-    assert chosen is None and reason == "no available agent type in another harness than agy"
+    chosen, reason = inspector_dispatch.choose(project, context(project, paused={"agy": None}), "agy", usable)
+    assert chosen is None and "agy paused" in reason
+    assert "agy3p shares the program of the failed agy" in reason
+    assert messages.HARNESS_NO_MODELS.format(harness="agy3p") in reason
 
 
-def test_an_occurrence_saved_without_blocked_login_reads_as_false():
-    data = {"id": "o", "card_id": "c", "cause": "x", "at": "2027-01-01T00:00:00Z", "seq": 1,
-            "blocked_harness": "agy"}
-    assert inspectorstate.Occurrence.from_dict(data).blocked_login is False
+@pytest.mark.parametrize("fields, blocks", [
+    ({}, {}),
+    ({"not_before": 5.0, "blocked_harness": "agy"}, {"agy": {"usage_limit": 5.0}}),
+    ({"not_before": 5.0, "blocked_harness": "agy", "blocked_login": True}, {"agy": {"logout": 5.0}}),
+    ({"not_before": 5.0, "blocked_harness": "agy", "wait": "agy logout"}, {"agy": {"logout": 5.0}}),
+    ({"not_before": 5.0, "blocked_harness": "agy", "blocks": {}}, {})])
+def test_the_block_of_an_older_record_is_read_as_one_entry(fields, blocks):
+    data = {"id": "o", "card_id": "c", "cause": "x", "at": "2027-01-01T00:00:00Z", "seq": 1, **fields}
+    assert inspectorstate.Occurrence.from_dict(data).blocks == blocks
+
+
+def test_malformed_blocks_fail_closed():
+    data = {"id": "o", "card_id": "c", "cause": "x", "at": "now", "seq": 1, "blocks": {"agy": 5.0}}
+    with pytest.raises(ValueError):
+        inspectorstate.Occurrence.from_dict(data)
+
+
+# ------------------------------------------------------------------- inspector-selection: blocks, fallback, reasons
+
+def test_successive_blocks_keep_their_own_deadlines(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    fail_card(project, fake, agent=None)
+    worker.outcomes += [("blocked", None), ("blocked", None), ("running", None)]
+    step(project)
+    step(project)  # claude met a limit: codex starts
+    step(project)  # codex met one too: nobody is left
+    occ = only(project)
+    assert occ.state == inspectorstate.QUEUED and sorted(occ.blocks) == ["claude", "codex"]
+    for harness in ("claude", "codex"):
+        assert f"{harness} blocked during the last inspection run (usage limit)" in occ.wait
+    monkeypatch.setattr(inspector_dispatch, "light_context", REAL_LIGHT_CONTEXT)
+    globalcommands.save(project.paths, {"codex": {"always": {"until": None, "name": None}}})
+    step(project)
+    assert "codex paused" in only(project).wait  # another reason appears during the backoff
+
+    def expire(journal):
+        journal.occurrences[occ.id].blocks["claude"]["usage_limit"] = 0.0
+    inspectorstate.update(project.paths, expire)
+    step(project)
+    occ = only(project)
+    assert occ.state == inspectorstate.RUNNING and occ.attempt.harness == "claude" and occ.wait is None
+    assert occ.active_blocks(clock.now().timestamp()).keys() == {"codex"}
+
+
+@pytest.mark.parametrize("then", ["another harness", "still eligible", "stalled"])
+def test_a_suspended_fallback_is_selected_again_before_its_relaunch(project, fake, candidates, worker, monkeypatch,
+                                                                    then):
+    candidates["analysis"] = [CODEX]
+    turn_on(project)
+    fail_card(project, fake, agent=CODEX)
+    worker.outcomes += [("running", None), ("running", None)]
+    step(project)
+    occ = only(project)
+    assert occ.attempt.harness == "codex"
+    first = occ.attempt.id
+    _stopped(project, occ.id)
+    inspectorstate.update(project.paths, lambda j: setattr(j.occurrences[occ.id], "retried", True))
+    if then == "another harness":
+        candidates["analysis"] = [CODEX, CLAUDE]
+    elif then == "stalled":
+        stalled = workflow.InstanceView(name="impl-codex-1", phase="impl", harness="codex", type=CODEX,
+                                        liveness="alive", launcher_state="limited")
+        monkeypatch.setattr(inspector_dispatch, "light_context",
+                            lambda project, snapshot, records, seen=None: context(project, instances=[stalled]))
+    step(project)
+    occ = only(project)
+    assert occ.retried
+    if then == "stalled":
+        assert occ.state == inspectorstate.QUEUED and occ.attempt is None and len(worker.launched) == 1
+        assert "codex usage limit (impl-codex-1)" in occ.wait
+    else:
+        assert occ.state == inspectorstate.RUNNING and occ.attempt.id != first and len(worker.launched) == 2
+        assert occ.attempt.harness == ("claude" if then == "another harness" else "codex")
+
+
+def save_settings(project, *, switched=(), **records):
+    state = boardconfig.SettingsState(settings=records, switched=list(switched))
+    atomic_write_json(project.paths.kankan_dir / "board-settings.json", state.to_dict())
+
+
+def absence(project, harness):
+    return boardsettings.absence_reasons(project, boardsettings.view(project), harness)
+
+
+def test_the_absence_of_a_type_is_explained_by_the_settings_in_force(project):
+    assert absence(project, "devin") == ["devin has no agent type configured"]
+    save_settings(project, impl={"value": {"claude": None}}, review={"value": {"claude": None}})
+    assert absence(project, "claude") == ["claude is disabled on Implementation Agents, Review Agents"]
+    save_settings(project, impl={"value": {"claude": None}},
+                  review={"value": {"claude": None}, "progress": ["claude"]})
+    assert absence(project, "claude") == [
+        messages.STATUS_NOT_IN_USE.format(harness="claude", card="Review Agents"),
+        "claude is disabled on Implementation Agents"]
+    save_settings(project, teamreview={"value": {"devin": "devin-gone-medium"}})
+    assert absence(project, "devin") == ["devin-gone-medium on Team Review Agents is not available"]
+
+
+def test_unswitched_phases_and_unset_optional_choices_disable_nothing(project):
+    save_settings(project, analysis={"value": {"devin": None}}, partners={"value": {"devin": None}})
+    assert absence(project, "devin") == ["devin has no agent type configured"]
+    save_settings(project, switched=["analysis"], analysis={"value": {"devin": None}})
+    assert absence(project, "devin") == ["devin is disabled on Analysis Agents"]
+
+
+def test_the_profile_of_a_harness_tells_why_it_cannot_inspect(project, agent_path, monkeypatch):
+    enable_devin(agent_path)
+    profile = inspector_dispatch.profiles(project, boardsettings.view(project))
+    assert profile("claude") is None
+    assert profile("devin") == "devin does not support inspections"
+    assert profile("gone") == "gone has no adapter any more"
+    override = project.main_checkout / "kankan.tune" / "agents.json"
+    override.write_text(json.dumps({"claude": {"inspector": ["no-such-program-xyz", "{model}", "{effort}"]},
+                                    "devin": {"exit_command": ""}}))
+    profile = inspector_dispatch.profiles(project, boardsettings.view(project))
+    assert profile("claude") == "claude Inspector executable `no-such-program-xyz` is not installed"
+    assert profile("devin") == "devin adapter is invalid"
+    override.write_text(json.dumps({"claude": {"exit_command": ""}}))
+    with pytest.raises(KankanError):
+        inspector_dispatch.profiles(project, boardsettings.View(boardconfig.SettingsState(), {}))("claude")
+
+
+def test_the_wait_explains_every_harness(project, agent_path, monkeypatch):
+    """inspector-selection F§3 test 3, by the saved settings: no fake candidates."""
+    configure(project, monkeypatch)
+    enable_devin(agent_path)
+    save_settings(project, **{phase: {"value": {"claude": None}} for phase in boardconfig.PHASES})
+    view = boardsettings.view(project)
+    ctx = context(project, paused={"codex": None})
+    chosen, reason = inspector_dispatch.choose(project, ctx, "codex", inspector_dispatch.profiles(project, view),
+                                               seen=view)
+    assert chosen is None
+    assert reason == waiting(
+        "claude is disabled on Analysis Agents, Implementation Agents, Review Agents, Integration Agents",
+        "codex paused", "devin does not support inspections",
+        "agy Inspector executable `agy` is not installed", "agy3p Inspector executable `agy` is not installed")

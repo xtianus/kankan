@@ -50,6 +50,10 @@ CLOSED = "closed"
 STATES = (QUEUED, RUNNING, READY, PUBLISHING, PUBLISHED, INCONCLUSIVE, FAILED, UNATTRIBUTED, CLOSED)
 TERMINAL = frozenset({PUBLISHED, INCONCLUSIVE, FAILED, UNATTRIBUTED, CLOSED})
 
+# the causes of ``Occurrence.blocks``, as ``Attempt.blocked`` names them
+BLOCK_LOGOUT = "logout"
+BLOCK_LIMIT = "usage_limit"
+
 # ``agent_type`` of an occurrence: None when no agent attempt failed, this value when one failed but its type is unknown
 UNKNOWN_AGENT = "unknown"
 
@@ -123,9 +127,9 @@ class Occurrence:
     wait: Optional[str] = None  # why it does not progress (status)
     ended: Optional[str] = None  # why the occurrence ended (label gone, cause ended, card left the lists)
     retried: bool = False  # the one retry after an unexpected exit was spent
-    not_before: Optional[float] = None  # after a logout or usage limit of its run: until then (wall time) ...
-    blocked_harness: Optional[str] = None  # ... no run with this harness; another eligible harness may start
-    blocked_login: bool = False  # a sign-out blocked it: its whole program waits (agy-quota-groups T§8)
+    # inspector-selection T§1: after a run met a logout or a usage limit, per reporting harness and per cause
+    # (``BLOCK_LOGOUT``, which holds back its whole program, or ``BLOCK_LIMIT``) the wall time until which it does
+    blocks: dict[str, dict[str, float]] = field(default_factory=dict)
     attempt: Optional[Attempt] = None
     result_file: Optional[str] = None  # the validated result, relative to the occurrence's directory
     publication: Optional[Publication] = None
@@ -135,6 +139,12 @@ class Occurrence:
 
     def terminal(self) -> bool:
         return self.state in TERMINAL
+
+    def active_blocks(self, now: float) -> dict[str, dict[str, float]]:
+        """``blocks`` without the expired deadlines."""
+        active = {harness: {cause: until for cause, until in causes.items() if until > now}
+                  for harness, causes in self.blocks.items()}
+        return {harness: causes for harness, causes in active.items() if causes}
 
     @classmethod
     def from_dict(cls, data: Any) -> "Occurrence":
@@ -146,10 +156,27 @@ class Occurrence:
             values["attempt"] = _build(Attempt, values["attempt"])
         if isinstance(values.get("publication"), dict):
             values["publication"] = _build(Publication, values["publication"])
+        if "blocks" not in data:
+            values["blocks"] = _legacy_blocks(data)
+        blocks = values["blocks"]
+        if not isinstance(blocks, dict) or not all(
+                isinstance(causes, dict) and all(isinstance(until, (int, float)) for until in causes.values())
+                for causes in blocks.values()):
+            raise ValueError("malformed Inspector blocks")
         occurrence = cls(**values)
         if occurrence.state not in STATES or not isinstance(occurrence.id, str) or not isinstance(occurrence.card_id, str):
             raise ValueError(f"occurrence {occurrence.id!r} is malformed")
         return occurrence
+
+
+def _legacy_blocks(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """The one block of a record written before ``blocks`` (``not_before``, ``blocked_harness``, ``blocked_login``):
+    a logout when ``blocked_login`` is true or its wait says so, else a usage limit."""
+    until, harness = data.get("not_before"), data.get("blocked_harness")
+    if until is None or not harness:
+        return {}
+    logout = data.get("blocked_login") is True or data.get("wait") == f"{harness} logout"
+    return {str(harness): {BLOCK_LOGOUT if logout else BLOCK_LIMIT: until}}
 
 
 def _build(kind: Any, data: dict[str, Any]) -> Any:
