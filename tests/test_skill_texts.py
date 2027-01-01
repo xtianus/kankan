@@ -624,7 +624,7 @@ def test_agent_stops_22_skills_forbid_stopping_or_yielding_early():
                   "`kankan fail --json`",
                   "`kankan wait --json`",
                   "`workflow.suite_warden` is true, `kankan suite wait --json` or `kankan verify --json` with `waiting: true`",
-                  "`kankan answer --json`",
+                  "`kankan answer --json` or `kankan handoff --json` on a question card",
                   "only `resume`, end the turn with one line saying you still wait and run no command",
                   "`no_work`, `ineligible`, `not_owner`, `needs_reconciliation`, `config_error` or `internal_error`",
                   "stay stopped",

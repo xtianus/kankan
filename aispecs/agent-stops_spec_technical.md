@@ -58,7 +58,8 @@ Observed on tmux:
 - A newly created detached session sets `#{session_activity}` equal to `#{session_created}`, `#{session_last_attached}` to `""` (empty), and `#{session_attached}` to `0`.
 - When a client attaches, `#{session_last_attached}` and `#{session_activity}` both become the attach timestamp (epoch seconds) and `#{session_attached}` becomes `1`. Leaving the client attached without typing does not advance either timestamp.
 - When the attached user types, `#{session_activity}` advances past `#{session_last_attached}` (kankan's `paste-buffer` and `send-keys` do not change either).
-- When the client detaches, `#{session_last_attached}` and `#{session_activity}` are retained and `#{session_attached}` drops to `0` (`Ctrl-B d` advances `#{session_activity}` at the same moment `#{session_attached}` drops to `0`).
+- When the client detaches, `#{session_last_attached}` and `#{session_activity}` are retained and `#{session_attached}` drops to `0` (the `d` of `Ctrl-B d` advances `#{session_activity}` at the same moment `#{session_attached}` drops to `0`).
+- The prefix key `Ctrl-B` alone advances `#{session_activity}` while `#{session_attached}` is still `1`, so a detach can be seen halfway, when it looks like typing.
 
 ### 2.2 `Tmux.terminal_activity`
 
@@ -77,27 +78,28 @@ In `tests/launcher_fakes.py`, `FakeTmux` keeps `self.activity` (typing timestamp
 `Launcher` keeps `USER_RECENT_SECONDS = 60.0` and in-memory fields:
 - `self.kankan_message_wall: float` — wall time of the last kankan work message (initialized at start/task begin).
 - `self.seen_terminal_activity: Optional[float]` — latest `TerminalActivity.activity` already observed while attached (initialized from `terminal_activity().activity` at each kankan work message, so pre-existing activity before kankan's message is ignored).
+- `self.terminal_input_seen: Optional[tuple[float, float]]` — a key not yet confirmed as typing: its `activity` and the monotonic time at which a step first saw it.
 - `self.terminal_turn: bool = False` — true when the user typed a message in the terminal after the last kankan work message.
 
 Detection rules:
 
 1. **Continuous typing watch while holding a working/suspending task.** `Launcher.track_terminal_input(self)` runs on every `working()` step (and before early returns from `dialog`/`screenwatch` while `self.state in ("working", "suspending")`), regardless of whether `cls.state` is `working`, `ready`, or `unknown`:
    - Reads `ta = self.terminal_activity()`.
-   - When `ta.attached` is true and `ta.activity is not None` and `ta.attached_at is not None` and `ta.activity > ta.attached_at`:
-     - If `self.seen_terminal_activity is None or ta.activity > self.seen_terminal_activity`:
-       - `self.seen_terminal_activity = ta.activity`
-       - If `ta.activity >= math.floor(self.kankan_message_wall)`: set `self.terminal_turn = True`.
+   - Unless `ta.attached` is true and `ta.activity > ta.attached_at` (both known), it drops `terminal_input_seen`: the client is gone, so the key was the prefix of a detach. It also drops a `terminal_input_seen` not later than `ta.attached_at`, which belongs to a client that left between two steps.
+   - When `ta.activity` is later than `seen_terminal_activity`, it keeps it there. If it is not earlier than `math.floor(self.kankan_message_wall)`, the first such key becomes `terminal_input_seen`, and a second one while the first is unconfirmed sets `terminal_turn = True`.
+   - Without a new key, `terminal_turn` becomes `True` once `TERMINAL_INPUT_CONFIRM_SECONDS = 5.0` passed since `terminal_input_seen` was seen, with the client still attached.
+   - No reminder is written while a key is unconfirmed: that key is later than the stop, so rule 3 holds.
    - Why this handles all cases cleanly:
-     - **Typing while working** (interrupting + retyping between two polls, or queueing a prompt while Claude Code works): `ta.attached` is true and `ta.activity > ta.attached_at`, so `terminal_turn` becomes `True` even if kankan never observes an intermediate `ready` frame or sees an `unknown` flicker.
+     - **Typing while working** (interrupting + retyping between two polls, or queueing a prompt while Claude Code works): `ta.attached` is true and `ta.activity > ta.attached_at`, so `terminal_turn` becomes `True` with the next key or after five seconds, even if kankan never observes an intermediate `ready` frame or sees an `unknown` flicker.
      - **Attach-only to watch**: `ta.activity == ta.attached_at`, so `terminal_turn` stays `False`.
-     - **Attach to watch then `Ctrl-B d` detach**: while attached `ta.activity == ta.attached_at`; on the detach step `ta.attached` is `False`, so the `Ctrl-B d` activity jump is **not** counted as typing a prompt.
-     - **Attach, type and detach between two polls** (about a second): not recognized, since the timestamps left after the detach are the same as for a user who only watched and pressed `Ctrl-B d`. The agent can then be reminded at its next stop.
+     - **Attach to watch then `Ctrl-B d` detach**: while attached `ta.activity == ta.attached_at`; on the detach step `ta.attached` is `False`, so the `Ctrl-B d` activity jump is **not** counted as typing a prompt. A step between the two keys sees only an unconfirmed key, which the detach drops. Waiting more than five seconds between the two keys counts as typing.
+     - **Type within about a second, then detach within five seconds**: not recognized when the steps saw at most one advance of `activity` before the detach, since this looks the same as a user who only watched and pressed `Ctrl-B d`. The agent can then be reminded at its next stop.
 2. **Explicit terminal transitions.** `self.terminal_turn = True` is also set whenever kankan transitions to `working` on terminal input:
    - `forward.step`: `resumed_from_terminal` (`waiting_human → working`);
    - `suitewait.step`: client input leaving `waiting_tests → working`;
    - `Launcher.recover_delivery`: user typed the prompt after a failed delivery.
 3. **Recent attach or typing (`user_at_terminal`).** `Launcher.user_at_terminal(self) -> bool` is true when `self.terminal_turn` is true, **or** when `self.stopped_wall is not None` and `(ta := self.terminal_activity()).activity is not None` and `ta.activity >= math.floor(self.stopped_wall - USER_RECENT_SECONDS)` (opened the terminal or typed less than a minute before the stop, or at any time since, even after detaching).
-4. **Reset.** `self.terminal_turn` is reset to `False` (and `self.kankan_message_wall` / `self.seen_terminal_activity` refreshed) by `note_kankan_message()`, `begin_task()`, `after_login()`, `end_task()`, and `drop_reassigned_task()`.
+4. **Reset.** `self.terminal_turn` is reset to `False` (with `self.terminal_input_seen` dropped and `self.kankan_message_wall` / `self.seen_terminal_activity` refreshed) by `note_kankan_message()`, `begin_task()`, `after_login()`, `end_task()`, and `drop_reassigned_task()`.
 
 ## 3. Launcher stop tracking, reminders and `Error`
 
@@ -122,7 +124,7 @@ In `kankan/launcher.py`:
   - `self.stopped_published: bool = False` — whether `InstanceState.stopped` is currently persisted by this launcher.
   - `self.reminder_attempted: bool = False` — set before `paste` so a failing paste never loops trying to send a second reminder for the same kankan message.
   - `self.reminded_wall: Optional[float] = None` — set **after** `paste` succeeds, so status, audit log, and `"also after a reminder"` in `Error` are truthful when a paste fails.
-  - `self.terminal_turn: bool = False`, `self.kankan_message_wall: float`, `self.seen_terminal_activity: Optional[float]` ([§2.3](#23-detecting-user-presence-and-terminal-started-turns)).
+  - `self.terminal_turn: bool = False`, `self.kankan_message_wall: float`, `self.seen_terminal_activity: Optional[float]`, `self.terminal_input_seen` ([§2.3](#23-detecting-user-presence-and-terminal-started-turns)).
   - `self.inactivity_reported: bool = False` — true once `Error` has been successfully posted for the current stop episode; reset to `False` when `cls.state == "working"` (or on a new kankan work message, task start, or login recovery).
   - `self.inactivity_reports: int = 0` — count of `inactivity` reports begun in this task, including one whose outcome stayed uncertain.
   - `self.pending_inactivity_op: Optional[str] = None` — stable `op_id` (`f"inactive-{task['id']}-{self.inactivity_reports}"`) held across transient Trello retry attempts for the current stop episode; cleared once `labels.set_label` succeeds or when the stop ends ([§3.4](#34-clearing-stop-state-clear_stopped)), but kept while the screen is only unrecognized, so that a retry after a screen flicker does not post a second comment. Across launcher restarts `resume_held` increments the restart counter in `task["id"]`, so a restarted launcher's `op_id` never collides with a pre-crash comment.
@@ -130,7 +132,7 @@ In `kankan/launcher.py`:
 
 ### 3.3 What resets the reminder allowance (`note_kankan_message`)
 
-`Launcher.note_kankan_message(self)` sets `self.reminder_attempted = False`, `self.reminded_wall = None`, `self.terminal_turn = False`, `self.kankan_message_wall = _wall()`, `self.seen_terminal_activity = self.terminal_activity().activity`, `self.inactivity_reported = False`, `self.pending_inactivity_op = None`, and calls `self.clear_stopped()`. It is called at every message kankan writes to set the agent to work:
+`Launcher.note_kankan_message(self)` sets `self.reminder_attempted = False`, `self.reminded_wall = None`, `self.terminal_turn = False`, `self.kankan_message_wall = _wall()`, `self.seen_terminal_activity = self.terminal_activity().activity`, `self.terminal_input_seen = None`, `self.inactivity_reported = False`, `self.pending_inactivity_op = None`, and calls `self.clear_stopped()`. It is called at every message kankan writes to set the agent to work:
 
 1. `Launcher.complete_write`: whenever `write is not None and write.kind in ("prompt", "forward")` (covers initial/restarted task prompt, forwarded user comments/attachments, question-card turn prompts, question-label-removed prompts, suite-warden test results and time-over prompts, Devin confirmed prompts, and status-channel-confirmed approval ticks).
 2. `Launcher.flush`: when `self.awaiting is None` and the popped `write.kind == "forward"` (approval ticks on harnesses without status-channel confirmation for `"forward"`, such as Claude Code and Devin).
@@ -266,7 +268,7 @@ In `diag._instance_text`:
 1. **`kankan/skills/kankan-workflow/SKILL.md`:**
    - Add a `## Finishing your turn` section (after `## Your phase` and before `## Progress and trouble`) stating:
      - unfinished work is never a reason to end your turn or run `kankan yield`;
-     - end a turn of work on a card only after the command that finishes the phase, obeys a suspension (`kankan yield`), asks the user (`kankan ask`), reports a problem (`kankan block`, `kankan fail`), hands over a file that waits for the user's approval (`kankan done`), starts a wait (`kankan wait`, or `kankan suite wait` or `kankan verify` with `waiting: true`) or answers a question (`kankan answer`) succeeded;
+     - end a turn of work on a card only after the command that finishes the phase, obeys a suspension (`kankan yield`), asks the user (`kankan ask`), reports a problem (`kankan block`, `kankan fail`), hands over a file that waits for the user's approval (`kankan done`), starts a wait (`kankan wait`, or `kankan suite wait` or `kankan verify` with `waiting: true`) or, on a question card, answers it (`kankan answer`) or hands it over to be implemented (`kankan handoff`) succeeded;
      - the two exceptions: an agent already waiting for the user that receives a `resume` prompt ends the turn with one line saying it still waits and runs no command; an agent told by a kankan command to stop (such as `no_work`, `ineligible`, `not_owner`, `needs_reconciliation`, `config_error`, `internal_error`) stays stopped;
      - `kankan yield` is accepted only when the card is suspended and is refused otherwise;
      - when kankan writes a reminder in the terminal because a turn ended without a signal, continue the task in that turn until it finishes and signal kankan (or wait for any running process, or stay stopped if a kankan command told you to stop).
@@ -289,7 +291,7 @@ Every acceptance test of [F§8](agent-stops_spec_functional.md#8-acceptance-test
 - `tests/test_partners.py`: unsuspended `yield` with an active partner gives the F§2 not-suspended refusal and `yield_refused` audit entry; suspended `yield` (`HOLD`) with an active partner still refuses with the partner error.
 - `tests/test_suitewarden.py`: F§8 test 3 (refused `yield` leaves an open full test run running; accepted `yield` on `HOLD` cancels it outside `project_lock`).
 - `tests/test_suspension.py`: `send_suspension` persists `suspend_cause` before pasting (a `yield` during the paste succeeds even after `HOLD` is removed); `cancel_suspension` clears `suspend_requested` on all harnesses when `HOLD` disappears before paste; a request whose `HOLD` was removed since the last board poll, or that a refused `yield` cleared, is not sent and authorizes nothing; a failed read keeps it queued; a changed reason is the one sent.
-- `tests/test_tmux.py`: real-tmux check for `Tmux.terminal_activity` (detached session returns `(None, None, False)` including after `paste`/`send-keys`; attach sets `attached_at == activity` with `attached=True`; typing advances `activity > attached_at`; detach retains both with `attached=False`).
+- `tests/test_tmux.py`: real-tmux check for `Tmux.terminal_activity` (detached session returns `(None, None, False)` including after `paste`/`send-keys`; attach sets `attached_at == activity` with `attached=True`; typing advances `activity > attached_at`; detach retains both with `attached=False`; the prefix key alone advances `activity` with `attached=True`).
 - `tests/test_limits.py`: F§8 tests 6–19 (update replaced `background-work` tests and add coverage for: 2-minute Text A + full text in audit log + clean completion; ignored reminder → `Error` 10 min after reminder with "also after a reminder" and session; work after reminder then second stop → no second reminder, `Error` 10 min after new stop; `ask`/answer round trip, approval tick, test result, and restart → fresh reminder; Claude Code background shell → Text B at 2 min then `NO_SIGNAL_BACKGROUND`; `suspending` / delivered `suspend_cause` (including moved card and `ask` round trip) → repeated suspension request with real reason at 2 min then `Error` at 30 min; question card → Text A with `kankan answer` at 2 min and never `Error`; user interrupts working agent, types after stop, types while working between polls, or starts multi-minute turn from terminal → no reminder, `Error` at 10 min without "also after a reminder"; attach-only while working or while stopped followed by autonomous resume → reminder still fires; waiting states, `suitewait.forgotten` at `idle_ready_minutes = 1`, `limited` (including stop → limit → ready), `logged_out`, `idle`, `unstarted()` → no reminder; harness prompt with `harness_ready_seconds > 120` → harness question, no reminder; `idle_ready_minutes = 1` → reminder at 1 min, `Error` 1 min after; second stop after `Error` → new `Error` comment with distinct `op_id`; transient board error during `Error` posting → retried with same `op_id` and converges; `can_write` false on ready screen → still publishes `stopped` and reports `Error` at `limit`; pending approval with edited file → Text C, unchanged file → `approvalwait` recovery at 15 s without reminder; signal just before 2 min and atomic recheck under `state_lock` → no reminder; stop during a board outage → published with its own time, reminder timed from the return of the board; screen flicker after an uncertain `Error` comment → same `op_id` and no second comment; paste failure → the launcher goes on, no second reminder, no `reminded_at` in status, and `Error` without "also after a reminder").
 - `tests/test_approval_wait.py`: update existing inactivity assertions for the new Text C reminder before `Error` and updated `NO_SIGNAL` text.
 - `tests/test_status.py`: F§8 tests 20–21 (`stopped` column and `(stopped since ...)` / `(stopped since ..., reminded at ...)` in text, `state == "working"` with `stopped_since` and `reminded_at` in JSON; stays shown after `Error`; cleared when working again; not shown before 1 minute; not shown when dead or not working).

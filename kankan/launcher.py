@@ -62,6 +62,7 @@ LIMIT_STOP_REPORT_SECONDS = 1800  # agents T§5.8: a stop request pending this l
 CONFIRM_SECONDS = 15.0  # agents T§5.5, for a harness without a status channel
 REMINDER_DELAY_SECONDS = 120.0  # agent-stops F§3: a stopped agent is reminded after this time (not configurable)
 STOPPED_STATUS_SECONDS = 60.0  # agent-stops F§5: shorter stops are not shown by `kankan status`
+TERMINAL_INPUT_CONFIRM_SECONDS = 5.0  # agent-stops T§2.3: a key counts as typed when its client stays this long
 USER_RECENT_SECONDS = 60.0  # agent-stops F§3: terminal use this long before a stop means the user is there
 CLOSING_SECONDS = 60.0
 # agents T§5.3: the derived state of each launcher state (``starting`` depends on the task)
@@ -147,6 +148,7 @@ class Launcher:
         self.terminal_turn = False
         self.kankan_message_wall = _wall()
         self.seen_terminal_activity: Optional[float] = None
+        self.terminal_input_seen: Optional[tuple[float, float]] = None  # unconfirmed: tmux time, monotonic time seen
         self.inactivity_reports = 0
         self.pending_inactivity_op: Optional[str] = None
         self.next_inactivity_retry = 0.0
@@ -2246,13 +2248,27 @@ class Launcher:
 
     def track_terminal_input(self) -> None:
         """Note that the user typed in the terminal since kankan's last message: the turn is the user's. Attaching or
-        detaching alone does not count (agent-stops T§2.3)."""
+        detaching alone does not count. The prefix key of a detach looks like typing until the client is gone, so a
+        key counts once another one follows or the client has stayed attached for a while (agent-stops T§2.3)."""
         ta = self.terminal_activity()
-        if ta.attached and ta.activity is not None and ta.attached_at is not None and ta.activity > ta.attached_at:
-            if self.seen_terminal_activity is None or ta.activity > self.seen_terminal_activity:
-                self.seen_terminal_activity = ta.activity
-                if ta.activity >= math.floor(self.kankan_message_wall):
-                    self.terminal_turn = True
+        if not ta.attached or ta.activity is None or ta.attached_at is None or ta.activity <= ta.attached_at:
+            self.terminal_input_seen = None
+            return
+        now = clock.monotonic()
+        seen = self.terminal_input_seen
+        if seen is not None and seen[0] <= ta.attached_at:
+            seen = self.terminal_input_seen = None  # of an earlier client, which detached between two steps
+        if self.seen_terminal_activity is None or ta.activity > self.seen_terminal_activity:
+            self.seen_terminal_activity = ta.activity
+            if ta.activity < math.floor(self.kankan_message_wall):
+                return
+            if seen is None:
+                self.terminal_input_seen = (ta.activity, now)
+                return
+        elif seen is None or now - seen[1] < TERMINAL_INPUT_CONFIRM_SECONDS:
+            return
+        self.terminal_turn = True
+        self.terminal_input_seen = None
 
     def user_at_terminal(self) -> bool:
         """The user deals with the agent directly, so no reminder is written: they started the turn, or opened the
@@ -2279,6 +2295,7 @@ class Launcher:
         self.terminal_turn = False
         self.kankan_message_wall = _wall()
         self.seen_terminal_activity = self.terminal_activity().activity
+        self.terminal_input_seen = None
         self.inactivity_reported = False
         self.clear_stopped()
 

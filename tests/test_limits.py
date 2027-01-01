@@ -878,6 +878,74 @@ def test_agent_stops_13_attaching_and_detaching_alone_keeps_the_reminder(project
     assert len(stop_pastes(launcher)) == 1
 
 
+def test_agent_stops_13_detach_seen_between_its_two_keys_keeps_the_reminder(project, fake, launchers, virtual_wall):
+    """F§3: a step between the two keys of `Ctrl-B d` sees the client still attached: that is not typing either."""
+    launcher = launchers()
+    working(project, fake, launcher)
+    ten_minutes(launcher)
+    launcher.tmux.attached_at, launcher.tmux.attached = launcher_mod._wall(), True
+    run_steps(launcher, 1)
+    launcher.tmux.activity = launcher_mod._wall()  # Ctrl-B
+    run_steps(launcher, 1)
+    assert launcher.terminal_input_seen is not None and not launcher.terminal_turn
+    launcher.tmux.attached, launcher.tmux.activity = False, launcher_mod._wall()  # d
+    run_steps(launcher, 1, seconds=300)
+    run_steps(launcher, 1)
+    assert launcher.terminal_input_seen is None and not launcher.terminal_turn
+    launcher.tmux.show("ready")
+    advance(launcher, 125)
+    assert len(stop_pastes(launcher)) == 1
+
+
+@pytest.mark.parametrize("confirmation", ["stays", "types_on"])
+def test_agent_stops_13_key_counts_once_the_user_stays_or_types_on(project, fake, launchers, virtual_wall, confirmation):
+    """F§3: a key is a message once the user stays attached for five seconds, or presses another before leaving."""
+    launcher = launchers()
+    working(project, fake, launcher)
+    ten_minutes(launcher)
+    launcher.tmux.attached_at, launcher.tmux.attached = launcher_mod._wall(), True
+    run_steps(launcher, 1)
+    launcher.tmux.activity = launcher_mod._wall()
+    run_steps(launcher, 1, seconds=6 if confirmation == "stays" else 1)
+    assert launcher.terminal_input_seen is not None and not launcher.terminal_turn
+    if confirmation == "types_on":
+        launcher.tmux.activity = launcher_mod._wall()
+    run_steps(launcher, 1)
+    assert launcher.terminal_turn
+    launcher.tmux.attached = False
+    run_steps(launcher, 1, seconds=300)
+    launcher.tmux.show("ready")
+    advance(launcher, 125)
+    assert not stop_pastes(launcher)
+
+
+def test_agent_stops_13_replacement_client_drops_the_old_candidate(project, fake, launchers, virtual_wall):
+    """T§2.3: a key of a client that left does not confirm the first key of the next client."""
+    launcher = launchers()
+    working(project, fake, launcher)
+    ten_minutes(launcher)
+    launcher.tmux.attached_at, launcher.tmux.attached = launcher_mod._wall(), True
+    run_steps(launcher, 1)
+    launcher.tmux.activity = launcher_mod._wall()
+    run_steps(launcher, 1)
+    candidate = launcher.terminal_input_seen
+    assert candidate is not None and not launcher.terminal_turn
+    # The first client left and another attached and typed between the two polls.
+    launcher.tmux.attached_at = launcher_mod._wall()
+    replacement_activity = launcher.tmux.attached_at + 1
+    launcher.tmux.activity = replacement_activity
+    run_steps(launcher, 1)
+    assert launcher.terminal_input_seen is not None
+    assert launcher.terminal_input_seen[0] == replacement_activity and not launcher.terminal_turn
+    launcher.tmux.attached = False
+    run_steps(launcher, 1, seconds=300)
+    run_steps(launcher, 1)
+    assert not launcher.terminal_turn
+    launcher.tmux.show("ready")
+    advance(launcher, 125)
+    assert len(stop_pastes(launcher)) == 1
+
+
 @pytest.mark.parametrize("wait", ["waiting", "waitingtests", "limit", "logged_out", "no_card"])
 def test_agent_stops_14_no_reminder_while_waiting_or_unable(project, fake, launchers, wait):
     """F§8-14: waiting, limited, logged out or without a card: no reminder and no `Error`, however long."""
