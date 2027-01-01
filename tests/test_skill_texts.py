@@ -256,7 +256,7 @@ def test_reviewer_skill_reports_its_passes():
     assert "Count only passes you really made." in step
     note = text.index("`kankan note --json`, in one of these forms")
     assert note < text.index("`kankan done --json`", note)
-    assert note < text.index("`kankan changes --file <path> --json`")
+    assert note < text.index("`kankan changes --file <path> --json`", note)
     assert step.index("Count only passes you really made.") < step.index("`kankan done --json`")
 
 
@@ -608,3 +608,45 @@ def test_integration_synchronizes_again_and_returns_implementation_work():
     for words in ("in a new commit and start again from step 1", "`kankan tests-failed --file <path> --json`",
                   "`kankan fail \"<reason>\" --json`"):
         assert words in section, words
+
+
+def test_agent_stops_22_skills_forbid_stopping_or_yielding_early():
+    """Agent-stops F§8 test 22: general turn-ending, refusal and reminder rules, and the reviewer rule."""
+    workflow = skill_text("kankan-workflow")
+    assert workflow.index("## Your phase") < workflow.index("## Finishing your turn") < workflow.index("## Progress and trouble")
+    finishing = workflow.split("## Finishing your turn\n", 1)[1].split("\n## ", 1)[0]
+    assert "Unfinished work is never a reason to end your turn or to run `kankan yield --json`." in finishing
+    for words in ("the command that finishes your phase",
+                  "`kankan yield --json` for a suspension",
+                  "`kankan ask --json`",
+                  "`kankan block --json`",
+                  "`kankan fail --json`",
+                  "`kankan wait --json`",
+                  "`workflow.suite_warden` is true, `kankan suite wait --json` with `waiting: true`",
+                  "`kankan answer --json`",
+                  "only `resume`, end the turn with one line saying you still wait and run no command",
+                  "`no_work`, `ineligible`, `not_owner`, `needs_reconciliation`, `config_error` or `internal_error`",
+                  "stay stopped",
+                  "`kankan yield --json` is accepted only when the card is suspended",
+                  "Otherwise kankan refuses it.",
+                  "When kankan writes a reminder in your terminal because your turn ended without a signal",
+                  "go on with the task in that turn until it is finished, then signal kankan",
+                  "Wait for any process you started",
+                  "keep any pending approval in place",
+                  "obey a suspension request",
+                  "stay stopped if a kankan command told you to stop"):
+        assert words in finishing, words
+    suite_section = _suite_section()
+    assert "while `block`, `fail` and an accepted `yield` cancel it." in suite_section
+    assert "while `yield`, `block` and `fail` cancel it." not in suite_section
+    suspension = workflow.split("## Suspension\n", 1)[1].split("\n## ", 1)[0]
+    assert "Without a suspension, `kankan yield --json` is refused." in suspension
+
+    review = skill_text("kankan-review")
+    step = review.split("\n2. ", 1)[1].split("\n3. ", 1)[0]
+    rule = ("An incomplete review is never a reason to stop, to run `kankan yield --json` or to ask the user "
+            "whether to go on: make the remaining passes in the same turn and finish with `kankan done --json` or "
+            "`kankan changes --file <path> --json`.")
+    assert rule in step
+    assert step.index("Aim for at least 10 different problems.") < step.index(rule)
+    assert step.index(rule) < step.index("Problems from earlier reports follow")

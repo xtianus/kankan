@@ -273,6 +273,7 @@ def reconcile_uncertain(launcher: Launcher, cls: Classification) -> None:
             approvalwait.arm(launcher, op_id, float(sent))
         if cls.state == "ready":
             launcher.last_cls = "working"  # a short turn is recorded by the next ready screen
+        launcher.note_kankan_message()
         confirm(launcher, op_id, clean_delivery=True)
         launcher.retry_delivery_cleanup(immediate=True)
         launcher.log("delivery_recovered", card=task["card"])
@@ -383,6 +384,7 @@ def step(launcher: Launcher, cls: Classification) -> None:
         except KankanError as err:
             launcher.log("comment_failed", error=err.message)
         launcher.log("resumed_from_terminal", card=task["card"])
+        launcher.terminal_turn = True
         launcher.ready_since = None
         launcher.set_state("working")
 

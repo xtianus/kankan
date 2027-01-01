@@ -58,6 +58,14 @@ A comment of kankan saying that the card was given back because its agent is sta
 
 Follow the skill of your phase for its steps, the commands it names, their order and the action for each answer of kankan. The agent commands are `task`, `note`, `ask`, `fail`, `block`, `yield`, `question`, `done`, `answer`, `handoff`, `make-task`, `changes`, `teamreview`, `partner`, `suite`, `wait`, `sync`, `verify`, `integrate` and `tests-failed`. Each phase accepts only its own, and kankan checks every step: a command that fails a check changes nothing, and its message says what to fix.
 
+## Finishing your turn
+
+- Unfinished work is never a reason to end your turn or to run `kankan yield --json`.
+- End a turn of work on a card only after a command that ends it succeeded: the command that finishes your phase, `kankan yield --json` for a suspension, `kankan ask --json` to ask the user, `kankan block --json` or `kankan fail --json` to report a problem, `kankan wait --json` (or, when `workflow.suite_warden` is true, `kankan suite wait --json` with `waiting: true`) to start a wait, or `kankan answer --json` on a question card.
+- Two exceptions hold. When you were already waiting for the user and receive a prompt that is only `resume`, end the turn with one line saying you still wait and run no command. When a kankan command tells you to stop (such as `no_work`, `ineligible`, `not_owner`, `needs_reconciliation`, `config_error` or `internal_error`), stay stopped.
+- `kankan yield --json` is accepted only when the card is suspended (`HOLD`, a move, archive or deletion by the user, `question` on an analysis task card, or a suspension request from kankan). Otherwise kankan refuses it.
+- When kankan writes a reminder in your terminal because your turn ended without a signal, go on with the task in that turn until it is finished, then signal kankan. Wait for any process you started, keep any pending approval in place, obey a suspension request, and stay stopped if a kankan command told you to stop.
+
 ## Progress and trouble
 
 - Publish useful progress with `kankan note "<text>"`: it becomes a comment on the card.
@@ -109,7 +117,7 @@ This section holds only when `workflow.suite_warden` is true. A **full run** is 
 
 - A `test_ticket` in the task is your run: use `kankan suite wait --json` for its result or to go on waiting, instead of asking for another one of the same state.
 - Cancel a run you no longer need with `kankan suite cancel --json`. `kankan suite status --json` shows your ticket and the queue.
-- While a run is open, kankan refuses `done`, `changes`, `sync`, `integrate`, `tests-failed`, `ask` and `wait`, while `yield`, `block` and `fail` cancel it.
+- While a run is open, kankan refuses `done`, `changes`, `sync`, `integrate`, `tests-failed`, `ask` and `wait`, while `block`, `fail` and an accepted `yield` cancel it.
 - When the prompt says that the user stopped the run, it is neither a pass nor a failure. Do not ask for the same run again on your own: read the log, and when it shows something to fix, fix it and ask for a run of the new state. Otherwise ask the user with `kankan ask` whether to run the suite again or to go on without it; in integration, report with `kankan fail` that the user stopped the run.
 
 ## Processes you start
@@ -122,7 +130,7 @@ This section holds only when `workflow.suite_warden` is true. A **full run** is 
 
 ## Suspension
 
-On a kankan suspension request, on `hold: true` (the card has `HOLD`), on `kind: hold_wip` and on the status `on_hold`, commit the work in progress and run `kankan yield --json`. A question agent has nothing to commit: it yields without committing. Stop the processes you started instead of waiting for them, and when stopping one leaves something half done (a board half purged, a file half written), say so with `kankan note` before `kankan yield`.
+On a kankan suspension request, on `hold: true` (the card has `HOLD`), on `kind: hold_wip` and on the status `on_hold`, commit the work in progress and run `kankan yield --json`. A question agent has nothing to commit: it yields without committing. Stop the processes you started instead of waiting for them, and when stopping one leaves something half done (a board half purged, a file half written), say so with `kankan note` before `kankan yield`. Without a suspension, `kankan yield --json` is refused.
 
 ## Never
 

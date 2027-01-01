@@ -8,7 +8,7 @@ import time
 
 import pytest
 
-from kankan import boardsettings, clock, globalcommands, instancestate, messages, partners, usage
+from kankan import auditlog, boardsettings, clock, globalcommands, instancestate, messages, partners, usage
 from kankan.config import atomic_write_json
 from tests.conftest import ROOT
 from tests.helpers import bind_project, write_settings
@@ -364,13 +364,26 @@ def test_partner_is_refused_in_analysis_and_on_question_cards(project, fake_trel
 @pytest.mark.parametrize("argv", [("done",), ("yield",), ("block", "stuck"), ("ask", "why?"), ("fail", "broken"),
                                   ("teamreview",), ("wait",)])
 def test_releasing_and_turn_ending_commands_refuse_while_a_partner_runs(project, fake_trello, agents, tmp_path, argv):
-    _, lead = implementer(project, fake_trello, agents)
+    card, lead = implementer(project, fake_trello, agents)
     lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "sleep 30"))
+    if argv == ("yield",):  # only a suspended card is given back, and then only without partners
+        fake_trello.user_label(card["id"], project.cfg.labels["hold"])
     code, envelope = lead.run(*argv)
     assert envelope["status"] == "needs_action" and "kankan partner stop --all" in envelope["message"], envelope
     assert lead.ok("partner", "stop", "--all")["attempts"][0]["status"] == "stopped"
     code, envelope = lead.run(*argv)
     assert "kankan partner stop" not in (envelope.get("message") or "")
+
+
+def test_agent_stops_1_an_unsuspended_yield_is_refused_before_the_partner_check(project, fake_trello, agents,
+                                                                               tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    lead.ok("partner", "start", "--type", CODEX_PARTNER, "--brief", brief(tmp_path, "sleep 30"))
+    code, envelope = lead.run("yield")
+    assert envelope["status"] == "needs_action" and "this card is not suspended" in envelope["message"], envelope
+    assert "kankan partner" not in envelope["message"]
+    assert [e["instance"] for e in auditlog.read(project.paths) if e["event"] == "yield_refused"] == [lead.instance]
+    assert lead.ok("partner", "stop", "--all")["attempts"][0]["status"] == "stopped"  # it was still running
 
 
 # ---------------------------------------------------------------------- review and integration (partner-tests T§3–§5)

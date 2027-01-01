@@ -615,3 +615,35 @@ def test_repeated_board_checks_log_one_suspend_requested(project, fake, launcher
         assert record_of(project, card["id"]).holder == resumed.instance
     finally:
         release(project, resumed)
+
+
+def test_suspension_cause_is_persisted_before_paste(project, fake, launchers):
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    observed = []
+    def react(text):
+        if "kankan yield" in text:
+            state = launcher.load()
+            observed.append((state.task.get("suspend_cause"), state.suspend_requested))
+            fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
+    launcher.tmux.on_paste = react
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.tmux.show("ready")
+    run_steps(launcher, 8)
+    assert observed and observed[0][0] == "hold" and observed[0][1] is not None
+    assert launcher.load().suspend_requested is None
+
+
+@pytest.mark.parametrize("name,harness,agent_type", [("impl-claude-1", "claude", CLAUDE),
+                                                     ("impl-codex-1", "codex", CODEX)])
+def test_cancel_unsent_suspension_clears_request(project, fake, launchers, name, harness, agent_type):
+    launcher = launchers(name, harness=harness, agent_type=agent_type)
+    card = working(project, fake, launcher, holder_type=agent_type)
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.next_board_check = 0
+    launcher.board_check()
+    assert launcher.load().suspend_requested is not None
+    fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
+    launcher.next_board_check = 0
+    launcher.board_check()
+    assert launcher.load().suspend_requested is None
