@@ -465,9 +465,7 @@ def test_instance_limit_reason_in_both_status_formats(project, fake_trello, caps
         assert code == 0, error
         data = json.loads(output)["data"]
         assert any(row["reason"] == reason for phase in data["phases"] for row in phase["waiting"])
-        code, output, error = run(capsys, ["status"])
-        assert code == 0, error
-        assert reason in output
+        assert reason in inspector_line()
 
         def recovered(state):
             state.state = "waitinguser"
@@ -571,7 +569,6 @@ def test_status_explains_why_no_harness_can_inspect_and_then_shows_the_type(proj
     assert CODEX in line and "waiting" not in line
 
 
-
 @pytest.mark.parametrize("blocker", ["instance", "logout", "model check"])
 def test_inspector_status_reads_saved_harness_blockers(project, fake_trello, capsys, monkeypatch, agent_path, blocker):
     """The real dispatch context exposes each saved blocker in both status formats."""
@@ -612,15 +609,21 @@ def test_inspector_status_reads_saved_harness_blockers(project, fake_trello, cap
     else:
         reason = "codex model check quota"
 
+    def inspector_line():
+        code, output, error = run(capsys, ["status"])
+        assert code == 0, error
+        lines = output.splitlines()
+        line = lines[lines.index(messages.STATUS_INSPECTOR) + 1]
+        assert source["shortLink"] in line
+        return line
+
     try:
         inspector_dispatch.step(project, project.board.snapshot(LIVE), {})
         code, output, error = run(capsys, ["status", "--json"])
         assert code == 0, error
         [entry] = json.loads(output)["data"]["inspector"]
         assert reason in entry["wait"] and entry["agent_type"] is None and not launched
-        code, output, error = run(capsys, ["status"])
-        assert code == 0, error
-        assert reason in output
+        assert reason in inspector_line()
 
         if blocker == "instance":
             def recover(state):
@@ -631,9 +634,8 @@ def test_inspector_status_reads_saved_harness_blockers(project, fake_trello, cap
             assert code == 0, error
             [entry] = json.loads(output)["data"]["inspector"]
             assert launched and entry["agent_type"] == CODEX and entry["wait"] is None
-            code, output, error = run(capsys, ["status"])
-            assert code == 0, error
-            assert CODEX in output
+            line = inspector_line()
+            assert CODEX in line and "waiting" not in line
     finally:
         if fd is not None:
             os.close(fd)

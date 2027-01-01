@@ -768,12 +768,15 @@ def absence_reasons(project: Project, seen: View, harness: str) -> list[str]:
             if key in PHASES or seed:
                 disabled.append(card)
         else:
-            name = stored.get(harness) or seed
-            if name:
+            choice = stored.get(harness)
+            names = (choice, seed) if key in PHASES and choice != seed else (choice or seed,)
+            for name in filter(None, names):
                 try:
                     parse_type(name, seen.adapters)
                 except KankanError:
                     unavailable.append(messages.INSPECTOR_TYPE_UNAVAILABLE.format(type=name, card=card))
+                else:
+                    break
     reasons: list[str] = []
     if progress:
         reasons.append(messages.STATUS_NOT_IN_USE.format(harness=harness, card=", ".join(progress)))

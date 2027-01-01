@@ -1350,6 +1350,19 @@ def test_the_absence_of_a_type_is_explained_by_the_settings_in_force(project):
     assert absence(project, "devin") == ["devin-gone-medium on Team Review Agents is not available"]
 
 
+def test_absence_reports_both_an_unavailable_phase_choice_and_its_seed(project):
+    phase = "impl"
+    seed = dict(boardsettings.configured(project.cfg.agents, phase))["claude"]
+    stored = "claude-withdrawn-medium"
+    save_settings(project, impl={"value": {"claude": stored}})
+    seen = boardsettings.View(boardsettings.view(project).state, {})
+    reasons = boardsettings.absence_reasons(project, seen, "claude")
+    assert [reason for reason in reasons if " on Implementation Agents " in reason] == [
+        f"{stored} on Implementation Agents is not available",
+        f"{seed} on Implementation Agents is not available",
+    ]
+
+
 def test_unswitched_phases_and_unset_optional_choices_disable_nothing(project):
     save_settings(project, analysis={"value": {"devin": None}}, partners={"value": {"devin": None}})
     assert absence(project, "devin") == ["devin has no agent type configured"]
