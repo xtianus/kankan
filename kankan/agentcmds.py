@@ -671,6 +671,11 @@ def yield_(ctx: AgentContext, key: str) -> dict[str, Any]:
     if ctx.phase in PARTNER_PHASES:
         from kankan import partners
         partners.require_none_active(project, ctx.instance, task_id)
+        # outside the project lock, since ending a run waits for its runner (suite warden T§6); before the check of the
+        # worktree, where the run may leave files; and before the release, since the launcher takes a card released
+        # without the signal below for a lost one
+        from kankan import suitewarden
+        suitewarden.end_tickets(project.paths, ctx.instance, messages.SUITE_TASK_ENDED, task_id)
     if ctx.kind != "question":
         require_clean(ctx.worktree)
     with project_lock(project.paths):
@@ -679,10 +684,6 @@ def yield_(ctx: AgentContext, key: str) -> dict[str, Any]:
         if ctx.kind != "question":
             _detach(ctx)
         write_record(ctx, value, record.evolve(cause=cause, **HOLDER_FIELDS))
-    if ctx.phase in PARTNER_PHASES:
-        # outside the project lock: ending a run waits for its runner (suite warden T§6)
-        from kankan import suitewarden
-        suitewarden.end_tickets(project.paths, ctx.instance, messages.SUITE_TASK_ENDED, task_id)
     ctx.log("yielded", cause=cause)
     signal(ctx, "released")
     return {"card": ctx.card_id, "cause": cause}

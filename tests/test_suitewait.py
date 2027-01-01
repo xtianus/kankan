@@ -9,7 +9,8 @@ from typing import Any, Optional
 
 import pytest
 
-from kankan import boardsettings, checklists, diag, instancestate, messages, prefix, suitewait, suitewarden, workflow
+from kankan import (boardsettings, checklists, clock, diag, instancestate, messages, prefix, suitewait, suitewarden,
+                    workflow)
 from kankan.boardreader import LIVE
 from kankan.config import atomic_write_json, save_config
 from tests.helpers import bind_project
@@ -324,6 +325,20 @@ def test_forgotten_wait(project, launcher):
     run_steps(launcher, 1, seconds=20)
     run_steps(launcher, 1)
     assert launcher.state == "waiting_tests" and read(directory)["wait"]["automatic"]
+
+
+def test_forgotten_wait_comes_before_a_reminder_due_at_the_same_time(project, launcher, monkeypatch):
+    """Agent-stops T§3.5: with an inactivity time of one minute, a check made less than a second before the minute ends
+    does not let the reminder go first."""
+    now = [10 ** 6]
+    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
+    setting = launcher.setting
+    monkeypatch.setattr(launcher, "setting", lambda key: 1 if key == "idle_ready_minutes" else setting(key))
+    ticket(project, launcher, wait=0, board={})
+    launcher.tmux.show("ready")
+    for now[0] in (10 ** 6, 10 ** 6 + 59.5, 10 ** 6 + 60):
+        launcher.working(launcher.screen())
+    assert launcher.state == "waiting_tests" and launcher.tmux.pastes == []
 
 
 @pytest.mark.parametrize("why", ["background", "partner", "notified"])

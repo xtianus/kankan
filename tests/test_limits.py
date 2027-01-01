@@ -781,20 +781,24 @@ def test_agent_stops_13_turn_typed_while_working(project, fake, launchers, virtu
     assert_no_reminder_then_error(fake, launcher, card)
 
 
-def test_agent_stops_13_typed_and_detached_between_two_polls(project, fake, launchers, virtual_wall):
-    """F§8-13: typing and detaching unseen, on a stopped agent that then works, makes the turn the user's."""
+def test_agent_stops_13_watching_a_stopped_agent_keeps_the_next_reminder(project, fake, launchers, virtual_wall):
+    """F§3: the user looks at a stopped agent and detaches (`Ctrl-B d`), and it goes on by itself: its next stop is
+    reminded, since nobody set it to work."""
     launcher = launchers()
-    card = working(project, fake, launcher)
+    working(project, fake, launcher)
     ten_minutes(launcher)
     launcher.tmux.show("ready")
     run_steps(launcher, 2)
-    launcher.tmux.attached_at = launcher_mod._wall()
-    launcher.tmux.activity = launcher.tmux.attached_at + 0.5
+    launcher.tmux.attached_at, launcher.tmux.attached = launcher_mod._wall(), True
+    run_steps(launcher, 1, seconds=20)
+    launcher.tmux.attached, launcher.tmux.activity = False, launcher_mod._wall()  # the detach keys move the activity
+    run_steps(launcher, 2)
     launcher.tmux.show("working")
-    run_steps(launcher, 1)
     run_steps(launcher, 1, seconds=300)
+    assert not launcher.terminal_turn
     launcher.tmux.show("ready")
-    assert_no_reminder_then_error(fake, launcher, card)
+    advance(launcher, 125)
+    assert len(stop_pastes(launcher)) == 1
 
 
 def test_agent_stops_13_attaching_and_detaching_alone_keeps_the_reminder(project, fake, launchers, virtual_wall):
@@ -1875,3 +1879,84 @@ def test_stop_cannot_write_still_publishes_and_reports(project, fake, launchers,
     advance(launcher, 61)
     assert launcher.load().stopped is not None
     assert "Error" in label_names(fake, card["id"]) and not stop_pastes(launcher)
+
+
+def test_stop_is_reported_while_a_suspension_cannot_be_written(project, fake, launchers, monkeypatch):
+    """T§3.5: a request that the terminal does not take leaves the stop shown and reported."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    monkeypatch.setattr(launcher, "can_write", lambda cls, queue=False: False)
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.tmux.show("ready")
+    run_steps(launcher, 7)
+    assert launcher.load().suspend_requested is not None and launcher.state == "working"
+    advance(launcher, 61)
+    assert launcher.load().stopped is not None
+    assert comments_with(fake, card["id"], messages.NO_SIGNAL.format(session=launcher.session))
+
+
+def test_uncertain_error_does_not_swallow_the_next_one(project, fake, launchers, monkeypatch):
+    """T§3.6 step 8: a comment posted although its answer was lost, then work and another stop: a second comment."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.tmux.show("ready")
+    launcher.terminal_turn = True
+    actual, calls = labels.set_label, []
+
+    def answer_lost(*args, **kwargs):
+        result = actual(*args, **kwargs)
+        if str(kwargs.get("op_id")).startswith("inactive-"):
+            calls.append(kwargs["op_id"])
+            if len(calls) == 1:
+                raise KankanError(Status.NETWORK_ERROR, "answer lost")
+        return result
+    monkeypatch.setattr(labels, "set_label", answer_lost)
+    advance(launcher, 61)
+    assert len(calls) == 1 and len(stop_comments(fake, card)) == 1
+    launcher.tmux.show("working")
+    run_steps(launcher, 2)
+    launcher.tmux.show("ready")
+    advance(launcher, 61)
+    assert len(stop_comments(fake, card)) == 2 and calls[0] != calls[-1]
+
+
+def test_work_during_a_board_outage_ends_the_stop(project, fake, launchers, monkeypatch):
+    """T§3.4: the stop is not shown, nor its time kept, once the agent works while the board is unreachable."""
+    launcher = launchers()
+    working(project, fake, launcher)
+    ten_minutes(launcher)
+    launcher.tmux.show("ready")
+    advance(launcher, 65)
+    assert launcher.load().stopped is not None
+    monkeypatch.setattr(launcher, "board_ready", lambda cls: False)
+    launcher.tmux.show("working")
+    run_steps(launcher, 1)
+    assert launcher.load().stopped is None and launcher.stopped_mono is None
+
+
+def test_harness_prompt_under_an_unwritable_suspension_becomes_a_question(project, fake, launchers, monkeypatch):
+    """T§3.5: a pending suspension that cannot be written does not turn a harness prompt into `Error`."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    monkeypatch.setattr(launcher, "can_write", lambda cls, queue=False: False)
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    run_steps(launcher, 7)
+    assert launcher.load().suspend_requested is not None
+    launcher.tmux.show("harness")
+    run_steps(launcher, 2)
+    launcher.tmux.show("ready")
+    advance(launcher, 30)
+    assert "Answer needed" in label_names(fake, card["id"]) and "Error" not in label_names(fake, card["id"])
+
+
+def test_harness_prompt_ends_a_shown_stop(project, fake, launchers):
+    """T§3.4: an agent that waits for an answer to its harness is not shown as stopped."""
+    launcher = launchers()
+    working(project, fake, launcher)
+    ten_minutes(launcher)
+    launcher.tmux.show("ready")
+    advance(launcher, 65)
+    assert launcher.load().stopped is not None
+    launcher.tmux.show("harness")
+    run_steps(launcher, 1)
+    assert launcher.load().stopped is None

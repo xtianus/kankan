@@ -205,6 +205,7 @@ class Launcher:
         self.last_reconcile_check = 0.0
         self.unsent_pending: Optional[str] = None  # a give-back that could not release the card yet (agents T§5.5)
         self.unsent_writes: List[Write] = []  # the writes it held back, sent if the user undoes the change
+        self.suspended_writes: List[Write] = []  # the same for a suspension request not yet sent (agent-stops T§1.2)
         self.next_worktree_check = 0.0
         self.qa_prompted = False  # the agent process got the question task's prompt (workflow T§11.3)
         self.qa_resume_record: Optional[cards.Record] = None
@@ -1028,6 +1029,10 @@ class Launcher:
         """The board is unreachable: only local evidence and the pane are served. A graceful stop rechecks a failed
         Devin delivery against the screen and the transcript (publishing nothing), then keeps the card and exits,
         reporting an actual screen block before the delivery failure (devin-delivery T§4)."""
+        if self.state in ("working", "suspending"):
+            self.track_terminal_input()
+            if cls.state != "ready":  # `kankan status` needs no board
+                self.went_on(cls)
         stopping = self.stop_requested()
         if stopping and (self.agy.hold or (self.state == "limited" and agy_quota_resume.holds(self))) \
                 and not self.completion_pending():
@@ -1825,6 +1830,8 @@ class Launcher:
                     self, delivery.get("text")) == "draft":
                 self.save_delivery({**delivery, "failed": False, "label_set": False, "suspension_withheld": False})
                 self.clear_card_label("error", "delivery")
+        if self.suspended_writes and not self.writes:  # the user undid the change before the request was sent
+            self.writes, self.suspended_writes = self.suspended_writes, []
         self.delivery_label_removed(card)
         suitewait.board_step(self, card)
         from kankan import forward
@@ -1965,6 +1972,9 @@ class Launcher:
         if self.writes and not devin_delivery:  # Devin reconciles a write before suspending
             if self.agy.hold:
                 self.agy.unsent = list(self.writes)  # sent after all when the change is undone before the reset
+            else:  # not the one already pasted, nor a forward, which its journal queues again
+                unsent = self.writes[1:] if self.awaiting is not None else self.writes
+                self.suspended_writes = [write for write in unsent if not write.pending_forward]
             self.writes.clear()
             self.reset_delivery()
         if not devin_delivery and self.state in ("waiting_human", "waiting_tests") and self.release_waiting(reason):
@@ -2074,6 +2084,7 @@ class Launcher:
             if (state.suspend_requested or {}).get("task_id") == task["id"]:
                 state.suspend_requested = None
         self.update(clear)
+        self.suspended_writes = []
         self.note_kankan_message()
         self.set_state("suspending")
         return True
@@ -2163,7 +2174,8 @@ class Launcher:
             self.handle_signal(sig)
             return
         if self.state == "working" and self.suspend_pending():
-            self.send_suspension(cls)
+            if not self.send_suspension(cls) and not self.harness_step(cls):
+                self.check_inactivity(cls)  # a terminal that takes no write does not hide the stop
             return
         if self.harness_step(cls):
             return
@@ -2300,6 +2312,12 @@ class Launcher:
         self.log("stop_reminder", **fields)
         return "sent"
 
+    def went_on(self, cls: Classification) -> None:
+        """The screen is not ready: the stop is over, and an agent at work has its next stop reported again."""
+        if cls.state == "working":
+            self.inactivity_reported = False
+        self.clear_stopped()
+
     def check_inactivity(self, cls: Classification) -> None:
         """An agent whose screen stays ready without a signal gets one reminder per message of kankan, is shown as
         stopped by `kankan status`, and after ``idle_ready_minutes`` (×3 when asked to give the card back) gets `Error`
@@ -2308,14 +2326,7 @@ class Launcher:
             self.clear_stopped()
             return
         if cls.state != "ready":
-            if cls.state == "working":
-                if self.stopped_wall is not None:
-                    ta = self.terminal_activity()
-                    if ta.activity is not None and ta.attached_at is not None and ta.activity > ta.attached_at \
-                            and ta.activity >= math.floor(self.stopped_wall):
-                        self.terminal_turn = True  # typed and detached between two steps
-                self.inactivity_reported = False
-            self.clear_stopped()
+            self.went_on(cls)
             return
         now, wall = clock.monotonic(), _wall()
         if self.stopped_mono is None:
@@ -2344,7 +2355,8 @@ class Launcher:
         if now < self.next_inactivity_retry:
             return
         if self.pending_inactivity_op is None:
-            self.pending_inactivity_op = f"inactive-{self.task['id']}-{self.inactivity_reports + 1}"
+            self.inactivity_reports += 1  # also when this report stays uncertain: the next stop gets its own comment
+            self.pending_inactivity_op = f"inactive-{self.task['id']}-{self.inactivity_reports}"
         if cls.background:
             comment = messages.NO_SIGNAL_BACKGROUND.format(session=self.session_name(), instance=self.instance)
         elif self.reminded_wall is not None:
@@ -2359,7 +2371,6 @@ class Launcher:
             self.log("label_failed", error=err.message)
             self.next_inactivity_retry = now + self.setting("wait_poll_seconds")
             return
-        self.inactivity_reports += 1
         self.inactivity_reported = True
         self.pending_inactivity_op = None
 
@@ -2372,6 +2383,7 @@ class Launcher:
         ``harness_ready_seconds`` without a signal afterwards is a question (agents T§9). True while it shows."""
         now = clock.monotonic()
         if cls.state == "harness_prompt":
+            self.clear_stopped()  # it waits for an answer
             op, excerpt = harness_excerpt(self.adapter, self.last_screen)
             if self.harness_episode is None or self.harness_episode.get("excerpt") != excerpt:
                 self.harness_episode = {"op": op, "excerpt": excerpt, "seen_at": _wall(), "ready_since": None}
@@ -2650,6 +2662,7 @@ class Launcher:
         costs.guard(paths, "end", task["card"], costs.end, paths, task, self.instance, self.harness, worked=worked)
         self.remove_teamreview(str(task["id"]))
         self.writes.clear()
+        self.suspended_writes = []
         self.reset_delivery()
         self.harness_episode = None
         self.task = None
@@ -2685,7 +2698,7 @@ class Launcher:
         self.harness_episode = None
         self.task = None
         self.qa_resume_record = None
-        self.unsent_pending, self.unsent_writes = None, []
+        self.unsent_pending, self.unsent_writes, self.suspended_writes = None, [], []
         self.reconcile = None
         self.resume_label = self.resume_window = None
         self.prev_state = None

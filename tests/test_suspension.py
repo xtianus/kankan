@@ -14,7 +14,7 @@ from kankan import analysis, boardsettings, checklists, clock, instances, instan
 from kankan.adapters import Classification
 from kankan.agentstatus import Event
 from kankan.cards import Record
-from kankan.launcher import AwaitingWrite
+from kankan.launcher import AwaitingWrite, Write
 from kankan.config import save_config
 from tests.helpers import bind_project
 from tests.launcher_fakes import make_launcher, release, run_steps
@@ -649,3 +649,33 @@ def test_cancel_unsent_suspension_clears_request(project, fake, launchers, name,
     launcher.next_board_check = 0
     launcher.board_check()
     assert launcher.load().suspend_requested is None
+
+
+def test_undone_hold_restores_the_write_it_held_back(project, fake, launchers):
+    """Agent-stops T§1.2: an approval tick queued when `HOLD` arrives is sent when `HOLD` goes before the request."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    queued = Write("forward", "kankan: `Plan accepted` ticked; go on with your task.")
+    launcher.writes = [queued]
+    launcher.can_write = lambda cls, queue=False: False
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.next_board_check = 0
+    launcher.board_check()
+    assert launcher.writes == [] and launcher.load().suspend_requested is not None
+    fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
+    launcher.next_board_check = 0
+    launcher.board_check()
+    assert launcher.writes == [queued] and launcher.suspended_writes == []
+    assert launcher.load().suspend_requested is None
+
+
+def test_sent_suspension_drops_the_writes_it_held_back(project, fake, launchers):
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.writes = [Write("forward", "kankan: `Plan accepted` ticked; go on with your task.")]
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.next_board_check = 0
+    launcher.board_check()
+    launcher.tmux.show("ready")
+    run_steps(launcher, 2)
+    assert launcher.state == "suspending" and launcher.suspended_writes == []

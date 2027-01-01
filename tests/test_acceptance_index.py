@@ -1784,7 +1784,7 @@ ACCEPTANCE = {
         12: ("limits:agent_stops_12_question_gets_reminder_no_error",),
         13: ("limits:agent_stops_13_user_at_the_terminal_around_the_stop",
              "limits:agent_stops_13_turn_typed_while_working",
-             "limits:agent_stops_13_typed_and_detached_between_two_polls",
+             "limits:agent_stops_13_watching_a_stopped_agent_keeps_the_next_reminder",
              "limits:agent_stops_13_attaching_and_detaching_alone_keeps_the_reminder"),
         14: ("limits:agent_stops_14_no_reminder_while_waiting_or_unable",
              "limits:agent_stops_14_unstarted_gets_no_reminder",

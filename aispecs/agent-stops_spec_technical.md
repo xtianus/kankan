@@ -25,16 +25,16 @@ How kankan and its agents implement [agents that stop before finishing F§1–F�
    - Nothing changes on the card, the record, the worktree, `task_activity`, any active partner, or any open full test run.
 5. **Accepted yield.** Once a suspension reason is established:
    - If `ctx.phase in PARTNER_PHASES`, enforce `partners.require_none_active(ctx.project, ctx.instance, str(ctx.task["id"]))` so a suspended agent stops its partners before releasing the card (`kankan-workflow` `## Suspension`).
+   - When `ctx.phase in PARTNER_PHASES`, call `suitewarden.end_tickets(ctx.project.paths, ctx.instance, messages.SUITE_TASK_ENDED, str(ctx.task["id"]))`, **before** taking `project_lock` for the release. Ending tickets outside `project_lock` avoids holding it during `END_SECONDS` (up to 15 s), and ending them before the release keeps the released record and the `released` signal close together: a board check that finds the card released without a signal takes it for a lost task (F§8 test 3). The run also ends before the worktree is checked, because it can leave files there.
    - If `ctx.kind != "question"`, enforce `require_clean(ctx.worktree)`.
    - Under `project_lock(project.paths)`: re-verify `_still_bound(ctx)` (or reuse the lock acquisition already held for the live read), record `_remember(ctx, key, value, extra={"cause": cause})`, detach a non-question worktree, and write the released record with `cause`.
-   - **After releasing `project_lock`**: when `ctx.phase in PARTNER_PHASES`, call `suitewarden.end_tickets(ctx.project.paths, ctx.instance, messages.SUITE_TASK_ENDED, str(ctx.task["id"]))`. Ending tickets outside `project_lock` avoids holding the project lock during `END_SECONDS` (up to 15 s) while still cancelling any open run synchronously before `kankan yield` exits (F§8 test 3).
    - Log `yielded` (`cause=cause`) and write signal `released`.
 
 ### 1.2 Delivery protocol, partners, suite tickets and pending suspensions
 
 - **Race-safe `Launcher.send_suspension`.** Before calling `self.paste(...)`, `send_suspension` writes `state.task["suspend_cause"] = reason` (matching `state.task["id"] == task["id"]`) and updates `self.task["suspend_cause"] = reason`, while keeping `state.suspend_requested` set. Immediately after `self.paste(...)` succeeds, it clears `state.suspend_requested = None`, calls `self.note_kankan_message()`, and transitions to `self.set_state("suspending")`. If the agent runs `kankan yield` during or immediately after the paste (even if `HOLD` was removed meanwhile), `suspend_cause` is already on disk and `yield` succeeds. If `paste` fails before reaching the pane, `suspend_requested` stays set so the next step retries once the pane is writable, while if the paste partially reached the pane and the agent yielded, `suspend_cause` authorizes it.
 - **Partner and suite-warden check ordering.** Remove `"yield"` from `agentcmds.PARTNER_RELEASING` and `agentcmds.SUITE_ENDING` (leaving `SUITE_ENDING = frozenset({"block", "fail"})`), and enforce both inside `yield_` after suspension is verified ([§1.1](#11-suspension-check-live-read-and-ordering) step 5). Thus an unsuspended card always gets the F§2 refusal and `yield_refused` audit entry without ending any open test run or being masked by an active partner, while a suspended card still requires no active partners and cancels open test runs on release.
-- **Clearing an unsent suspension.** In `Launcher.board_check`, when no live suspension condition (`HOLD`, moved, archived/deleted, `question` in analysis) applies, `cancel_suspension` clears `state.suspend_requested = None` for **all** harnesses (not only `devin`) alongside `state.suspension_logged = None`, while leaving `state.task["suspend_cause"]` untouched (the restoration of `self.agy.unsent` while an Antigravity quota recovery holds the card, [agy-quota-resume T§2](agy-quota-resume_spec_technical.md), stays as it is). The guard (`devin`, or such a recovery) was originally written because Devin's `suspension_withheld` draft recovery needed `suspend_requested` cleared; clearing it for every harness is safe because `send_suspension` pastes directly from `suspend_requested` and never queues it in `self.writes`, and an already-delivered suspension lives in `state.task["suspend_cause"]`.
+- **Clearing an unsent suspension.** In `Launcher.board_check`, when no live suspension condition (`HOLD`, moved, archived/deleted, `question` in analysis) applies, `cancel_suspension` clears `state.suspend_requested = None` for **all** harnesses (not only `devin`) alongside `state.suspension_logged = None`, while leaving `state.task["suspend_cause"]` untouched (the restoration of `self.agy.unsent` while an Antigravity quota recovery holds the card, [agy-quota-resume T§2](agy-quota-resume_spec_technical.md), stays as it is). The guard (`devin`, or such a recovery) was originally written because Devin's `suspension_withheld` draft recovery needed `suspend_requested` cleared; clearing it for every harness is safe because `send_suspension` pastes directly from `suspend_requested` and never queues it in `self.writes`, and an already-delivered suspension lives in `state.task["suspend_cause"]`. `user_action` clears `self.writes` when it queues the request, so it keeps in `Launcher.suspended_writes` the ones not pasted yet (without forwards, which their journal queues again), and `board_check` restores them when the user undid the change before the request was sent; otherwise an approval tick or a restarted agent's task prompt would be lost. They are dropped when the request is sent and when the task ends.
 - **Helper `_suspend_cause(state)`.** Unchanged for `task_data` (`hold_wip`), `agentcmds.wait` and `suitewarden`, which continue to see both pending and delivered suspensions.
 
 ### 1.3 Shared `<way out>` and refusal text
@@ -90,7 +90,7 @@ Detection rules:
      - **Typing while working** (interrupting + retyping between two polls, or queueing a prompt while Claude Code works): `ta.attached` is true and `ta.activity > ta.attached_at`, so `terminal_turn` becomes `True` even if kankan never observes an intermediate `ready` frame or sees an `unknown` flicker.
      - **Attach-only to watch**: `ta.activity == ta.attached_at`, so `terminal_turn` stays `False`.
      - **Attach to watch then `Ctrl-B d` detach**: while attached `ta.activity == ta.attached_at`; on the detach step `ta.attached` is `False`, so the `Ctrl-B d` activity jump is **not** counted as typing a prompt.
-     - **Attach + type + detach between two polls on a stopped agent**: on `ready → working` in `check_inactivity`, if `ta.activity is not None` and `ta.attached_at is not None` and `ta.activity > ta.attached_at` and `ta.activity >= math.floor(self.stopped_wall)`, set `self.terminal_turn = True` (attach-only has `ta.activity == ta.attached_at`, so autonomous resume while merely attached never sets `terminal_turn`).
+     - **Attach, type and detach between two polls** (about a second): not recognized, since the timestamps left after the detach are the same as for a user who only watched and pressed `Ctrl-B d`. The agent can then be reminded at its next stop.
 2. **Explicit terminal transitions.** `self.terminal_turn = True` is also set whenever kankan transitions to `working` on terminal input:
    - `forward.step`: `resumed_from_terminal` (`waiting_human → working`);
    - `suitewait.step`: client input leaving `waiting_tests → working`;
@@ -123,8 +123,8 @@ In `kankan/launcher.py`:
   - `self.reminded_wall: Optional[float] = None` — set **after** `paste` succeeds, so status, audit log, and `"also after a reminder"` in `Error` are truthful when a paste fails.
   - `self.terminal_turn: bool = False`, `self.kankan_message_wall: float`, `self.seen_terminal_activity: Optional[float]` ([§2.3](#23-detecting-user-presence-and-terminal-started-turns)).
   - `self.inactivity_reported: bool = False` — true once `Error` has been successfully posted for the current stop episode; reset to `False` when `cls.state == "working"` (or on a new kankan work message, task start, or login recovery).
-  - `self.inactivity_reports: int = 0` — count of `inactivity` `Error` comments successfully posted in this task.
-  - `self.pending_inactivity_op: Optional[str] = None` — stable `op_id` (`f"inactive-{task['id']}-{self.inactivity_reports + 1}"`) held across transient Trello retry attempts for the current stop episode; cleared once `labels.set_label` succeeds or when `cls.state == "working"`. Across launcher restarts `resume_held` increments the restart counter in `task["id"]`, so a restarted launcher's `op_id` never collides with a pre-crash comment.
+  - `self.inactivity_reports: int = 0` — count of `inactivity` reports begun in this task, including one whose outcome stayed uncertain.
+  - `self.pending_inactivity_op: Optional[str] = None` — stable `op_id` (`f"inactive-{task['id']}-{self.inactivity_reports}"`) held across transient Trello retry attempts for the current stop episode; cleared once `labels.set_label` succeeds or when `cls.state == "working"`. Across launcher restarts `resume_held` increments the restart counter in `task["id"]`, so a restarted launcher's `op_id` never collides with a pre-crash comment.
   - `self.next_inactivity_retry: float = 0.0` — monotonic throttle (`wait_poll_seconds`) for retrying a failed `labels.set_label`.
 
 ### 3.3 What resets the reminder allowance (`note_kankan_message`)
@@ -135,6 +135,7 @@ In `kankan/launcher.py`:
 2. `Launcher.flush`: when `self.awaiting is None` and the popped `write.kind == "forward"` (approval ticks on harnesses without status-channel confirmation for `"forward"`, such as Claude Code and Devin).
 3. `forward.reconcile_uncertain`: when Devin's uncertain forward is confirmed by transcript echo.
 4. `Launcher.send_suspension`: after `paste` succeeds.
+5. `agy_quota_resume`: after the `resume` that continues an Antigravity agent once its quota has reset is submitted.
 
 Non-work writes (`new_conversation`, `exit_command`, `/usage`, dialog/trust keys, `keys:` answers, and the reminder itself) do **not** call `note_kankan_message()`.
 
@@ -149,11 +150,13 @@ Stop state is cleared (both in-memory fields and persisted `state.stopped = None
 - in `approvalwait._check`'s `persist` callback (`state.stopped = None`) and `approvalwait._recovered` (`launcher.clear_stopped()`);
 - in `Launcher.handle_signal` (covering `continue` as well as transitions out of `working`);
 - in `Launcher.end_task` and `Launcher.drop_reassigned_task` (which also reset `reminder_attempted`, `reminded_wall`, `terminal_turn`, `inactivity_reported`, `inactivity_reports`, `pending_inactivity_op`);
-- in `Launcher.step` when `dialog` is true or `screenwatch.step` returns true (so an unrecognized screen or dialog is never shown as `stopped`).
+- in `Launcher.step` when `dialog` is true or `screenwatch.step` returns true (so an unrecognized screen or dialog is never shown as `stopped`), and in `harness_step` when it shows a harness prompt;
+- in `Launcher.outage_step` while `working` or `suspending` with a screen that is not ready (`went_on`), since `kankan status` and the next stop's timer do not depend on the board.
 
 ### 3.5 Precedence before `check_inactivity`
 
 `Launcher.working(cls)` runs `track_terminal_input()`, then keeps its existing order: `take_signal` → `send_suspension` → `harness_step` → `suitewait.forgotten` → `approvalwait.step` → `check_inactivity`:
+- **Suspension that cannot be written.** When `send_suspension` cannot write the request (the user is typing, a draft in the composer), `harness_step` and then `check_inactivity` still run, so a harness prompt becomes its question and the stop is published and reported. Its reminder branch cannot send anything: `send_reminder` aborts while `suspend_requested` is set.
 - **Unstarted tasks.** `check_inactivity` returns early (calling `clear_stopped()`) whenever `self.unstarted()` is true (for example, when `give_back` failed on a dirty worktree and set `unsent_pending` with `writes` cleared, so an agent that never received the task prompt is never reminded or reported).
 - **Harness prompts.** `check_inactivity` returns early (calling `clear_stopped()`) whenever `self.harness_episode is not None`, so a stop after a harness prompt always becomes a harness question after `harness_ready_seconds` and never gets a reminder or `Error`, however long `harness_ready_seconds` is set (F§8 test 15).
 - **Forgotten suite wait.** `idle_ready_minutes` is an integer with minimum 1 (`kankan/tune.py`), so the shortest possible reminder delay is 60 s — equal to `suitewait.FORGOTTEN_SECONDS` (60 s). To prevent the 1 s `next_suite_check` throttle in `suitewait.forgotten` from letting a 60 s reminder slip ahead of `forgotten` when `idle_ready_minutes == 1`, `suitewait.forgotten` bypasses the `next_suite_check` throttle on the first step that crosses `FORGOTTEN_SECONDS` (or `RESUMED_SECONDS` when a wait is active); `suitewait.enter` then transitions to `waiting_tests` and clears stop state.
@@ -167,7 +170,6 @@ In `Launcher.check_inactivity(self, cls)`:
 1. If `not self.task or self.harness_episode is not None or self.unstarted()`: `self.clear_stopped(); return`.
 2. If `cls.state != "ready"`:
    - If `cls.state == "working"`:
-     - If `self.stopped_wall is not None`: check `ta = self.terminal_activity()`; if `ta.activity is not None` and `ta.attached_at is not None` and `ta.activity > ta.attached_at` and `ta.activity >= math.floor(self.stopped_wall)`: set `self.terminal_turn = True`.
      - Set `self.inactivity_reported = False` and `self.pending_inactivity_op = None` (re-arms `Error` reporting for a subsequent stop, F§4 "After the `Error`").
    - `self.clear_stopped(); return`.
 3. Screen is `ready`:
@@ -207,14 +209,14 @@ In `Launcher.check_inactivity(self, cls)`:
 8. **Error branch.** When `now - self.ready_since >= limit`:
    - If `self.task.get("kind") == "question"`: set `self.inactivity_reported = True`; return (no `Error`, no comment; `state.stopped` stays visible until the agent works again or answers).
    - If `now < self.next_inactivity_retry`: return.
-   - Allocate stable `op_id`: if `self.pending_inactivity_op is None`, set `self.pending_inactivity_op = f"inactive-{self.task['id']}-{self.inactivity_reports + 1}"`.
+   - Allocate stable `op_id`: if `self.pending_inactivity_op is None`, increment `self.inactivity_reports` and set `self.pending_inactivity_op = f"inactive-{self.task['id']}-{self.inactivity_reports}"`. Counting at the allocation gives a later stop its own comment also when the outcome of this one stayed uncertain.
    - Select comment:
      - `messages.NO_SIGNAL_BACKGROUND.format(session=self.session_name(), instance=self.instance)` when `cls.background` is set;
      - else `messages.NO_SIGNAL_REMINDED.format(session=self.session_name())` when `self.reminded_wall is not None`;
      - else `messages.NO_SIGNAL.format(session=self.session_name())`.
    - Call `labels.set_label(self.project, self.task["card"], self.project.cfg.labels["error"], "inactivity", self.store, comment=comment, op_id=self.pending_inactivity_op, attribution=self.attribution(comment))`.
    - On `KankanError`: log `label_failed`, set `self.next_inactivity_retry = now + self.setting("wait_poll_seconds")`, and leave `self.inactivity_reported = False` and `self.pending_inactivity_op` set so the next retry converges with the same `op_id` (`comment_once` deduplicates an ambiguous comment post).
-   - On success: increment `self.inactivity_reports += 1`, set `self.inactivity_reported = True`, and clear `self.pending_inactivity_op = None`.
+   - On success: set `self.inactivity_reported = True` and clear `self.pending_inactivity_op = None`.
 
 ### 3.7 Reminder and `Error` message templates
 
