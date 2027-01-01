@@ -192,6 +192,27 @@ def test_task_says_that_the_card_skips_focused_tests(project, fake, agents, stag
     assert workflow["skip_focused_tests"] is True and workflow["tests"] == "full"
 
 
+@pytest.mark.parametrize("before", [True, False])
+def test_task_reads_the_test_settings_once(project, fake, agents, monkeypatch, before):
+    """Skip-focused-tests T§4: a workflow default saved while the task is read cannot make `workflow.tests` and
+    `workflow.skip_focused_tests` disagree."""
+    from kankan import integrate
+    from tests.helpers import write_settings
+    write_settings(project.paths.repo, {"workflow.skip-focused-tests": before})
+    card = fake.add_card(project.cfg.lists["review"], "Card")
+    workflow_item(fake, card, FULL)
+    agent = agents.activate(card, "review")
+    real = integrate.card_policy
+
+    def saved_in_between(*args):
+        write_settings(project.paths.repo, {"workflow.skip-focused-tests": not before})
+        return real(*args)
+
+    monkeypatch.setattr(integrate, "card_policy", saved_in_between)
+    workflow = agent.ok("task")["workflow"]
+    assert (workflow["tests"], workflow["skip_focused_tests"]) == (("none", True) if before else ("focused", False))
+
+
 @pytest.mark.parametrize("on", [(), ("skip focused tests",), ("skip focused tests",
                                                               "skip full test suite and kankan verify")],
                          ids=["no-skip", "focused", "both"])

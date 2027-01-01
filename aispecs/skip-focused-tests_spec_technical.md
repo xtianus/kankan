@@ -32,7 +32,7 @@ A tick of `SKIP_FOCUSED` during integration changes the policy only when `SKIP_F
 
 ## 4. The task
 
-`agentcmds.task_data` passes `options[SKIP_FOCUSED]` to `phase_tests`. `options` is read from the same card read that `card_policy` uses, so the two cannot disagree.
+`agentcmds.task_data` passes `options[SKIP_FOCUSED]` to `phase_tests`. `options` comes from the same card read and the same settings read that `card_policy` uses: `card_policy` takes the settings from its caller, so a default saved in between cannot make the policy, the verification requirement and the field disagree. `verify` and `integrate` likewise read the settings once for their decision.
 
 `kankan task` gains `workflow.skip_focused_tests`, a boolean in every phase: whether the option is on, from the card's box, the former box or the workflow default. The field is needed because `checklist` lists only the boxes that the card has. It says what the option is, not what to run: on a documentation-only card it can be true while `workflow.tests` is `none` for another reason.
 
@@ -41,7 +41,7 @@ A tick of `SKIP_FOCUSED` during integration changes the policy only when `SKIP_F
 - **`kankan-workflow`:** the field in the task table. In "Tests": when `workflow.skip_focused_tests` is true, make no focused runs, neither yourself nor through partners or teammates. Full runs are unchanged, and so is what other rules attach to them: the run on a new tip after another synchronization, the repeat for load, and the single failing test run again on its own to judge load. The exception is the repair of a failed full run or verification, where the implementer runs the failing tests and those needed to find the cause and check the fix. A card instruction that asks for more tests still prevails. The sentence on the full policy says that it gives reviewers `focused`, or `none` when `workflow.skip_focused_tests` is true.
 - **`kankan-teamreview`, step 1:** the teammates' test policy is `none` when `workflow.skip_focused_tests` is true. Otherwise it stays as today: `focused` when `workflow.suite_warden` is true and `workflow.tests` is `full`, and `workflow.tests` in the other cases.
 - **`kankan-implementation`, step 6:** the teammates get the test policy that `kankan-teamreview` derives from the refreshed task, instead of `workflow.tests` itself.
-- **`kankan-partners`, the brief of a subtask:** the tests to run are none when `workflow.skip_focused_tests` is true, except to repair a failed full run or verification, or when a card instruction asks for them.
+- **`kankan-partners`, the brief of a subtask:** no focused runs when `workflow.skip_focused_tests` is true, except to repair a failed full run or verification, or when a card instruction asks for them. A full run that the skill gives to a partner (suite warden off) is unchanged.
 - **`kankan-review` and `kankan-integration`** follow `workflow.tests` and do not change.
 - **`messages.RELEASE_CARD_INSTRUCTIONS`:** these are card instructions, so they would prevail over the option. They ask for the failing tests and, unless the card skips focused tests, those of what the agent changes ([F§5](skip-focused-tests_spec_functional.md#5-out-of-scope)).
 - **`messages.INIT_SKIP_FULL_HINT`** takes the text of [F§2](skip-focused-tests_spec_functional.md#2-the-workflow-default).
@@ -50,6 +50,8 @@ A tick of `SKIP_FOCUSED` during integration changes the policy only when `SKIP_F
 
 - In a project's own `config.properties`, the commented documentation lines of `workflow.skip-all-tests` stay, because the maintenance of the file only adds the lines of missing keys. They have no effect. This repository's file is corrected by hand.
 - kankan does not check that an agent makes no focused runs, as it does not check today which tests an agent runs.
+
+- A card of an earlier version that is normalized again keeps its former box beside the new one, so its `Workflow` checklist needs one more place ([requirement C8](kanban_requirements.md)). When the checklist already has the 200 items Trello allows, the normalization cannot finish until the user deletes another item. Deleting the former box instead also frees a place, but the new item then takes the workflow default and not the tick of the former box.
 
 ## 7. Test strategy
 
@@ -68,4 +70,4 @@ Each acceptance test of [F§4](skip-focused-tests_spec_functional.md#4-acceptanc
 | 11 | `tests/test_init.py` | the questions, their default answers with the former key, the explanation |
 | 12 | `tests/test_skill_texts.py`, `tests/test_task_json.py` | the teammates' policy in the skill with the suite warden on and off; the field from the box and from the workflow default, in analysis and implementation |
 
-`phase_tests` is tested over every policy, phase, `verify` and `skip_focused`. `tests/test_release_card.py` checks the new instructions of the fix card, and `tests/test_skill_texts.py` the exceptions of §5 in `kankan-workflow` and `kankan-partners`.
+`tests/test_task_json.py` saves another workflow default while the task is read and checks that `workflow.tests` and the field agree. `phase_tests` is tested over every policy, phase, `verify` and `skip_focused`. `tests/test_release_card.py` checks the new instructions of the fix card, and `tests/test_skill_texts.py` the exceptions of §5 in `kankan-workflow` and `kankan-partners`.

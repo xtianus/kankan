@@ -582,8 +582,9 @@ def test_skills_exclude_focused_runs_except_to_repair_a_failed_run():
             "A card instruction that asks for more tests prevails.",
             "Full runs are unchanged"):
         assert words in tests, words
-    assert ("the tests to run: none when `workflow.skip_focused_tests` is true, except to repair a failed full run or "
-            "`kankan verify`, or when a card instruction asks for them;") in skill_text("kankan-partners")
+    assert ("the tests to run: no focused runs when `workflow.skip_focused_tests` is true, except to repair a failed full "
+            "run or `kankan verify`, or when a card instruction asks for them (a full run that Test runs gives to a "
+            "partner is unchanged);") in skill_text("kankan-partners")
 
 
 def test_team_review_teammates_run_no_tests_when_the_card_skips_focused_tests():

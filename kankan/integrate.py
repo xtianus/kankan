@@ -30,6 +30,7 @@ from kankan.cards import AdminActor, Record
 from kankan.instancestate import InstanceState
 
 if TYPE_CHECKING:
+    from kankan import tune
     from kankan.tmux import Tmux
     from kankan.project import Project
 
@@ -113,10 +114,11 @@ def diff_paths(repo: Path, integration_branch: str, branch: Optional[str]) -> Op
     return revision_diff(repo, found[0], head)
 
 
-def card_policy(project: Project, card: Card, branch: Optional[str], integration_branch: str) -> Policy:
+def card_policy(project: Project, card: Card, branch: Optional[str], integration_branch: str,
+                settings: tune.Settings) -> Policy:
     """The policy of a card from its live read (the test options of its `Workflow` checklist or the workflow
-    defaults) and its branch against its integration branch."""
-    settings = project.settings
+    defaults) and its branch against its integration branch. ``settings`` is the caller's one read of them, which it
+    also uses for what depends on the policy: a setting saved in between cannot make the two disagree."""
     options = {item: checklists.option(card, item, settings) for item in OPTION_ITEMS}
     return policy(diff_paths(project.paths.repo, integration_branch, branch), list(settings.get("doc_globs")), options)
 
@@ -406,8 +408,9 @@ def verify(ctx: AgentContext, tested: str, wait_seconds: Optional[int] = None) -
     project = ctx.project
     suitewarden.check_timeout(wait_seconds)
     tested = _commit(ctx, tested)
-    found = card_policy(project, _live_card(ctx), ctx.record.branch, integration_branch(ctx))
-    command = str(project.settings.get("test_command") or "").strip()
+    card, settings = _live_card(ctx), project.settings
+    found = card_policy(project, card, ctx.record.branch, integration_branch(ctx), settings)
+    command = str(settings.get("test_command") or "").strip()
     required = verify_required(found, command)
     _requirement_changed(ctx, found, required)
     problems = _preconditions(ctx, tested)
@@ -585,10 +588,11 @@ def _integrate_locked(ctx: AgentContext, tested: str, board_labels: Mapping[str,
         if now != sorted(record.label_snapshot):
             raise KankanError(Status.NEEDS_ACTION, messages.INTEGRATE_LABELS_CHANGED.format(
                 before=", ".join(record.label_snapshot) or "none", after=", ".join(now) or "none"))
-    found = card_policy(project, fresh, record.branch, base)
+    settings = project.settings
+    found = card_policy(project, fresh, record.branch, base, settings)
     value_tested = TESTED_VALUES.get(found, tested)
-    options = {item: checklists.option(fresh, item, project.settings) for item in OPTION_ITEMS}
-    doc_globs = list(project.settings.get("doc_globs"))
+    options = {item: checklists.option(fresh, item, settings) for item in OPTION_ITEMS}
+    doc_globs = list(settings.get("doc_globs"))
     for earlier in merges_on(repo, base):
         # this very commit merged (its second parent): a test value alone is constant for a card whose policy
         # is not `full`, and would adopt the merge of an earlier integration of the card. After that merge the card
@@ -600,7 +604,7 @@ def _integrate_locked(ctx: AgentContext, tested: str, board_labels: Mapping[str,
         if earlier["tested"] == TESTED_VALUES.get(merged, tested):
             return _record_integrated(ctx, value, _integrated(project, ctx, record, fresh, earlier["merge"],
                                                               earlier["tested"]), repaired=True)
-    required = verify_required(found, project.settings.get("test_command"))
+    required = verify_required(found, settings.get("test_command"))
     _requirement_changed(ctx, found, required)
     problems = []
     if gitutil.rev(repo, f"refs/heads/{record.branch}") != tested:

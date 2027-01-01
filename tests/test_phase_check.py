@@ -246,12 +246,14 @@ def test_a_refused_implementation_changes_nothing_and_passes_after_a_new_commit(
     assert fake.card_list(card["id"]) == project.cfg.lists["review"]
 
 
-@pytest.mark.parametrize("item", ["skip focused tests", "skip review phase"])
-def test_a_card_with_a_skip_item_is_still_checked(project, fake, agents, check, item):
+@pytest.mark.parametrize("items", [("skip focused tests",),
+                                   ("skip focused tests", "skip full test suite and kankan verify"),
+                                   ("skip review phase",)], ids=["focused", "every-test", "review"])
+def test_a_card_with_a_skip_item_is_still_checked(project, fake, agents, check, items):
     """F§5 test 4, F§2.2."""
     check.set(need="CHANGELOG")
     card, agent = implementer(project, fake, agents, "Skips")
-    tick_options(project, card["id"], item)
+    tick_options(project, card["id"], *items)
     before = snapshot(project, fake, card["id"], agent)
     refused(agent, "done", phase="impl")
     assert snapshot(project, fake, card["id"], agent) == before
