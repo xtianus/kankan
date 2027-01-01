@@ -1,6 +1,6 @@
 # Stalled agents resume by themselves — functional specification (not implemented)
 
-kankan itself types `resume` into an agent that a usage limit or a temporary error of its model service stopped, as the external script `airesumer.sh` does today. Users no longer need that script for kankan's agents.
+kankan itself types `resume` into an agent that a usage limit or a temporary error of its model service stopped.
 
 It extends to Codex and Devin the recovery that Antigravity already has, and adds the recovery from temporary errors. It changes:
 
@@ -40,7 +40,7 @@ When Codex offers to switch to a cheaper model, kankan chooses to keep the curre
 
 ## 3. A suspended card during the stall
 
-A card can be put on `HOLD`, moved, archived or given the `question` label while its agent is stalled. In this section "suspended" means any of these. Today an Antigravity agent learns of it only after the user has continued its conversation by hand, while `airesumer.sh` unblocks a Codex agent in the same situation. With this feature, for Codex, Devin and Antigravity alike, kankan sends the suspension request by itself once the reset has passed, in place of `resume` and under the same conditions (§2). The agent then commits its work and gives the card back as in any suspension.
+A card can be put on `HOLD`, moved, archived or given the `question` label while its agent is stalled. In this section "suspended" means any of these. Today the agent learns of it only after someone has continued its conversation by hand. With this feature, for Codex, Devin and Antigravity alike, kankan sends the suspension request by itself once the reset has passed, in place of `resume` and under the same conditions (§2). The agent then commits its work and gives the card back as in any suspension.
 
 If the limit is still there, the instance stays `stalled` and the request is sent again after the new reset. Undoing the change while the instance is `stalled` restores the normal recovery: the agent gets `resume` at the next reset. With an unknown reset the user continues the agent by hand, as today.
 
@@ -63,11 +63,9 @@ This applies to Codex working on a card, also while it carries out a suspension 
 
 The user manual describes the recovery once for all harnesses, in place of the section about Antigravity alone.
 
-## 6. `airesumer.sh`
+## 6. Documentation
 
-- kankan's agents do not need the script. Users who run it only for kankan can stop it.
-- The script also watches sessions that are not kankan's (`ai-…`), which kankan never touches. Users who need it there keep it, and the user manual advises removing the prefix of kankan's sessions (`kk-` by default) from the ones it watches.
-- If the script still watches kankan's sessions, usage limits work as described: kankan is normally the first to type, and the script skips a limit already answered. When the script types first, kankan sees the agent go on and types nothing. After a temporary error both may type `resume`, and the script goes on after kankan has given up, so the limit of 6 attempts does not hold.
+kankan's documentation describes only kankan's own recovery. No document mentions an external tool that resumes agents: every such reference is deleted from the user manual, the developer manual, the adapter notes, the knowledge base, all the specifications, the comments in the code and the tests. Where a reference explained a behaviour that stays, such as the names of kankan's tmux sessions or the rule that `resume` is not an answer, the behaviour remains described without it.
 
 ## 7. Acceptance tests
 
@@ -84,26 +82,27 @@ The user manual describes the recovery once for all harnesses, in place of the s
 11. The error comes back after every `resume`: after 6 attempts the card gets `Error` with the comment of §4, and nothing more is typed. `resume` typed by hand makes the agent go on and the `Error` goes away. If the agent works for more than 10 minutes between two errors, the attempts are counted anew.
 12. A Codex agent that quotes an overload error in the middle of its final summary, and one that had asked the user before the error: nothing is typed.
 13. A Claude Code agent stalled by a usage limit, and one stopped by an overload error: kankan types nothing into either.
-14. `airesumer.sh` runs on the same sessions during test 1: the agent gets `resume` once, whichever types first.
-15. Codex shows its offer of a cheaper model during a stall: kankan keeps the current model, and the agent is resumed after the reset.
-16. A screen that kankan does not know appears during a Codex or Devin stall: the card gets no `Error` for it, and `kankan status` says that the screen is not recognized.
+14. Codex shows its offer of a cheaper model during a stall: kankan keeps the current model, and the agent is resumed after the reset.
+15. A screen that kankan does not know appears during a Codex or Devin stall: the card gets no `Error` for it, and `kankan status` says that the screen is not recognized.
+16. A search for the name of the script that the card asks to integrate finds nothing in the repository's files.
 
 ## 8. Out of scope
 
 - Agents and sessions that kankan did not start.
 - Partners, team reviews, model checks and the Inspector, which run without a terminal and have their own handling of limits.
-- Temporary errors of Devin and Antigravity: no such screen has been observed, and `airesumer.sh` does not handle them either. They can be added once one is captured.
-- Finding an unknown reset from the account's usage reading. That reading cannot say which limit blocked the conversation ([agy-quota-resume F§2](agy-quota-resume_spec_functional.md#2-when-recovery-runs)). `airesumer.sh` did this only for a monthly spend limit, a message of Claude Code.
-- Changing or removing `airesumer.sh` itself, which is not part of kankan.
+- Temporary errors of Devin and Antigravity: no such screen has been observed. They can be added once one is captured.
+- Finding an unknown reset from the account's usage reading. That reading cannot say which limit blocked the conversation ([agy-quota-resume F§2](agy-quota-resume_spec_functional.md#2-when-recovery-runs)).
 
 ## 9. Decisions
 
 | Decision | Asked by |
 |---|---|
-| Integrate what `airesumer.sh` does into kankan | the card |
+| kankan itself recognizes when to type `resume` into an agent's terminal | the card |
 | Nothing is typed into Claude Code, which resumes by itself | the card |
-| Devin is included, although `airesumer.sh` watches only Codex: the card excludes only Claude Code | proposed, for approval |
+| Devin is included besides Codex: the card excludes only Claude Code | proposed, for approval |
 | Codex and Devin follow Antigravity's rules, the immediate graceful stop included, so that there is one behaviour to learn | proposed, for approval |
 | A suspended card is unblocked at the reset, for Antigravity too (§3) | proposed, for approval |
-| `resume` is typed as soon as the displayed minute has ended, as for Antigravity, where the script waits 2 minutes after the reset | proposed, for approval |
-| Temporary errors: the script's 10 minutes between attempts, but at most 6 attempts in a row, where the script goes on forever | proposed, for approval |
+| `resume` is typed as soon as the displayed minute has ended, as for Antigravity | proposed, for approval |
+| Temporary errors: 10 minutes between attempts, at most 6 attempts in a row | proposed, for approval |
+| Every reference to the external script is deleted from documentation of any type (§6) | the user's comment on the card |
+| The deletion includes the comments in the code and the tests, and is made together with the implementation, because until then the documents describe what kankan does today | proposed, for approval |
