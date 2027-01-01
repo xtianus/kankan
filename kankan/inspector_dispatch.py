@@ -11,8 +11,10 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Callable, Collection, Iterable, Literal, Mapping, Optional
 
-from kankan import boardsettings, clock, fastpoll_titles, globalcommands, inspector, inspectorstate, login, messages
-from kankan.adapters import adapter_types, program, program_harnesses
+from kankan import (boardconfig, boardsettings, clock, fastpoll_titles, globalcommands, inspector, inspectorstate, login,
+                    messages)
+from kankan.adapters import (Adapter, absent_reason, adapter_types, catalog_unread, load_adapter, optional_harness, program,
+                             program_harnesses)
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError
 from kankan.inspectorstate import (CREATE_CREATED, CREATE_NONE, CREATE_PREPARED, CREATE_SENDING, CREATE_UNCERTAIN,
@@ -38,8 +40,6 @@ WAIT_CAP = "ten Inspector fix cards are still in their starting lists"
 WAIT_CAP_UNKNOWN = "the open fix cards cannot be counted now"
 WAIT_SCREEN = "no screen capture is available yet"
 WAIT_RUNNING = "another inspection is running"
-WAIT_NO_CANDIDATE = "no available agent type in another harness than {harness}"
-WAIT_NO_CANDIDATE_ANY = "no available agent type"
 WAIT_UNCERTAIN = "the fix card's creation is uncertain: kankan reconcile"
 WAIT_CLEANUP_UNCONFIRMED = "Inspector process cleanup could not be confirmed"
 
@@ -56,79 +56,171 @@ class Candidate:
     settings_key: str  # the setting card whose model and effort the candidate uses
 
 
-# ------------------------------------------------------------------------------------- candidates (F§1, T§2)
+# ------------------------------------------------------- candidates (inspector-selection F§§1–2, T§§1–2)
 
-def tiers(project: Project) -> list[list[tuple[AgentType, str]]]:
+def tiers(project: Project, seen: Optional[boardsettings.View] = None) -> list[list[tuple[AgentType, str]]]:
     """The candidate tiers: the Analysis types, then the Implementation types, then every other configured type (the
     other phases', the teammates' and the partners'), each with the key of the setting card it comes from."""
-    first = [(t, "analysis") for t in boardsettings.phase_types(project, "analysis")]
-    second = [(t, "impl") for t in boardsettings.phase_types(project, "impl")]
+    seen = seen or boardsettings.view(project)
+    first = [(t, "analysis") for t in boardsettings.phase_types(project, "analysis", seen)]
+    second = [(t, "impl") for t in boardsettings.phase_types(project, "impl", seen)]
     rest: list[tuple[AgentType, str]] = []
     for phase in ("review", "integration"):
-        rest.extend((t, phase) for t in boardsettings.phase_types(project, phase))
-    rest.extend((t, "teamreview") for t in boardsettings.teammates(project))
-    rest.extend((t, "partners") for t in boardsettings.partners(project))
+        rest.extend((t, phase) for t in boardsettings.phase_types(project, phase, seen))
+    rest.extend((t, "teamreview") for t in boardsettings.teammates(project, seen))
+    rest.extend((t, "partners") for t in boardsettings.partners(project, seen))
     return [first, second, rest]
 
 
-def choose(project: Project, ctx: Context, exclude_harness: Optional[str],
-           available: Callable[[AgentType], bool], blocked: Collection[str] = ()) -> tuple[Optional[Candidate], str]:
-    """The Inspector's type: in the first tier with an eligible candidate, the first by type name; else the reason it
-    waits. Eligible: a verified Inspector profile (``available``), a harness of another program than the failed
-    attempt's (agy-quota-groups T§8), logged in, not paused on the `Global Commands` card, no model-check usage limit, model check ``ok``, not refused for its cost, no instance of the harness stalled
-    by a usage limit (``dispatcher._limited``), not ``blocked`` (a harness whose Inspector run just met a logout or a
-    usage limit)."""
+def profiles(project: Project, seen: boardsettings.View) -> Callable[[str], Optional[str]]:
+    """Why a harness cannot run an Inspector (None: it can), resolved once per harness: by the adapter map of ``seen``,
+    else by the harness's merged configuration, loaded with its normal validation. A removed adapter and an invalid
+    optional one are named; an invalid required one raises as elsewhere."""
+    from kankan import inspector_run
+    found: dict[str, Optional[str]] = {}
+
+    def resolve(harness: str) -> Optional[str]:
+        adapter: Optional[Adapter] = seen.adapters.get(harness)
+        if adapter is None:
+            if harness not in adapter_types(project.main_checkout, installed_only=False):
+                return messages.INSPECTOR_ADAPTER_REMOVED.format(harness=harness)
+            try:
+                adapter = load_adapter(project.main_checkout, harness)
+            except KankanError as err:
+                if not optional_harness(harness):
+                    raise
+                project.log("adapter_invalid", harness=harness, error=err.message)
+                return messages.INSPECTOR_ADAPTER_INVALID.format(harness=harness)
+        return inspector_run.unavailable_reason(adapter)
+
+    def once(harness: str) -> Optional[str]:
+        if harness not in found:
+            found[harness] = resolve(harness)
+        return found[harness]
+    return once
+
+
+def _obstacles(ctx: Context, agent_type: AgentType, key: str, profile: Optional[str], failed: Optional[str],
+               blocked: Mapping[str, Collection[str]]) -> list[str]:
+    """Every known reason why ``agent_type``, as the card ``key`` configures it, cannot inspect now; none: eligible."""
     from kankan.dispatcher import _limited
-    reason = WAIT_NO_CANDIDATE_ANY
-    if exclude_harness:
-        known = adapter_types(project.main_checkout)
-        reason = WAIT_NO_CANDIDATE.format(harness=" and ".join(
-            h for h in program_harnesses(exclude_harness) if h == exclude_harness or h in known))
-    excluded = program(exclude_harness) if exclude_harness else None
-    for tier in tiers(project):
-        eligible: dict[str, Candidate] = {}
+    harness = agent_type.harness
+    reasons = [profile] if profile else []
+    if failed and harness != failed and program(harness) == program(failed):
+        reasons.append(messages.INSPECTOR_SHARED_PROGRAM.format(harness=harness, failed=failed))
+    reasons.extend(_block_reasons(harness, blocked))
+    if harness in ctx.paused:
+        reasons.append(messages.paused_reason(harness, ctx.paused[harness]))
+    logged_out = messages.INSPECTOR_LOGGED_OUT.format(harness=harness)
+    if harness in ctx.logged_out:
+        reasons.append(logged_out)
+    if harness in ctx.check_limits:
+        reasons.append(ctx.check_limits[harness])
+    blocker = _limited(ctx, harness)
+    if blocker is not None:
+        reasons.append(messages.INSPECTOR_STALLED.format(harness=blocker.harness, instance=blocker.name))
+    status = ctx.check(agent_type)
+    if status == "logged_out":
+        reasons.append(logged_out)  # the same message as the harness's logout: reported once
+    elif status == "limit":
+        if harness not in ctx.check_limits and blocker is None:
+            reasons.append(messages.INSPECTOR_LIMITED.format(harness=harness))
+    elif status != "ok":
+        reasons.append(messages.INSPECTOR_UNVERIFIED.format(type=agent_type.name))
+    if ctx.cost_refused(key, agent_type):
+        reasons.append(messages.INSPECTOR_COST.format(type=agent_type.name, card=boardconfig.TITLES[key]))
+    return reasons
+
+
+def _block_reasons(harness: str, blocked: Mapping[str, Collection[str]]) -> list[str]:
+    return [messages.INSPECTOR_BLOCKED.format(harness=harness, cause=messages.INSPECTOR_BLOCK_CAUSES.get(cause, cause))
+            for cause in sorted(blocked.get(harness, ()))]
+
+
+def blocked_harnesses(occ: Occurrence, now: float) -> dict[str, set[str]]:
+    """The harnesses the unexpired blocks of ``occ`` hold back, each with their causes: a logout holds back every
+    harness of its program (agy-quota-groups T§8), a usage limit the reporting harness."""
+    result: dict[str, set[str]] = {}
+    for reporting, causes in occ.active_blocks(now).items():
+        for cause in causes:
+            for harness in program_harnesses(reporting) if cause == inspectorstate.BLOCK_LOGOUT else [reporting]:
+                result.setdefault(harness, set()).add(cause)
+    return result
+
+
+def choose(project: Project, ctx: Context, failed: Optional[str], profile: Callable[[str], Optional[str]],
+           blocked: Optional[Mapping[str, Collection[str]]] = None,
+           seen: Optional[boardsettings.View] = None) -> tuple[Optional[Candidate], str]:
+    """The Inspector's type, else why it waits. ``failed`` is the harness the error is attributed to (None: no agent
+    attempt), ``profile`` why a harness has no usable Inspector profile (``profiles``), ``blocked`` the harnesses a
+    previous run of this inspection found blocked (``blocked_harnesses``).
+
+    Eligible: a usable profile, not another quota harness of the failed program, not ``blocked``, not paused on the
+    `Global Commands` card, logged in, no model-check usage limit, model check ``ok``, not refused for its cost and no
+    instance of the harness stalled by a usage limit. A harness of another program comes before the failed harness,
+    across all tiers; then the tier decides, then the type name, then the setting order."""
+    blocked = blocked or {}
+    seen = seen or boardsettings.view(project)
+    eligible: list[tuple[tuple[bool, int, str], Candidate]] = []
+    reasons: dict[str, dict[str, None]] = {}  # harness -> its reasons, each once and in the order found
+
+    def note(harness: str, found: Iterable[str]) -> None:
+        reasons.setdefault(harness, {}).update(dict.fromkeys(found))
+
+    configured: set[str] = set()
+    for number, tier in enumerate(tiers(project, seen)):
         for agent_type, key in tier:
-            if program(agent_type.harness) == excluded or agent_type.name in eligible:
-                continue
-            if not available(agent_type):
-                continue
-            if agent_type.harness in blocked:
-                reason = f"{agent_type.harness} blocked during the last inspection run"
-                continue
-            if agent_type.harness in ctx.paused:
-                reason = messages.paused_reason(agent_type.harness, ctx.paused[agent_type.harness])
-                continue
-            if agent_type.harness in ctx.logged_out:
-                reason = f"{agent_type.harness} logged out"
-                continue
-            if agent_type.harness in ctx.check_limits:
-                reason = ctx.check_limits[agent_type.harness]
-                continue
-            if ctx.check(agent_type) != "ok":
-                reason = f"{agent_type.name} model not verified"
-                continue
-            if ctx.cost_refused(key, agent_type):
-                continue
-            blocker = _limited(ctx, agent_type.harness)
-            if blocker is not None:
-                reason = f"{blocker.harness} usage limit ({blocker.name})"
-                continue
-            eligible[agent_type.name] = Candidate(agent_type, key)
-        if eligible:
-            return eligible[min(eligible)], ""
-    return None, reason
+            harness = agent_type.harness
+            configured.add(harness)
+            obstacles = _obstacles(ctx, agent_type, key, profile(harness), failed, blocked)
+            if obstacles:
+                note(harness, obstacles)
+            else:
+                eligible.append(((harness == failed, number, agent_type.name), Candidate(agent_type, key)))
+    if eligible:
+        return min(eligible, key=lambda entry: entry[0])[1], ""  # min keeps the first of equal ranks
+
+    known = adapter_types(project.main_checkout, installed_only=False)
+    extra = (configured | set(blocked) | ({failed} if failed else set())) - set(known)
+    inventory = [*known, *sorted(extra)]
+    for harness in inventory:
+        if harness in configured:
+            continue
+        note(harness, _block_reasons(harness, blocked))
+        if failed and harness != failed and program(harness) == program(failed):
+            note(harness, [messages.INSPECTOR_SHARED_PROGRAM.format(harness=harness, failed=failed)])
+        unusable = profile(harness)
+        if unusable:
+            note(harness, [unusable])
+        elif harness not in seen.adapters:  # not installed, or its catalog is unread or has no model
+            reason = absent_reason(project.main_checkout, harness)
+            shared_catalog = messages.DEVIN_CATALOG_UNREAD.format(harness=program(harness))
+            if reason == shared_catalog and program(harness) != harness:
+                reason = messages.INSPECTOR_SHARED_CATALOG_UNREAD.format(harness=harness, program=program(harness))
+            note(harness, [reason or messages.INSPECTOR_ADAPTER_UNAVAILABLE.format(harness=harness)])
+        else:
+            adapter = seen.adapters[harness]
+            if harness == "agy" and not adapter.models:
+                reason = (messages.DEVIN_CATALOG_UNREAD.format(harness=harness) if catalog_unread(harness)
+                          else messages.INSPECTOR_CATALOG_EMPTY.format(harness=harness))
+                note(harness, [reason])
+            note(harness, boardsettings.absence_reasons(project, seen, harness))
+    text = "; ".join(", ".join(reasons[harness]) for harness in inventory if reasons.get(harness))
+    return None, messages.INSPECTOR_NO_CANDIDATE.format(reasons=text)
 
 
-def light_context(project: Project, snapshot: Snapshot, records: Mapping[str, object]) -> Context:
+def light_context(project: Project, snapshot: Snapshot, records: Mapping[str, object],
+                  seen: Optional[boardsettings.View] = None) -> Context:
     """The facts ``choose`` needs, without the phase dispatch's card facts."""
     from kankan import dispatcher, workflow
+    seen = seen or boardsettings.view(project)
     return workflow.Context(
         project=project, snapshot=snapshot, records={}, instances=dispatcher.instance_views(project, records),  # type: ignore[arg-type]  # records: the cycle's cards.Record mapping
         logged_out=login.harnesses_out(project.paths), paused=globalcommands.paused(project),
-        check=lambda agent_type: boardsettings.check_status(project, agent_type),
+        check=lambda agent_type: boardsettings.check_status(project, agent_type, seen=seen),
         check_limits={harness: boardsettings.limit_text(episode, harness)
-                      for harness, episode in boardsettings.limit_blocks(project).items()},
-        cost_refused=lambda key, agent_type: boardsettings.cost_refused(project, key, agent_type))
+                      for harness, episode in seen.state.limit_episodes.items()},
+        cost_refused=lambda key, agent_type: boardsettings.cost_refused(project, key, agent_type, seen))
 
 
 # ----------------------------------------------------------------------------------------------- the step
@@ -324,7 +416,6 @@ def _change(project: Project, occ_id: str, fn: Callable[[Occurrence], None]) -> 
 
 def _run(facts: Facts) -> None:
     """Poll the running inspection, or start the oldest queued one that can start."""
-    from kankan import inspector_run
     project = facts.project
     journal = inspectorstate.load(project.paths)
     running = [o for o in journal.ordered() if o.state == RUNNING]
@@ -345,14 +436,10 @@ def _run(facts: Facts) -> None:
     if any(o.state == RUNNING for o in journal.occurrences.values()):
         _set_waits(project, [o.id for o in journal.ordered() if o.state == QUEUED], WAIT_RUNNING)
         return
-    ctx: Optional[Context] = None
+    seen: Optional[boardsettings.View] = None  # one settings view and context for the whole pass
     for occ in journal.ordered():
         if occ.state != QUEUED or occ.ended is not None:
             continue
-        backing_off = occ.not_before is not None and time.time() < occ.not_before
-        blocked: set[str] = set()
-        if backing_off and occ.blocked_harness:  # a sign-out holds back every harness of the program
-            blocked = set(program_harnesses(occ.blocked_harness)) if occ.blocked_login else {occ.blocked_harness}
         card = facts.card(occ.card_id)
         if card is None:
             continue
@@ -363,14 +450,14 @@ def _run(facts: Facts) -> None:
         if list_id is None:
             _set_waits(project, [occ.id], WAIT_DESTINATION.format(name=key))
             continue
-        if ctx is None:
-            ctx = light_context(project, facts.snapshot, facts.records)
-        candidate, reason = choose(project, ctx, occ.harness if occ.agent_type else None,
-                                   lambda t: inspector_run.available(boardsettings.adapters_for(project)[t.harness]),
-                                   blocked)
+        if seen is None:
+            seen = boardsettings.view(project)
+            ctx = light_context(project, facts.snapshot, facts.records, seen)
+            profile = profiles(project, seen)
+        candidate, reason = choose(project, ctx, occ.harness if occ.agent_type else None, profile,
+                                   blocked_harnesses(occ, time.time()), seen)
         if candidate is None:
-            if not blocked:  # while it backs off, the wait reason of the blocked run stays
-                _set_waits(project, [occ.id], reason)
+            _set_waits(project, [occ.id], reason)
             continue
         try:  # the source last, closest to the launch
             destination = project.board.list_info(list_id, LIVE)
@@ -491,8 +578,9 @@ def _relaunch(facts: Facts, occ: Occurrence) -> Literal["no", "handled", "requeu
     prepared anew when its prompt is missing; the unexpected-exit retry is not spent. A source on HOLD or a closed
     destination sends it back to the queue, where it waits like any other. One whose harness invocation or executable
     is gone also returns to the queue, with ``retried`` exactly as the suspension left it, for ordinary candidate
-    selection. A reserved attempt without a launch record that nobody suspended is an interrupted launch:
-    ``inspector_run.poll`` ends it as an unexpected exit, which is retried once and then fails."""
+    selection, and so does one with the harness that failed: another harness may be eligible by now, or this one no
+    longer (inspector-selection T§3). A reserved attempt without a launch record that nobody suspended is an
+    interrupted launch: ``inspector_run.poll`` ends it as an unexpected exit, which is retried once and then fails."""
     from kankan import inspector_run
     attempt = occ.attempt
     if attempt is None or attempt.status != "reserved" or not attempt.suspended:
@@ -523,12 +611,14 @@ def _relaunch(facts: Facts, occ: Occurrence) -> Literal["no", "handled", "requeu
             o.wait = reason
         _change(facts.project, occ.id, requeue)
         return "handled"
+    fallback = bool(occ.agent_type) and attempt.harness == occ.harness
     adapter = boardsettings.adapters_for(facts.project).get(attempt.harness)
-    if adapter is None or not inspector_run.available(adapter):
+    if fallback or adapter is None or not inspector_run.available(adapter):
         def select_again(o: Occurrence) -> None:
             o.state = QUEUED
             o.attempt = None
-            o.wait = None
+            if o.wait == WAIT_CLEANUP_UNCONFIRMED:
+                o.wait = None
         _change(facts.project, occ.id, select_again)
         return "requeued"
     deadline = time.time() + RUN_MINUTES * 60
@@ -576,13 +666,15 @@ def _poll(facts: Facts, occ: Occurrence) -> None:
             _terminal(project, occ.id, INCONCLUSIVE, reason)
     elif status == "blocked":
         # a logout or a usage limit: back to the queue, the retry is not spent
+        cause = inspectorstate.BLOCK_LOGOUT if attempt.blocked == "logout" else inspectorstate.BLOCK_LIMIT
+
         def requeue(o: Occurrence) -> None:
+            now = time.time()
             o.state = QUEUED
             o.attempt = None
-            o.not_before = time.time() + BLOCKED_BACKOFF_SECONDS
-            o.blocked_harness = attempt.harness
-            o.blocked_login = attempt.blocked == "logout"
-            o.wait = f"{attempt.harness} {(attempt.blocked or 'unavailable').replace('_', ' ')}"
+            o.blocks = o.active_blocks(now)  # the other deadlines stay; the expired ones go
+            o.blocks.setdefault(attempt.harness, {})[cause] = now + BLOCKED_BACKOFF_SECONDS
+            o.wait = _block_reasons(attempt.harness, {attempt.harness: {cause}})[0]
         _change(project, occ.id, requeue)
     elif status == "exited" and not current.retried:
         def retry(o: Occurrence) -> None:

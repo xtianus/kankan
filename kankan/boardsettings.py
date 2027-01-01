@@ -95,6 +95,18 @@ def adapters_for(project: Project) -> dict[str, Adapter]:
     return adapters
 
 
+@dataclasses.dataclass(frozen=True)
+class View:
+    """One saved reading of the settings and the adapters, shared by everything a dispatch pass judges by it
+    (inspector-selection T§2)."""
+    state: SettingsState
+    adapters: dict[str, Adapter]
+
+
+def view(project: Project) -> View:
+    return View(load(project), adapters_for(project))
+
+
 def specs(project: Project, state: SettingsState, adapters: Mapping[str, Adapter]) -> dict[str, CardSpec]:
     """The setting cards of agents T§3.1 with harness-enable T§3: every card has a checklist per harness with an
     adapter, on a phase card those configured for the phase first; a phase ``kankan up`` never named has none."""
@@ -682,25 +694,27 @@ def effective(project: Project, phase: str, harness: str) -> tuple[AgentType, Or
     return _effective(project, load(project), adapters_for(project), phase, harness)
 
 
-def serving(project: Project, phase: str) -> list[str]:
+def serving(project: Project, phase: str, state: Optional[SettingsState] = None) -> list[str]:
     """harness-enable T§5: the harnesses with a type in force on the card of ``phase``: those ``kankan up`` named for
     it, in its order, then those enabled only on the card, in kankan's harness order. No adapter is loaded."""
     types = dict(configured(project.cfg.agents, phase))
     if not types:
         return []
-    state = load(project)
+    state = load(project) if state is None else state
     values = {**types, **state.settings.get(phase, {}).get("value", {})}
     others = [harness for harness in adapter_types(project.main_checkout, installed_only=False) if harness not in types] \
         if phase in state.switched else []
     return [harness for harness in (*types, *others) if values.get(harness)]
 
 
-def phase_types(project: Project, phase: str) -> list[AgentType]:
+def phase_types(project: Project, phase: str, seen: Optional[View] = None) -> list[AgentType]:
     """The types of ``phase`` (agents T§3.5): the effective type of each serving harness, in the order of ``serving``.
-    A harness without a usable type is left out and logged."""
-    state, adapters = load(project), adapters_for(project)
+    A harness without a usable type is left out and logged. ``seen``: the settings view to read, else a fresh one."""
+    names = serving(project, phase) if seen is None else serving(project, phase, seen.state)
+    seen = seen or view(project)
+    state, adapters = seen.state, seen.adapters
     result: list[AgentType] = []
-    for harness in serving(project, phase):
+    for harness in names:
         try:
             result.append(_effective(project, state, adapters, phase, harness)[0])
         except KankanError as err:
@@ -708,21 +722,22 @@ def phase_types(project: Project, phase: str) -> list[AgentType]:
     return result
 
 
-def teammates(project: Project) -> list[AgentType]:
+def teammates(project: Project, seen: Optional[View] = None) -> list[AgentType]:
     """The teammates of team review: per harness, the type ticked in force on `Team Review Agents`, or the saved
     teammates while the card was never valid."""
-    return optional_types(project, TEAMREVIEW)
+    return optional_types(project, TEAMREVIEW, seen)
 
 
-def partners(project: Project) -> list[AgentType]:
+def partners(project: Project, seen: Optional[View] = None) -> list[AgentType]:
     """The partners of strong-weak collaboration: per harness, the type ticked in force on `Partner Agents`, or the
     saved partners while the card was never valid (strong-weak T§2)."""
-    return optional_types(project, PARTNERS)
+    return optional_types(project, PARTNERS, seen)
 
 
-def optional_types(project: Project, key: str) -> list[AgentType]:
+def optional_types(project: Project, key: str, seen: Optional[View] = None) -> list[AgentType]:
     """The types ticked in force on an optional card (``OPTIONAL_KEYS``), one per harness at most."""
-    state, adapters = load(project), adapters_for(project)
+    seen = seen or view(project)
+    state, adapters = seen.state, seen.adapters
     spec = specs(project, state, adapters)[key]
     result: list[AgentType] = []
     for harness, name in boardconfig.in_force(state, spec).items():
@@ -732,6 +747,49 @@ def optional_types(project: Project, key: str) -> list[AgentType]:
             except KankanError as err:
                 project.log("settings_type_unavailable", phase=key, harness=harness, error=err.message)
     return result
+
+
+def absence_reasons(project: Project, seen: View, harness: str) -> list[str]:
+    """Inspector-selection T§2: why no setting card gives ``harness`` a usable type, by the settings in force. Each card
+    that accounts for it counts once: a choice in progress, else an explicit disablement, else a configured choice that
+    cannot be resolved. A phase ``kankan up`` never named, an unswitched phase that does not name ``harness`` and an
+    optional choice never set disable nothing. With no such card the harness is unconfigured."""
+    progress: list[str] = []
+    disabled: list[str] = []
+    unavailable: list[str] = []
+    for key in KEYS:
+        record = seen.state.settings.get(key, {})
+        stored = record.get("value", {})
+        if key in PHASES:
+            types = dict(configured(project.cfg.agents, key))
+            if not types or harness not in types and key not in seen.state.switched:
+                continue
+            seed = types.get(harness)
+        else:
+            seed = {name.split("-", 1)[0]: name for name in saved_optional(project.cfg.agents, key)}.get(harness)
+        card = boardconfig.TITLES[key]
+        if harness in (record.get("progress") or ()):
+            progress.append(card)
+        elif harness in stored and stored[harness] is None:
+            if key in PHASES or seed:
+                disabled.append(card)
+        else:
+            choice = stored.get(harness)
+            names = (choice, seed) if key in PHASES and choice != seed else (choice or seed,)
+            for name in filter(None, names):
+                try:
+                    parse_type(name, seen.adapters)
+                except KankanError:
+                    unavailable.append(messages.INSPECTOR_TYPE_UNAVAILABLE.format(type=name, card=card))
+                else:
+                    break
+    reasons: list[str] = []
+    if progress:
+        reasons.append(messages.STATUS_NOT_IN_USE.format(harness=harness, card=", ".join(progress)))
+    if disabled:
+        reasons.append(messages.INSPECTOR_DISABLED.format(harness=harness, cards=", ".join(disabled)))
+    reasons.extend(unavailable)
+    return reasons or [messages.INSPECTOR_UNCONFIGURED.format(harness=harness)]
 
 
 def effective_lines(project: Project) -> list[str]:
@@ -845,14 +903,15 @@ def _number(value: Any) -> float:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
 
 
-def check_status(project: Project, agent_type: AgentType) -> CheckStatus:
+def check_status(project: Project, agent_type: AgentType, *, seen: Optional[View] = None) -> CheckStatus:
     """The model check of ``agent_type`` for its harness's current version: a read of the cache, no process, no lock
     of the project. ``needed`` when there is none (or the harness version is not known yet)."""
     try:
-        adapter = load_adapter(project.main_checkout, agent_type.harness)
+        adapter = (seen.adapters.get(agent_type.harness) if seen is not None
+                   else load_adapter(project.main_checkout, agent_type.harness))
     except KankanError:
         return "needed"
-    entry = _result(adapter, agent_type)
+    entry = _result(adapter, agent_type) if adapter is not None else None
     status: CheckStatus = entry["status"] if entry else "needed"
     return status
 
@@ -1144,27 +1203,29 @@ def _refused(state: SettingsState, key: str, harness: str, agent_type: AgentType
                 and model.get("cost") == "paid")
 
 
-def cost_refused(project: Project, key: str, agent_type: AgentType) -> bool:
+def cost_refused(project: Project, key: str, agent_type: AgentType, seen: Optional[View] = None) -> bool:
     """devin-harness T§8: ``agent_type`` is the type in force of card ``key`` and refused for its cost: the harness
     takes no new card there (no teammate or partner attempt on an optional card). Besides the refusal the judgement
     of the setting card recorded, the current catalog is read: a reading that found the model paid refuses it before
     the next judgement records it."""
-    state = load(project)
+    state = seen.state if seen else load(project)
     card_id = state.settings.get(key, {}).get("card_id")
     costs = state.cards.get(card_id, {}).get("costs", {}) if card_id else {}
-    return costs.get(agent_type.harness) == agent_type.name or _refused_now(project, state, key, agent_type)
+    return costs.get(agent_type.harness) == agent_type.name or _refused_now(project, state, key, agent_type, seen)
 
 
-def _refused_now(project: Project, state: SettingsState, key: str, agent_type: AgentType) -> bool:
+def _refused_now(project: Project, state: SettingsState, key: str, agent_type: AgentType,
+                 seen: Optional[View] = None) -> bool:
     """devin-harness T§8: the refusal judged from the cached catalog, read only for a type chosen while free."""
     chosen = state.chosen_free.get(key, {}).get(agent_type.harness, {})
     if chosen.get("type") != agent_type.name or not chosen.get("free"):
         return False
     try:
-        adapter = load_adapter(project.main_checkout, agent_type.harness)
+        adapter = (seen.adapters.get(agent_type.harness) if seen is not None
+                   else load_adapter(project.main_checkout, agent_type.harness))
     except KankanError:
         return False
-    return _refused(state, key, agent_type.harness, agent_type, adapter)
+    return adapter is not None and _refused(state, key, agent_type.harness, agent_type, adapter)
 
 
 def _record_costs(state: SettingsState, key: str, card_id: str, costs: Mapping[str, str]) -> bool:

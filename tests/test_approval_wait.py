@@ -26,6 +26,9 @@ ITEMS = {"approve_functional": "Functional spec accepted", "approve_technical": 
 @pytest.fixture
 def project(git_repo, fake_trello, monkeypatch, virtual_time):
     # No fast-poll windows: their real-time 🔥 indicator would change the asserted titles under parallel load.
+    # Drive approval grace periods only with the steps the test advances.
+    start = clock.monotonic() - virtual_time[0]
+    monkeypatch.setattr(clock, "monotonic", lambda: start + virtual_time[0])
     project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False, ready_settle_seconds=2,
                            wait_poll_seconds=5, poll_seconds=5, idle_ready_minutes=1, harness_ready_seconds=3,
                            fast_window_seconds=0)

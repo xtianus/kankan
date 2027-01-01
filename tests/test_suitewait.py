@@ -317,7 +317,9 @@ def test_typing_in_terminal_returns_to_working_then_waits_again(project, launche
     assert launcher.state == "waiting_tests" and launcher.tmux.pastes == []
 
 
-def test_forgotten_wait(project, launcher):
+def test_forgotten_wait(project, launcher, monkeypatch, virtual_time):
+    start = clock.monotonic() - virtual_time[0]
+    monkeypatch.setattr(clock, "monotonic", lambda: start + virtual_time[0])
     directory = ticket(project, launcher, wait=0, board={})
     launcher.tmux.show("ready")
     run_steps(launcher, 1, seconds=40)  # few long steps: little real time adds to the virtual time
