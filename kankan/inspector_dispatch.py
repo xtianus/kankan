@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Callable, Collection, Iterable, Literal, Mappi
 
 from kankan import (boardconfig, boardsettings, clock, fastpoll_titles, globalcommands, inspector, inspectorstate, login,
                     messages)
-from kankan.adapters import (Adapter, absent_reason, adapter_types, load_adapter, optional_harness, program,
+from kankan.adapters import (Adapter, absent_reason, adapter_types, catalog_unread, load_adapter, optional_harness, program,
                              program_harnesses)
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError
@@ -199,6 +199,11 @@ def choose(project: Project, ctx: Context, failed: Optional[str], profile: Calla
                 reason = messages.INSPECTOR_SHARED_CATALOG_UNREAD.format(harness=harness, program=program(harness))
             note(harness, [reason or messages.INSPECTOR_ADAPTER_UNAVAILABLE.format(harness=harness)])
         else:
+            adapter = seen.adapters[harness]
+            if harness == "agy" and not adapter.models:
+                reason = (messages.DEVIN_CATALOG_UNREAD.format(harness=harness) if catalog_unread(harness)
+                          else messages.INSPECTOR_CATALOG_EMPTY.format(harness=harness))
+                note(harness, [reason])
             note(harness, boardsettings.absence_reasons(project, seen, harness))
     text = "; ".join(", ".join(reasons[harness]) for harness in inventory if reasons.get(harness))
     return None, messages.INSPECTOR_NO_CANDIDATE.format(reasons=text)
@@ -612,6 +617,8 @@ def _relaunch(facts: Facts, occ: Occurrence) -> Literal["no", "handled", "requeu
         def select_again(o: Occurrence) -> None:
             o.state = QUEUED
             o.attempt = None
+            if o.wait == WAIT_CLEANUP_UNCONFIRMED:
+                o.wait = None
         _change(facts.project, occ.id, select_again)
         return "requeued"
     deadline = time.time() + RUN_MINUTES * 60

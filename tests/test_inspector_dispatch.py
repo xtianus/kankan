@@ -6,7 +6,7 @@ from datetime import datetime
 import pytest
 
 from kankan import boardconfig, boardsettings, clock, diag, inspector, inspector_dispatch, inspector_publish, \
-    inspector_run, inspectorstate, labels, messages, usage, workflow
+    inspector_run, inspectorstate, labels, messages, model_catalog, usage, workflow
 from kankan import globalcommands
 from kankan.config import atomic_write_json
 from kankan.adapters import load_adapter
@@ -1236,6 +1236,15 @@ def test_the_wait_of_a_gemini_only_account_reports_the_group_without_a_model(pro
     chosen, reason = inspector_dispatch.choose(project, context(project), None, usable)
     assert chosen is None
     assert "agy3p cannot inspect until the agy catalog is read" in reason
+    assert "agy's catalog has not been read yet" in reason
+
+    enable_agy(agent_path)
+    catalog = model_catalog.cached("agy")
+    assert catalog is not None
+    catalog.update(models={}, colliding={}, unnamed={})
+    model_catalog._save("agy", catalog)
+    chosen, reason = inspector_dispatch.choose(project, context(project), None, usable)
+    assert chosen is None and "agy has no available models in its catalog" in reason
 
     enable_agy(agent_path, catalog="tests/fixtures/models/agy-gemini-models.tsv")
     candidates["analysis"] = [AGY]
@@ -1327,6 +1336,29 @@ def test_a_suspended_fallback_is_selected_again_before_its_relaunch(project, fak
     else:
         assert occ.state == inspectorstate.RUNNING and occ.attempt.id != first and len(worker.launched) == 2
         assert occ.attempt.harness == ("claude" if then == "another harness" else "codex")
+
+
+@pytest.mark.parametrize("old_wait, expected", [
+    (inspector_dispatch.WAIT_CLEANUP_UNCONFIRMED, None),
+    ("another wait", "another wait"),
+])
+def test_suspended_fallback_clears_only_the_resolved_cleanup_wait(project, fake, candidates, worker, monkeypatch,
+                                                                  old_wait, expected):
+    candidates["analysis"] = [CODEX]
+    turn_on(project)
+    fail_card(project, fake, agent=CODEX)
+    worker.outcomes.append(("running", None))
+    step(project)
+    occ = only(project)
+    _stopped(project, occ.id)
+    folder = inspector_run.attempt_dir(project.paths, occ.id, occ.attempt.id)
+    (folder / "launch.json").write_text("{}")
+    set_wait(project, old_wait)
+    monkeypatch.setattr(inspector_run, "stop", _stopped)
+    facts = inspector_dispatch.Facts(project, project.board.snapshot(LIVE), {}, True)
+
+    assert inspector_dispatch._relaunch(facts, only(project)) == "requeued"
+    assert only(project).wait == expected
 
 
 def save_settings(project, *, switched=(), **records):
