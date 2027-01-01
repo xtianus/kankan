@@ -1735,6 +1735,34 @@ ACCEPTANCE = {
             "normalization_reset:reset_restores_all_default_edge_cases_and_updated_defaults"),
         9: ("normalization_reset:reset_merge_request_uses_task_defaults_and_routing",),
     },
+    "limit-implementer-label": {
+        1: ("limit_implementer_label:stalled_analyst_and_used_up_daily_window_frees_returned_card",),
+        2: ("limit_implementer_label:stalled_instance_alone_frees_both_label_forms_without_usage_read",),
+        3: ("limit_implementer_label:model_check_usage_limit_frees_card_immediately",),
+        4: ("limit_implementer_label:used_up_reading_frees_the_card_immediately",
+            "limit_implementer_label:stale_or_passed_reset_reading_waits_for_fresh_reading",
+            "limit_implementer_label:unknown_or_failed_allowance_keeps_label"),
+        5: ("limit_implementer_label:used_up_reading_frees_the_card_immediately",),
+        6: ("limit_implementer_label:busy_alternative_frees_card_and_label_does_not_return",),
+        7: ("limit_implementer_label:stale_or_unknown_alternative_allowance",),
+        8: ("limit_implementer_label:restricted_card_keeps_the_label",
+            "limit_implementer_label:reserved_alternative_does_not_offer_force_start",
+            "limit_implementer_label:no_other_implementer_can_take_over"),
+        9: ("limit_implementer_label:free_type_unaffected_by_paid_limits_but_stopped_by_free_limit",),
+        10: ("limit_implementer_label:free_alternative_can_take_over",),
+        11: ("limit_implementer_label:held_card_stalled_by_limit_is_unaffected",),
+        12: ("limit_implementer_label:hold_delays_limit_removal_until_it_clears",
+             "limit_implementer_label:ineligible_cards_keep_label_until_blocker_clears"),
+        13: ("limit_implementer_label:paused_label_is_removed_even_on_hold",
+             "limit_implementer_label:obsolete_label_is_removed_even_on_hold",
+             "limit_implementer_label:reserved_label_is_removed_even_on_hold",
+             "limit_implementer_label:precedence_on_dependency_blocked_card"),
+        14: ("limit_implementer_label:force_start_can_use_a_reserved_alternative",
+             "limit_implementer_label:ticked_force_start_keeps_label_under_reserve_alone",
+             "limit_implementer_label:ticked_force_start_with_busy_alternative_and_reserve_plus_limit"),
+        15: ("limit_implementer_label:usage_reserve_alone_with_obstacle_blocked_alternative",),
+        16: ("limit_implementer_label:conflicting_implementer_inputs_keep_labels",),
+    },
 }
 
 SECTIONS = {'agy-harness': 12, 'release': 8, 'workflow': 15, 'workflowagents': 12, 'workflowskills': 9, 'workflowops': 10, 'strong-weak': 10, 'approval-wait': 3,
@@ -1747,7 +1775,7 @@ SECTIONS = {'agy-harness': 12, 'release': 8, 'workflow': 15, 'workflowagents': 1
             'own-harness': 6, 'doctor-width': 4, 'excluded-agents': 8, 'release-install': 7, 'renormalize': 6, 'usage-reserve': 8,
             'branch-check': 5, 'teamreview-loop': 9, 'force-start': 7, 'card-cost': 8,
             'question-slots': 4, 'disabled-harness-normalization': 4, 'turbo-mode': 9, 'trello-power-up': 11,
-            'waiting-prefix': 6, 'normalization-reset': 4}
+            'waiting-prefix': 6, 'normalization-reset': 4, 'limit-implementer-label': 5}
 SECTION_TITLES = {'phase-labels': 'Acceptance checks', 'done-prefix': 'Acceptance checks', 'devin-delivery': 'Acceptance scenarios', 'fast-poll-indicator': 'Acceptance checks', 'skip-affected-files': 'Acceptance scenarios'}
 LIVE_CHECKS = {("trello-power-up", 11): "Cadence and live disposable-board verification",
                ("workflowskills", 7): "Security finding and user decision",

@@ -1,4 +1,4 @@
-# Free a waiting card from its implementer label at a usage limit — functional specification (not implemented)
+# Free a waiting card from its implementer label at a usage limit — functional specification
 
 Card [`Nl1GpJJu`](https://trello.com/c/Nl1GpJJu). The technical side is in [`limit-implementer-label_spec_technical.md`](limit-implementer-label_spec_technical.md).
 

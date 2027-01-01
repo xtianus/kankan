@@ -175,13 +175,20 @@ def _stalled(agent_type: AgentType, ctx: Context) -> Optional[InstanceView]:
                     (lambda view: ctx.free(view.type)) if ctx.free(agent_type.name) else None)
 
 
+def _check_limited(agent_type: AgentType, ctx: Context) -> bool:
+    """Whether a model-check usage limit stops this type."""
+    harness = agent_type.harness
+    return harness in ctx.check_limits and (not ctx.free(agent_type.name) or
+                                            any(ctx.free(name) for name in ctx.limit_types.get(harness, [])))
+
+
 def _obstacle(phase: str, agent_type: AgentType, ctx: Context) -> Optional[Obstacle]:
     """Rule 2 of agents T§6.3 for one type, before the room. A free type (harness-usage F§4) is stopped by a usage limit
     only when a free type of its harness met it."""
-    harness, free = agent_type.harness, ctx.free(agent_type.name)
+    harness = agent_type.harness
     if harness in ctx.logged_out:
         return Obstacle(_LOGIN, LOGGED_OUT)
-    if harness in ctx.check_limits and (not free or any(ctx.free(name) for name in ctx.limit_types.get(harness, []))):
+    if _check_limited(agent_type, ctx):
         return Obstacle(_CHECK_LIMIT, ctx.check_limits[harness])  # claude-model-checks T§2: it paused the new work
     status = ctx.check(agent_type)
     if status != "ok":
@@ -1461,59 +1468,136 @@ def _global_commands(cycle: Cycle) -> None:
     globalcommands.run(cycle.project, cycle.snapshot)
 
 
-def _replaceable(card: Card, labelled: AgentType, ctx: Context) -> bool:
-    """Whether the reserve holds ``labelled``, the type of the card's implementer label, and a type of another harness
-    can take over: one that the card allows, not paused, not held and not known to be used up (usage-reserve T§6). A card
-    with a ticked `Force start` keeps its label."""
-    if not _held(labelled, ctx) or "impl" in ctx.unserved or forcestart.ticked(card):
+def _limit_stopped(agent_type: AgentType, ctx: Context) -> bool:
+    """Whether a usage limit or a known used-up allowance stops the type."""
+    return _stalled(agent_type, ctx) is not None or _check_limited(agent_type, ctx) or _known_used_up(agent_type, ctx)
+
+
+def _other_can_take_over(card: Card, labelled: AgentType, ctx: Context, *, ignore_reserve: bool = False) -> bool:
+    """Whether an allowed type of another harness can take the card when room opens."""
+    if "impl" in ctx.unserved:
         return False
     allowed = static_types(card, "impl", ctx.phase_types.get("impl", []))
     return not isinstance(allowed, str) and any(
         agent_type.harness != labelled.harness and agent_type.harness not in ctx.paused
-        and not _held(agent_type, ctx) and not _known_used_up(agent_type, ctx) for agent_type in allowed)
+        and (ignore_reserve or not _held(agent_type, ctx)) and _obstacle("impl", agent_type, ctx) is None
+        and not _known_used_up(agent_type, ctx) for agent_type in allowed)
+
+
+def _reserve_replaceable(card: Card, labelled: AgentType, ctx: Context) -> bool:
+    """Whether a reserve permits removing the label."""
+    return (_held(labelled, ctx) and not forcestart.ticked(card)
+            and _other_can_take_over(card, labelled, ctx))
+
+
+def _limit_replaceable(card: Card, labelled: AgentType, ctx: Context) -> bool:
+    """Whether a usage limit permits removing the label without hiding a restriction conflict."""
+    return (_limit_stopped(labelled, ctx)
+            and not isinstance(static_types(card, "impl", ctx.phase_types.get("impl", []), [labelled]), str)
+            and _other_can_take_over(card, labelled, ctx, ignore_reserve=forcestart.ticked(card)))
+
+
+def _replaceable(card: Card, labelled: AgentType, ctx: Context) -> bool:
+    """Whether a reserve or usage limit permits another implementer to take over."""
+    return _reserve_replaceable(card, labelled, ctx) or _limit_replaceable(card, labelled, ctx)
 
 
 def _implementer_labels(cycle: Cycle) -> None:
-    """Workflow T§8.1: an unheld task card in `Implementation` whose one agent type label names a type that no longer
-    serves the phase (not the effective type of its harness in `impl`), or whose harness is paused (global-pause T§5), or
-    whose usage is reserved while another type can take over (usage-reserve T§6), loses the label and ``implementer_type``,
-    under the project lock from a live read, before it is considered; after the settings, so that it and
-    ``agent_reports`` use the same values in force."""
+    """Remove obsolete, paused, reserved or limited implementer labels when their rules permit it."""
     project = cycle.project
     ctx = context(project, cycle.snapshot, cycle.raw, restarted=cycle.report.restarted)
     serving = {agent_type.name for agent_type in ctx.phase_types.get("impl", [])}
     impl = project.cfg.lists["impl"]
     for card in [card for card in cycle.snapshot.cards.values() if card.list_id == impl and not card.closed]:
-        record = cycle.records.get(card.id)
-        if (record is not None and record.holder) or ctx.kind(card, record) != "task":
-            continue
-        labelled = label_types(card, ctx)
-        if len(labelled) != 1:
-            continue
-        kept = labelled[0].name in serving and labelled[0].harness not in ctx.paused
-        if kept and not _replaceable(card, labelled[0], ctx):
-            continue
-        with project_lock(project.paths):
-            fresh = project.board.card(card.id, LIVE)
-            value = project.refs.read(card_ref(card.id))
-            current = cards.Record.from_blob(value.meta) if value is not None else None
-            if fresh is None or fresh.list_id != impl or (current is not None and current.holder):
+        try:
+            record = cycle.records.get(card.id)
+            if (record is not None and record.holder) or ctx.kind(card, record) != "task":
                 continue
-            if kept and not _replaceable(fresh, labelled[0], ctx):
+            labelled = label_types(card, ctx)
+            if len(labelled) != 1:
                 continue
-            if current is not None and value is not None and current.implementer_type is not None:
-                oid = project.refs.write_blob(current.evolve(implementer_type=None).to_dict())
-                if not project.refs.transaction([Verify(dispatcher_ref(), cycle.actor.ref_oid),
-                                                 Update(card_ref(card.id), oid, value.oid)]):
-                    # the record changed or this dispatcher was fenced: the label stays, the next cycle decides
-                    project.log("implementer_label_kept", card=card.id, reason="record_changed")
+            kept = labelled[0].name in serving and labelled[0].harness not in ctx.paused
+            prechecked = False
+            reserve_now = False
+            cached_comments: tuple[trello.Comment, ...] = ()
+            dep_status: Optional[deps.DepStatus] = None
+            decided: Optional[tuple[object, ...]] = None
+            if kept:
+                if not _replaceable(card, labelled[0], ctx):
                     continue
-            ids = [label for label in fresh.label_ids if label in ctx.snapshot.labels
-                   and labels.implementer_label_type(ctx.snapshot.labels[label].name) == labelled[0].name]
-            for label in ids:
-                project.trello.remove_label(card.id, label)
-        project.log("implementer_label_removed", card=card.id, type=labelled[0].name)
-        cycle.report.unheld.append((card.id, "implementer_label_removed"))
+                reserve_snap = _reserve_replaceable(card, labelled[0], ctx)
+                if not reserve_snap:
+                    if (record is not None and (record.stage != "impl" or record.target_list is not None)
+                            or inspector_publish.gated(project, card)):
+                        continue
+                    comments_read = False
+
+                    def _comments(cid: str) -> tuple[trello.Comment, ...]:
+                        nonlocal cached_comments, comments_read
+                        if not comments_read:
+                            cached_comments = tuple(ctx.comments(cid)) if ctx.comments is not None else ()
+                            comments_read = True
+                        return cached_comments
+
+                    pre_ctx = replace(ctx, comments=_comments, _deps={k: v for k, v in ctx._deps.items()
+                                                                      if k != card.id})
+                    pre_ctx._dep_evaluator = ctx._dep_evaluator
+                    if workflow.eligibility(card, record, "impl", ctx.snapshot, pre_ctx) != workflow.ELIGIBLE:
+                        continue
+                    dep_status = pre_ctx._deps[card.id]
+                    decided = ctx.dependency_input(card, record)
+                    prechecked = True
+            with project_lock(project.paths):
+                fresh = project.board.card(card.id, LIVE)
+                value = project.refs.read(card_ref(card.id))
+                current = cards.Record.from_blob(value.meta) if value is not None else None
+                if (fresh is None or fresh.closed or fresh.list_id != impl
+                        or (current is not None and current.holder) or ctx.kind(fresh, current) != "task"):
+                    continue
+                if label_types(fresh, ctx) != labelled:
+                    continue
+                if kept:
+                    if not _replaceable(fresh, labelled[0], ctx):
+                        continue
+                    reserve_now = _reserve_replaceable(fresh, labelled[0], ctx)
+                    if not reserve_now:
+                        if not prechecked:
+                            continue
+                        if (current is not None and (current.stage != "impl" or current.target_list is not None)
+                                or inspector_publish.gated(project, fresh)
+                                or ctx.dependency_input(fresh, current) != decided):
+                            continue
+                        assert dep_status is not None
+                        lock_ctx = replace(ctx, snapshot=replace(ctx.snapshot, cards={**ctx.snapshot.cards,
+                                                                                     fresh.id: fresh}),
+                                           comments=lambda _cid: cached_comments,
+                                           _deps={**ctx._deps, card.id: dep_status}, _branches=None)
+                        if workflow.eligibility(fresh, current, "impl", lock_ctx.snapshot, lock_ctx) != workflow.ELIGIBLE:
+                            continue
+                if current is not None and value is not None and current.implementer_type is not None:
+                    oid = project.refs.write_blob(current.evolve(implementer_type=None).to_dict())
+                    if not project.refs.transaction([Verify(dispatcher_ref(), cycle.actor.ref_oid),
+                                                     Update(card_ref(card.id), oid, value.oid)]):
+                        project.log("implementer_label_kept", card=card.id, reason="record_changed")
+                        continue
+                ids = [label for label in fresh.label_ids if label in ctx.snapshot.labels
+                       and labels.implementer_label_type(ctx.snapshot.labels[label].name) == labelled[0].name]
+                for label in ids:
+                    project.trello.remove_label(card.id, label)
+            if labelled[0].name not in serving:
+                reason = "not_serving"
+            elif labelled[0].harness in ctx.paused:
+                reason = "paused"
+            elif reserve_now:
+                reason = "reserved"
+            elif _stalled(labelled[0], ctx) is not None or _check_limited(labelled[0], ctx):
+                reason = "usage_limit"
+            else:
+                reason = "used_up"
+            project.log("implementer_label_removed", card=card.id, type=labelled[0].name, reason=reason)
+            cycle.report.unheld.append((card.id, "implementer_label_removed"))
+        except KankanError as err:
+            project.log("implementer_label_failed", card=card.id, error=err.message)
     cycle.refresh()
 
 

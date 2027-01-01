@@ -1,4 +1,4 @@
-# Free a waiting card from its implementer label at a usage limit — technical specification (not implemented)
+# Free a waiting card from its implementer label at a usage limit — technical specification
 
 Implements [limit-implementer-label F](limit-implementer-label_spec_functional.md). Changes [workflow T§8.1](workflow_spec_technical.md#81-the-implementer-label), [usage-reserve T§6](usage-reserve_spec_technical.md#6-the-implementer-label) and [force-start T§6](force-start_spec_technical.md#6-the-usage-reserve).
 
