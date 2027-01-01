@@ -1230,6 +1230,7 @@ def test_a_sign_out_waits_while_only_the_same_program_is_left(project, fake, can
 def test_the_wait_of_a_gemini_only_account_reports_the_group_without_a_model(project, candidates, worker, agent_path):
     from tests.helpers import enable_agy
 
+    candidates["analysis"] = []
     enable_agy(agent_path, catalog=None)
     chosen, reason = inspector_dispatch.choose(project, context(project), None, usable)
     assert chosen is None
