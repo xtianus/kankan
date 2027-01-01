@@ -14,8 +14,9 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping, Optional
 
-from kankan import checklists, clock, messages, partners, suitewarden, trello
+from kankan import checklists, clock, messages, normalization_reset, partners, suitewarden, trello
 from kankan.boardreader import LIVE
+from kankan.config import project_lock
 from kankan.errors import KankanError
 
 if TYPE_CHECKING:
@@ -78,7 +79,7 @@ def _op_id(record: Mapping[str, Any]) -> str:
 
 
 def _sync_comment(project: Project, record: Mapping[str, Any], board: dict[str, Any]) -> None:
-    if board.get("comment_gone") or not board.get("base"):
+    if board.get("comment_gone") or board.get("reset_retired") or not board.get("base"):
         return
     text = comment_text(record)
     if text == board.get("comment_text"):
@@ -153,6 +154,11 @@ def _sync_item(project: Project, directory: Path, record: Mapping[str, Any], boa
 def sync_board(project: Project, directory: Path, waiting: bool) -> None:
     """Bring the card up to date with the ticket, making only the calls that are missing. A failure is logged and left
     for the next poll; another process doing the same is left to it."""
+    with project_lock(project.paths):
+        _sync_board_locked(project, directory, waiting)
+
+
+def _sync_board_locked(project: Project, directory: Path, waiting: bool) -> None:
     record = suitewarden.read_ticket(directory)
     board = dict((record or {}).get("board") or {})
     if record is None or not board or board.get("settled"):
@@ -168,6 +174,9 @@ def sync_board(project: Project, directory: Path, waiting: bool) -> None:
             return
         record = suitewarden.read_ticket(directory) or record
         board = dict(record.get("board") or {})
+        card_id = record.get("card")
+        if isinstance(card_id, str) and normalization_reset.gated(project.refs, card_id):
+            return
         before = dict(board)
         failed = False
         for part in (lambda: _sync_item(project, directory, record, board, waiting and suitewarden.is_open(record)),
@@ -189,6 +198,27 @@ def sync_board(project: Project, directory: Path, waiting: bool) -> None:
             suitewarden.change_ticket(directory, put)
     finally:
         os.close(fd)
+
+
+def retire_card(project: Project, card_id: str) -> None:
+    """Settle old card publications before a reset permits any new card activity."""
+    for directory, ticket in suitewarden.tickets(project.paths):
+        if ticket.get("card") != card_id:
+            continue
+        if suitewarden.is_open(ticket):
+            ticket = suitewarden.end_ticket(directory, "kankan", messages.SUITE_INSTANCE_ENDED) or ticket
+            if suitewarden.is_open(ticket):
+                from kankan.errors import Status
+                raise KankanError(Status.NEEDS_RECONCILIATION, "Reset is waiting for the old suite ticket to stop.")
+        if ticket.get("board"):
+            def mark_retired(current: dict[str, Any]) -> bool:
+                board = current.get("board") or {}
+                if not board or board.get("settled") or board.get("reset_retired"):
+                    return False
+                current["board"] = {**board, "reset_retired": True}
+                return True
+            suitewarden.change_ticket(directory, mark_retired)
+        sync_board(project, directory, waiting=False)
 
 
 def _open_wait(directory: Path) -> None:

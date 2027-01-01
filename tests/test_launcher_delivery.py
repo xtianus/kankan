@@ -872,3 +872,18 @@ def test_a_done_signal_keeps_the_normalized_mark(project, fake, launchers):
     run_steps(launcher, 8)
     assert launcher.state == "idle" and launcher.task is None
     assert title_of(fake, card) == "\u2705 Task"
+
+
+@pytest.mark.parametrize(("title", "expected"), [
+    ("\U0001F6A6 Task", "Task"),
+    ("\U0001F477 \U0001F6A6 Task", "Task"),
+    ("\u2705 \U0001F6A6 Task", "\u2705 Task"),
+    ("\U0001F6A6 \u2705 Task", "\u2705 Task"),
+    ("\U0001F477 \u2705 \U0001F6A6 Task", "\u2705 Task"),
+])
+def test_clear_prefix_removes_waiting_prefix_and_keeps_normalized_mark(project, fake, launchers, title, expected):
+    launcher, card = working_card(project, fake, launchers)
+    fake.state["cards"][card["id"]]["name"] = title
+    change_record(project, card, **activation.HOLDER_FIELDS)
+    launcher.clear_prefix(card["id"])
+    assert title_of(fake, card) == expected

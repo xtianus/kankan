@@ -49,6 +49,8 @@ The other cards are not affected: a harness disabled on `Review Agents` still se
 
 The user ticks the switch, also for a harness that `kankan up` never named for the phase.
 
+The `agy3p` harness is known only while Antigravity offers it a model; when its models disappear, a type of it in force gets `Error` with a comment of its own ([agy-quota-groups F§3](agy-quota-groups_spec_functional.md#3-the-two-harnesses)).
+
 1. The options of the first shown level appear, unticked, at the pace of the tree. The type used before the harness was disabled is not restored: the user makes the choice again.
 2. The user goes down the tree as today. Until the choice is complete, the harness does not serve the phase. The checklist is a choice in progress, without `Error` or comment. On the optional cards, a ticked switch with no option ticked means that the harness is no teammate or partner, as an empty checklist does today.
 3. Once the choice is complete and the card has been untouched for 10 seconds, the card gets "applied: disabled → `devin-swe21-medium`, from the next task". The type is checked ([agents F§4.5](workflowagents_spec_functional.md#45-model-checks)) and then takes cards like any other type of the phase.
@@ -109,7 +111,7 @@ The table of [setting-tree F§6](setting-tree_spec_functional.md#6-validity-and-
 A harness serves a phase when it is enabled on the phase's card and has a type in force. Whatever today follows the harnesses named to `kankan up` for a phase follows these instead:
 
 - **`kankan status`:** the line of each phase lists the types in force with their maximum, those enabled only on the card included. The setting card section also lists the disabled harnesses of each phase as `disabled`. A choice in progress of a harness without a type in force reads "`<harness>`: not in use, choice in progress on `<card>`". `kankan up` and `kankan doctor` list the values in the same way.
-- **The `Workflow` checklist of newly normalized cards:** the `do not use <harness> for <phase>` items name the harnesses serving each phase at that moment ([excluded-agents F§2](excluded-agents_spec_functional.md#2-the-items-kankan-offers)). The items of cards already normalized stay. A ticked `do not use` item naming a disabled harness changes nothing; a ticked `only use` item of an earlier version naming one makes the card wait, as for a harness that does not serve the phase.
+- **The `Workflow` checklist of newly normalized cards:** the `do not use <harness> for <phase>` items name every known harness for each phase, including disabled harnesses ([disabled-harness-normalization F§1](disabled-harness-normalization_spec_functional.md#1-workflow-options-during-normalization)). The items of cards already normalized stay. A ticked `do not use` item naming a disabled harness changes nothing; a ticked `only use` item of an earlier version naming one makes the card wait, as for a harness that does not serve the phase.
 - **Agent headings** (`## agent: <target>`, [workflow F§11.4](workflow_spec_functional.md#114-errors)): every known harness and its types are valid targets, whether or not the harness serves a phase, so disabling a harness never makes a card's headings invalid. The `Instructions` card lists every known harness.
 - **`kankan doctor`** runs its harness checks (installed, full access, logged in) also for the harnesses enabled only on a card.
 
@@ -163,7 +165,7 @@ The tests assume an instance running, so that kankan reads the setting cards, an
 12. Deleting `claude enabled` on a card where Claude is in use: kankan recreates it ticked, in first place, and the value in force does not change. Deleting `devin enabled` where Devin is disabled: it is recreated unticked.
 13. On a machine without the `codex` program, unlike the other tests, enabling Codex with a complete path: the card gets `Error` and the comment of [§4](#4-enabling-a-harness), and the other harnesses go on. Unticking `codex enabled` removes the `Error`.
 14. A board created before this feature, with Claude alone configured, Codex named by an earlier `kankan up` and later left out, one teammate, and a choice in progress on one checklist: after `kankan up` without arguments, every checklist starts with its switch as in [§8](#8-existing-boards), Codex is disabled on the phase cards, no value in force changes and no comment is posted.
-15. A card with `## agent: impl codex` waiting in `Implementation` while Codex is disabled everywhere: the heading is valid and Claude takes the card. A card normalized then gets no `do not use codex …` item.
+15. A card with `## agent: impl codex` waiting in `Implementation` while Codex is disabled everywhere: the heading is valid and Claude takes the card. A card normalized then gets `do not use codex …` items for each phase ([disabled-harness-normalization F§1](disabled-harness-normalization_spec_functional.md#1-workflow-options-during-normalization)).
 16. The user manual says that card choices are temporary and not saved, with the examples of [§5.1](#51-what-the-user-manual-says-about-card-choices) of what resets them and what does not, and how to make them permanent.
 
 ## 12. Out of scope

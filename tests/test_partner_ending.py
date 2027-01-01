@@ -2,13 +2,16 @@
 shutdown and at start, recovery of a dead instance, `stop-all`, `reconcile --fix` and `destroy`."""
 import json
 import re
+import time
+from pathlib import Path
 
 import pytest
 
-from kankan import instances, partners
+from kankan import costs, instances, partners, procutil, tune
 from tests.helpers import bind_project
 from tests.launcher_fakes import make_launcher, release
-from tests.partner_helpers import ended, fake_attempt
+from tests.partner_helpers import (CLAUDE_PARTNER, brief, ended, fake_attempt, implementer, record, set_up, templates,
+                                   wait_final)
 
 
 @pytest.fixture
@@ -188,3 +191,80 @@ def test_shared_session_cleanup_preserves_lead_and_retries_failure(project, tmp_
     partners.remove_task(project.paths, "impl-claude-9", "task")
     assert not task.exists() and not (project_dir / "partner.jsonl").exists()
     assert (project_dir / "lead.jsonl").exists() and (project_dir / "unrelated.jsonl").exists()
+
+
+# ---------------------------------------------------------------------- the count before the deletion (card-cost T§4)
+
+@pytest.fixture
+def agents(project, fake_trello, monkeypatch):
+    found = set_up(project, fake_trello, monkeypatch)
+    yield found
+    found.release_all()
+
+
+def counted(project, card, n=1):
+    ledger = costs.load(project.paths, card)
+    return next(entry for key, entry in ledger["conversations"].items() if key.endswith(f"/{n}"))
+
+
+def transcript_of(lead, found):
+    slug = re.sub(r"[^A-Za-z0-9-]", "-", str(lead.worktree))
+    return Path(found["session_store"]) / "projects" / slug / f"{found['partner_session']}.jsonl"
+
+
+def test_a_killed_runner_is_counted_before_its_session_is_deleted(project, fake_trello, agents, tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    task_id, card = lead.state().task["id"], lead.state().task["card"]
+    lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief",
+            brief(tmp_path, "usage model-a 10 20 30 40", "kill-runner", "sleep 60"))
+    runner = record(project, lead)["runner"]
+    deadline = time.monotonic() + 10
+    while procutil.alive(runner["pid"], runner["start"]) and time.monotonic() < deadline:
+        time.sleep(0.05)
+    transcript = transcript_of(lead, record(project, lead))
+    assert transcript.is_file() and counted(project, card)["state"] == "started"
+    partners.end_attempts(project.paths, lead.instance, task_id, delete_sessions=True)
+    assert not transcript.exists()
+    entry = counted(project, card)
+    assert (entry["state"], entry["missing"], entry["requests"]) == ("counted", None, 1)
+    assert entry["usage"] == {"model-a": {"input": 10, "cache_write": 20, "cache_read": 30, "output": 40}}
+
+
+def test_a_counted_attempt_keeps_its_numbers_when_its_session_is_deleted(project, fake_trello, agents, tmp_path):
+    _, lead = implementer(project, fake_trello, agents)
+    task_id, card = lead.state().task["id"], lead.state().task["card"]
+    lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "usage model-a 1 2 3 4"))
+    final = wait_final(project, lead)
+    before = counted(project, card)
+    partners.remove_task(project.paths, lead.instance, task_id)
+    assert not transcript_of(lead, final).exists() and counted(project, card) == before
+
+
+def test_an_attempt_that_failed_to_start_misses_nothing(project, fake_trello, agents, tmp_path):
+    broken = tmp_path / "broken"
+    broken.write_text("#!/nonexistent/interpreter\n")
+    broken.chmod(0o755)
+    data = templates()
+    data["claude"]["partner"] = [str(broken), *data["claude"]["partner"][2:]]
+    (project.paths.repo / tune.TUNE_DIR / "agents.json").write_text(json.dumps(data))
+    _, lead = implementer(project, fake_trello, agents)
+    card = lead.state().task["card"]
+    lead.run("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "say x"))
+    assert wait_final(project, lead)["failure"] == "launch_failed"
+    entry = counted(project, card)
+    assert (entry["state"], entry["usage"], entry["missing"]) == ("counted", {}, None)
+
+
+def test_a_count_that_raises_leaves_the_deletion_alone(project, fake_trello, agents, tmp_path, monkeypatch):
+    _, lead = implementer(project, fake_trello, agents)
+    task_id = lead.state().task["id"]
+    lead.ok("partner", "start", "--type", CLAUDE_PARTNER, "--brief", brief(tmp_path, "usage model-a 1 2 3 4"))
+    final = wait_final(project, lead)
+    transcript = transcript_of(lead, final)
+    assert transcript.is_file()
+
+    def fail(*args, **kwargs):
+        raise OSError("no")
+    monkeypatch.setattr(costs, "count_uncounted", fail)
+    partners.remove_task(project.paths, lead.instance, task_id)
+    assert not transcript.exists() and not partners.task_dir(project.paths, lead.instance, task_id).exists()

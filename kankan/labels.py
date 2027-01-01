@@ -163,6 +163,60 @@ def clear_kankan_labels(project: Project, card: Card, board_labels: Mapping[str,
             project.log("label_failed", card=card.id, error=err.message)
 
 
+def reset_label_ids(project: Project, card: Card, board_labels: Mapping[str, Label] | None = None, *,
+                    include_exempt: bool = False) -> list[str]:
+    """The label IDs on ``card`` that normalization reset removes (normalization-reset T§3, T§4): kankan's fixed
+    labels (excluding ``hold`` and ``question`` unless ``include_exempt`` is true), ``Resume`` labels,
+    ``Review overflow``, agent type labels of any phase (including legacy bare implementer types) and
+    ``integration:`` labels. When ``include_exempt`` is true and ``hold`` is present, ``hold`` is placed last."""
+    from kankan import ibranches
+
+    if board_labels is None:
+        board_labels = project.board.snapshot(LIVE).labels
+    harnesses = adapters.adapter_types(project.main_checkout, installed_only=False)
+    own = set(project.cfg.labels.values())
+    hold_id = project.cfg.labels.get("hold")
+    exempt = {hold_id, project.cfg.labels.get("question")} - {None}
+    seen: set[str] = set()
+    result: list[str] = []
+    for label_id in card.label_ids:
+        if label_id in seen:
+            continue
+        seen.add(label_id)
+        if label_id in own:
+            if include_exempt or label_id not in exempt:
+                result.append(label_id)
+            continue
+        label = board_labels.get(label_id)
+        if label is not None and (
+            resume_time(label.name) is not None
+            or label.name == REVIEW_OVERFLOW
+            or is_agent_label(label.name, harnesses)
+            or ibranches.is_integration_label(label.name)
+        ):
+            result.append(label_id)
+    if hold_id is not None and hold_id in result:
+        result = [label_id for label_id in result if label_id != hold_id] + [hold_id]
+    return result
+
+
+def clear_reset_labels(project: Project, card: Card, board_labels: Mapping[str, Label] | None = None,
+                       store: CauseStore | None = None, *, include_exempt: bool = False,
+                       label_ids: Iterable[str] | None = None) -> list[str]:
+    """Remove normalization-reset labels from ``card`` only (never deleting board label definitions), propagating
+    ``KankanError`` so callers do not advance past a failed removal. Uses ``label_ids`` when supplied, else
+    ``reset_label_ids``. Keeps ``hold`` last when it is among the targets. Returns the removed label IDs."""
+    targets = list(dict.fromkeys(
+        label_ids if label_ids is not None else reset_label_ids(project, card, board_labels,
+                                                                include_exempt=include_exempt)))
+    hold_id = project.cfg.labels.get("hold")
+    if hold_id is not None and hold_id in targets:
+        targets = [label_id for label_id in targets if label_id != hold_id] + [hold_id]
+    for label_id in targets:
+        clear_label(project, card.id, label_id, None, store)
+    return targets
+
+
 def clear_causes(project: Project, store: CauseStore, card_id: str, label_ids: Iterable[str]) -> None:
     """Remove the labels a setter set on a card when its state, which records why, is about to go; a Trello failure is
     logged. ``HOLD`` is never among them: kankan sets it only when it normalizes a card."""

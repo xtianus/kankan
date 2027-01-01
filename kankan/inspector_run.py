@@ -8,10 +8,7 @@ in the attempt's private directory (no repository metadata), bounds and redacts 
 structured report and records the attempt's end status. It never reads or writes the board or any kankan state other
 than its attempt: the dispatcher alone publishes validated results.
 
-The harness runs inside a bubblewrap sandbox (``sandboxed``): the system is read-only, the folders that may hold other
-projects, credentials or kankan's own state are hidden under empty temporary file systems, and only the attempt's
-folder (read-only), the sandbox's work and home folders and the harness program are bound back. A machine where
-bubblewrap cannot create that sandbox has no available Inspector profile (``available``).
+A dedicated subreaper supervises the directly launched harness and confirms cleanup before retry or publication.
 
 Attempt statuses (``Attempt.status``): ``reserved`` (reserved or stopped, may be launched), ``running`` (registered),
 and the final ``done`` (a valid report), ``unusable`` (no or an invalid report after a clean exit), ``exited`` (a
@@ -26,16 +23,18 @@ import shutil
 import signal
 import subprocess
 import tarfile
-import tempfile
+import sys
 import threading
 import time
 from datetime import datetime
 from pathlib import Path
+from uuid import uuid4
 from typing import TYPE_CHECKING, Any, BinaryIO, Optional
 
-from kankan import build, clock, gitutil, inspector, inspectorstate, procutil
-from kankan.adapters import Adapter, expand, load_adapter, partner_failure
+from kankan import build, clock, gitutil, inspector, inspector_supervisor, inspectorstate, modelcheck, procutil
+from kankan.adapters import Adapter, expand, load_adapter, partner_failure, program
 from kankan.config import Paths, atomic_write_json, read_json
+from kankan.config_io import FileLockTimeout
 from kankan.errors import KankanError, Status
 from kankan.inspectorstate import Attempt, Journal, Occurrence
 
@@ -60,9 +59,8 @@ INCONCLUSIVE_FIELDS = ("checked", "missing")
 # variables and the harness's own configuration and credentials.
 ENV_ALLOW = frozenset({"PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TERM", "TZ", "SHELL", "COLORTERM",
                        "SSL_CERT_FILE", "SSL_CERT_DIR", "REQUESTS_CA_BUNDLE", "NODE_EXTRA_CA_CERTS", "HTTPS_PROXY",
-                       "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "XDG_CONFIG_HOME",
-                       "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_RUNTIME_DIR"})
-ENV_PREFIXES = ("LC_", "ANTHROPIC_", "CLAUDE_CONFIG", "CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH", "OPENAI_", "CODEX_",
+                       "HTTP_PROXY", "NO_PROXY", "https_proxy", "http_proxy", "no_proxy", "CODEX_API_KEY"})
+ENV_PREFIXES = ("LC_", "ANTHROPIC_", "CLAUDE_CODE_USE_", "CLAUDE_CODE_OAUTH", "OPENAI_",
                 "DEVIN_", "WINDSURF_", "AWS_", "GOOGLE_", "VERTEX_")
 
 PROMPT = """You are an Inspector diagnosing why a kankan card went into Error.
@@ -93,70 +91,12 @@ def attempt_dir(paths: Paths, occ_id: str, attempt_id: str) -> Path:
     return inspectorstate.occurrence_dir(paths, occ_id) / attempt_id
 
 
-SANDBOX_CACHE_SECONDS = 10 * 60  # the probe is not repeated at every dispatcher cycle
-SYSTEM_ROOTS = ("/usr", "/bin", "/sbin", "/lib", "/lib32", "/lib64", "/libx32", "/etc", "/run/systemd/resolve")
-# the only host folders the sandbox shows (read-only): programs, libraries, system configuration and the resolver's
-# file behind /etc/resolv.conf; a top-level symbolic link among them (/bin -> usr/bin) is recreated as a link
-EMPTY_ROOTS = ("/tmp", "/var/tmp")  # writable and empty, with the user's home folder
-HIDDEN_ROOTS = ("/home", "/root", "/tmp", "/var/tmp", "/mnt", "/media", "/srv", "/work", "/local", "/run/user",
-                "/var/run/user")  # folders that may hold other projects or credentials: never bound back as a whole
-_SANDBOX_CACHE: list[tuple[float, bool]] = []  # [(monotonic time of the probe, its answer)]
-
-
-SANDBOX_PROBE_SCRIPT = 'test -r canary && test ! -e "$1" && test -z "$(ls -A "$2")"'
-
-
-def _probe_sandbox() -> bool:
-    """Build the Inspector's sandbox layout around a scratch attempt folder and check its boundary (inspector T§2): the
-    prepared material is readable, a file beside the attempt folder does not exist and the home folder is empty."""
-    if shutil.which("bwrap") is None or shutil.which("sh") is None:
-        return False
-    try:
-        with tempfile.TemporaryDirectory(prefix="kankan-sandbox-probe-") as scratch:
-            root = Path(scratch)
-            folder, work, home = root / "attempt", root / "work", root / "home"
-            for path in (folder, work, home):
-                path.mkdir()
-            (folder / "canary").write_text("prepared\n")
-            beside = root / "private"
-            beside.write_text("not for the Inspector\n")
-            command = sandboxed(["sh", "-c", SANDBOX_PROBE_SCRIPT, "sh", str(beside), str(Path.home())],
-                                folder=folder, writable=[str(work)], home=str(home))
-            done = subprocess.run(command, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                  stderr=subprocess.DEVNULL, timeout=10, check=False)
-    except (OSError, subprocess.SubprocessError):
-        return False
-    return done.returncode == 0
-
-
-SANDBOX_NO_BWRAP = "bubblewrap (bwrap) is not installed"
-SANDBOX_CANNOT = "bubblewrap cannot create the Inspector's sandbox on this machine"
-
-
-def sandbox_problem() -> Optional[str]:
-    """None when bubblewrap can create the Inspector's sandbox on this machine, else the reason for ``kankan status``;
-    the probe's answer is kept for ten minutes. A missing ``bwrap`` is answered without running anything (inspector
-    T§2)."""
-    if shutil.which("bwrap") is None:
-        return SANDBOX_NO_BWRAP
-    now = time.monotonic()
-    if _SANDBOX_CACHE and now - _SANDBOX_CACHE[0][0] < SANDBOX_CACHE_SECONDS:
-        answer = _SANDBOX_CACHE[0][1]
-    else:
-        answer = _probe_sandbox()
-        _SANDBOX_CACHE[:] = [(now, answer)]
-    return None if answer else SANDBOX_CANNOT
-
-
-def sandbox_works() -> bool:
-    """Whether bubblewrap can create the Inspector's sandbox on this machine (see ``sandbox_problem``)."""
-    return sandbox_problem() is None
+CLEANUP_WAIT = "Inspector process cleanup could not be confirmed"
 
 
 def available(adapter: Adapter) -> bool:
-    """Whether the adapter has an Inspector invocation (a read-only profile that was verified), its program, and a
-    filesystem sandbox to run it in: a harness that cannot be confined is unavailable (inspector T§2)."""
-    return bool(adapter.inspector) and shutil.which(adapter.inspector[0]) is not None and sandbox_works()
+    """Whether the adapter has an Inspector invocation and its program is available."""
+    return bool(adapter.inspector) and shutil.which(adapter.inspector[0]) is not None
 
 
 # ------------------------------------------------------------------------------------------- prepare
@@ -244,32 +184,33 @@ def prepare(project: Project, occ_id: str, attempt: Attempt, brief: str) -> Path
 # -------------------------------------------------------------------------------------------- launching
 
 def launch(project: Project, occ_id: str, attempt_id: str) -> None:
-    """Spawn the worker of a reserved, prepared attempt in a session of its own."""
-    folder = attempt_dir(project.paths, occ_id, attempt_id)
-    log = open(folder / "runner.log", "ab")
-    try:
-        process = subprocess.Popen(build.command("inspector-run", str(folder)), cwd=str(project.main_checkout),
-                                   stdin=subprocess.DEVNULL, stdout=log, stderr=log, start_new_session=True,
-                                   close_fds=True)
-    except OSError as err:
-        _finish_attempt(project.paths, occ_id, attempt_id, "exited", note=f"launch failed: {err}"[:300])
-        return
-    finally:
-        log.close()
-    try:
-        atomic_write_json(folder / "launch.json", {"pid": process.pid, "start": procutil.start_time(process.pid),
-                                                   "boot_id": procutil.boot_id()})
-    except BaseException as err:
-        # the worker may already have registered and started its harness: end it before the reservation is released
-        survivors = procutil.terminate_session(process.pid, set(), grace=KILL_GRACE)
+    """Publish the new generation under the lock before the worker can register."""
+    paths = project.paths
+    folder = attempt_dir(paths, occ_id, attempt_id)
+    with inspector_supervisor.lock_attempt(folder):
+        found = _current(inspectorstate.load(paths), occ_id, attempt_id)
+        if found is None or found[0].state != inspectorstate.RUNNING or found[0].ended is not None \
+                or found[1].status != "reserved" or found[1].suspended:
+            return
+        if (folder / "launch.json").exists() or (folder / "supervisor.json").exists():
+            return
+        with open(folder / "runner.log", "ab") as log:
+            try:
+                process = subprocess.Popen(build.command("inspector-run", str(folder)),
+                                           cwd=str(project.main_checkout), stdin=subprocess.DEVNULL,
+                                           stdout=log, stderr=log, start_new_session=True, close_fds=True)
+            except OSError as err:
+                _finish_attempt(paths, occ_id, attempt_id, "exited", note=f"launch failed: {err}"[:300])
+                return
         try:
+            atomic_write_json(folder / "launch.json", {"pid": process.pid, "start": procutil.start_time(process.pid),
+                              "boot_id": procutil.boot_id(), "generation": uuid4().hex})
+        except BaseException:
+            # The worker cannot register or authorize its supervisor while we own the lock.
+            process.kill()
             process.wait(timeout=KILL_GRACE)
-        except subprocess.TimeoutExpired:
-            survivors = survivors or [process.pid]
-        if survivors:
-            raise OSError(f"the Inspector worker could not be ended after its launch record failed ({err}): "
-                          f"{survivors}") from err
-        raise
+            raise
+
 
 
 def _current(journal: Journal, occ_id: str, attempt_id: str) -> Optional[tuple[Occurrence, Attempt]]:
@@ -309,6 +250,7 @@ def _finish_attempt(paths: Paths, occ_id: str, attempt_id: str, status: str, *, 
         if attempt.status in FINAL or (pid is not None and attempt.pid != pid):
             return False
         attempt.status, attempt.blocked, attempt.exit_code = status, blocked, exit_code
+        attempt.suspended = False
         return True
     changed = inspectorstate.update(paths, end)
     if changed and note:
@@ -329,19 +271,18 @@ def home_spec(adapter: Adapter) -> Any:
 
 
 def _environment(adapter: Adapter, work: str, sandbox_env: dict[str, str]) -> dict[str, str]:
-    """The harness's environment: an explicit allowlist, then the sandbox's own variables."""
-    env = {key: value for key, value in os.environ.items()
-           if key in ENV_ALLOW or any(key.startswith(prefix) for prefix in ENV_PREFIXES)}
-    for key in ("PWD", "TMPDIR", "TEMP", "TMP"):
-        env[key] = work
+    """Keep approved provider variables and point configuration and scratch to the attempt."""
+    env = {key: value for key, value in os.environ.items() if key in ENV_ALLOW or key.startswith(ENV_PREFIXES)}
+    for key in ("HOME", "PWD", "TMPDIR", "TEMP", "TMP"):
+        if key in sandbox_env:
+            env[key] = sandbox_env[key]
+    env["PWD"] = work
     spec = home_spec(adapter)
     if spec:
         variable = str(spec["env"])
         env[variable] = sandbox_env[variable]
-        if spec.get("from"):
-            for key in ("XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME"):
-                env.pop(key, None)
     return env
+
 
 
 def _drain_output(stream: BinaryIO, tail: bytearray) -> None:
@@ -399,102 +340,104 @@ def validate(data: Any, secrets: Any = ()) -> Optional[dict[str, Any]]:
     return result
 
 
-def _within(path: str, folder: str) -> bool:
-    """Whether ``path`` is ``folder`` or lies under it."""
-    return path == folder or path.startswith(folder.rstrip(os.sep) + os.sep)
+def _record(folder: Path, name: str) -> dict[str, Any]:
+    value = read_json(folder / name, None)
+    if value is None:
+        return {}
+    if not isinstance(value, dict):
+        raise ValueError(f"invalid Inspector process record: {name}")
+    return value
 
 
-def sandboxed(argv: list[str], *, folder: Path, writable: list[str], home: str,
-              hide: tuple[str, ...] = ()) -> list[str]:
-    """``argv`` wrapped in a bubblewrap command (inspector T§2). The sandbox starts from an empty root and shows only
-    an explicit allowlist: the ``SYSTEM_ROOTS`` read-only, an empty writable ``/tmp``, ``/var/tmp`` and user's home
-    folder, the attempt ``folder`` read-only, the ``writable`` folders and the sandbox ``home`` read-write, the targets
-    of the symbolic links in ``home`` (its credential files) read-write, and the harness program's folder read-only.
-    Every other host folder (other projects, data folders, kankan's state and configuration) does not exist inside.
-    The program's folder is never bound when it is, or holds, one of ``HIDDEN_ROOTS``, ``hide`` or the home folder:
-    the program file alone is bound then. ``argv[0]`` is replaced by its resolved path; the harness starts in
-    ``folder``."""
-    command = ["bwrap", "--unshare-user", "--unshare-pid", "--die-with-parent"]
-    for root in SYSTEM_ROOTS:
-        if os.path.islink(root) and os.path.dirname(root) == "/":
-            command += ["--symlink", os.readlink(root), root]
-        elif os.path.isdir(root):
-            command += ["--ro-bind", root, root]
-    command += ["--dev", "/dev", "--proc", "/proc"]
-    shown = [os.path.realpath(root) for root in SYSTEM_ROOTS if os.path.isdir(root) and not os.path.islink(root)]
-    private = [os.path.realpath(extra) for extra in hide if os.path.isdir(extra)]
-    for root in (*EMPTY_ROOTS, str(Path.home()),
-                 *(path for path in private if any(_within(path, system) for system in shown))):
-        command += ["--tmpfs", root]  # a clone kept under a system folder (/usr/local/src) is hidden too
-    resolver = os.path.realpath("/etc/resolv.conf")  # NetworkManager, resolvconf, WSL: the file lies elsewhere
-    if os.path.isfile(resolver) and not any(_within(resolver, os.path.realpath(root)) for root in SYSTEM_ROOTS):
-        command += ["--ro-bind", resolver, resolver]  # the file alone: no folder beside it is shown
-    command += ["--ro-bind", str(folder), str(folder)]
-    for path in [*writable, home]:
-        command += ["--bind", path, path]
-    for link in sorted(Path(home).rglob("*")):
-        if link.is_symlink():
-            target = os.path.realpath(link)
-            if os.path.exists(target):
-                command += ["--bind", target, target]  # read-write: the harness may refresh its token
-    program = os.path.realpath(shutil.which(argv[0]) or argv[0])
-    # a folder that is, or holds, a private one (the home folder, the clone) is never bound: it would show what the
-    # allowlist leaves out; the program file alone is bound instead (inspector T§2)
-    kept_out = [os.path.realpath(extra) for extra in hide]
-    user = os.path.realpath(Path.home())
-    covered = [*(os.path.realpath(root) for root in HIDDEN_ROOTS), *kept_out, user]
-    for needed in (program, *_interpreter(program)):
-        command += _program_binds(needed, covered, user, kept_out)
-    return [*command, "--chdir", str(folder), "--", program, *argv[1:]]
+def _is_revoked(folder: Path, generation: str) -> bool:
+    return _record(folder, "supervisor-stop.json").get("generation") == generation
 
 
-def _bindable(folder: str, covered: list[str], user: str, kept_out: list[str]) -> bool:
-    """Whether showing ``folder`` read-only adds nothing private: it is not, and does not hold, a ``covered`` folder,
-    it does not lie inside a ``kept_out`` one (the clone), and it is neither the home folder ``user``, the root, nor a
-    folder right under either (``~/.local``, ``/opt``: they mix unrelated data)."""
-    if any(_within(root, folder) for root in covered):
-        return False
-    return not any(_within(folder, root) for root in kept_out) and os.path.dirname(folder) not in (user, os.sep) \
-        and folder != os.sep
+def _matches(auth: dict[str, Any], outcome: dict[str, Any]) -> bool:
+    return outcome.get("clean") is True and all(
+        key in auth and outcome.get(key) == auth[key] for key in ("pid", "start", "boot_id", "generation")
+    )
 
 
-def _program_binds(program: str, covered: list[str], user: str, kept_out: list[str]) -> list[str]:
-    """The read-only binds that show ``program``: its folder, and the folder above a ``bin`` folder (a package's
-    libraries), each only when ``_bindable``; else the file alone for the first and nothing for the second."""
-    parent = os.path.dirname(program)
-    if not _bindable(parent, covered, user, kept_out):
-        return ["--ro-bind", program, program]
-    binds = ["--ro-bind", parent, parent]
-    grandparent = os.path.dirname(parent)
-    if os.path.basename(parent) == "bin" and _bindable(grandparent, covered, user, kept_out):
-        binds += ["--ro-bind", grandparent, grandparent]
-    return binds
-
-
-def _interpreter(program: str) -> list[str]:
-    """The resolved interpreter of a script launcher (``#!/usr/bin/env node`` or ``#!/opt/node/bin/node``), found
-    as the harness would find it, so that a harness installed with its runtime outside the system folders starts in
-    the sandbox; empty for a binary or an interpreter that cannot be found."""
+def _verified_cleanup(folder: Path) -> bool:
+    """Account for old launches, no authorization, matching durable cleanup and a verified reboot."""
     try:
-        with open(program, "rb") as handle:
-            first = handle.readline(512)
-    except OSError:
-        return []
-    if not first.startswith(b"#!"):
-        return []
-    words = first[2:].decode("utf-8", "replace").split()
-    if not words:
-        return []
-    name = words[1] if os.path.basename(words[0]) == "env" and len(words) > 1 else words[0]
-    found = shutil.which(name) if os.path.basename(words[0]) == "env" else name
-    return [os.path.realpath(found)] if found and os.path.exists(found) else []
+        launch = _record(folder, "launch.json")
+        auth = _record(folder, "supervisor.json")
+        if not auth:
+            return not (folder / "supervisor.json").exists()
+        boot = launch.get("boot_id")
+        if not isinstance(boot, str) or not boot or not isinstance(launch.get("generation"), str) \
+                or auth.get("generation") != launch["generation"] or auth.get("boot_id") != boot \
+                or type(auth.get("pid")) is not int or type(auth.get("start")) is not int:
+            return False
+        if boot != procutil.boot_id():
+            return True
+        return _matches(auth, _record(folder, "supervisor-result.json"))
+    except (OSError, ValueError):
+        return False
+
+
+def _clear_scratch(folder: Path) -> None:
+    """Remove private credentials and scratch data once the harness tree is gone."""
+    scratch = folder / "scratch"
+    modelcheck.cleanup_inspector_work(scratch)
+    try:
+        shutil.rmtree(scratch)
+    except FileNotFoundError:
+        pass
+
+
+def _worker_launch(folder: Path, deadline: float, limit: float) -> dict[str, Any]:
+    while time.monotonic() < limit and time.time() < deadline:
+        launch = _record(folder, "launch.json")
+        if launch:
+            if launch.get("pid") == os.getpid() and launch.get("start") == procutil.start_time(os.getpid()) \
+                    and launch.get("boot_id") == procutil.boot_id() and isinstance(launch.get("generation"), str):
+                return launch
+            break
+        time.sleep(0.05)
+    return {}
+
+
+def _start_supervisor(folder: Path, launch: dict[str, Any], argv: list[str], sandbox: modelcheck.CheckSandbox,
+                      env: dict[str, str], deadline: float, *, agy_ndjson: bool = False) -> tuple[subprocess.Popen[bytes], int] | None:
+    with inspector_supervisor.lock_attempt(folder):
+        generation = launch["generation"]
+        if _record(folder, "launch.json") != launch or _is_revoked(folder, generation) or time.time() >= deadline:
+            return None
+        control, send = os.pipe()
+        try:
+            from kankan import agy_stream
+            prompt_path = folder / "prompt.txt"
+            if agy_ndjson:
+                prompt_path = folder / "prompt.ndjson"
+                prompt_path.write_bytes(agy_stream.encode_prompt((folder / "prompt.txt").read_text(encoding="utf-8")))
+            with open(prompt_path, "rb") as prompt:
+                child = subprocess.Popen(
+                    [sys.executable, "-m", "kankan.inspector_supervisor", str(folder), str(control),
+                     sandbox.work.name, str(deadline), *argv],
+                    cwd=sandbox.work.name, stdin=prompt, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                    env=env, pass_fds=(control,), start_new_session=True,
+                )
+            start = procutil.start_time(child.pid)
+            if start is None:
+                raise OSError("could not identify the Inspector supervisor")
+            atomic_write_json(folder / "supervisor.json", {"pid": child.pid, "start": start,
+                              "boot_id": launch["boot_id"], "generation": generation})
+            os.write(send, b"S")
+        except BaseException:
+            os.close(send)
+            raise
+        finally:
+            os.close(control)
+    return child, send
 
 
 def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
     """``kankan inspector-run <attempt dir>``: run the Inspector of a reserved attempt to its end. Exit 0 once the final
     status is recorded; 1 when the attempt is no longer current (nothing was launched); ``usage_error`` for a
     directory that is not a managed attempt."""
-    from kankan import modelcheck
     folder = Path(directory_arg).resolve()
     try:
         paths = Paths.discover(cwd or os.getcwd(), raw={})
@@ -504,12 +447,19 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
             or not (folder / "prompt.txt").is_file():
         raise KankanError(Status.USAGE_ERROR, f"{directory_arg} is not an Inspector attempt directory")
     occ_id, attempt_id = folder.parent.name, folder.name
-    if not _register(paths, occ_id, attempt_id):
+    found = _current(inspectorstate.load(paths), occ_id, attempt_id)
+    if found is None:
         return 1
-    journal = inspectorstate.load(paths)
-    found = _current(journal, occ_id, attempt_id)
-    assert found is not None
     _, attempt = found
+    startup_limit = time.monotonic() + inspector_supervisor.START_GRACE
+    launch = _worker_launch(folder, attempt.deadline, startup_limit)
+    if not launch:
+        return 1
+    lock_time = max(0.0, min(startup_limit - time.monotonic(), attempt.deadline - time.time()))
+    with inspector_supervisor.lock_attempt(folder, lock_time):
+        if time.monotonic() >= startup_limit or _record(folder, "launch.json") != launch or _is_revoked(folder, launch["generation"]) \
+                or not _register(paths, occ_id, attempt_id):
+            return 1
     me = os.getpid()
     stop = {"requested": False}
     signal.signal(signal.SIGTERM, lambda *_: stop.update(requested=True))
@@ -520,42 +470,50 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
     except (KankanError, KeyError, ValueError) as err:
         _finish_attempt(paths, occ_id, attempt_id, "exited", note=f"no Inspector invocation: {err}"[:300], pid=me)
         return 0
-    if not argv:
-        _finish_attempt(paths, occ_id, attempt_id, "exited", note="no Inspector invocation", pid=me)
+    executable = shutil.which(argv[0]) if argv else None
+    if executable is None:
+        _finish_attempt(paths, occ_id, attempt_id, "exited", note="no executable Inspector invocation", pid=me)
         return 0
-    sandbox = modelcheck.check_sandbox(home_spec(adapter), parent=folder / "scratch")
+    argv[0] = os.path.abspath(executable)
+    sandbox = modelcheck.inspector_sandbox(home_spec(adapter), parent=folder / "scratch")
     secrets = set(sandbox.secrets) | set(inspector.known_secrets())
     output = bytearray()
     status, exit_code, blocked, result = "exited", None, None, None
     try:
         env = _environment(adapter, sandbox.work.name, sandbox.env)
+        from kankan import agy_stream
+        agy_ndjson = program(attempt.harness) == "agy" and agy_stream.is_agy_stream(argv)
         try:
-            confined = sandboxed(argv, folder=folder, writable=[sandbox.work.name], home=sandbox.home.name,
-                                 hide=(str(paths.repo), str(Path.home() / ".config" / "kankan")))
-            with open(folder / "prompt.txt", "rb") as stdin:
-                child = subprocess.Popen(confined, cwd=str(folder), stdin=stdin, stdout=subprocess.PIPE,
-                                         stderr=subprocess.STDOUT, env=env)
+            started = _start_supervisor(folder, launch, argv, sandbox, env, attempt.deadline, agy_ndjson=agy_ndjson)
         except OSError as err:
-            _finish_attempt(paths, occ_id, attempt_id, "exited", note=f"launch failed: {err}"[:300], pid=me)
+            if _verified_cleanup(folder):
+                _clear_scratch(folder)
+                _finish_attempt(paths, occ_id, attempt_id, "exited", note=f"launch failed: {err}"[:300], pid=me)
             return 0
+        if started is None:
+            return 0
+        child, send = started
         assert child.stdout is not None
         reader = threading.Thread(target=_drain_output, args=(child.stdout, output), daemon=True)
         reader.start()
-        timed_out = False
-        while True:
-            try:
-                exit_code = child.wait(timeout=0.2)
-                break
-            except subprocess.TimeoutExpired:
-                if stop["requested"]:
-                    procutil.terminate_session(os.getsid(0), {me}, grace=KILL_GRACE)
-                    reader.join(timeout=1.0)
-                    return 0  # stopped: the dispatcher's ``stop`` leaves the attempt recoverable
-                if time.time() >= attempt.deadline:
-                    timed_out = True
-                    break
-        procutil.terminate_session(os.getsid(0), {me}, grace=KILL_GRACE)  # nothing the harness started outlives it
+        try:
+            end = attempt.deadline + inspector_supervisor.CLEANUP_GRACE + 1
+            while child.poll() is None and not stop["requested"] and time.time() < end:
+                time.sleep(0.05)
+        finally:
+            os.close(send)
+        try:
+            child.wait(timeout=inspector_supervisor.CLEANUP_GRACE + 1)
+        except subprocess.TimeoutExpired:
+            return 0
+        if not _verified_cleanup(folder) or stop["requested"] or _is_revoked(folder, launch["generation"]):
+            return 0
         reader.join(timeout=DRAIN_SECONDS)
+        outcome = _record(folder, "supervisor-result.json")
+        code = outcome.get("exit_code")
+        exit_code = code if type(code) is int else None
+        timed_out = exit_code is None and time.time() >= attempt.deadline
+        secrets.update(modelcheck.inspector_secrets(sandbox))
         raw = bytes(output).decode("utf-8", "replace")
         if timed_out:
             status = "timeout"
@@ -563,11 +521,19 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
             status = "exited"  # the output never reached its end: a report read from part of it is not trusted
             raw += "\n[kankan: the harness output was not drained to its end]\n"
         else:
-            result = extract_report(raw, secrets)
+            report_text = raw
+            stream_failed = False
+            if agy_ndjson:
+                agy_status, response, error = agy_stream.parse_result(raw)
+                stream_failed = exit_code != 0 or agy_status != "SUCCESS" or not response
+                report_text = response if not stream_failed and response else ""
+                if error:
+                    raw += "\n" + error
+            result = extract_report(report_text, secrets)
             if result is not None:
                 status = "done"
             else:
-                failure = partner_failure(adapter, raw) if exit_code != 0 else None
+                failure = partner_failure(adapter, raw) if stream_failed or exit_code != 0 else None
                 if failure is not None:
                     status, blocked = "blocked", "logout" if failure == "logged_out" else "usage_limit"
                 else:
@@ -577,7 +543,8 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
             atomic_write_json(folder / "result.json", result)
             (folder / "result.json").chmod(0o600)
     finally:
-        sandbox.cleanup()
+        if _verified_cleanup(folder):
+            _clear_scratch(folder)
     _finish_attempt(paths, occ_id, attempt_id, status, blocked=blocked, exit_code=exit_code, pid=me)
     return 0
 
@@ -605,8 +572,8 @@ def _identity_alive(attempt: Attempt) -> bool:
 
 def _launched_alive(folder: Path) -> Optional[bool]:
     """Whether the process ``launch`` spawned still exists; None when it was never recorded."""
-    record = read_json(folder / "launch.json", None)
-    if not isinstance(record, dict) or not isinstance(record.get("pid"), int):
+    record = _record(folder, "launch.json")
+    if type(record.get("pid")) is not int:
         return None
     if record.get("boot_id") != procutil.boot_id():
         return False
@@ -624,8 +591,9 @@ def _launch_pid(folder: Path) -> Optional[int]:
 
 
 def launch_alive(paths: Paths, occ_id: str, attempt: Attempt) -> bool:
-    """Whether the attempt's launch record names a live process (``kankan stop`` must find it, inspector T§2)."""
-    return _launch_pid(attempt_dir(paths, occ_id, attempt.id)) is not None
+    """Whether a worker is alive or the attempt still needs verified cleanup for stop."""
+    folder = attempt_dir(paths, occ_id, attempt.id)
+    return not _verified_cleanup(folder) or _launch_pid(folder) is not None
 
 
 def _age_seconds(stamp: str) -> float:
@@ -645,24 +613,64 @@ def poll(project: Project, occ_id: str) -> str:
     if occ is None or occ.attempt is None:
         return "exited"
     attempt = occ.attempt
-    if attempt.status in FINAL:
-        return attempt.status
     folder = attempt_dir(paths, occ_id, attempt.id)
-    if time.time() >= attempt.deadline:
-        stop(project, occ_id)
-        _finish_attempt(paths, occ_id, attempt.id, "timeout")
+    if attempt.status in FINAL:
+        if not _cleanup_checked(paths, occ_id, attempt.id, folder):
+            return "running"
+        _clear_scratch(folder)
+        return attempt.status
+    try:
+        launch = _record(folder, "launch.json")
+        revocation = _record(folder, "supervisor-stop.json")
+    except (OSError, ValueError):
+        _cleanup_checked(paths, occ_id, attempt.id, folder)
+        return attempt.status
+    generation = launch.get("generation")
+    requested = revocation.get("suspend")
+    revoked = isinstance(generation, str) and revocation.get("generation") == generation and type(requested) is bool
+    if revoked or time.time() >= attempt.deadline:
+        try:
+            stop_paths(paths, occ_id, suspend=revoked and requested is True)
+        except (OSError, FileLockTimeout):
+            return attempt.status
         return _status(paths, occ_id)
     if attempt.status == "running" and not _identity_alive(attempt):
-        if _end_leftovers(attempt, folder):
+        if not _cleanup_checked(paths, occ_id, attempt.id, folder):
+            return "running"
+        if not generation and _end_leftovers(attempt, folder):
             raise OSError("Inspector harness processes survived termination")
+        _clear_scratch(folder)
         _finish_attempt(paths, occ_id, attempt.id, "exited")
         return _status(paths, occ_id)
     if attempt.status == "reserved":
-        launched = _launched_alive(folder)
+        try:
+            launched = _launched_alive(folder)
+        except (OSError, ValueError):
+            _cleanup_checked(paths, occ_id, attempt.id, folder)
+            return "reserved"
         if launched is False or (launched is None and _age_seconds(attempt.reserved_at) > LAUNCH_GRACE_SECONDS):
+            if not _cleanup_checked(paths, occ_id, attempt.id, folder):
+                return "reserved"
             _finish_attempt(paths, occ_id, attempt.id, "exited")
             return _status(paths, occ_id)
     return attempt.status
+
+
+def _cleanup_checked(paths: Paths, occ_id: str, attempt_id: str, folder: Path) -> bool:
+    cleared = _verified_cleanup(folder)
+    journal = inspectorstate.load(paths)
+    found = _current(journal, occ_id, attempt_id)
+    if found is not None and (not cleared or found[0].wait == CLEANUP_WAIT):
+        def set_wait(current: Journal) -> None:
+            current_attempt = _current(current, occ_id, attempt_id)
+            if current_attempt is not None:
+                if not cleared:
+                    current_attempt[0].wait = CLEANUP_WAIT
+                elif current_attempt[0].wait == CLEANUP_WAIT:
+                    current_attempt[0].wait = None
+
+        inspectorstate.update(paths, set_wait)
+    return cleared
 
 
 def _end_leftovers(attempt: Attempt, folder: Path) -> list[int]:
@@ -688,31 +696,86 @@ def stop(project: Project, occ_id: str) -> None:
     stop_paths(project.paths, occ_id)
 
 
-def stop_paths(paths: Paths, occ_id: str) -> None:
+def _stop_supervised(paths: Paths, occ_id: str, attempt: Attempt, folder: Path) -> None:
+    end = time.monotonic() + inspector_supervisor.CLEANUP_GRACE + 1
+    while not _verified_cleanup(folder):
+        try:
+            auth = _record(folder, "supervisor.json")
+        except (OSError, ValueError):
+            break
+        if auth.get("boot_id") != procutil.boot_id() or type(auth.get("start")) is not int \
+                or type(auth.get("pid")) is not int or not procutil.alive(auth["pid"], auth["start"]) \
+                or time.monotonic() >= end:
+            break
+        time.sleep(0.05)
+    if not _cleanup_checked(paths, occ_id, attempt.id, folder):
+        raise OSError(CLEANUP_WAIT)
+    end = time.monotonic() + KILL_GRACE
+    # The worker exits when it observes revocation. Waiting never signals a reused worker PID.
+    while _launched_alive(folder):
+        if time.monotonic() >= end:
+            raise OSError("Inspector worker survived termination")
+        time.sleep(0.05)
+
+
+def stop_paths(paths: Paths, occ_id: str, *, suspend: bool = True) -> None:
     """Stop an attempt before its state is removed (inspector T§2)."""
     occ = inspectorstate.load(paths).occurrences.get(occ_id)
     if occ is None or occ.attempt is None:
         return
     attempt = occ.attempt
-    survivors: list[int] = []
-    if attempt.status == "running" and _identity_alive(attempt) and attempt.pid is not None \
-            and procutil.session_id(attempt.pid) == attempt.pid:
-        survivors = procutil.terminate_session(attempt.pid, set(), grace=KILL_GRACE)
-    elif attempt.status == "reserved":
-        launched = _launch_pid(attempt_dir(paths, occ_id, attempt.id))
-        if launched is not None:
-            survivors = procutil.terminate_session(launched, set(), grace=KILL_GRACE)
-    survivors += _end_leftovers(attempt, attempt_dir(paths, occ_id, attempt.id))
-    if survivors:
-        raise OSError(f"Inspector processes survived termination: {survivors}")
+    folder = attempt_dir(paths, occ_id, attempt.id)
 
     def release(journal: Journal) -> None:
         found = _current(journal, occ_id, attempt.id)
         if found is not None and found[1].status not in FINAL:
-            found[1].status = "reserved"
+            found[1].status = "reserved" if suspend else "timeout"
+            found[1].suspended = suspend
             found[1].pid = found[1].start_ticks = found[1].boot_id = None
-    inspectorstate.update(paths, release)
-    (attempt_dir(paths, occ_id, attempt.id) / "launch.json").unlink(missing_ok=True)
+
+    if not folder.exists():
+        inspectorstate.update(paths, release)
+        return
+    with inspector_supervisor.lock_attempt(folder):
+        try:
+            launch = _record(folder, "launch.json")
+        except (OSError, ValueError):
+            _cleanup_checked(paths, occ_id, attempt.id, folder)
+            raise OSError(CLEANUP_WAIT) from None
+        generation = launch.get("generation")
+        supervised = isinstance(generation, str)
+        if supervised:
+            revoke = _record(folder, "supervisor-stop.json")
+            prior = revoke.get("suspend")
+            if revoke.get("generation") == generation and type(prior) is bool:
+                suspend = prior
+            else:
+                atomic_write_json(folder / "supervisor-stop.json", {"generation": generation, "suspend": suspend})
+        elif (folder / "supervisor.json").exists():
+            _cleanup_checked(paths, occ_id, attempt.id, folder)
+            raise OSError(CLEANUP_WAIT)
+        elif not launch and attempt.status == "reserved":
+            _clear_scratch(folder)
+            inspectorstate.update(paths, release)
+            return
+    if supervised:
+        _stop_supervised(paths, occ_id, attempt, folder)
+    else:
+        survivors: list[int] = []
+        pid = attempt.pid if attempt.status == "running" and _identity_alive(attempt) else _launch_pid(folder)
+        if pid is not None and procutil.session_id(pid) == pid:
+            survivors = procutil.terminate_session(pid, set(), grace=KILL_GRACE)
+        survivors += _end_leftovers(attempt, folder)
+        if survivors:
+            raise OSError(f"Inspector processes survived termination: {survivors}")
+    with inspector_supervisor.lock_attempt(folder):
+        if _record(folder, "launch.json") != launch:
+            return
+        _clear_scratch(folder)
+        inspectorstate.update(paths, release)
+        for name in ("supervisor.json", "supervisor-result.json", "launch.json", "supervisor-stop.json"):
+            (folder / name).unlink(missing_ok=True)
+
 
 
 def read_result(project: Project, occ_id: str, attempt_id: str) -> Optional[dict[str, Any]]:
@@ -726,7 +789,14 @@ def read_result(project: Project, occ_id: str, attempt_id: str) -> Optional[dict
 
 def cleanup(paths: Paths, occ_id: str) -> None:
     """Remove the occurrence's private run files and its pinned revision ref."""
-    shutil.rmtree(inspectorstate.occurrence_dir(paths, occ_id), ignore_errors=True)
+    root = inspectorstate.occurrence_dir(paths, occ_id)
+    if root.is_dir():
+        for folder in root.iterdir():
+            if folder.is_dir() and not folder.is_symlink():
+                if not _verified_cleanup(folder):
+                    raise OSError(CLEANUP_WAIT)
+                _clear_scratch(folder)
+    shutil.rmtree(root, ignore_errors=True)
     ref = inspectorstate.pinned_ref(occ_id)
     if gitutil.rev(paths.repo, ref) is None:
         return

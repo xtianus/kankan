@@ -13,7 +13,7 @@ from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from kankan import adapters, boardconfig, checklists, clock, fastpoll_titles
+from kankan import adapters, boardconfig, checklists, clock, fastpoll_titles, turbo
 from kankan.boardreader import LIVE
 from kankan.config import FileLockTimeout, Paths, atomic_write_json, read_json
 from kankan.errors import KankanError, Status
@@ -23,12 +23,14 @@ if TYPE_CHECKING:
     from kankan.project import Project
 
 COMMANDS = "Commands"  # the checklist's exact name
+TURBO_KEY = ("", "turbo")  # placed first in `Commands`, ahead of every harness item (turbo-mode T§6.1)
 ALWAYS, SHORT, WEEK = "always", "short", "week"  # what a pause lasts for: until unticked, or a window of the usage
 WINDOWS = (ALWAYS, SHORT, WEEK)  # in the order of a harness's items
 RESERVE = "reserve"  # the key of a harness's `reserve` item, which follows its pauses (usage-reserve T§3)
 _RESERVE_ITEM = re.compile(r"reserve (\S+) usage above [0-9]+%")
 _TIME = "%Y-%m-%d %H:%M"
 _ITEM = re.compile(r"pause (\S+)(?: until (week|day|[0-9]+h) reset(?: \((.*)\))?)?")
+_started: set[str] = set()  # project kankan_dir strings that have already run one cycle (turbo-mode T§6.2)
 
 
 # ---------------------------------------------------------------------- the items' names (T§2)
@@ -311,29 +313,63 @@ def _position(items: list[CheckItem], order: list[Wanted], key: Key, harnesses: 
     rank = {entry.key: index for index, entry in enumerate(order)}
     previous: Optional[tuple[int, float]] = None
     for item in items:
-        command = parse(item.name, harnesses)
-        if command is not None and (command.harness, command.window) in before:
-            place = (rank[(command.harness, command.window)], item.pos)
+        item_key: Optional[Key]
+        if turbo.matches_item(item.name):
+            item_key = TURBO_KEY
+        else:
+            command = parse(item.name, harnesses)
+            item_key = (command.harness, command.window) if command is not None else None
+        if item_key is not None and item_key in before:
+            place = (rank[item_key], item.pos)
             previous = place if previous is None else max(previous, place)
     low = previous[1] if previous is not None else 0.0
     following = [item.pos for item in items if previous is None or item.pos > low]
     if not following:
         return low + _STEP if previous is not None else None
-    return (low + min(following)) / 2
+    top = min(following)
+    if previous is None and top <= 0:
+        return top - _STEP
+    return (low + top) / 2
 
 
 def _write(project: Project, card: Card, harnesses: Collection[str], offered: Collection[str], order: list[Wanted],
-           due: set[Key]) -> set[Key]:
+           due: set[Key], turbo_plan: Optional[turbo.ReconcilePlan] = None) -> tuple[set[Key], Optional[str]]:
     """Bring the items of ``card`` to ``order``; unwanted items of a harness that is not ``offered`` are left alone, and
     an unwanted `reserve` item goes also when it is ticked (usage-reserve F§2). Returns the windows of
-    ``due`` whose items have all lost the tick."""
+    ``due`` whose items have all lost the tick and the turbo creation/live-reread confirmation (``ticked``, ``unticked``
+    or None)."""
     writer = _Writer(project, card.id)
     client = project.trello
     items = commands(card, harnesses)
     names = {entry.key: entry.name for entry in order}
     done: set[Key] = set()
+    turbo_result: Optional[str] = None
     unwanted = False
     try:
+        if turbo_plan is not None:
+            failed_unticks: set[str] = set()
+            if turbo_plan.untick_items:
+                for item in turbo_plan.untick_items:
+                    if turbo.in_rate_limit_backoff(project):
+                        failed_unticks.add(item.id)
+                        continue
+                    if not writer.attempt("untick", partial(client.set_check_item, card.id, item.id, False)):
+                        failed_unticks.add(item.id)
+                if not failed_unticks:
+                    turbo.confirm_untick(project, turbo_plan)
+            if (turbo_plan.restore_tick and turbo_plan.matching and not turbo.in_rate_limit_backoff(project)
+                    and not turbo.is_rate_limited(project)):
+                if writer.attempt("tick", partial(client.set_check_item, card.id, turbo_plan.matching[0].id, True)):
+                    turbo.confirm_restore_tick(project)
+            if not turbo.in_rate_limit_backoff(project):
+                for item in turbo_plan.matching:
+                    if (turbo.in_rate_limit_backoff(project)
+                            or (turbo_plan.want_ticked and turbo.is_rate_limited(project))):
+                        break
+                    if item.id in failed_unticks:
+                        continue
+                    if item.name.strip() != turbo_plan.name:
+                        writer.attempt("rename", partial(client.rename_check_item, card.id, item.id, turbo_plan.name))
         for key, group in items.items():
             unticked = True
             for item, _ in group:
@@ -347,44 +383,69 @@ def _write(project: Project, card: Card, harnesses: Collection[str], offered: Co
                     writer.attempt("rename", partial(client.rename_check_item, card.id, item.id, names[key]))
             if key in due and unticked:
                 done.add(key)
-        missing = [entry for entry in order if entry.key not in items]
-        if not missing and not unwanted:
-            return done
-        fresh = project.board.card(card.id, LIVE)
-        if fresh is None or fresh.closed:
-            return done
-        for checklist in (checklist for checklist in fresh.checklists if checklist.name == COMMANDS):
-            for item in checklist.items:
-                command = parse(item.name, harnesses)
-                # a tick given since the snapshot is mirrored by the next cycle
-                if (command is not None and command.harness in offered
-                        and (command.harness, command.window) not in names
-                        and (command.window == RESERVE or not _ticked(item))):
-                    writer.attempt("delete", partial(client.delete_check_item, checklist.id, item.id, card_id=card.id))
-        present = commands(fresh, harnesses)
-        missing = [entry for entry in missing if entry.key not in present]
-        if missing:
-            _create(writer, fresh, harnesses, order, missing)
+        present_keys = set(items)
+        if turbo_plan is not None and (turbo_plan.matching or turbo_plan.rate_limit_backoff):
+            present_keys.add(TURBO_KEY)
+        missing = [entry for entry in order if entry.key not in present_keys]
+        if missing or unwanted:
+            fresh = project.board.card(card.id, LIVE)
+            if fresh is not None and not fresh.closed:
+                for checklist in (checklist for checklist in fresh.checklists if checklist.name == COMMANDS):
+                    for item in checklist.items:
+                        command = parse(item.name, harnesses)
+                        # a tick given since the snapshot is mirrored by the next cycle
+                        if (command is not None and command.harness in offered
+                                and (command.harness, command.window) not in names
+                                and (command.window == RESERVE or not _ticked(item))):
+                            writer.attempt("delete", partial(client.delete_check_item, checklist.id, item.id,
+                                                             card_id=card.id))
+                present = set(commands(fresh, harnesses))
+                fresh_turbo = [item for item in checklists.items(fresh, COMMANDS) if turbo.matches_item(item.name)]
+                if fresh_turbo:
+                    present.add(TURBO_KEY)
+                    if turbo_plan is not None and any(entry.key == TURBO_KEY for entry in missing):
+                        if not turbo_plan.want_ticked and not any(_ticked(item) for item in fresh_turbo):
+                            turbo_result = "unticked"
+                        elif turbo_plan.want_ticked and all(_ticked(item) for item in fresh_turbo):
+                            turbo_result = "ticked"
+                missing = [entry for entry in missing if entry.key not in present]
+                if missing:
+                    if turbo_plan is not None and (turbo.in_rate_limit_backoff(project) or
+                            (turbo_plan.want_ticked and turbo.is_rate_limited(project))):
+                        missing = [entry for entry in missing if entry.key != TURBO_KEY]
+                    created_turbo = _create(writer, fresh, harnesses, order, missing)
+                    if created_turbo is not None:
+                        turbo_result = created_turbo
+                if turbo_plan is not None and turbo_result is not None:
+                    turbo.confirm_create(project, turbo_plan, turbo_result)
+        if turbo_plan is not None and not turbo.in_rate_limit_backoff(project):
+            turbo.post_pending_comments(project, card.id, turbo_plan, writer.attempt)
     except _Stop:
         pass
-    return done
+    return done, turbo_result
 
 
 def _create(writer: _Writer, card: Card, harnesses: Collection[str], order: list[Wanted], missing: list[Wanted]
-            ) -> None:
+            ) -> Optional[str]:
     client = writer.project.trello
     target = min((checklist for checklist in card.checklists if checklist.name == COMMANDS),
                  key=lambda checklist: checklist.pos, default=None)
     if target is None:
         created: list[Checklist] = []
         if not writer.attempt("checklist", lambda: created.append(client.create_checklist(card.id, COMMANDS))):
-            return
+            return None
         target = created[0]
     items = list(target.items)
+    turbo_result: Optional[str] = None
     for entry in missing:
+        if entry.key == TURBO_KEY and (turbo.in_rate_limit_backoff(writer.project)
+                                       or (entry.ticked and turbo.is_rate_limited(writer.project))):
+            continue
         create = partial(client.create_check_item, target.id, entry.name, entry.ticked,
                          _position(items, order, entry.key, harnesses), card_id=card.id)
-        writer.attempt("create", lambda: items.append(create()))
+        if writer.attempt("create", lambda: items.append(create())) and entry.key == TURBO_KEY:
+            turbo_result = "ticked" if entry.ticked else "unticked"
+    return turbo_result
 
 
 def _find(project: Project, cards: Collection[Card]) -> list[Card]:
@@ -410,20 +471,29 @@ def _created(project: Project, list_id: str) -> list[Card]:
 
 
 def run(project: Project, snapshot: Snapshot) -> None:
-    """The step ``global_commands`` of every dispatcher cycle: the ticks of the card become the pauses and the reserves
-    in force, the pauses whose time has come lose their tick, and the items show the resets last read and the limits.
-    Without the card, or with two, the pauses go on as they are and still end at their time (``paused``)."""
+    """The step ``global_commands`` of every dispatcher cycle: the ticks of the card become the pauses, reserves and
+    turbo choice in force, expired pauses and enforced turbo disables lose their tick, and the items show the resets
+    last read, the limits and the live turbo indicator. Without the card, or with two, pauses go on as they are and
+    turbo still tracks activity and config ceiling transitions."""
     from kankan import boardsettings, reserve, usage
+    project_key = str(project.paths.kankan_dir)
+    startup = project_key not in _started
+    _started.add(project_key)
     list_id = project.cfg.lists["kankan"]
     kankan_list = snapshot.lists.get(list_id)
     if kankan_list is None or kankan_list.closed:
+        turbo.tick_without_card(project, snapshot, startup=startup)
         return
+    now = clock.now().timestamp()
     found = open_cards(project, snapshot)
-    if not found:
+    if not found and not turbo.in_rate_limit_backoff(project, now):
         found = _created(project, list_id)
     if len(found) != 1:
+        turbo.tick_without_card(project, snapshot, startup=startup)
         return
     card = found[0]
+    matching = [item for item in checklists.items(card, COMMANDS) if turbo.matches_item(item.name)]
+    turbo_plan = turbo.reconcile(project, snapshot, card, matching, startup=startup)
     now = clock.now().timestamp()
     available = boardsettings.adapters_for(project)
     offered = list(available)
@@ -443,8 +513,9 @@ def run(project: Project, snapshot: Snapshot) -> None:
     follow(pauses, resets, now)
     reserves = mirror_reserves(reserved_before, items, offered, limits)
     _save(project, before, pauses, reserved_before, reserves)
-    order = wanted(harnesses, offered, pauses, resets, now, limits, reserves)
-    done = _write(project, card, harnesses, offered, order, due)
+    order = [Wanted(TURBO_KEY, turbo_plan.name, turbo_plan.want_ticked),
+             *wanted(harnesses, offered, pauses, resets, now, limits, reserves)]
+    done, _ = _write(project, card, harnesses, offered, order, due, turbo_plan)
     if done:
         before = load(project.paths)
         for harness, window in done:

@@ -1,15 +1,17 @@
 """Normalization (workflow functional §5.1, technical §6; WF§15 tests 35–38, 44, 46), and normalizing a card again
 (renormalize F§6 tests 1–9, T§6)."""
+import json
 import re
+from pathlib import Path
 
 import pytest
 
 from kankan.config import read_json
 from kankan.refstore import card_ref
-from kankan import boardsettings, checklists, dispatcher, normalize
+from kankan import adapters, boardsettings, checklists, dispatcher, normalize
 from kankan.cards import Record
 from kankan.config import save_config
-from tests.helpers import bind_project, write_settings
+from tests.helpers import bind_project, enable_devin, write_settings
 
 NORMALIZED = normalize.NORMALIZED
 CLAUDE = "claude-opus55-medium"
@@ -75,7 +77,7 @@ def test_normalization_steps_and_stays(project, fake, add):
     assert workflow["skip review phase"] and not workflow["skip analysis phase"]
     assert workflow["skip partner in implementation"]  # strong-weak F§3: its workflow default
     assert not workflow["skip partner in review"] and not workflow["skip partner in integration"]  # partner-tests F§3.1
-    assert "do not use claude for analysis" in workflow and not any("codex" in item for item in workflow)
+    assert "do not use claude for analysis" in workflow and "do not use codex for analysis" in workflow
     assert (member["id"] in card["idMembers"]) is add
     normalized = [c for c in fake.card_comments(raw["id"]) if "this card is normalized" in c]
     assert len(normalized) == 1
@@ -231,11 +233,15 @@ def test_hold_removed_routes_without_requiring_items(project, fake):
     assert ordered(fake, project.cfg.lists["analysis"])[-1] == plain["id"]  # the bottom
     impl = project.cfg.lists["impl"]
     assert ordered(fake, impl)[-2:] in ([skip["id"], question["id"]], [question["id"], skip["id"]])
-    assert items(fake, question["id"], checklists.USER_COMMANDS) == {checklists.QUESTION_DONE: False}
+    taken = {assignment.card for assignment in report.assignments}
+    assert len(taken & {skip["id"], question["id"]}) == 1  # one implementer: the other card waits with `Force start`
+    offer = {raw["id"]: {} if raw["id"] in taken else {checklists.FORCE_START: False} for raw in (skip, question)}
+    assert items(fake, question["id"], checklists.USER_COMMANDS) == {
+        checklists.QUESTION_DONE: False, **offer[question["id"]]}
     question_checklists = [c for c in fake.state["checklists"].values() if c["idCard"] == question["id"]]
     assert [c["name"] for c in sorted(question_checklists, key=lambda c: c["pos"])] == [
         checklists.USER_COMMANDS, checklists.WORKFLOW]
-    assert items(fake, skip["id"], checklists.USER_COMMANDS) == {}
+    assert items(fake, skip["id"], checklists.USER_COMMANDS) == offer[skip["id"]]
     # routing creates no record: the only one is the analyst's assignment in the same cycle's dispatch
     assert Record.from_blob(project.refs.read(card_ref(plain["id"])).meta).held == "assigned"
 
@@ -312,33 +318,112 @@ def agent_items(fake, card_id):
             if item["name"].startswith(("only use ", "do not use "))]
 
 
-def test_agent_items_follow_the_serving_harnesses(project, fake):
-    """harness-items F§5 tests 1 and 2, harness-enable F§7 and F§11 test 15: a newly normalized card is offered one
-    item per harness serving each phase at that moment, and none of a disabled harness."""
+def test_agent_items_include_known_harnesses_in_every_phase(project, fake):
+    """Every known harness is offered in each phase regardless of phase settings."""
     from tests.test_choose_type import write_card_values
     codex = "codex-gpt61sol-high"
     norm = project.cfg.lists["normalization"]
+    expected = [(f"do not use {name} for {phase}", False)
+                for phase in ("analysis", "implementation", "review") for name in ("claude", "codex")]
 
-    def normalized(values):
-        for phase in ("analysis", "impl", "review"):
-            write_card_values(project, phase, values[phase])
-        raw = fake.add_card(norm, "Task", desc="")
-        run(project)
-        return agent_items(fake, raw["id"])
+    for phase, values in {
+        "analysis": {"claude": None, "codex": codex},
+        "impl": {"claude": None, "codex": codex},
+        "review": {"claude": CLAUDE, "codex": codex},
+    }.items():
+        write_card_values(project, phase, values)
+    raw = fake.add_card(norm, "Mixed", desc="")
+    run(project)
+    assert agent_items(fake, raw["id"]) == expected
 
-    def unticked(*pairs):
-        return [(f"do not use {who} for {phase}", False) for who, phase in pairs]
+    write_card_values(project, "review", {"claude": None, "codex": None})
+    raw = fake.add_card(norm, "Disabled", desc="")
+    run(project)
+    assert agent_items(fake, raw["id"]) == expected
 
-    both = {"claude": CLAUDE, "codex": codex}
-    assert normalized({phase: both for phase in ("analysis", "impl", "review")}) == unticked(
-        ("claude", "analysis"), ("codex", "analysis"), ("claude", "implementation"), ("codex", "implementation"),
-        ("claude", "review"), ("codex", "review"))
-    claude = {"claude": CLAUDE}
-    assert normalized({"analysis": claude, "impl": claude, "review": both}) == unticked(
-        ("claude", "analysis"), ("claude", "implementation"), ("claude", "review"), ("codex", "review"))
-    only_codex = {"claude": None, "codex": codex}
-    assert normalized({phase: only_codex for phase in ("analysis", "impl", "review")}) == unticked(
-        ("codex", "analysis"), ("codex", "implementation"), ("codex", "review"))
+
+def test_offered_items_canonical_order_with_restored_shipped_adapter(project):
+
+    home = Path.home()
+    user_file = home / ".config" / "kankan" / "agents.json"
+    existing = json.loads(user_file.read_text()) if user_file.exists() else {}
+    existing["claude"] = None
+    user_file.parent.mkdir(parents=True, exist_ok=True)
+    user_file.write_text(json.dumps(existing))
+    tune = project.main_checkout / "kankan.tune"
+    tune.mkdir(exist_ok=True)
+    (tune / "agents.json").write_text(json.dumps({"custom": {}, "claude": adapters._shipped()["claude"]}))
+    assert normalize.offered_items(project) == [
+        f"do not use {name} for {phase}"
+        for phase in ("analysis", "implementation", "review")
+        for name in ("claude", "codex", "custom")
+    ]
+
+
+def test_new_adapter_is_added_on_next_normalization_stay(project, fake):
+    card_id = normalized_card(project, fake)
+    tick_box(fake, card_id, "do not use claude for review")
+    before = agent_items(fake, card_id)
+    tune = project.main_checkout / "kankan.tune"
+    tune.mkdir(exist_ok=True)
+    (tune / "agents.json").write_text(json.dumps({"custom": adapters._shipped()["claude"]}))
+    run(project)
+    assert agent_items(fake, card_id) == before
+    move_away(project, fake, card_id)
+    move_back(project, fake, card_id)
+    assert agent_items(fake, card_id) == before + [
+        (f"do not use custom for {phase}", False)
+        for phase in ("analysis", "implementation", "review")
+    ]
+
+
+@pytest.mark.parametrize("untick", [False, True])
+def test_generated_review_exclusion_controls_assignment(project, fake, untick):
+    from tests.test_choose_type import CODEX, write_card_values
+    from tests.test_dispatcher_cycle import record_of, release
+
+    project.cfg.agents["phases"]["review"].append({"type": CODEX, "max": 1})
+    save_config(project.paths, project.cfg)
+    write_card_values(project, "review", {"claude": None, "codex": CODEX})
+    card_id = normalized_card(project, fake)
+    tick_box(fake, card_id, "do not use claude for review")
+    busy = fake.add_card(project.cfg.lists["review"], "Busy", desc="Specification")
+    tick = project.trello.card(busy["id"])
+    checklists.ensure_items(project.board, tick, checklists.WORKFLOW, [("do not use claude for review", True)])
+    write_card_values(project, "review", {"claude": CLAUDE, "codex": CODEX})
+    run(project)
+    assert record_of(project, busy["id"]).holder_type == CODEX
+    fake.user_move(card_id, project.cfg.lists["review"])
+    fake.user_label(card_id, project.cfg.labels["hold"], add=False)
+    run(project)
+    assert record_of(project, card_id) is None
+    if untick:
+        tick_box(fake, card_id, "do not use claude for review", False)
+    else:
+        release(project, fake, busy)
+        run(project)  # The released instance is removed before another card can be assigned.
+    run(project)
+    assert record_of(project, card_id).holder_type == (CLAUDE if untick else CODEX)
+
+
+def test_missing_settings_and_optional_harness_inventory(project, fake, agent_path):
+
+    review = fake.add_card(project.cfg.lists["kankan"], "Review Agents")
+    card_id = normalized_card(project, fake)
+    assert ("do not use claude for review", False) in agent_items(fake, card_id)
+    assert not any("devin" in name for name, _ in agent_items(fake, card_id))
+    checklist = project.trello.create_checklist(review["id"], "claude")
+    project.trello.create_check_item(checklist.id, "claude enabled", True, card_id=review["id"])
+    incomplete = normalized_card(project, fake, "Incomplete")
+    assert ("do not use claude for review", False) in agent_items(fake, incomplete)
+    fake.state["cards"][review["id"]]["closed"] = True
+    absent = normalized_card(project, fake, "Absent settings")
+    assert ("do not use claude for review", False) in agent_items(fake, absent)
+    enable_devin(agent_path)
+    offered = normalize.offered_items(project)
+    assert offered == [f"do not use {name} for {phase}"
+                       for phase in ("analysis", "implementation", "review")
+                       for name in ("claude", "codex", "devin")]
 
 
 def test_normalizing_again_keeps_the_items_naming_a_type(project, fake):
@@ -366,7 +451,7 @@ def test_normalizing_adds_exclusions_beside_the_only_use_items(project, fake):
     run(project)
     assert card_of(fake, raw["id"])["name"] == NORMALIZED + "Task"
     assert agent_items(fake, raw["id"]) == earlier + [
-        (f"do not use claude for {phase}", False) for phase in ("analysis", "implementation", "review")]
+        (name, False) for name in normalize.offered_items(project)]
 
 
 # ------------------------------------------------------------------ normalizing a card again (renormalize F§6)
@@ -497,23 +582,18 @@ def test_card_coming_back_from_anywhere_is_normalized_with_a_new_comment(project
     assert comment_count(fake, card_id) == 2
 
 
-def test_returning_card_gets_the_boxes_of_a_harness_enabled_meanwhile(project, fake):
-    """Renormalize F§6 test 5: a harness enabled between two stays adds its `do not use` boxes unticked; the boxes of
-    the first keep their ticks."""
-    from tests.test_choose_type import write_card_values
-    phases = ("analysis", "impl", "review")
-    for phase in phases:
-        write_card_values(project, phase, {"claude": CLAUDE})
+def test_returning_legacy_card_gets_missing_exclusions(project, fake):
+    """A later stay appends missing exclusions and preserves existing items and ticks."""
     card_id = normalized_card(project, fake)
     tick_box(fake, card_id, "do not use claude for review")
-    before = workflow_items(fake, card_id)
-    assert not any("codex" in name for name in before)
+    missing = [f"do not use codex for {phase}" for phase in ("analysis", "implementation", "review")]
+    delete_boxes(fake, card_id, *missing)
+    before = agent_items(fake, card_id)
+    run(project)
+    assert agent_items(fake, card_id) == before
     move_away(project, fake, card_id)
-    for phase in phases:
-        write_card_values(project, phase, {"claude": CLAUDE, "codex": "codex-gpt61sol-high"})
     move_back(project, fake, card_id)
-    assert workflow_items(fake, card_id) == {**before, **{f"do not use codex for {phase}": False
-                                                         for phase in ("analysis", "implementation", "review")}}
+    assert agent_items(fake, card_id) == before + [(name, False) for name in missing]
 
 
 def test_copy_of_a_normalized_card_is_normalized_and_keeps_its_ticks(project, fake):
@@ -649,3 +729,21 @@ def test_stays_end_while_the_list_is_archived(project, fake):
     move_back(project, fake, moved)
     assert has_hold(project, fake, moved) and card_of(fake, moved)["idList"] == norm
     assert (comment_count(fake, moved), comment_count(fake, waiting)) == (2, 1)
+
+
+@pytest.mark.parametrize("gemini_only", [False, True])
+def test_normalized_card_offers_antigravity_group_exclusions(project, fake, agent_path, gemini_only):
+    from tests.helpers import enable_agy
+
+    catalog = "tests/fixtures/models/agy-gemini-models.tsv" if gemini_only else "tests/fixtures/models/agy-models.tsv"
+    enable_agy(agent_path, catalog=catalog)
+    card_id = normalized_card(project, fake)
+    offered = agent_items(fake, card_id)
+    for phase in ("analysis", "implementation", "review"):
+        agy = (f"do not use agy for {phase}", False)
+        third = (f"do not use agy3p for {phase}", False)
+        assert agy in offered
+        if gemini_only:
+            assert third not in offered
+        else:
+            assert offered.index(third) == offered.index(agy) + 1

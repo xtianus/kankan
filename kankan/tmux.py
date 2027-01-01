@@ -6,7 +6,7 @@ import re
 import subprocess
 import sys
 import uuid
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Sequence
 
 from kankan import clock
 from kankan.errors import KankanError, Status
@@ -163,6 +163,53 @@ class Tmux:
         proc = self.run(["display-message", "-p", "-t", f"={session}:", "#{session_activity}"], check=False)
         value = proc.stdout.strip()
         return float(value) if proc.returncode == 0 and value.isdigit() else None
+
+    def watchers(self, pane: str) -> Optional[tuple[int, int]]:
+        """The clients that show ``pane``'s session or window, and the session's last activity (whole epoch seconds,
+        kept after they detach; ``send-keys`` and ``paste-buffer`` do not change it). None when tmux does not tell."""
+        proc = self.run(["display-message", "-p", "-t", pane,
+                         "#{session_attached} #{window_active_clients} #{session_activity}"], check=False)
+        values = proc.stdout.split()
+        if proc.returncode != 0 or len(values) != 3 or not all(value.isdigit() for value in values):
+            return None
+        return max(int(values[0]), int(values[1])), int(values[2])
+
+    def guarded_input(self, pane: str, *, checks: Sequence[tuple[str, int]], activity: int,
+                      cursor: Optional[tuple[int, int]] = None, text: Optional[str] = None,
+                      key: Optional[str] = None) -> str:
+        """Paste ``text`` or send ``key``, in the tmux command that checks the pane (agy-quota-resume T§3): alive and
+        in its normal mode, no client on it, the session's activity still ``activity``, the first visible row matching
+        each regular expression of ``checks`` at its 1-based row (0: no row matches), the cursor at ``cursor``. The
+        expressions are fixed texts without ``,``, ``}`` and ``#``. ``sent``, ``withheld`` when a check fails or the
+        text could not be loaded, or ``uncertain`` when tmux failed after the command was given."""
+        if (text is None) == (key is None) or (key or "").lower() in FORBIDDEN_KEYS:
+            raise KankanError(Status.INTERNAL_ERROR, "a guarded input is one text or one permitted key")
+        conditions = ["#{==:#{pane_dead},0}", "#{==:#{pane_in_mode},0}", "#{==:#{session_attached},0}",
+                      "#{==:#{window_active_clients},0}", "#{==:#{session_activity}," + str(activity) + "}"]
+        if cursor is not None:
+            conditions.append("#{==:#{cursor_x} #{cursor_y}," + f"{cursor[0]} {cursor[1]}" + "}")
+        for pattern, row in checks:
+            if re.search(r"[,}#]", pattern):
+                raise KankanError(Status.INTERNAL_ERROR, f"a guard pattern tmux cannot read: {pattern}")
+            conditions.append("#{==:#{C/r:" + pattern + "}," + str(row) + "}")
+        guard = conditions[0]
+        for condition in conditions[1:]:
+            guard = "#{&&:" + guard + "," + condition + "}"
+        buffer = f"kankan-{uuid.uuid4().hex}"
+        if text is not None:
+            if self.run(["load-buffer", "-b", buffer, "-"], input=text, check=False).returncode != 0:
+                return "withheld"
+            command = f"paste-buffer -d -p -b {buffer} -t {pane}"
+        else:
+            command = f"send-keys -t {pane} {key}"
+        try:
+            proc = self.run(["if-shell", "-F", "-t", pane, guard, f"{command} ; display-message -p sent",
+                             "display-message -p withheld"], check=False)
+        finally:
+            if text is not None:
+                self.run(["delete-buffer", "-b", buffer], check=False)
+        answer = proc.stdout.strip()
+        return answer if proc.returncode == 0 and answer in ("sent", "withheld") else "uncertain"
 
     def buffers(self) -> List[str]:
         proc = self.run(["list-buffers", "-F", "#{buffer_name}"], check=False)

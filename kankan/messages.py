@@ -242,8 +242,13 @@ TUNE_DESCRIPTIONS = {
     "poll_seconds": "Seconds between polls of the board for new cards.",
     "wait_poll_seconds": "Seconds between polls of the cards that agents hold and of the replies to waiting agents.",
     "settings_poll_seconds": "Seconds between polls of the setting cards.",
-    "fast_poll_seconds": "Seconds between checks of a setting or control card while its fast-poll window is open.",
-    "fast_window_seconds": "Seconds after kankan noticed the last activity at which a fast-poll window closes; 0 turns the window off.",
+    "fast_poll_seconds": "Seconds between checks of a card of kankan's active lists, setting and control cards included, while its fast-poll window is open.",
+    "fast_window_seconds": ("Seconds after the last activity kankan noticed on a card, or the last time the Power-Up "
+                            "reported it open, at which its fast-poll window closes; 0 turns the window off."),
+    "fast_poll_power_up_id": ("ID of the kankan Trello Power-Up whose report of open cards opens fast-poll windows; "
+                              "`off` ignores it; empty: kankan looks for it among the board's enabled Power-Ups."),
+    "turbo_mode": "Allow turbo mode on this board, reducing the four board polling intervals to one third (rounded down, minimum 1 second) while active; `no` turns turbo mode off even on an existing board.",
+    "turbo_idle_minutes": "Minutes of user inactivity on the board after which turbo mode pauses; 0 turns inactivity pausing off.",
     "trello_timeout": "Seconds before a request to Trello times out (decimal).",
     "alert_min_interval_minutes": "Minutes between two alerts of the same kind; 0 posts every occurrence.",
     "attachment_max_bytes": "Largest attachment kankan downloads for an agent, in bytes; a larger file is not downloaded.",
@@ -419,6 +424,7 @@ TYPE_UNKNOWN_HARNESS = "`{text}`: unknown harness `{harness}` (known: {known})"
 TYPE_UNKNOWN_FAMILY = "`{text}`: {harness} offers no model family `{family}` (families: {families})"
 TYPE_NO_VERSION = "`{text}` names no model version: write the version digits after `{family}`, for example `{names}`"
 TYPE_UNKNOWN_MODEL = "`{text}`: {harness} offers no model `{model}` (offered in this family: {names})"
+TYPE_MOVED = "`{text}`: this model is offered by the {harness} harness now: use `{new}`"
 TYPE_UNKNOWN_EFFORT = "`{text}`: {harness} {display} does not support the effort `{effort}` (supported: {efforts})"
 
 # ---------------------------------------------------------------------- integration branches and their labels
@@ -546,6 +552,8 @@ SETTINGS_NO_TYPE = "no agent type"  # and a phase card whose harnesses all have 
 SETTINGS_PHASE_EMPTY = "no harness serves this phase now: its cards wait until one is enabled"
 SETTINGS_NOT_INSTALLED = ("kankan: `{type}` cannot run: the program `{program}` is not installed on the machine that runs "
                           "kankan; install it or untick `{harness} enabled`")
+SETTINGS_NO_MODELS = ("kankan: `{type}` cannot run: Antigravity offers no Claude or GPT model to this account; untick "
+                      "`{harness} enabled` or wait until it does")
 SETTINGS_UNKNOWN = "kankan: unknown setting `{name}`"
 SETTINGS_DUPLICATE = "kankan: duplicate card `{name}`: keep one open card of that name in the `kankan` list"
 SETTINGS_UNKNOWN_CHECKLIST = "unknown checklist `{name}`"
@@ -582,6 +590,8 @@ MODEL_CHECK_LIMIT_ALERT = ("{reason}. The model check of {harness} met this limi
 MODEL_CHECK_LOGGED_OUT = "a model check found the harness logged out"
 SETTINGS_RETICKED = "kankan: {harness}: `{withdrawn}` is no longer offered; ticked `{target}`, the value in force"
 SETTINGS_RETICKED_SEED = "kankan: {harness}: `{withdrawn}` is no longer offered; ticked the seed `{target}`"
+SETTINGS_MOVED = ("kankan: {harness}: `{withdrawn}` is now `{new}`; to use it, tick `{other} enabled` and choose it on "
+                  "the `{other}` checklist")
 SETTINGS_TREE_CONVERTED = ("kankan: {harness}: several items were ticked; the list became a choice tree showing "
                            "{target}, the value in force")
 SETTINGS_LIST_UNAVAILABLE = "the `kankan` list is missing or archived: run `kankan doctor`"
@@ -660,8 +670,14 @@ ALERTS_CARD_OUTDATED = "Alerts card outdated"
 
 # ---------------------------------------------------------------------- the `Global Commands` card (global-pause F§2)
 
-GLOBAL_DESC = ("Tick an item of the `Commands` checklist to give a command to kankan. It takes effect within about half "
-               "a minute, while kankan is running.\n\n"
+GLOBAL_DESC = ("Tick an item of the `Commands` checklist to give a command to kankan. It takes effect within one "
+               "polling cycle, while kankan is running.\n\n"
+               "`Enable turbo mode 🟢` / `Enable turbo mode 🔴`: reduces the board polling intervals to one third "
+               "(rounded down, minimum 1 second) while active. `🟢` means turbo mode is currently active; `🔴` means "
+               "it is off or paused for inactivity. While ticked, it pauses automatically after user inactivity on the "
+               "board (`turbo_idle_minutes`) and resumes on the next user interaction. If Trello returns a rate limit "
+               "(HTTP 429), kankan disables turbo mode automatically, unticks the item, and posts a comment here with "
+               "the reason.\n\n"
                "`pause <harness>`: the harness takes no new card and is not used for team reviews, partners or "
                "inspections, until you remove the tick. Work already started goes on to its end.\n\n"
                "`pause <harness> until … reset`: the same, but kankan removes the tick at the time shown, when that "
@@ -687,6 +703,19 @@ STATUS_RESERVE = "Usage reserve: {harnesses}"
 STATUS_RESERVE_ITEM = "{harness} above {limit}%"
 STATUS_RESERVE_HOLDS = "{harness} above {limit}% (in force)"
 STATUS_RESERVE_UNTIL = "{harness} above {limit}% (in force until {until})"
+# turbo-mode F§5, F§7, T§6.3, T§7: comments on `Global Commands` and the line of `kankan status`
+TURBO_RATE_LIMIT_COMMENT = (
+    "kankan: turbo mode was automatically disabled because Trello returned a rate limit (HTTP 429) on "
+    "`{method} {path}` at {at}{retry_after_note}. Turbo mode stays off until you tick `Enable turbo mode` again. "
+    "If this happens often, leave it off or set `turbo_mode=no` in `kankan.tune/config.local.properties`.")
+TURBO_RATE_LIMIT_RETRY_AFTER = " (Trello requested waiting {seconds} s via `Retry-After`)"
+TURBO_CEILING_COMMENT = "kankan: `Enable turbo mode` was unticked because `turbo_mode=no` is set in `{file}`."
+STATUS_TURBO_ON = "Turbo: on"
+STATUS_TURBO_ON_IDLE = "Turbo: on (pauses in {remaining}m if idle)"
+STATUS_TURBO_PAUSED = "Turbo: paused (idle for {elapsed}m)"
+STATUS_TURBO_OFF_RATE_LIMIT = "Turbo: off (disabled by Trello rate limit at {at})"
+STATUS_TURBO_OFF = "Turbo: off"
+STATUS_TURBO_OFF_CONFIG = "Turbo: off (disabled by turbo_mode=no in {file})"
 
 
 def local_time(when: float) -> str:
@@ -704,6 +733,7 @@ RESERVED_UNTIL = "usage reserved above {limit}% until {until}"
 RESERVE_COMMENT = ("kankan: no agent can take this card now, because part of the usage allowance is reserved:\n{lines}\n\n"
                    "To let a harness use its reserve, untick its `reserve …` item on {card}, or change `usage_limits` in "
                    "`{file}`.")
+RESERVE_COMMENT_FORCE = " To start only this card, tick `Force start` in its `User Commands`."
 RESERVE_COMMENT_LINE = "- `{harness}`: reserved above {limit}%, {windows}"
 RESERVE_COMMENT_UNTIL = "; takes new cards again from {until}"
 RESERVE_COMMENT_WINDOW = "{name} {used}% used"
@@ -792,6 +822,45 @@ SECTIONS_INVALID = ("kankan: this card is not started: {problems} (valid targets
 # workflow functional §5.1: normalization
 NORMALIZED = ("kankan: this card is normalized. Tick or untick the items you want in the `Workflow` checklist, then "
               "remove the `HOLD` label to send the card on.")
+
+# normalization-reset F§1–§3, T§3–§4
+NORMALIZATION_RESET_ITEM = "Reset card"
+NORMALIZATION_RESET_OFFER = (
+    f"kankan: To start over, tick `{NORMALIZATION_RESET_ITEM}` in `User Commands` while `HOLD` is on. Keep `HOLD` on "
+    "until the card shows the fresh normalization comment. Reset permanently deletes all comments, kankan attachments "
+    "and this card's branches, removes its kankan labels, and restores the checkboxes to their defaults. To keep the "
+    f"comments, attachments, branches and ticks, leave `{NORMALIZATION_RESET_ITEM}` unticked and remove `HOLD`."
+)
+NORMALIZATION_RESET_RESTORE_LABEL = (
+    "To keep the existing branch, restore the removed label {label} while `HOLD` is on."
+)
+NORMALIZATION_RESET_RESTORE_LABELS = (
+    "To keep the existing branch, restore the removed integration labels {labels} while `HOLD` is on."
+)
+NORMALIZATION_RESET_AMBIGUOUS = (
+    f"kankan: `{NORMALIZATION_RESET_ITEM}` was not run because the card was unheld or moved before kankan could "
+    "confirm whether the tick happened while `HOLD` was on in `Normalization`. Existing comments, attachments, "
+    f"branches and ticks were preserved, and the `{NORMALIZATION_RESET_ITEM}` item was removed. To start over, "
+    f"return the card to `Normalization` and leave `HOLD` on after ticking `{NORMALIZATION_RESET_ITEM}` until the "
+    "fresh normalization comment appears."
+)
+NORMALIZATION_RESET_OBSTACLE = (
+    "kankan: Reset could not finish yet; the card stays on `HOLD` until this is resolved: {details}"
+)
+NORMALIZATION_RESET_COMMENT_REFUSED = (
+    "Cannot delete comment {comment} by {author}: Trello refused deletion; ask its author to remove it."
+)
+NORMALIZATION_RESET_REMOTE_UNKNOWN = (
+    "Cannot confirm kankan published remote branch `{ref}` on `{remote}` at `{tip}`: remove it or confirm ownership "
+    "for this card before reset can continue."
+)
+NORMALIZATION_RESET_REF_CHANGED = (
+    "Branch `{ref}` moved from `{expected}` to `{found}` while reset was running; inspect it before reset can "
+    "continue."
+)
+NORMALIZATION_RESET_CARD_UNAVAILABLE = (
+    "The card is inaccessible or moved to another board; return it to this board to resume reset."
+)
 
 # workflow technical §7.5, §11: the dispatcher's work on unheld cards
 UNHELD_RECORD_CHANGED = "the record of card {card} changed meanwhile; the next cycle reads it again"
@@ -1081,6 +1150,11 @@ VERIFY_CANNOT = "cannot verify: {problems}"
 VERIFY_CHANGED = "the worktree changed while the tests ran; the result is not recorded: {problems}"
 VERIFY_TIMED_OUT = "timed out after {seconds} s"
 VERIFY_EXIT = "exit code {code}"
+VERIFY_CANNOT_RUN = ("the test command could not run (exit code {code}: a program is missing or cannot be executed); this is "
+                     "not counted as a test failure and the card is still yours. Read the output, prepare the worktree as "
+                     "the project's instructions say, without changing tracked files, and run the same `kankan verify` "
+                     "again. When the card's own change is the cause, use `kankan tests-failed --file <summary>`; when the "
+                     "test command is wrong or the worktree cannot be prepared, use `kankan fail \"<reason>\"`")
 VERIFY_SUMMARY = "`kankan verify` ran the test command: {reason}.\n\n```\n{tail}\n```"
 VERIFY_FAILED = ("the tests failed ({reason}): the card went back to {stage}; stop here, without `kankan tests-failed` "
                  "or `kankan done`")
@@ -1306,13 +1380,43 @@ PARTNER_CONTEXT_REVIEWS = "## Review reports"
 PARTNER_CONTEXT_ATTACHMENTS = "## Attachments"
 PARTNER_CONTEXT_COMMENTS = "## Comments, oldest first"
 PARTNER_CONTEXT_NONE = "(none)"
-TEAMREVIEW_PREAMBLE = (
+_TEAMREVIEW_RULES = (
     "You are working in a disposable copy of the repository. Do not change the repository: "
     "no file edits, commits, pushes, branch or configuration changes, and no kankan commands. "
     "You may run the tests the request asks for. Give your findings within {budget} minute(s) of starting, even if the review is incomplete. "
     "You will be stopped at the {minutes}-minute time limit; an answer not given by then is lost. "
     "Read the files the request names rather than exploring the whole repository.\n\n"
 )
+TEAMREVIEW_PREAMBLE = _TEAMREVIEW_RULES
+TEAMREVIEW_PROMPT_ID = "(kankan request: {folder})"  # card-cost T§5.1: finds a Devin session without an export
+TEAMREVIEW_CHECK_PREAMBLE = (  # teamreview-loop T§5
+    "This continues your own earlier review in this conversation. The copy of the repository has been replaced by the "
+    "current state of the change: files you read before may differ, so read them again before you judge.\n\n"
+) + _TEAMREVIEW_RULES
+TEAMREVIEW_LIMIT = "team review round {round} refused: this card has at most {rounds} round(s) of team review"
+TEAMREVIEW_LOOP_OPTIONS = "`--round`, `--fixes` and `--check` are for the implementation phase"
+TEAMREVIEW_ROUND_ORDER = "team review round {round} cannot run now: the next one is round {next}"
+TEAMREVIEW_FILE_ROUND = "`--file` is for round 1: the new look of a later round reuses its request"
+TEAMREVIEW_CHECK_ROUND = "`--check` is for rounds 2 and 3"
+TEAMREVIEW_FIXES_USAGE = ("`--fixes` needs `--file` and a card that came back from a review or a test failure")
+TEAMREVIEW_CHECK_USAGE = "`--check` takes <conversation>=<prompt>: {value}"
+TEAMREVIEW_CHECK_UNKNOWN = "conversation {conversation} had no request in round {round}"
+TEAMREVIEW_CHECK_TWICE = "conversation {conversation} is given twice"
+TEAMREVIEW_RECORD_FAILED = "cannot write the team review requests: {error}"
+TEAMREVIEW_STILL_RUNNING = ("teammates of an earlier round cannot be ended (processes {pids}): "
+                            "end them, then run the round again")
+TEAMREVIEW_NOT_SELECTED = "no longer selected with the same model and effort"
+TEAMREVIEW_NOT_CONTINUABLE = "{harness}: configured without continuing"
+TEAMREVIEW_NOT_KEPT = "conversation not kept"
+TEAMREVIEW_NOT_ANSWERED = "it gave no answer"
+TEAMREVIEW_DISCARDED = "it already received a request of the round that is repeated"
+TEAMREVIEW_ROUND_TEXT = "round {round} of at most {rounds}"
+TEAMREVIEW_REQUEST_TEXT = "conversation {conversation} ({role}): {command}"
+TEAMREVIEW_NOT_CONTINUED_TEXT = "conversation {conversation} ({type}) not continued: {reason}"
+TEAMREVIEW_ROUND_HELP = "the round of the team review loop, 1 by default (implementation only)"
+TEAMREVIEW_FILE_HELP = "the request; in the loop, that of every new look"
+TEAMREVIEW_FIXES_HELP = "the request that checks the fixes of a card that came back (implementation only)"
+TEAMREVIEW_CHECK_HELP = "the request that continues a conversation of the previous round; can be repeated"
 TEAMREVIEW_PROMPT_UNREADABLE = "cannot read team review prompt {path}: {error}"
 TEAMREVIEW_NEEDS_PROMPT = "`{type}`: full-access team review command needs `--file`"
 TEAMREVIEW_READY = "team review in {cwd}, with {seconds} seconds per teammate"
@@ -1606,6 +1710,18 @@ STATUS_CHANNEL_LAST = "(status: {status} {age}s ago)"
 STATUS_GAVE_UP = "(given up: `kankan up` starts it again)"
 STATUS_STOP_REQUESTED = "(stop requested)"
 STATUS_BLOCKED = "      blocked: {kind} since {since}"
+STATUS_QUOTA_RECOVERY = "      quota: resumes by itself after {reset}"
+STATUS_QUOTA_WAITING = "      quota: {reason}"
+# agy-quota-resume F§2: what the recovery of a stalled Antigravity instance waits for
+QUOTA_RECOVERY_REASONS = {
+    "attached": "resumes by itself once every user detached from its terminal",
+    "draft": "resumes by itself once the text in its composer is sent or cleared",
+    "suspension": "the card was put on `HOLD` or moved, continue it in its terminal to suspend it",
+    "unknown_reset": "the reset time is unknown, resume it in its terminal or reassign the card when offered",
+    "screen": "its screen is not recognized, resume it in its terminal or reassign the card when offered",
+    "menu": "the quota menu did not react as expected, close it in its terminal with `Not now`",
+    "delivery": "it is uncertain whether `resume` was received, continue it in its terminal",
+}
 STATUS_DEPENDENCY_DETAIL = "      {short}  {title}  {detail}"
 STATUS_DEPENDENCY_ELSEWHERE = ("      dependency {dependency} was integrated into {branch}, not yet into {target}: merge "
                                "it with a merge request when this card needs its work")
@@ -2145,6 +2261,7 @@ TOO_MANY_ARCHIVED_CARDS = ("the board has too many archived cards to inventory s
 # ---------------------------------------------------------------- the devin harness (devin-harness T§11)
 HARNESS_NOT_INSTALLED = "the {harness} harness is not installed"
 DEVIN_CATALOG_UNREAD = "{harness}'s catalog has not been read yet"
+HARNESS_NO_MODELS = "the {harness} harness is not available: Antigravity offers no Claude or GPT model to this account"
 TYPE_NAMES_HINT = "run `kankan adapter models {harness}` to list them"
 DEVIN_CATALOG_STALE = ("{harness}: the catalog was last read {age} ago; kankan keeps that reading and retries (check that "
                        "`{harness}` is logged in)")
@@ -2410,3 +2527,29 @@ End your answer with one JSON object and nothing after it, with these keys: "tes
 
 {"test_command": <string or null>, "prepare_command": <string or null>, "where": <string>}
 """
+
+# card-cost F§3–§5: the tokens a card used
+COST_FILE = "card-cost.md"
+COST_HELP = "show the tokens used by a card, by phase and by model"
+COST_COLUMNS = ("Input", "Cache writes", "Cache reads", "Output")
+COST_NOT_REPORTED = "–"
+COST_PHASE, COST_MODEL = "Phase", "Model"
+COST_ROWS = {"question": "Question", "analysis": "Analysis", "impl": "Implementation", "review": "Review",
+             "integration": "Integration"}
+COST_WORKERS = {"agent": "agent", "partners": "partners", "teamreview": "team review"}
+COST_WORKER_NAMES = {"agent": "agent", "partners": "partner", "teamreview": "team review"}
+COST_TOTAL = "Total"
+COST_TOTAL_INCOMPLETE = "Total (incomplete)"
+COST_NOT_COUNTED = "Not counted:"
+COST_MISSING = "{phase}, {worker} {name}: {reason}"
+COST_REASONS = {"unreadable": "its usage could not be read", "not_found": "no usage found",
+                "not_run": "not run, or no usage found"}
+COST_EARLIER_WORK = "work before {since}"
+COST_HEADING = "# Tokens used by the card {card} until {time}"
+COST_COMMENT = ("kankan: tokens used by this card{incomplete}: input {input}, cache writes {cache_write}, cache reads "
+                "{cache_read}, output {output}. Details in `{file}`.")
+COST_COMMENT_INCOMPLETE = " (incomplete)"
+COST_COMMENT_NOTHING = "kankan: the tokens used by this card could not be counted. Details in `{file}`."
+COST_IN_PROGRESS = "Work in progress: only completed requests are counted."
+COST_NONE = "no token usage is recorded for the card {card}"
+COST_LEDGER_INVALID = "the token counts in {path} cannot be read by this version of kankan: the file is left as it is"

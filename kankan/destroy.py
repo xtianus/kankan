@@ -25,11 +25,11 @@ from kankan import auditlog, gitutil, inspector_run, inspectorstate, qa
 from kankan.boardreader import BoardReader
 from kankan.config import Paths, project_lock, read_json, registry_state, remove_registry_block
 from kankan.errors import KankanError, Status
-from kankan.refstore import (CARD_PREFIX, DISPATCHER_REF, INSTANCE_PREFIX, INTEGRATION_PREFIX, SEAT_PREFIX, RefStore,
+from kankan.refstore import (CARD_PREFIX, DISPATCHER_REF, INSTANCE_PREFIX, INTEGRATION_PREFIX, NORMALIZATION_PREFIX, SEAT_PREFIX, RefStore,
                              validate_seat)
 from kankan.tmux import Tmux
 from kankan.trello import TrelloClient
-from kankan import (adapters, agents_up, config, init, instances, listnames, messages, partners, suitewarden, teamreview, tmux_names,
+from kankan import (adapters, agents_up, config, costs, init, instances, listnames, messages, partners, suitewarden, teamreview, tmux_names,
                     tune)
 from kankan.instancestate import INSTANCES_DIR
 from kankan.labels import is_agent_label, resume_time
@@ -44,7 +44,7 @@ INSTANCE_FILE_SUFFIXES = tuple(sorted((".lock", ".state.json", ".proc.json", ".s
 # every ref kankan writes: version 1's card and seat refs, version 0.2's card records, instances, integration branch
 # ownership and the dispatcher's lease (workflow T§2), and the revisions the Inspector pins (inspector T§2)
 INSPECTOR_PREFIX = "refs/kankan-inspector/"
-REF_PREFIXES = (CARD_PREFIX, SEAT_PREFIX, INSTANCE_PREFIX, INTEGRATION_PREFIX, DISPATCHER_REF, INSPECTOR_PREFIX)
+REF_PREFIXES = (CARD_PREFIX, SEAT_PREFIX, INSTANCE_PREFIX, INTEGRATION_PREFIX, NORMALIZATION_PREFIX, DISPATCHER_REF, INSPECTOR_PREFIX)
 _SEAT_NAME = re.compile(r"[a-z]+-([0-9]+|qa([2-9]|[1-9][0-9]+)?)")
 
 
@@ -2223,10 +2223,7 @@ def _execute(ctx: Ctx, tmux: Tmux, say: Callable[[str], None], local: LocalPlan,
     local_left = [messages.DESTROY_LEFT_LOCAL]
     try:
         try:
-            if inspectorstate.exists(ctx.paths):
-                for occ in inspectorstate.load(ctx.paths).ordered():
-                    if occ.attempt is not None:
-                        inspector_run.stop_paths(ctx.paths, occ.id)
+            _stop_inspectors(ctx.paths)
         except (OSError, KankanError) as err:
             raise _Stop(str(err), local_left) from None
         if board is not None:
@@ -2292,6 +2289,7 @@ def _execute(ctx: Ctx, tmux: Tmux, say: Callable[[str], None], local: LocalPlan,
                             if report["board"] else 0, worktrees=len(report["worktrees_removed"]),
                             refs=report["refs_deleted"], state=len(local.state), follow=False)
             suitewarden.end_tickets(ctx.paths, None, messages.SUITE_INSTANCE_ENDED, releases=True)
+            costs.delete_rounds(ctx.paths)  # card-cost T§5.2: the conversations saved to be counted
             partners.remove_orphans(ctx.paths, [], strict=True)  # strong-weak T§6.4: keep records for a cleanup retry
             _remove_state(ctx.paths.kankan_dir)
         except OSError as err:
@@ -2317,6 +2315,38 @@ def _rest_left(targets: List[Worktree], refs: Dict[str, str]) -> List[str]:
         items.append(messages.DESTROY_LEFT_REFS.format(count=len(refs)))
     return items + [messages.DESTROY_LEFT_LOCAL]
 
+
+def _stop_inspectors(paths: Paths) -> None:
+    """Stop every Inspector attempt before state removal, trying them all and preserving unconfirmed cleanups."""
+    if not inspectorstate.exists(paths):
+        return
+    errors: list[Exception] = []
+    try:
+        occurrences = inspectorstate.load(paths).ordered()
+    except (OSError, KankanError) as err:
+        errors.append(err)
+    else:
+        for occ in occurrences:
+            if occ.attempt is None:
+                continue
+            try:
+                inspector_run.stop_paths(paths, occ.id)
+            except (OSError, KankanError) as err:
+                if str(err) == inspector_run.CLEANUP_WAIT:
+                    def mark(journal: inspectorstate.Journal) -> None:
+                        current = journal.occurrences.get(occ.id)
+                        if current is not None:
+                            current.wait = inspector_run.CLEANUP_WAIT
+                    try:
+                        inspectorstate.update(paths, mark)
+                    except (OSError, KankanError):
+                        pass  # the stop error itself decides; destroy never hides it behind a journal failure
+                errors.append(err)
+    if not errors:
+        return
+    if len(errors) == 1:
+        raise errors[0]
+    raise OSError("; ".join(str(err) for err in errors))
 
 # --- report ---
 

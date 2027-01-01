@@ -105,3 +105,17 @@ def test_attachment_deletion_marks_the_card(env):
     assert len(reader.card(card["id"], LIVE).attachments) == 1
     client.delete_attachment(card["id"], attachment.id)
     assert reader.card(card["id"], max_age(60)).attachments == []
+
+
+def test_board_user_activity_is_live_and_unstored(env):
+    fake, _, reader, _, _, done, card = env
+    fake.user_comment(card["id"], "hello")
+    fake.user_move(card["id"], done["id"])
+    before = stored(reader)
+    reads = action_reads(fake)
+    first = reader.board_user_activity(None)
+    second = reader.board_user_activity(None)
+    assert action_reads(fake) == reads + 2
+    assert not first.refused and first.actions == second.actions
+    assert {a.type for a in first.actions} >= {"createCard", "commentCard", "updateCard"}
+    assert stored(reader) == before

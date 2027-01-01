@@ -38,6 +38,7 @@ if TYPE_CHECKING:
 Policy = Literal["no_changes", "docs_only", "none", "focused", "full"]
 
 SKIP_ALL = "skip all tests"
+CANNOT_RUN_CODES = (126, 127)  # the shell's codes for a command that is not executable or not found
 SKIP_FULL = "skip full test suite and kankan verify"
 OPTION_ITEMS: tuple[str, ...] = (SKIP_ALL, SKIP_FULL)
 
@@ -399,7 +400,8 @@ def verify(ctx: AgentContext, tested: str, wait_seconds: Optional[int] = None) -
     policy and verification requirement. When verification is required, the test command runs without any lock; with
     the suite warden on it takes a ticket, and the answer is ``waiting`` until the run is over (suite warden T§9).
     The worktree checks are repeated (a changed worktree discards the result) and the outcome is recorded
-    (``verifications[<hash>]``). A failure is a test failure: the card goes back as with ``tests-failed``."""
+    (``verifications[<hash>]``). A failure is a test failure: the card goes back as with ``tests-failed``.
+    A command that could not run (``CANNOT_RUN_CODES``) is not: nothing is recorded and the card stays."""
     project = ctx.project
     suitewarden.check_timeout(wait_seconds)
     tested = _commit(ctx, tested)
@@ -430,6 +432,10 @@ def verify(ctx: AgentContext, tested: str, wait_seconds: Optional[int] = None) -
                           {"problems": problems, "output_tail": tail})
     if ticket_dir is not None:  # only now: a refusal above keeps the run's result for the next `kankan verify`
         suitewarden.mark_used(ticket_dir)
+    if not timed_out and code in CANNOT_RUN_CODES:
+        ctx.log("verify", tested=tested, ok=False, timed_out=False, cannot_run=True, exit_code=code)
+        raise KankanError(Status.NEEDS_ACTION, messages.VERIFY_CANNOT_RUN.format(code=code),
+                          {"tested": tested, "cannot_run": True, "exit_code": code, "output_tail": tail})
     outcome = {"ok": ok, "at": clock.iso(clock.now()), "output_tail": tail}
     _for_task(ctx, lambda state: state.verifications.__setitem__(tested, outcome))
     ctx.log("verify", tested=tested, ok=ok, timed_out=timed_out)
@@ -470,7 +476,8 @@ def _return_card(ctx: AgentContext, summary: str, key: Optional[str]) -> dict[st
         n = record.test_failures + 1
         stage = "blocked" if n >= TEST_FAILURE_LIMIT else "impl"
         changes: dict[str, Any] = {"claim_order": None, "claim_assignment": None} if stage == "blocked" else {}
-        new = record.evolve(stage=stage, test_failures=n, cause="tests_failed", **changes, **agentcmds.HOLDER_FIELDS)
+        new = record.evolve(stage=stage, test_failures=n, test_failure_seq=max(record.test_failure_seq, record.test_failures) + 1,
+                            cause="tests_failed", **changes, **agentcmds.HOLDER_FIELDS)
         text = messages.TESTS_FAILED.format(n=n, limit=TEST_FAILURE_LIMIT, summary=summary)
         # only the failure that blocks the card needs the user (card-members F§3)
         text = notify.with_mention(project, ctx.card_id, text, notify.COMMENT_ROOM) if stage == "blocked" \
@@ -864,8 +871,11 @@ def _find_request(project: Project, source: str, commit: str, target: str, op_id
     snapshot = project.board.snapshot(LIVE)
     cfg = project.cfg
 
+    from kankan import normalization_reset
+
     def pending(card: Card) -> bool:
-        return not card.closed and cards.list_stage(cfg, card.list_id) not in (None, "done")
+        return (not card.closed and cards.list_stage(cfg, card.list_id) not in (None, "done")
+                and not normalization_reset.ignores_request(project.refs, card.id, card.desc))
     open_cards = [card for card in snapshot.cards.values() if pending(card)]
     if op_id:
         marker = workflow.request_op_line(op_id)

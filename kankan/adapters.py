@@ -10,14 +10,16 @@ import re
 import math
 import shutil
 import string
-from collections import Counter
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone, tzinfo
+from functools import lru_cache
 from importlib import resources
 from itertools import takewhile
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Collection, Iterable, List, Mapping, Optional, TypedDict, cast
 
+from kankan import messages
 from kankan.agentstatus import STATUSES, Status as AgentStatus, StatusConfig
 from kankan.errors import KankanError, Status
 from kankan.tune import TUNE_DIR
@@ -73,12 +75,12 @@ class _CatalogSource(TypedDict, total=False):
     protocol: str  # how the command answers (CATALOG_PROTOCOLS); ``json`` when absent
 
 
-CATALOG_PROTOCOLS = ("json", "claude-stream-json", "devin-json")
+CATALOG_PROTOCOLS = ("json", "claude-stream-json", "devin-json", "agy-tsv")
 # devin-harness T§2: a catalog that names its own models; its adapter takes no ``models`` list
-NAMED_CATALOG = "devin-json"
-NAMED_MODELS_REFUSED = "devin models come from its catalog; name them with `names`"
+NAMED_CATALOGS = frozenset({"devin-json", "agy-tsv"})
+NAMED_MODELS_REFUSED = "{harness} models come from its catalog; name them with `names`"
 # harness-usage T§2: how the usage allowance of a harness is read
-USAGE_PROTOCOLS = ("claude-usage", "codex-app-server", "devin-screen")
+USAGE_PROTOCOLS = ("claude-usage", "codex-app-server", "devin-screen", "agy-json")
 
 # strong-weak T§10, devin-harness T§9: ``from`` is the directory the ``files`` are linked from (a path, ``~`` expanded);
 # without it, the home variable's own value
@@ -156,6 +158,13 @@ class Adapter:
     label_color: str = ""
     skills_dir: str = ""
     teamreview: List[str] = field(default_factory=list)
+    # card-cost T§5.2: the arguments of ``teamreview`` that keep the harness from saving the conversation, which a
+    # counted round leaves out
+    teamreview_unsaved: List[str] = field(default_factory=list)
+    # teamreview-loop T§2: the first and a further request of a team review conversation that can be continued
+    # (``{model}``, ``{effort}``, and ``{session}`` in the further one; empty: the conversation is not kept)
+    teamreview_keep: List[str] = field(default_factory=list)
+    teamreview_continue: List[str] = field(default_factory=list)
     inspector: List[str] = field(default_factory=list)
     # strong-weak T§10: the partner commands, brief mode (``{model}``, ``{effort}``, optional ``{report}``) and fork
     # mode (also ``{session}``; empty: no fork), both with the full-access arguments, and the variable that holds the
@@ -179,6 +188,11 @@ class Adapter:
     # (``[uid, reason]``) and the ``names`` entries whose model the catalog does not list
     catalog_skipped: List[List[str]] = field(default_factory=list, repr=False)
     unlisted_names: List[str] = field(default_factory=list, repr=False)
+    # agy-quota-groups T§2: the harness whose merged entry this one inherits (shipped only), its group in the usage
+    # report, and the first words of the model IDs that belong to the parent (the others belong to the inheriting one)
+    based_on: str = ""
+    quota_group: str = ""
+    model_families: List[str] = field(default_factory=list)
 
     if TYPE_CHECKING:
         # A model version probe attaches this observation only after it has finished.
@@ -197,6 +211,8 @@ class Classification:
     # submission then ready, or working, below each before the next limit): a count that grows is a new stall even if
     # no poll saw the resume
     limit_resumes: int = 0
+    # agy-quota-resume T§1: the row of the capture that states the blocking limit
+    limit_row: Optional[str] = field(default=None, compare=False)
 
 
 # ``all`` names every agent type in card agent headings (workflow T§18.2).
@@ -230,6 +246,8 @@ def _read(path: Path) -> dict[str, Any]:
         for key, value in data.items():
             if not key.startswith("_") and value is not None and not isinstance(value, dict):
                 raise ValueError(f"adapter `{key}` must be an object or null")
+            if isinstance(value, dict) and "based_on" in value:
+                raise ValueError(f"adapter `{key}`: `based_on` cannot be configured")
         return data
     except (OSError, ValueError) as err:
         raise KankanError(Status.CONFIG_ERROR, f"invalid adapter overrides in {path}: {err}")
@@ -251,14 +269,65 @@ def _overrides(main_checkout: Path | None) -> list[dict[str, Any]]:
     return [_read(path) for path in sources(main_checkout)]
 
 
+@lru_cache(maxsize=None)
+def _parents() -> dict[str, str]:
+    """Each inheriting harness and the one it is based on (agy-quota-groups T§2), as shipped: no file changes it."""
+    return {harness: entry["based_on"] for harness, entry in _shipped().items()
+            if isinstance(entry, dict) and "based_on" in entry}
+
+
+@lru_cache(maxsize=None)
+def shipped_sandbox(harness: str) -> tuple[str | None, tuple[str, ...], str | None]:
+    """The ``env``, ``files`` and ``from`` of the ``model_check_home`` that ``harness`` has as shipped, after
+    inheritance."""
+    home = _merged([]).get(harness, {}).get("model_check_home", {})
+    return home.get("env"), tuple(home.get("files", [])), home.get("from")
+
+
+def program(harness: str) -> str:
+    """The program of ``harness`` (agy-quota-groups T§1), named as the harness that defines it: what is installed,
+    signed in and keeps conversations. Harnesses that differ only in their quota share it."""
+    return _parents().get(harness, harness)
+
+
+def program_harnesses(harness: str) -> list[str]:
+    """Every shipped harness of the program of ``harness``, the defining one first."""
+    main = program(harness)
+    return [main, *(name for name, parent in _parents().items() if parent == main)]
+
+
 def _merged(overrides: list[dict[str, Any]]) -> dict[str, Any]:
-    data = _shipped()
+    """The shipped entries with every layer applied. An inheriting harness starts from the finished entry of its
+    parent, takes its own shipped entry and then its own entry of each layer, and follows its parent in the order; it
+    goes with a parent that is missing or ``null`` (agy-quota-groups T§2)."""
+    shipped, parents = _shipped(), _parents()
+    data = _layered({key: entry for key, entry in shipped.items() if key not in parents},
+                    [{key: entry for key, entry in override.items() if key not in parents} for override in overrides])
+    result: dict[str, Any] = {}
+    for key, entry in data.items():
+        result[key] = entry
+        for harness in (name for name, parent in parents.items() if parent == key and isinstance(entry, dict)):
+            own = {harness: _deep_merge(entry, shipped[harness])}
+            result.update(_layered(own, [{harness: override[harness]} for override in overrides if harness in override]))
+    return result
+
+
+def _layered(data: dict[str, Any], overrides: list[dict[str, Any]]) -> dict[str, Any]:
     for override in overrides:
         for harness, entry in override.items():
             if isinstance(entry, dict) and entry.get("partner") == []:
                 entry = dict(entry)
                 entry.setdefault("partner_fork", [])
                 entry.setdefault("partner_continue", [])
+                override = {**override, harness: entry}
+        for harness, entry in override.items():
+            # teamreview-loop T§2: a layer's own command is the one of every round, so the commands that depend on it
+            # are cleared unless the layer gives them; a ``null`` counts as given
+            if isinstance(entry, dict) and ("teamreview" in entry or "teamreview_keep" in entry):
+                entry = dict(entry)
+                if "teamreview" in entry:
+                    entry.setdefault("teamreview_keep", [])
+                entry.setdefault("teamreview_continue", [])
                 override = {**override, harness: entry}
         data = _deep_merge(data, override)
     return data
@@ -298,9 +367,24 @@ def _entry_installed(entry: object) -> bool:
     program is not on ``PATH`` (devin-harness T§3)."""
     if not isinstance(entry, dict) or entry.get("optional") is not True:
         return True
-    command = entry.get("command")
+    return _command_on_path(entry)
+
+
+def _command_on_path(entry: object) -> bool:
+    """Whether the program of a merged adapter entry's command is on ``PATH``."""
+    command = entry.get("command") if isinstance(entry, dict) else None
     return isinstance(command, list) and bool(command) and isinstance(command[0], str) \
         and shutil.which(command[0]) is not None
+
+
+def _harness_installed(data: Mapping[str, Any], harness: str) -> bool:
+    """Whether the programs of ``harness``'s merged entry in ``data`` are present. An inheriting harness needs its own
+    and its parent's, which reads the catalog and signs in for it, whether or not the entries are ``optional``
+    (agy-quota-groups F§3)."""
+    parent = _parents().get(harness)
+    if parent is None:
+        return _entry_installed(data.get(harness))
+    return _command_on_path(data.get(harness)) and _command_on_path(data.get(parent))
 
 
 def installed(adapter: Adapter) -> bool:
@@ -310,12 +394,63 @@ def installed(adapter: Adapter) -> bool:
 
 def adapter_types(main_checkout: Path | None = None, installed_only: bool = True) -> list[str]:
     """The harnesses that have an adapter (the keys of the merged files, ``null`` entries deleted). An optional harness
-    whose program is not installed is left out unless ``installed_only`` is false (devin-harness T§3)."""
+    whose program is not installed is left out unless ``installed_only`` is false (devin-harness T§3), and so is an
+    inheriting harness without a model in its program's catalog (agy-quota-groups T§2)."""
     data = _merged(_overrides(main_checkout))
     if any(key.lower() == RESERVED_TYPE for key in data):  # headings ignore case
         raise KankanError(Status.CONFIG_ERROR, RESERVED_MESSAGE)
     return [key for key, entry in data.items()
-            if not key.startswith("_") and (not installed_only or _entry_installed(entry))]
+            if not key.startswith("_") and (not installed_only or _harness_installed(data, key) and _has_models(key, entry))]
+
+
+_CATALOG_UIDS: dict[Path, tuple[tuple[int, int, int], frozenset[str] | None]] = {}  # catalog file -> its state, its models
+
+
+def _catalog_uids(harness: str) -> frozenset[str] | None:
+    """The models of the cached catalog of ``harness``'s program that are, or with a name could be, offered; ``None``
+    before the first reading. Kept while the file is unchanged: ``adapter_types`` runs many times per cycle."""
+    from kankan.model_catalog import cache_path, cached
+    path = cache_path(harness)
+    try:
+        found = path.stat()
+    except OSError:
+        return None
+    state = (found.st_mtime_ns, found.st_size, found.st_ino)
+    known = _CATALOG_UIDS.get(path)
+    if known is not None and known[0] == state:
+        return known[1]
+    catalog = cached(harness)
+    uids = None if catalog is None else frozenset(
+        [*catalog["models"], *catalog.get("colliding", {}), *catalog.get("unnamed", {})])
+    _CATALOG_UIDS[path] = (state, uids)
+    return uids
+
+
+def _has_models(harness: str, entry: Mapping[str, Any]) -> bool:
+    """Whether an inheriting harness has a model in the last catalog read; every other harness counts as having one."""
+    if harness not in _parents():
+        return True
+    families = entry.get("model_families", [])
+    if not _valid_families(families):  # the shipped list decides; ``load_adapter`` then reports the invalid one
+        families = _merged([])[harness].get("model_families", [])
+    return any(_in_families(families, True, uid) for uid in _catalog_uids(harness) or ())
+
+
+def _valid_families(families: object) -> bool:
+    return isinstance(families, list) and all(
+        isinstance(word, str) and re.fullmatch(r"[a-z0-9]+", word) for word in families)
+
+
+def _in_families(families: Collection[object], inherits: bool, uid: str) -> bool:
+    if not families:
+        return True
+    return (re.split(r"[-.]", uid.lower(), maxsplit=1)[0] in families) != inherits
+
+
+def in_group(adapter: Adapter, uid: str) -> bool:
+    """Whether the model ``uid`` of the program's catalog belongs to ``adapter`` (agy-quota-groups T§2): the first word
+    of its ID is one of ``model_families``, and the opposite for an inheriting harness."""
+    return _in_families(adapter.model_families, bool(adapter.based_on), uid)
 
 
 def shipped_types() -> list[str]:
@@ -326,17 +461,46 @@ def shipped_types() -> list[str]:
 
 def optional_harness(harness: str) -> bool:
     """devin-harness T§3: the shipped adapter of ``harness`` is optional (Devin)."""
-    return bool(_shipped().get(harness, {}).get("optional"))
+    return bool(_merged([]).get(harness, {}).get("optional"))
 
 
 def absent_harness(main_checkout: Path | None, harness: str) -> bool:
-    """devin-harness T§3: ``harness`` has an adapter but is optional and not installed."""
+    """devin-harness T§3: ``harness`` has an adapter but is optional and not installed, or it has no model in its
+    program's catalog (agy-quota-groups T§2)."""
     return harness in adapter_types(main_checkout, installed_only=False) and \
         harness not in adapter_types(main_checkout)
 
 
+def lacks_models(main_checkout: Path | None, harness: str) -> bool:
+    """Whether the absent ``harness`` inherits its adapter and both its own command and its parent's are installed, so
+    that only the models are missing (agy-quota-groups T§2)."""
+    return harness in _parents() and _harness_installed(_merged(_overrides(main_checkout)), harness)
+
+
+def catalog_unread(harness: str) -> bool:
+    """Whether the catalog of ``harness``'s program was never read, or cannot be read back."""
+    return _catalog_uids(harness) is None
+
+
+def absent_reason(main_checkout: Path | None, harness: str) -> str | None:
+    """Why ``harness`` has an adapter but cannot be used (agy-quota-groups F§3); ``None`` when it can."""
+    if not absent_harness(main_checkout, harness):
+        return None
+    if not lacks_models(main_checkout, harness):
+        return messages.HARNESS_NOT_INSTALLED.format(harness=harness)
+    if catalog_unread(harness):
+        return messages.DEVIN_CATALOG_UNREAD.format(harness=program(harness))
+    return messages.HARNESS_NO_MODELS.format(harness=harness)
+
+
 def expand(template: list[str], **values: str) -> list[str]:
     return [arg.format_map(values) for arg in template]
+
+
+def template_program(template: list[str], **values: str) -> Optional[str]:
+    """Where the program of ``template`` is found, or None. Only its first argument is expanded; a placeholder that
+    ``values`` does not give counts as empty."""
+    return shutil.which(template[0].format_map(defaultdict(str, values)))
 
 
 def start_command(adapter: Adapter, model: str, effort: str) -> list[str]:
@@ -364,9 +528,14 @@ def effort_in_model(adapter: Adapter) -> bool:
     return not adapter.effort_args
 
 
+def catalog_levels(adapter: Adapter) -> tuple[str, ...]:
+    from kankan import devin_catalog, settingtree
+    return devin_catalog.LEVELS if adapter.models_from.get("protocol") == "devin-json" else settingtree.LEVELS
+
+
 def named_catalog(adapter: Adapter) -> bool:
     """devin-harness T§4: the adapter's models come from a catalog that names them (Devin's)."""
-    return adapter.models_from.get("protocol") == NAMED_CATALOG
+    return adapter.models_from.get("protocol") in NAMED_CATALOGS
 
 
 def maker(adapter: Adapter, model: ModelDefinition) -> str:
@@ -469,9 +638,38 @@ def has_full_access(adapter: Adapter, argv: list[str]) -> bool:
 
 def has_shipped_full_access(harness: str, argv: list[str]) -> bool:
     """``has_full_access`` against the harness's shipped arguments, which no adapter layer can change."""
-    entry = _shipped().get(harness)
+    entry = _merged([]).get(harness)
     access = entry.get("full_access") if isinstance(entry, dict) else None
     return isinstance(access, list) and _contains_args(argv, access)
+
+
+def _check_placeholders(adapter: Adapter, key: str, allowed: Collection[str], required: Iterable[str]) -> None:
+    """The template ``key``, when set, holds only ``allowed`` placeholders, each of ``required`` once, and each of the
+    optional ones at most once."""
+    argv = getattr(adapter, key)
+    _template(argv, allowed, required if argv else [])
+    placeholders = _placeholders(argv)
+    for name in ("report", "partner_session", "export"):
+        if placeholders.count(name) > 1:
+            raise ValueError(f"{key} must contain {{{name}}} at most once")
+
+
+def saved_teamreview(adapter: Adapter) -> list[str]:
+    """The ``teamreview`` template that saves the conversation (card-cost T§5.2)."""
+    return [arg for arg in adapter.teamreview if arg not in adapter.teamreview_unsaved]
+
+
+def _check_teamreview_loop(adapter: Adapter) -> None:
+    """teamreview-loop T§2: the placeholders and dependencies of the continuable team review templates; unlike a
+    partner's, they need no full access."""
+    _check_placeholders(adapter, "teamreview_keep", {"model", "effort", "report", "partner_session", "export"},
+                        _required(adapter, "model", "effort"))
+    _check_placeholders(adapter, "teamreview_continue", {"model", "effort", "session", "report", "export"},
+                        _required(adapter, "model", "effort", "session"))
+    if adapter.teamreview_keep and not adapter.teamreview:
+        raise ValueError("teamreview_keep needs a teamreview template")
+    if adapter.teamreview_continue and not adapter.teamreview_keep:
+        raise ValueError("teamreview_continue needs a teamreview_keep template")
 
 
 def _check_partner(adapter: Adapter) -> None:
@@ -483,12 +681,8 @@ def _check_partner(adapter: Adapter) -> None:
              _required(adapter, "model", "effort", "session")),
             ("partner_continue", {"model", "effort", "session", "report", "export"},
              _required(adapter, "model", "effort", "session"))):
+        _check_placeholders(adapter, key, allowed, required)
         argv = getattr(adapter, key)
-        _template(argv, allowed, required if argv else [])
-        placeholders = _placeholders(argv)
-        for name in ("report", "partner_session", "export"):
-            if placeholders.count(name) > 1:
-                raise ValueError(f"{key} must contain {{{name}}} at most once")
         access = adapter.full_access
         if argv and access and not has_full_access(adapter, argv):
             raise ValueError(f"{key} must contain the full-access arguments {' '.join(access)}")
@@ -533,8 +727,19 @@ def _check_usage(adapter: Adapter) -> None:
     _template(command, set())
 
 
-def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
-    """Load the merged configuration and an already prepared catalog; never run discovery here."""
+def _check_group(adapter: Adapter) -> None:
+    """agy-quota-groups T§2: ``quota_group`` a string, ``model_families`` lowercase words."""
+    if not isinstance(adapter.quota_group, str):
+        raise ValueError("quota_group must be a string")
+    if not _valid_families(adapter.model_families):
+        raise ValueError("model_families must be a list of lowercase words")
+
+
+def load_adapter(main_checkout: Path | None, harness: str, *, names: bool = True) -> Adapter:
+    """Load the merged configuration and an already prepared catalog; never run discovery here. Of a named catalog,
+    an adapter takes the models and the ``names`` entries of its own group (``in_group``). Without ``names`` the
+    ``names`` list is left out: an invalid entry must not stop what the harnesses of a program share, the reading of
+    the catalog and the login (agy-quota-groups T§2)."""
     if harness.lower() == RESERVED_TYPE:
         raise KankanError(Status.CONFIG_ERROR, RESERVED_MESSAGE)
     overrides = _overrides(main_checkout)
@@ -545,8 +750,10 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         if not _HARNESS.fullmatch(harness):
             raise ValueError("a harness name is lowercase letters and digits and starts with a letter: it begins agent types")
         merged = dict(merged)
+        if not names:
+            merged.pop("names", None)
         merged.pop("seed", None)  # v1 seeds in the user file they share with this version: types come from the board
-        named = isinstance(merged.get("models_from"), dict) and merged["models_from"].get("protocol") == NAMED_CATALOG
+        named = isinstance(merged.get("models_from"), dict) and merged["models_from"].get("protocol") in NAMED_CATALOGS
         # Models from the agent's catalog (or the shipped list standing in for a missing one) follow the account.
         if not named and not _models_overridden(overrides, harness) and merged.get("models_from"):
             from kankan.model_catalog import cached
@@ -559,11 +766,12 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         unnamed: dict[str, ModelDefinition] = {}
         if named:
             if _models_overridden(overrides, harness) or "models" in merged:
-                raise ValueError(NAMED_MODELS_REFUSED)
+                raise ValueError(NAMED_MODELS_REFUSED.format(harness=harness))
             from kankan.model_catalog import cached
             catalog = cached(harness)
-            from kankan import devin_catalog
-            merged["models"] = devin_catalog.validate(catalog["models"] if catalog else {})
+            from kankan import devin_catalog, agy_catalog
+            catalog_parser = agy_catalog if merged["models_from"]["protocol"] == "agy-tsv" else devin_catalog
+            merged["models"] = catalog_parser.validate(catalog["models"] if catalog else {})
             colliding = catalog.get("colliding", {}) if catalog else {}
             unnamed = catalog.get("unnamed", {}) if catalog else {}
             skipped = [list(item) for item in catalog.get("skipped", [])] if catalog else []
@@ -583,6 +791,11 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         _template(adapter.model_check, {"model", "effort"}, _required(adapter, "model", "effort"))
         _template(adapter.teamreview, {"model", "effort"}, _required(adapter, "model", "effort") if adapter.teamreview else [])
         _template(adapter.inspector, {"model", "effort"}, _required(adapter, "model", "effort") if adapter.inspector else [])
+        unsaved = adapter.teamreview_unsaved
+        if not isinstance(unsaved, list) or not all(isinstance(arg, str) and arg and "\x00" not in arg
+                                                    for arg in unsaved):
+            raise ValueError("teamreview_unsaved must be a list of non-empty strings")
+        _check_teamreview_loop(adapter)
         _check_partner(adapter)
         _template(adapter.version_command, set())
         _template(adapter.models_from.get("command", []), set())
@@ -615,7 +828,13 @@ def load_adapter(main_checkout: Path | None, harness: str) -> Adapter:
         _check_known(adapter)
         _check_background(adapter)
         _check_makers(adapter)
+        _check_group(adapter)
         if named:
+            adapter.models = {uid: model for uid, model in adapter.models.items() if in_group(adapter, uid)}
+            colliding = {uid: model for uid, model in colliding.items() if in_group(adapter, uid)}
+            unnamed = {uid: model for uid, model in unnamed.items() if in_group(adapter, uid)}
+            skipped = adapter.catalog_skipped = [item for item in skipped if in_group(adapter, item[0])]
+            adapter.names = {uid: entry for uid, entry in adapter.names.items() if in_group(adapter, uid)}
             adapter.models, adapter.unlisted_names = _apply_names(adapter, colliding, unnamed)
             adapter.catalog_skipped = [item for item in skipped if item[0] not in adapter.models]
         elif adapter.names:
@@ -682,6 +901,11 @@ def _limit_match(adapter: Adapter, text: str) -> Optional[str]:
     return None
 
 
+def limit_line(adapter: Adapter, row: str) -> bool:
+    """``row`` states a usage limit."""
+    return _limit_match(adapter, row) is not None
+
+
 _MAKER = re.compile(r"[a-z][a-z0-9]*")
 _MODEL_NAME = re.compile(r"[a-z][a-z0-9]*")
 
@@ -715,9 +939,9 @@ def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinit
     level. Returns the models and the entries whose model the catalog does not list. Raises ValueError naming the
     entry for an invalid one, one whose type another model already has, an unnamed model given no name, and a rescued
     model whose setting path another model has or is made of the shown words ``base`` or ``noversion``."""
-    from kankan.devin_catalog import LEVELS
-    variant_at, effort_at, sidekick_at, version_at = (LEVELS.index(level) for level in
-                                                      ("variant", "effort", "sidekick", "version"))
+    levels_order = catalog_levels(adapter)
+    variant_at, effort_at, version_at = (levels_order.index(level) for level in ("variant", "effort", "version"))
+    sidekick_at = levels_order.index("sidekick") if "sidekick" in levels_order else 0
     candidates = dict(colliding or {})
     rescued_unnamed = {uid: model for uid, model in (unnamed or {}).items() if uid in adapter.names}
     models = {uid: cast(ModelDefinition, dict(model))
@@ -747,7 +971,7 @@ def _apply_names(adapter: Adapter, colliding: Optional[Mapping[str, ModelDefinit
             levels = list(model["levels"])
             levels[variant_at] = name
             levels[effort_at] = effort or model["efforts"][0]
-            if model["kind"] == "fusion":
+            if model.get("kind") == "fusion":
                 levels[sidekick_at] = "+" + name
             model["levels"] = levels
         if name:
@@ -924,8 +1148,13 @@ def _compile(pattern: str) -> re.Pattern[str]:
         raise KankanError(Status.CONFIG_ERROR, f"invalid adapter pattern {pattern!r}: {err}")
 
 
+def plain(screen: str) -> str:
+    """``screen`` without terminal sequences, with its URLs: for the text of a composer."""
+    return _CSI.sub("", _OSC.sub("", screen))
+
+
 def clean(screen: str) -> str:
-    return _URL.sub("", _CSI.sub("", _OSC.sub("", screen)))
+    return _URL.sub("", plain(screen))
 
 
 def tail(screen: str, lines: int) -> str:
@@ -1070,13 +1299,13 @@ def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[dat
             usage = _devin_usage_reset(below, now or datetime.now(timezone.utc))
             if usage is not None:
                 return Classification("limit", pattern, resume_at=usage[0], resume_window=usage[1],
-                                      limit_resumes=resumes)
+                                      limit_resumes=resumes, limit_row=lines[index])
         window = limit_reset_text(adapter, " ".join(lines[index:index + 8]), line_pattern)
         if window is not None:
             resume_at = parse_resume(window, now or datetime.now(timezone.utc), tz)
             return Classification("limit", pattern, resume_at=resume_at, resume_window=window,
-                                  limit_resumes=resumes)
-        return Classification("limit", pattern, limit_resumes=resumes)
+                                  limit_resumes=resumes, limit_row=lines[index])
+        return Classification("limit", pattern, limit_resumes=resumes, limit_row=lines[index])
     return Classification("limit", pattern)
 
 
@@ -1164,6 +1393,11 @@ def _zone(text: str) -> Optional[tzinfo]:
         return ZoneInfo(name)
     except Exception:
         return None
+
+
+def reset_zone(text: str) -> Optional[tzinfo]:
+    """The zone a reset text names, None when it is the server's."""
+    return _zone(text)
 
 
 def parse_resume(text: str, now: datetime, tz: Optional[tzinfo] = None) -> Optional[datetime]:

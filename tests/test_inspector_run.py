@@ -27,24 +27,31 @@ def project(git_repo, fake_trello, monkeypatch):
 def harness(tmp_path, monkeypatch):
     """The adapter's ``inspector`` invocation is a Python script whose behaviour the test writes."""
     script = tmp_path / "fake_harness.py"
-    real = adapters.load_adapter
+    source = tmp_path / "claude-login"
+    source.mkdir()
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(source))
+    worker = """import dataclasses, sys
+from kankan import adapters, inspector_run
 
-    def load(main_checkout, name):
-        return dataclasses.replace(real(main_checkout, "claude"), inspector=[sys.executable, str(script),
-                                                                             "{model}", "{effort}"])
-    monkeypatch.setattr(inspector_run, "load_adapter", load)
-    # the real sandbox cannot run everywhere (an LXC container refuses its /proc): the harness runs bare here
-    monkeypatch.setattr(inspector_run, "sandboxed", lambda argv, **kwargs: argv)
-    # the worker ends its own session's other processes: in pytest that would be the test session
-    monkeypatch.setattr(procutil, "terminate_session", lambda *args, **kwargs: [])
+def load(checkout, name):
+    return dataclasses.replace(
+        adapters.load_adapter(checkout, "claude"),
+        inspector=[sys.executable, sys.argv[2], "{model}", "{effort}"],
+    )
 
-    def write(body):
+inspector_run.load_adapter = load
+sys.exit(inspector_run.worker_main(sys.argv[1]))
+"""
+    monkeypatch.setattr(inspector_run.build, "command",
+                        lambda command, folder: [sys.executable, "-c", worker, folder, str(script)])
+
+    def write(body, *, stream_json=False):
+        if stream_json:
+            stream_worker = worker.replace('"{effort}"]', '"{effort}", "--input-format", "stream-json"]')
+            monkeypatch.setattr(inspector_run.build, "command",
+                                lambda command, folder: [sys.executable, "-c", stream_worker, folder, str(script)])
         script.write_text("import sys, time\nprompt = sys.stdin.read()\n" + body)
-    yield write
-    # with `terminate_session` replaced, a harness stopped by the deadline would stay a child of this pytest process
-    left = [pid for pid in procutil.all_pids() if procutil.parent_pid(pid) == os.getpid()
-            and str(script).encode() in Path(f"/proc/{pid}/cmdline").read_bytes()]
-    assert not procutil.terminate_pids([(pid, procutil.start_time(pid)) for pid in left], grace=2)
+    return write
 
 
 def report_block(data):
@@ -55,10 +62,10 @@ ACTIONABLE = {"verdict": "actionable", "title": "Fix the flaky delivery", "sympt
               "evidence": "e", "prompt": "p", "verification": "v", "responsible": None}
 
 
-def occurrence(project, *, revision=True, deadline=None, status="reserved"):
+def occurrence(project, *, revision=True, deadline=None, status="reserved", harness="codex"):
     """An occurrence with a reserved attempt, pinned at the repository's HEAD."""
     head = gitutil.rev(project.main_checkout, "HEAD")
-    attempt = Attempt(id="a1", agent_type="codex-gpt61terra-medium", harness="codex", model="m", effort="low",
+    attempt = Attempt(id="a1", agent_type="codex-gpt61terra-medium", harness=harness, model="m", effort="low",
                       settings_key="analysis", deadline=deadline if deadline is not None else time.time() + 120,
                       reserved_at=clock.iso(clock.now()), status=status)
 
@@ -79,9 +86,31 @@ def attempt_of(project, occ_id):
     return inspectorstate.load(project.paths).occurrences[occ_id].attempt
 
 
-def run_worker(project, occ_id, attempt, brief="the brief"):
+def launch_worker(project, occ_id, attempt, brief="the brief"):
     folder = inspector_run.prepare(project, occ_id, attempt, brief)
-    return folder, inspector_run.worker_main(str(folder), cwd=str(project.main_checkout))
+    workers = []
+    popen = subprocess.Popen
+
+    def track_worker(*args, **kwargs):
+        worker = popen(*args, **kwargs)
+        workers.append(worker)
+        return worker
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(inspector_run.subprocess, "Popen", track_worker)
+        inspector_run.launch(project, occ_id, attempt.id)
+    [worker] = workers
+    return folder, worker
+
+
+def run_worker(project, occ_id, attempt, brief="the brief"):
+    folder, worker = launch_worker(project, occ_id, attempt, brief)
+    try:
+        return folder, worker.wait(timeout=15)
+    finally:
+        if worker.poll() is None:
+            inspector_run.stop(project, occ_id)
+            worker.wait(timeout=5)
 
 
 # ---------------------------------------------------------------------------------------------- prepare
@@ -105,6 +134,20 @@ def test_prepare_copies_committed_files_only(project):
     assert inspector_run.REPORT_OPEN in (folder / "prompt.txt").read_text()
 
 
+def test_prepare_redacts_default_claude_login_values(project, tmp_path, monkeypatch):
+    home = tmp_path / "home"
+    login = home / ".claude" / ".credentials.json"
+    login.parent.mkdir(parents=True)
+    secret = "plain-fixture-secret-with-no-token-prefix"
+    login.write_text(json.dumps({"accessToken": secret}))
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    occ_id, attempt = occurrence(project)
+    folder = inspector_run.prepare(project, occ_id, attempt, f"credential from error evidence: {secret}")
+    assert "[redacted]" in (folder / "brief.md").read_text()
+    assert secret not in (folder / "prompt.txt").read_text()
+
+
 def test_prepare_without_revision_says_the_evidence_is_the_boards(project):
     occ_id, attempt = occurrence(project, revision=False)
     folder = inspector_run.prepare(project, occ_id, attempt, "brief")
@@ -126,7 +169,8 @@ def test_worker_refuses_an_attempt_that_is_not_current(project, harness):
 def test_worker_refuses_an_attempt_past_its_deadline(project, harness):
     harness("print('never run')\n")
     occ_id, attempt = occurrence(project, deadline=time.time() - 1)
-    _, code = run_worker(project, occ_id, attempt)
+    folder = inspector_run.prepare(project, occ_id, attempt, "brief")
+    code = inspector_run.worker_main(str(folder), cwd=str(project.main_checkout))
     assert code == 1 and attempt_of(project, occ_id).status == "reserved"
 
 
@@ -141,6 +185,57 @@ def test_a_valid_report_is_done_and_its_result_readable(project, harness):
     assert result["verdict"] == "actionable" and result["title"] == "Fix the flaky delivery"
     assert TOKEN not in json.dumps(result) and TOKEN not in (folder / "transcript.txt").read_text()
     assert "exit status: 0" in (folder / "transcript.txt").read_text()
+
+
+@pytest.mark.parametrize("name", ["agy", "agy3p"])
+@pytest.mark.parametrize("status,expected", [("SUCCESS", "done"), ("ERROR", "unusable")])
+def test_stream_json_worker_checks_the_result_status(project, harness, status, expected, name):
+    event = {"event": "result", "result": {"status": status, "response": report_block(ACTIONABLE)}}
+    harness("import json\n"
+            'assert "the brief" in json.loads(prompt)["message"]["content"]\n'
+            f"print({json.dumps(event)!r})\n", stream_json=True)
+    occ_id, attempt = occurrence(project, harness=name)
+    run_worker(project, occ_id, attempt)
+    assert attempt_of(project, occ_id).status == expected
+
+
+def test_worker_uses_private_login_and_redacts_refreshed_credentials(project, harness, monkeypatch, tmp_path):
+    source = Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".credentials.json"
+    original = "fixture-original-credential"
+    refreshed = "fixture-refreshed-credential"
+    source.write_text(json.dumps({"accessToken": original}))
+    injected = tmp_path / "inherited-settings"
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(injected))
+    monkeypatch.setenv("KANKAN_TEST_HOST_SECRET", "must-not-be-inherited")
+    harness(f"""\
+import json, os
+from pathlib import Path
+home = Path(os.environ["HOME"])
+config = Path(os.environ["CLAUDE_CONFIG_DIR"])
+work = Path.cwd()
+assert home != {str(source.parent)!r}
+assert config != {str(source.parent)!r}
+assert Path(os.environ["TMPDIR"]).name == "tmp"
+assert Path(os.environ["TMPDIR"]).parent == home.parent
+assert os.environ.get("XDG_CONFIG_HOME") != {str(injected)!r}
+assert "KANKAN_TEST_HOST_SECRET" not in os.environ
+assert not any((parent / ".git").exists() for parent in (work, *work.parents))
+assert sys.argv[1:] == ["m", "low"]
+login = config / ".credentials.json"
+assert not login.is_symlink()
+assert json.loads(login.read_text()) == {{"accessToken": {original!r}}}
+login.write_text(json.dumps({{"accessToken": {refreshed!r}}}))
+print({report_block(dict(ACTIONABLE, evidence=f"{original} {refreshed}"))!r})
+""")
+    occ_id, attempt = occurrence(project)
+    folder, code = run_worker(project, occ_id, attempt)
+    assert code == 0 and inspector_run.poll(project, occ_id) == "done"
+    assert json.loads(source.read_text()) == {"accessToken": original}
+    result = inspector_run.read_result(project, occ_id, attempt.id)
+    assert result is not None
+    for secret in (original, refreshed):
+        assert secret not in json.dumps(result)
+        assert secret not in (folder / "transcript.txt").read_text()
 
 
 def test_the_last_report_block_counts(project, harness):
@@ -203,6 +298,16 @@ def test_poll_turns_a_dead_registered_worker_into_exited(project):
     assert inspector_run.poll(project, occ_id) == "exited"
 
 
+def test_poll_removes_private_scratch_before_returning_a_final_status(project):
+    occ_id, attempt = occurrence(project, status="exited")
+    folder = inspector_run.prepare(project, occ_id, attempt, "brief")
+    login = folder / "scratch" / "home" / ".credentials.json"
+    login.parent.mkdir(parents=True)
+    login.write_text("{}")
+    assert inspector_run.poll(project, occ_id) == "exited"
+    assert not (folder / "scratch").exists()
+
+
 def test_poll_of_a_reserved_attempt_never_launched_waits_then_exits(project, monkeypatch):
     occ_id, _ = occurrence(project)
     assert inspector_run.poll(project, occ_id) == "reserved"
@@ -224,8 +329,7 @@ def test_cleanup_removes_the_files_and_the_pinned_ref(project):
     assert gitutil.rev(project.main_checkout, inspectorstate.pinned_ref(occ_id)) is None
 
 
-def test_available_needs_a_template_and_its_program(monkeypatch):
-    monkeypatch.setattr(inspector_run, "sandbox_works", lambda: True)
+def test_available_needs_a_template_and_its_program():
     base = adapters.load_adapter(None, "claude")
     assert not inspector_run.available(dataclasses.replace(base, inspector=[]))
     assert inspector_run.available(dataclasses.replace(base, inspector=[sys.executable, "-"]))
@@ -258,98 +362,6 @@ def test_a_dead_workers_harness_is_ended_before_the_retry(project, action):
     assert not procutil.alive(child, None) or procutil.is_zombie(child)
 
 
-def test_the_sandbox_shows_only_its_allowlist(tmp_path):
-    """Review 2 objection 2: no host root bind; the system folders, empty writable folders, then the prepared ones."""
-    home, work, folder, clone = (tmp_path / name for name in ("sbhome", "sbwork", "sbattempt", "sbclone"))
-    for path in (home, work, folder, clone):
-        path.mkdir()
-    credential = tmp_path / "creds.json"
-    credential.write_text("{}")
-    (home / "auth.json").symlink_to(credential)
-    command = inspector_run.sandboxed([sys.executable, "-c", "pass"], folder=folder, writable=[str(work)],
-                                      home=str(home), hide=(str(clone),))
-    assert command[0] == "bwrap" and "--unshare-pid" in command and "--die-with-parent" in command
-    pairs = [(command[i], command[i + 1]) for i in range(len(command) - 1)]
-    assert ("--ro-bind", "/") not in pairs and ("--bind", "/") not in pairs
-    bound = _bound(command)
-    assert "/usr" in bound and "/etc" in bound
-    for private in ("/home", "/srv", "/mnt", "/media", "/opt", "/var", "/run", "/run/user", str(clone)):
-        assert private not in bound
-    empty = [pair[1] for pair in pairs if pair[0] == "--tmpfs"]
-    assert "/tmp" in empty and str(Path.home()) in empty
-    last_empty = max(i for i, pair in enumerate(pairs) if pair[0] == "--tmpfs")
-    bind_at = {pair[1]: i for i, pair in enumerate(pairs) if pair[0] in ("--ro-bind", "--bind")}
-    for prepared in (str(folder), str(work), str(home), str(credential.resolve())):
-        assert bind_at[prepared] > last_empty  # bound after the empty folders that may hold them
-    assert ("--bind", str(work)) in pairs and ("--ro-bind", str(folder)) in pairs
-    program = os.path.realpath(sys.executable)
-    assert os.path.dirname(program) in bind_at
-    assert command[command.index("--") + 1] == program
-    assert command[command.index("--chdir") + 1] == str(folder)
-
-
-def test_a_clone_under_a_system_folder_is_hidden(tmp_path, monkeypatch):
-    system = tmp_path / "usr"
-    clone = system / "local" / "src" / "clone"
-    clone.mkdir(parents=True)
-    monkeypatch.setattr(inspector_run, "SYSTEM_ROOTS", (str(system),))
-    command = inspector_run.sandboxed([sys.executable], folder=tmp_path / "attempt", writable=[], home="/nonexistent",
-                                      hide=(str(clone),))
-    pairs = [(command[i], command[i + 1]) for i in range(len(command) - 1)]
-    assert pairs.index(("--ro-bind", str(system))) < pairs.index(("--tmpfs", str(clone)))
-    assert pairs.index(("--tmpfs", str(clone))) < pairs.index(("--ro-bind", str(tmp_path / "attempt")))
-
-
-def test_the_interpreter_of_a_script_launcher_is_bound(tmp_path, monkeypatch):
-    runtime = tmp_path / "opt" / "node"
-    node = _tool(runtime / "bin")
-    launcher = runtime / "lib" / "node_modules" / "harness" / "cli.js"
-    launcher.parent.mkdir(parents=True)
-    launcher.write_text("#!/usr/bin/env tool\n")
-    launcher.chmod(0o755)
-    monkeypatch.setenv("PATH", f"{node.parent}:{os.environ['PATH']}")
-    bound = _bound(inspector_run.sandboxed([str(launcher)], folder=tmp_path, writable=[], home="/nonexistent"))
-    assert str(launcher.parent) in bound and str(node.parent) in bound and str(runtime) in bound
-    assert inspector_run._interpreter(sys.executable) == []  # a binary has none
-
-
-def test_the_file_resolv_conf_links_to_is_shown(tmp_path, monkeypatch):
-    resolver = tmp_path / "nm"
-    resolver.mkdir()
-    (resolver / "resolv.conf").write_text("nameserver 1.1.1.1\n")
-    real = inspector_run.os.path.realpath
-    monkeypatch.setattr(inspector_run.os.path, "realpath",
-                        lambda path: str(resolver / "resolv.conf") if path == "/etc/resolv.conf" else real(path))
-    bound = _bound(inspector_run.sandboxed([sys.executable], folder=tmp_path / "a", writable=[], home="/nonexistent"))
-    assert str(resolver / "resolv.conf") in bound and str(resolver) not in bound
-
-
-def test_program_bind_boundaries(tmp_path):
-    home = str(tmp_path / "home")
-    clone = str(tmp_path / "clone")
-    covered = [home, clone]
-    def binds(relative):
-        return _bound(inspector_run._program_binds(home + "/" + relative, covered, home, [clone]))
-    assert binds(".local/bin/x") == [home + "/.local/bin"]
-    assert binds(".nvm/versions/node/v22/bin/node") == [home + "/.nvm/versions/node/v22/bin", home + "/.nvm/versions/node/v22"]
-    assert binds(".local/share/claude/versions/2.1.0") == [home + "/.local/share/claude/versions"]
-    assert binds(".npm-global/lib/node_modules/@openai/codex/bin/codex.js") == [home + "/.npm-global/lib/node_modules/@openai/codex/bin", home + "/.npm-global/lib/node_modules/@openai/codex"]
-    assert _bound(inspector_run._program_binds(clone + "/bin/x", covered, home, [clone])) == [clone + "/bin/x"]
-    # a folder right under the root mixes unrelated data (team review): /opt alone is never bound
-    assert _bound(inspector_run._program_binds("/opt/x", covered, home, [clone])) == ["/opt/x"]
-    assert _bound(inspector_run._program_binds("/opt/tool/bin/x", covered, home, [clone])) == \
-        ["/opt/tool/bin", "/opt/tool"]
-
-
-def test_sandbox_problem_reasons(monkeypatch):
-    monkeypatch.setattr(inspector_run, "_SANDBOX_CACHE", [])
-    monkeypatch.setattr(inspector_run.shutil, "which", lambda name: None)
-    assert inspector_run.sandbox_problem() == "bubblewrap (bwrap) is not installed"
-    monkeypatch.setattr(inspector_run.shutil, "which", lambda name: "/usr/bin/bwrap")
-    monkeypatch.setattr(inspector_run, "_probe_sandbox", lambda: False)
-    assert inspector_run.sandbox_problem() == "bubblewrap cannot create the Inspector's sandbox on this machine"
-
-
 def test_launch_alive(project, monkeypatch):
     occ_id, attempt = occurrence(project)
     folder = inspector_run.attempt_dir(project.paths, occ_id, attempt.id)
@@ -359,112 +371,6 @@ def test_launch_alive(project, monkeypatch):
     monkeypatch.setattr(procutil, "alive", lambda pid, start: True)
     monkeypatch.setattr(procutil, "session_id", lambda pid: pid)
     assert inspector_run.launch_alive(project.paths, occ_id, attempt)
-
-
-def test_the_sandbox_recreates_a_top_level_system_link(monkeypatch):
-    monkeypatch.setattr(inspector_run, "SYSTEM_ROOTS", ("/bin",))
-    monkeypatch.setattr(inspector_run.os.path, "islink", lambda path: path == "/bin")
-    monkeypatch.setattr(inspector_run.os, "readlink", lambda path: "usr/bin")
-    command = inspector_run.sandboxed([sys.executable], folder=Path("/x"), writable=[], home="/nonexistent-home")
-    assert command[command.index("--symlink"):command.index("--symlink") + 3] == ["--symlink", "usr/bin", "/bin"]
-
-
-def test_the_probe_checks_the_boundary_of_the_real_layout(monkeypatch):
-    seen = []
-
-    def run(command, **kwargs):
-        seen.append(command)
-        return subprocess.CompletedProcess(command, 0)
-    monkeypatch.setattr(inspector_run.shutil, "which", lambda name: f"/usr/bin/{name}")
-    monkeypatch.setattr(inspector_run.subprocess, "run", run)
-    assert inspector_run._probe_sandbox()
-    [command] = seen
-    script = command[command.index("--") + 3]
-    assert script == inspector_run.SANDBOX_PROBE_SCRIPT and "canary" in script
-    beside, home = command[-2:]
-    assert home == str(Path.home()) and beside not in _bound(command)
-    assert not Path(beside).exists()  # the scratch folders are removed
-
-
-def test_available_needs_a_working_sandbox(monkeypatch):
-    adapter = dataclasses.replace(adapters.load_adapter(None, "claude"), inspector=[sys.executable, "-"])
-    monkeypatch.setattr(inspector_run, "_SANDBOX_CACHE", [])
-    monkeypatch.setattr(inspector_run.shutil, "which",
-                        lambda name: None if name == "bwrap" else sys.executable)
-    monkeypatch.setattr(inspector_run, "_probe_sandbox", lambda: pytest.fail("no bwrap: nothing runs"))
-    assert not inspector_run.available(adapter)  # no bwrap: false without a probe
-    monkeypatch.setattr(inspector_run.shutil, "which", lambda name: sys.executable)
-    monkeypatch.setattr(inspector_run, "_probe_sandbox", lambda: False)
-    assert not inspector_run.available(adapter)  # the probe fails
-    inspector_run._SANDBOX_CACHE[:] = []
-    answers = []
-    monkeypatch.setattr(inspector_run, "_probe_sandbox", lambda: answers.append(1) or True)
-    assert inspector_run.available(adapter) and inspector_run.available(adapter)
-    assert answers == [1]  # the answer is kept
-    inspector_run._SANDBOX_CACHE[:] = [(time.monotonic() - inspector_run.SANDBOX_CACHE_SECONDS - 1, False)]
-    assert inspector_run.available(adapter) and answers == [1, 1]  # an old answer is probed again
-
-
-def _bound(command):
-    return [command[i + 1] for i in range(len(command) - 1) if command[i] in ("--ro-bind", "--bind")]
-
-
-def _tool(folder):
-    folder.mkdir(parents=True, exist_ok=True)
-    tool = folder / "tool"
-    tool.write_text("#!/bin/sh\n")
-    tool.chmod(0o755)
-    return tool
-
-
-def test_the_sandbox_never_binds_the_home_folder_back_for_an_executable_in_it(tmp_path, monkeypatch):
-    """An executable in ``~/bin`` or ``~`` must not reopen the hidden home through its folder (review: inspector T§2)."""
-    fake_home = tmp_path / "realhome"
-    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
-    kwargs = dict(folder=tmp_path, writable=[], home=str(tmp_path))
-    in_bin = inspector_run.sandboxed([str(_tool(fake_home / "bin"))], **kwargs)
-    bound = _bound(in_bin)
-    assert str(fake_home / "bin" / "tool") in bound and str(fake_home / "bin") not in bound
-    direct = inspector_run.sandboxed([str(_tool(fake_home))], **kwargs)
-    bound = _bound(direct)
-    assert str(fake_home / "tool") in bound and str(fake_home) not in bound  # the program file alone
-
-
-def test_the_sandbox_never_binds_back_a_folder_that_holds_a_hidden_clone(tmp_path, monkeypatch):
-    clone = tmp_path / "work" / "clone"
-    clone.mkdir(parents=True)
-    tool = _tool(tmp_path / "work" / "bin")
-    command = inspector_run.sandboxed([str(tool)], folder=tmp_path, writable=[], home=str(tmp_path),
-                                      hide=(str(clone),))
-    assert str(tmp_path / "work") not in _bound(command) and str(tool.parent) in _bound(command)
-    beside = _tool(tmp_path / "work" / "clone" / "bin")
-    bound = _bound(inspector_run.sandboxed([str(beside)], folder=tmp_path, writable=[],
-                                          home=str(tmp_path), hide=(str(clone),)))
-    assert str(beside) in bound and str(beside.parent) not in bound
-    alone = _tool(clone)  # the clone itself holds the program: only the file is bound
-    only = _bound(inspector_run.sandboxed([str(alone)], folder=tmp_path, writable=[], home=str(tmp_path),
-                                          hide=(str(clone),)))
-    assert str(alone) in only and str(clone) not in only
-
-
-def test_the_sandbox_hides_the_runtime_sockets_and_binds_credentials_read_write(tmp_path):
-    assert not any(root.startswith("/run/user") or root.startswith("/var/run") for root in inspector_run.SYSTEM_ROOTS)
-    home = tmp_path / "sbhome"
-    home.mkdir()
-    credential = tmp_path / "creds.json"
-    credential.write_text("{}")
-    (home / "creds.json").symlink_to(credential)
-    command = inspector_run.sandboxed([sys.executable], folder=tmp_path, writable=[], home=str(home))
-    at = command.index(str(credential.resolve()))
-    assert command[at - 1] == "--bind"  # a refreshed token is written back
-
-
-def test_the_inspector_home_defaults_to_the_model_check_home(monkeypatch):
-    claude, codex = adapters.load_adapter(None, "claude"), adapters.load_adapter(None, "codex")
-    assert inspector_run.home_spec(claude)["files"] == [".claude/.credentials.json"]
-    assert inspector_run.home_spec(codex) == codex.model_check_home  # no inspector_home: the model check's
-    env = inspector_run._environment(claude, "/work", {"HOME": "/private/home"})
-    assert env["HOME"] == "/private/home"
 
 
 def test_a_launch_record_that_cannot_be_written_ends_the_spawned_worker(project, monkeypatch):
@@ -514,9 +420,104 @@ def test_abrupt_worker_scratch_is_removed_by_occurrence_cleanup(project):
     from kankan import modelcheck
     occ_id, attempt = occurrence(project)
     folder = inspector_run.prepare(project, occ_id, attempt, "brief")
-    sandbox = modelcheck.check_sandbox(None, parent=folder / "scratch")
-    assert Path(sandbox.work.name) == folder / "scratch" / "work"
+    sandbox = modelcheck.inspector_sandbox(None, parent=folder / "scratch")
+    work = Path(sandbox.work.name)
+    assert work.is_dir()
     assert Path(sandbox.home.name) == folder / "scratch" / "home"
     (Path(sandbox.work.name) / "leftover").write_text("data")
+    inspector_run.cleanup(project.paths, occ_id)
+    assert not folder.exists()
+    assert not work.exists()
+
+
+@pytest.mark.parametrize("event", ["exit", "timeout", "stop", "stop_interrupted", "timeout_then_stop", "worker_killed"])
+def test_supervision_reaps_reparented_harness_processes(project, harness, tmp_path, event):
+    marker = tmp_path / "descendant"
+    body = f"""\
+import os, signal
+from pathlib import Path
+if os.fork() == 0:
+    os.setsid()
+    if os.fork() != 0:
+        os._exit(0)
+    os.chdir("/")
+    signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    ready = Path({str(marker)!r})
+    staging = ready.with_suffix(".tmp")
+    staging.write_text(str(os.getpid()))
+    staging.rename(ready)
+    time.sleep(60)
+while not Path({str(marker)!r}).exists():
+    time.sleep(0.01)
+"""
+    harness(body + ("sys.exit(0)\n" if event == "exit" else "time.sleep(60)\n"))
+    deadline = time.time() + 3 if event == "timeout" else None
+    occ_id, attempt = occurrence(project, deadline=deadline)
+    unrelated = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"])
+    folder, worker = launch_worker(project, occ_id, attempt)
+    try:
+        until = time.monotonic() + 5
+        while not marker.exists() and time.monotonic() < until:
+            time.sleep(0.02)
+        descendant = int(marker.read_text())
+        original = procutil.start_time(descendant)
+        assert original is not None
+        if event == "worker_killed":
+            worker.kill()
+        elif event == "stop":
+            inspector_run.stop_paths(project.paths, occ_id)
+        elif event in ("stop_interrupted", "timeout_then_stop"):
+            launch = json.loads((folder / "launch.json").read_text())
+            inspector_run.atomic_write_json(folder / "supervisor-stop.json",
+                                            {"generation": launch["generation"],
+                                             "suspend": event == "stop_interrupted"})
+            if event == "timeout_then_stop":
+                inspector_run.stop_paths(project.paths, occ_id)
+        worker.wait(timeout=15)
+        status = inspector_run.poll(project, occ_id)
+        until = time.monotonic() + 10
+        while status == "running" and time.monotonic() < until:
+            time.sleep(0.05)
+            status = inspector_run.poll(project, occ_id)
+        assert status == {"exit": "unusable", "timeout": "timeout", "stop": "reserved",
+                          "stop_interrupted": "reserved", "timeout_then_stop": "timeout",
+                          "worker_killed": "exited"}[event]
+        assert not procutil.alive(descendant, original)
+        assert unrelated.poll() is None
+        assert not (folder / "scratch").exists()
+        inspector_run.cleanup(project.paths, occ_id)
+        assert not folder.exists()
+    finally:
+        if worker.poll() is None:
+            worker.kill()
+            worker.wait(timeout=5)
+        unrelated.terminate()
+        unrelated.wait(timeout=5)
+
+
+def test_cleanup_record_must_match_the_authorized_supervisor(project, monkeypatch):
+    occ_id, attempt = occurrence(project, status="running")
+    folder = inspector_run.prepare(project, occ_id, attempt, "brief")
+    boot_id = procutil.boot_id()
+    launch = {"pid": 99999998, "start": 10, "boot_id": boot_id, "generation": "current"}
+    auth = {**launch, "pid": 99999999, "start": 11}
+    for name, record in (
+        ("launch.json", launch),
+        ("supervisor.json", auth),
+        ("supervisor-result.json", {**auth, "start": 12, "clean": True, "exit_code": 0}),
+    ):
+        (folder / name).write_text(json.dumps(record))
+    assert inspector_run.poll(project, occ_id) == "running"
+    assert inspectorstate.load(project.paths).occurrences[occ_id].wait == inspector_run.CLEANUP_WAIT
+    with pytest.raises(OSError, match=inspector_run.CLEANUP_WAIT):
+        inspector_run.stop_paths(project.paths, occ_id)
+    with pytest.raises(OSError, match=inspector_run.CLEANUP_WAIT):
+        inspector_run.cleanup(project.paths, occ_id)
+    assert (folder / "supervisor.json").exists()
+    monkeypatch.setattr(procutil, "boot_id", lambda: "new-boot")
+    assert inspector_run.poll(project, occ_id) == "reserved"
+    resumed = inspectorstate.load(project.paths).occurrences[occ_id]
+    assert resumed.attempt.suspended and not resumed.retried
+    assert resumed.wait is None
     inspector_run.cleanup(project.paths, occ_id)
     assert not folder.exists()

@@ -17,6 +17,8 @@ from kankan.adapters import load_adapter
 from kankan.tmux import Tmux
 from tests.helpers import bind_project, enable_devin
 
+usage_read = usage.read
+
 FIXTURES = Path(__file__).parent / "fixtures" / "usage"
 NOW = datetime(2026, 12, 24, 10, 36, tzinfo=timezone.utc)
 
@@ -622,3 +624,244 @@ def test_the_names_of_the_windows_are_left_out_of_comparisons():
 def test_codex_window_of_another_length_is_named_by_its_hours():
     two = {"usedPercent": 1, "windowDurationMins": 120, "resetsAt": None}
     assert usage.parse_codex(codex_answer(primary=two, secondary=None), NOW)["short"]["name"] == "2h"
+
+
+def agy_answer(*groups):
+    return json.dumps({"status": "SUCCESS", "command": {
+        "data": {"groups": [{"buckets": buckets} for buckets in groups]}}}, indent=2)
+
+
+def test_agy_weekly_allowance_with_no_short_window():
+    windows = usage.parse_agy(agy_answer([{"window": "weekly", "remaining_fraction": 0.75,
+                                         "reset_time": "2027-01-05T21:30:10Z"}]), NOW)
+    expected = {"short": None, "week": {"name": "week", "used": 25.0,
+                                        "resets_at": stamp(2027, 1, 5, 21, 30, 10)}}
+    assert windows == {**expected, "groups": {"gemini": expected, "3p": expected}}
+
+
+@pytest.mark.parametrize("reset_time, expected", [
+    ("2027-01-05T21:30:10.5Z", datetime(2027, 1, 5, 21, 30, 10, 500000, tzinfo=timezone.utc).timestamp()),
+    ("2027-01-05T21:30:10.123456789Z", datetime(2027, 1, 5, 21, 30, 10, 123456, tzinfo=timezone.utc).timestamp()),
+])
+def test_agy_reset_accepts_fractional_seconds_of_any_length(reset_time, expected):
+    windows = usage.parse_agy(agy_answer([{"window": "weekly", "remaining_fraction": 0.5,
+                                         "reset_time": reset_time}]), NOW)
+    assert windows["week"]["resets_at"] == expected
+
+
+def test_agy_chooses_lowest_allowance_and_latest_tied_reset():
+    windows = usage.parse_agy(agy_answer(
+        [{"window": "weekly", "remaining_fraction": 0.5},
+         {"window": "session", "remaining_fraction": 0.75, "reset_time": "2026-12-24T11:00:00Z"}],
+        [{"window": "weekly", "remaining_fraction": 0.25},
+         {"window": "five_hour", "remaining_fraction": 0.75, "reset_time": "2026-12-24T12:00:00Z"},
+         {"window": "monthly", "remaining_fraction": "unrecognized"}]), NOW)
+    expected = {"short": {"name": "5h", "used": 25.0, "resets_at": stamp(2026, 12, 24, 12)},
+                "week": {"name": "week", "used": 75.0, "resets_at": None}}
+    assert windows == {**expected, "groups": {"gemini": expected, "3p": expected}}
+
+
+@pytest.mark.parametrize("changes", [{"remaining_fraction": value} for value in [
+    True, None, "0.5", float("nan"), float("inf"), -0.5, 1.5,
+]] + [{"reset_time": value} for value in [False, "tomorrow", "2026-12-24T10:00:00"]])
+def test_agy_rejects_malformed_recognized_bucket_even_with_a_valid_group(changes):
+    bucket = {"window": "weekly", "remaining_fraction": 0.5}
+    with pytest.raises(usage.UsageError):
+        usage.parse_agy(agy_answer([bucket], [bucket | changes]), NOW)
+
+
+def test_agy_read_collects_all_lines():
+    from dataclasses import replace
+
+    answer = agy_answer([{"window": "weekly", "remaining_fraction": 0.5}])
+    script = f"import sys; assert not sys.stdin.read(); print({answer!r})"
+    adapter = replace(load_adapter(None, "agy"), model_check_home={},
+                      usage={"protocol": "agy-json", "command": [sys.executable, "-c", script]})
+    assert usage.read(adapter) == usage.parse_agy(answer, NOW)
+
+
+def test_agy_groups_real_ids_names_and_unknown():
+    groups = [
+        {"name": "Claude", "buckets": [{"id": "gemini-5h", "remaining_fraction": 0.4},
+                                        {"id": "gemini-weekly", "remaining_fraction": 0.3}]},
+        {"name": "Gemini", "buckets": [{"id": "3p-5h", "remaining_fraction": 1},
+                                        {"id": "3p-weekly", "remaining_fraction": 0.8}]},
+        {"name": "other", "buckets": [{"window": "5h", "remaining_fraction": 0.6}]},
+    ]
+    answer = json.dumps({"status": "SUCCESS", "command": {"data": {"groups": groups}}})
+    result = usage.parse_agy(answer, NOW)
+    assert result["groups"]["gemini"]["short"]["used"] == 60
+    assert result["groups"]["3p"]["short"]["used"] == 40
+    assert result["groups"]["3p"]["week"]["used"] == pytest.approx(20)
+    assert result["week"]["used"] == 70
+
+
+def test_agy_group_names_missing_groups_and_old_cache():
+    answer = json.dumps({"status": "SUCCESS", "command": {"data": {"groups": [
+        {"name": "CLAUDE and GPT", "buckets": [{"window": "weekly", "remaining_fraction": 0.5}]}]}}})
+    parsed = usage.parse_agy(answer, NOW)
+    agy, third = load_adapter(None, "agy"), load_adapter(None, "agy3p")
+    data = {usage.cache_key(agy): {**parsed, "at": NOW.timestamp()}}
+    assert usage.entry_of(data, agy)["week"] is None
+    assert usage.entry_of(data, third)["week"]["used"] == 50
+    data[usage.cache_key(agy)].pop("groups")
+    assert usage.entry_of(data, agy)["week"]["used"] == 50
+    assert usage.entry_of(data, third)["week"]["used"] == 50
+    data[usage.cache_key(agy)]["groups"] = {}
+    assert usage.entry_of(data, third)["week"] is None
+
+
+def test_agy_shared_reading_failure_resets_and_staleness(project, reader, now, monkeypatch):
+    agy, third = load_adapter(None, "agy"), load_adapter(None, "agy3p")
+    monkeypatch.setattr(usage, "_adapters", lambda project: {"agy": agy, "agy3p": third})
+    monkeypatch.setattr(usage, "_logged_out", lambda project: set())
+    monkeypatch.setattr(usage, "installed", lambda adapter: True)
+    monkeypatch.setattr(usage, "_serving", lambda project: {"agy", "agy3p"})
+    monkeypatch.setattr(usage, "adapter_types", lambda *args, **kwargs: ["agy", "agy3p"])
+    start = now()
+    gemini = windows(start, short=90, short_reset=600)
+    third_windows = windows(start, short=10, short_reset=300)
+    reader.results["agy"] = reader.results["agy3p"] = {
+        **gemini, "groups": {"gemini": gemini, "3p": third_windows}}
+    assert usage.cache_key(agy) == usage.cache_key(third)
+    reader.gate.clear()
+    usage.refresh(project, ["agy", "agy3p"])
+    assert len(usage._RUNNING) == 1
+    reader.gate.set()
+    finish()
+    assert reader.calls == ["agy"]
+    found = usage.view(project)
+    assert found.allowances["agy"].short_left == 10
+    assert found.allowances["agy3p"].short_left == 90
+    assert usage.resets(project)["agy3p"]["short"][1] != usage.resets(project)["agy"]["short"][1]
+    now(301)
+    usage.refresh_due(project)
+    finish()
+    assert len(reader.calls) == 2
+    reader.results[reader.calls[-1]] = usage.UsageError("failed")
+    now(usage.FRESH_SECONDS + 1)
+    usage.refresh(project, [reader.calls[-1]])
+    finish()
+    assert usage.view(project).allowances["agy3p"].short_left == 100
+    assert next(iter(cached().values()))["groups"]["3p"]["short"]["used"] == 10
+
+
+def test_agy_empty_group_is_not_reported(project, now, monkeypatch):
+    agy = load_adapter(None, "agy")
+    monkeypatch.setattr(usage, "_adapters", lambda project: {"agy": agy})
+    monkeypatch.setattr(usage, "_serving", lambda project: {"agy"})
+    monkeypatch.setattr(usage, "adapter_types", lambda *args, **kwargs: ["agy"])
+    usage._store(usage.cache_key(agy), {**windows(now()), "at": now(), "groups": {}})
+    assert usage.status_entries(project)[0]["reason"] == usage.NOT_REPORTED
+
+
+def test_agy_a_reading_requested_by_either_exempts_both_next_step(project, reader, now, monkeypatch):
+    agy, third = load_adapter(None, "agy"), load_adapter(None, "agy3p")
+    monkeypatch.setattr(usage, "_adapters", lambda project: {"agy": agy, "agy3p": third})
+    monkeypatch.setattr(usage, "_logged_out", lambda project: set())
+    reader.results["agy3p"] = usage.UsageError("failed")
+    usage.refresh(project, ["agy3p"])
+    finish()
+    now(usage.FRESH_SECONDS + 1)
+    usage.begin_step(project)
+    assert not usage.view(project).stale
+    usage.begin_step(project)
+    assert usage.view(project).stale == {"agy", "agy3p"}
+
+
+def test_agy_other_process_shares_reading(project, reader, now, tmp_path, monkeypatch):
+    agy, third = load_adapter(None, "agy"), load_adapter(None, "agy3p")
+    monkeypatch.setattr(usage, "_adapters", lambda project: {"agy": agy, "agy3p": third})
+    monkeypatch.setattr(usage, "_logged_out", lambda project: set())
+    with other_process(project, tmp_path, "reading", "agy", now() + 5) as release:
+        usage.refresh(project, ["agy3p"])
+        assert still_waiting("agy3p") and reader.calls == []
+        release()
+        finish()
+    assert reader.calls == []
+    assert usage.view(project).allowances["agy3p"].short_left == 63
+
+
+def test_agy_usage_override_has_separate_cache_key():
+    from dataclasses import replace
+    agy, third = load_adapter(None, "agy"), load_adapter(None, "agy3p")
+    assert usage.cache_key(agy) != usage.cache_key(replace(third, usage={"command": ["other"]}))
+
+
+@pytest.mark.parametrize("change", [{"files": [".gemini/other-token"]}, {"files": []}, {"from": "~/elsewhere"}])
+def test_agy_cache_key_counts_a_changed_sandbox(isolated_home, change):
+    def keys(overrides=None):
+        if overrides is not None:
+            path = isolated_home / ".config/kankan/agents.json"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps(overrides))
+        return tuple(usage.cache_key(load_adapter(None, harness)) for harness in ("agy", "agy3p"))
+
+    shipped, third_shipped = keys()
+    assert shipped == third_shipped
+    both, third_both = keys({"agy": {"model_check_home": change}})
+    assert both == third_both != shipped
+    parent, third = keys({"agy3p": {"model_check_home": change}})
+    assert parent == shipped and third != shipped
+
+
+def test_agy_cache_key_counts_the_name_of_the_sandbox_variable(isolated_home, monkeypatch):
+    shipped = usage.cache_key(load_adapter(None, "agy"))
+    monkeypatch.setenv("KANKAN_OTHER_HOME", os.environ["HOME"])
+    path = isolated_home / ".config/kankan/agents.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"agy3p": {"model_check_home": {"env": "KANKAN_OTHER_HOME"}}}))
+    assert usage.cache_key(load_adapter(None, "agy")) == shipped
+    assert usage.cache_key(load_adapter(None, "agy3p")) != shipped
+
+
+def test_agy_two_harnesses_start_one_usage_process(project, reader, tmp_path, monkeypatch):
+    from dataclasses import replace
+    count = tmp_path / "calls"
+    answer = agy_answer([{"window": "weekly", "remaining_fraction": 0.5}])
+    script = f"from pathlib import Path; p=Path({str(count)!r}); p.open('a').write('x'); print({answer!r})"
+    agy = replace(load_adapter(None, "agy"), model_check_home={},
+                  usage={"protocol": "agy-json", "command": [sys.executable, "-c", script]})
+    third = replace(load_adapter(None, "agy3p"), model_check_home={}, usage=agy.usage)
+    monkeypatch.setattr(usage, "_adapters", lambda project: {"agy": agy, "agy3p": third})
+    monkeypatch.setattr(usage, "_logged_out", lambda project: set())
+    monkeypatch.setattr(usage, "read", usage_read)
+    usage.refresh(project, ["agy", "agy3p"])
+    finish()
+    assert count.read_text() == "x"
+    assert usage.view(project).allowances["agy3p"].week_left == 50
+
+
+def test_agy_unknown_group_name_is_not_a_partial_word_match():
+    groups = [{"name": "supergemini", "buckets": [{"window": "weekly", "remaining_fraction": 0.25}]}]
+    result = usage.parse_agy(json.dumps({"status": "SUCCESS", "command": {"data": {"groups": groups}}}), NOW)
+    assert result["groups"]["gemini"]["week"]["used"] == 75
+    assert result["groups"]["3p"]["week"]["used"] == 75
+
+
+def test_agy_cache_key_is_unchanged():
+    import hashlib
+    adapter = load_adapter(None, "agy")
+    variable = adapter.model_check_home.get("env")
+    old = [adapter.type, adapter.usage, os.environ.get(variable) if variable else None]
+    assert usage.cache_key(adapter) == hashlib.sha256(json.dumps(old, sort_keys=True).encode()).hexdigest()
+
+
+def test_agy_invalid_cached_group_window_is_empty():
+    adapter = load_adapter(None, "agy")
+    data = {usage.cache_key(adapter): {"at": NOW.timestamp(), "short": windows(0)["short"],
+                                       "groups": {"gemini": {"short": {"used": "bad"}}}}}
+    entry = usage.entry_of(data, adapter)
+    assert entry["short"] is None and entry["week"] is None
+    assert usage.allowance(entry, NOW.timestamp()) is None
+
+
+@pytest.mark.parametrize("groups, gemini, third", [
+    ([{"name": "Gemini and Claude", "buckets": [{"window": "5h", "remaining_fraction": 0.4}]}], 60, 60),
+    ([{"buckets": [{"id": "gemini_5h", "remaining_fraction": 0.4}]},
+      {"buckets": [{"id": "3P 5h", "remaining_fraction": 0.9}]}], 60, 10),
+])
+def test_agy_groups_naming_both_quotas_or_with_other_separators(groups, gemini, third):
+    result = usage.parse_agy(json.dumps({"status": "SUCCESS", "command": {"data": {"groups": groups}}}), NOW)
+    assert result["groups"]["gemini"]["short"]["used"] == pytest.approx(gemini)
+    assert result["groups"]["3p"]["short"]["used"] == pytest.approx(third)

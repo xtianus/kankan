@@ -29,10 +29,10 @@ from kankan.modelcheck import CheckSandbox, PolledCommand, check_sandbox, classi
 from kankan.refstore import INTEGRATION_PREFIX
 from kankan.trello import Card, Checklist, SettingsRead, marker
 from kankan import boardconfig, fastpoll_titles, messages, notify, settingtree
-from kankan.adapters import (Adapter, absent_harness, adapter_types, expand, installed, load_adapter, named_catalog,
-                             optional_harness)
+from kankan.adapters import (Adapter, absent_harness, adapter_types, expand, installed, lacks_models, load_adapter,
+                             named_catalog, optional_harness, catalog_levels, catalog_unread, program)
 from kankan.boardconfig import KEYS, OPTIONAL_KEYS, PARTNERS, PHASES, TEAMREVIEW, CardSpec, SettingsState
-from kankan.model_catalog import AgentType, offered_types, parse_type
+from kankan.model_catalog import AgentType, moved_type, offered_types, parse_type
 
 if TYPE_CHECKING:
     from kankan.project import Project
@@ -113,7 +113,7 @@ def specs(project: Project, state: SettingsState, adapters: Mapping[str, Adapter
             adapter = adapters.get(harness)
             if adapter is not None and named_catalog(adapter):
                 found[harness] = {t.name: tuple(adapter.models[t.model].get("levels", ())) for t in offered_types(adapter)}
-        return {"parts": found, "levels": {harness: settingtree.DEVIN_LEVELS for harness in found}}
+        return {"parts": found, "levels": {harness: catalog_levels(adapters[harness]) for harness in found}}
 
     result: dict[str, CardSpec] = {}
     for phase in PHASES:
@@ -130,7 +130,18 @@ def specs(project: Project, state: SettingsState, adapters: Mapping[str, Adapter
         result[key] = CardSpec(key, {harness: offered(harness) for harness in adapters},
                                {harness: seeds.get(harness) for harness in (*adapters, *absent)}, optional=True,
                                absent=absent, **levels(adapters))
-    return result
+    return {key: dataclasses.replace(spec, moved=_moved(state, spec, adapters)) for key, spec in result.items()}
+
+
+def _moved(state: SettingsState, spec: CardSpec, adapters: Mapping[str, Adapter]) -> dict[str, tuple[str, tuple[str, ...]]]:
+    """``CardSpec.moved``: the types in force that their harness no longer offers and another of its program does."""
+    paths = state.paths.get(str(state.settings.get(spec.key, {}).get("card_id")), {})
+    found: dict[str, tuple[str, tuple[str, ...]]] = {}
+    for harness, name in boardconfig.in_force(state, spec).items():
+        if name and harness in spec.harnesses and name not in spec.harnesses[harness] and moved_type(name, adapters):
+            entry = paths.get(harness) or {}
+            found[harness] = (name, tuple(entry.get("path") or ()) if entry.get("type") == name else ())
+    return found
 
 
 def _path(paths: Paths) -> Path:
@@ -374,7 +385,7 @@ def _judge(project: Project, read: SettingsRead) -> None:
     drain_actions(project)
 
 
-def poll(project: Project, interval: Optional[int] = None) -> Optional[KankanError]:
+def poll(project: Project, interval: Optional[int] = None, *, observe: bool = True) -> Optional[KankanError]:
     """The settings read of the dispatcher (and of a launcher while no dispatcher runs): at most one per ``interval``
     for the project, reserved under the project lock (agents T§3.2). The interval is ``settings_poll_seconds``, or
     ``fast_poll_seconds`` while a setting card's fast-poll window is open (fast-poll T§5). After a successful read,
@@ -394,10 +405,16 @@ def poll(project: Project, interval: Optional[int] = None) -> Optional[KankanErr
         state.last_fast_read = now
         _save(project, state)
     try:
-        read = project.board.settings_cards(kankan_list(project), max_age(interval))
+        snap = project.board.snapshot(max_age(interval))
+        list_id = kankan_list(project)
+        info = snap.lists.get(list_id)
+        read = (SettingsRead(sorted((card for card in snap.cards.values() if card.list_id == list_id),
+                                    key=lambda card: card.pos), snap.response_date, True)
+                if info is not None and not info.closed else SettingsRead([], None, False))
         _judge(project, read)
         tree_step(project, read)
-        fastpoll.observe(project, read.cards)
+        if observe:
+            fastpoll.observe(project, snap)
     except KankanError as err:
         project.log("settings_read_failed", error=err.message)
         return err
@@ -889,7 +906,7 @@ def _due(entry: Optional[Mapping[str, Any]], force: bool, login_entry: Optional[
 
 def _login_entry(project: Project, harness: str) -> dict[str, Any]:
     from kankan import login
-    entry = (login.load(project.paths).get("harnesses") or {}).get(harness)
+    entry = (login.load(project.paths).get("harnesses") or {}).get(program(harness))
     return entry if isinstance(entry, dict) else {}
 
 
@@ -1181,11 +1198,16 @@ def _record_cause(state: SettingsState, key: str, card_id: str, cause: str, entr
 
 def _missing_programs(project: Project, state: SettingsState, adapters: Mapping[str, Adapter]
                       ) -> dict[str, dict[str, str]]:
-    """Per card key, the types in force (harness -> type) whose program is not installed. A harness left out because
-    its list is invalid is not one of them: ``doctor`` reports its error."""
+    """Per card key, the types in force (harness -> type) that cannot run: their program is not installed, or their
+    harness has no model in the catalog read (agy-quota-groups T§2); before that reading it is not judged. A harness
+    left out because its list is invalid is not one of them: ``doctor`` reports its error."""
     def missing(harness: str) -> bool:
         adapter = adapters.get(harness)
-        return not installed(adapter) if adapter is not None else absent_harness(project.main_checkout, harness)
+        if adapter is not None:
+            return not installed(adapter)
+        if not absent_harness(project.main_checkout, harness):
+            return False
+        return not lacks_models(project.main_checkout, harness) or not catalog_unread(harness)
 
     values = {key: boardconfig.in_force(state, spec) for key, spec in specs(project, state, adapters).items()}
     gone = {harness for harness in {h for by_harness in values.values() for h, name in by_harness.items() if name}
@@ -1196,7 +1218,8 @@ def _missing_programs(project: Project, state: SettingsState, adapters: Mapping[
 
 def record_installed(project: Project) -> None:
     """harness-enable T§8: `Error` and a comment on each setting card with a type in force whose program is not
-    installed, removed once it is or the type is no longer in force. Only the dispatcher calls it: its ``PATH`` is the
+    installed, or whose harness has no model (agy-quota-groups T§2), removed once it can run or the type is no longer
+    in force. Only the dispatcher calls it: its ``PATH`` is the
     one the instances get. Skipped with ``KANKAN_SKIP_PREFLIGHT=1``, like ``agents_up.preflight``."""
     if os.environ.get("KANKAN_SKIP_PREFLIGHT") == "1":
         return
@@ -1215,8 +1238,11 @@ def record_installed(project: Project) -> None:
 
     def comment(harness: str, name: str) -> tuple[str, str]:
         # numbered by time: a program removed again later is told again
-        return (boardconfig.fingerprint([harness, name, "not-installed", time.time_ns()]),
-                messages.SETTINGS_NOT_INSTALLED.format(type=name, harness=harness, program=_program(project, harness)))
+        ident = boardconfig.fingerprint([harness, name, "not-installed", time.time_ns()])
+        if lacks_models(project.main_checkout, harness):
+            return ident, messages.SETTINGS_NO_MODELS.format(type=name, harness=harness)
+        return ident, messages.SETTINGS_NOT_INSTALLED.format(type=name, harness=harness,
+                                                             program=_program(project, harness))
 
     with project_lock(project.paths):
         state = load(project)
@@ -1227,11 +1253,17 @@ def record_installed(project: Project) -> None:
 
 
 def _program(project: Project, harness: str) -> str:
-    """The program of ``harness``, its name when the adapter cannot be read."""
+    """The missing program of ``harness``: its parent's when an inheriting harness lacks that one, else its own; the
+    name of its program when the adapter cannot be read."""
+    main = program(harness)
     try:
-        return load_adapter(project.main_checkout, harness).command[0]
+        if main != harness:
+            parent = load_adapter(project.main_checkout, main, names=False)
+            if not installed(parent):
+                return parent.command[0]
+        return load_adapter(project.main_checkout, harness, names=False).command[0]
     except (KankanError, IndexError):
-        return harness
+        return main
 
 
 def _converge_error(state: SettingsState, card_id: str, record: dict[str, Any], revision: int, cause: Any) -> None:

@@ -38,7 +38,7 @@ COMMANDS: dict[str, CommandHandler] = {}
 # ``statusline`` are offline machine commands (``--version`` is answered by the parser, and `adapter check` on a saved
 # screen by ``is_exempt``). Every other command is checked first: a command added later is refused on a board of
 # another version unless it is listed here.
-EXEMPT_COMMANDS = frozenset({"migrate", "doctor", "destroy", "status", "stop", "skill", "statusline", "partner-run", "inspector-run", "suite-run", "update"})
+EXEMPT_COMMANDS = frozenset({"cost", "migrate", "doctor", "destroy", "status", "stop", "skill", "statusline", "partner-run", "inspector-run", "suite-run", "update"})
 # ``init`` binds the clone and reads the registry block of the board it is given itself (operations technical §2.3):
 # there is no binding to check before it runs, and a clone whose board another clone took over must still reach it.
 # The hidden ``dispatcher`` and ``supervisor`` check the board themselves at every cycle and stop with ``FATAL_EXIT``
@@ -135,6 +135,8 @@ def build_parser() -> argparse.ArgumentParser:
     request.add_argument("--into", metavar="<branch>")
     request.add_argument("--remote", action="store_true")
     request.add_argument("--bottom", action="store_true")
+    sub.add_parser("cost", parents=[_common()], help=messages.COST_HELP).add_argument(
+        "card", metavar="<card>", help=messages.CARD_REF_HELP)
     card = sub.add_parser("card", help=messages.CARD_HELP)
     card_actions = card.add_subparsers(dest="action", parser_class=parser_class, metavar="<action>", required=True)
     card_add = card_actions.add_parser("add", parents=[_common()], help=messages.CARD_ADD_HELP)
@@ -186,8 +188,12 @@ def _agent_parsers(sub: Any) -> None:
     done.add_argument("--skip-review", action="store_true")
     changes = sub.add_parser("changes", parents=[_common()], help=messages.CHANGES_HELP)
     changes.add_argument("--file", required=True, metavar="<path>")
-    sub.add_parser("teamreview", parents=[_common()], help=messages.TEAMREVIEW_HELP).add_argument(
-        "--file", metavar="<prompt>", type=Path)
+    review = sub.add_parser("teamreview", parents=[_common()], help=messages.TEAMREVIEW_HELP)
+    review.add_argument("--file", metavar="<prompt>", type=Path, help=messages.TEAMREVIEW_FILE_HELP)
+    review.add_argument("--round", metavar="<n>", type=int, help=messages.TEAMREVIEW_ROUND_HELP)
+    review.add_argument("--fixes", metavar="<prompt>", type=Path, help=messages.TEAMREVIEW_FIXES_HELP)
+    review.add_argument("--check", metavar="<conversation>=<prompt>", action="append", default=[],
+                        help=messages.TEAMREVIEW_CHECK_HELP)
     partner = sub.add_parser("partner", help=messages.PARTNER_HELP)
     partner_actions = partner.add_subparsers(dest="action", parser_class=_Parser, metavar="<action>",
                                              required=True)
@@ -310,7 +316,8 @@ def _skill_install(args: argparse.Namespace) -> CommandResult:
     """``kankan skill install [--force]`` (skills technical §2): offline; the harnesses are those of the adapters."""
     paths = _project_paths()
     main_checkout = paths.repo if paths else None
-    loaded = [adapters.load_adapter(main_checkout, harness) for harness in adapters.adapter_types(main_checkout)]
+    loaded = [adapters.load_adapter(main_checkout, harness, names=False)  # agy-quota-groups T§2: no model needed
+              for harness in adapters.adapter_types(main_checkout)]
     lines = skill_install.install(loaded, args.force)
     return {"installed": lines}, "\n".join(lines)
 
@@ -761,6 +768,15 @@ def _card_edit(args: argparse.Namespace) -> CommandResult:
 COMMANDS["card"] = _cmd_card
 
 
+def _cmd_cost(args: argparse.Namespace) -> CommandResult:
+    """``kankan cost <card>`` (card-cost T§8): offline, from any worktree of the repository."""
+    from kankan import costs
+    return costs.command(os.getcwd(), args.card)
+
+
+COMMANDS["cost"] = _cmd_cost
+
+
 def _cmd_dispatcher(args: argparse.Namespace) -> CommandResult:
     """``kankan dispatcher``: runs until stopped; its exit code is the process's (agents technical §6.1)."""
     from kankan import dispatcher
@@ -893,7 +909,7 @@ def _cmd_changes(args: argparse.Namespace) -> CommandResult:
 def _cmd_teamreview(args: argparse.Namespace) -> CommandResult:
     from kankan import teamreview
     ctx, _ = _agent("teamreview", args)
-    review = teamreview.prepare(ctx, args.file)
+    review = teamreview.prepare(ctx, args.file, round_number=args.round, fixes_file=args.fixes, checks=args.check)
     return asdict(review), review.text()
 
 

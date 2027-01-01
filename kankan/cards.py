@@ -15,6 +15,7 @@ from dataclasses import asdict, dataclass, field, fields, replace
 from typing import TYPE_CHECKING, Any, Callable, Literal, Mapping, NoReturn, Optional, Protocol, Sequence, Union
 
 from kankan import clock, faults, gitutil
+from kankan import turbo
 from kankan.boardreader import LIVE, max_age
 from kankan.config import project_lock
 from kankan.errors import KankanError, Status
@@ -61,6 +62,7 @@ class Record:
     review_cycle: int = 0
     review_seq: int = 0
     test_failures: int = 0
+    test_failure_seq: int = 0  # teamreview-loop T§3: raised with ``test_failures`` and never reset, like ``review_seq``
     analysis: dict[str, Any] | None = None
     plan: dict[str, Any] | None = None
     conversation: str | None = None
@@ -302,6 +304,9 @@ def transition(project: Project, actor: Actor, card: Card, expect: Optional[RefV
     target = stage_list(cfg, new.stage)
     ref = card_ref(card.id)
     with project_lock(project.paths):
+        from kankan import normalization_reset
+        if normalization_reset.gated(project.refs, card.id):
+            raise KankanError(Status.INELIGIBLE, f"Normalization reset is in progress for {card.short}.")
         fresh = project.board.card(card.id, LIVE)
         current = project.refs.read(ref)
         if current is not None and (expect is None or current.oid != expect.oid):
@@ -325,6 +330,8 @@ def transition(project: Project, actor: Actor, card: Card, expect: Optional[RefV
         record = replace(new, target_list=target, from_list=fresh.list_id, pending_comment=pending, nonce=None)
         oid = project.refs.write_blob(record.to_dict())
         ops = [*_verify(actor), Update(ref, oid, expect.oid) if expect else Create(ref, oid), *extra_ops]
+        if kind in {"analysis-complete", "question", "question-done"}:
+            ops.append(normalization_reset.started_op(project.refs, fresh.id, fresh.board_id, fresh.short))
         if not project.refs.transaction(ops):
             _diagnose(project, actor, card, expect, extra_ops)
         faults.point("v2_transition_after_tx")
@@ -406,7 +413,7 @@ def _rerun(project: Project, actor: Actor, ref: str, current: RefValue, expect: 
 
 
 def _board_labels(project: Project) -> Mapping[str, Label]:
-    return project.board.snapshot(max_age(project.settings.get("poll_seconds"))).labels
+    return project.board.snapshot(max_age(turbo.poll_interval(project, "poll_seconds"))).labels
 
 
 def _complete(project: Project, actor: Actor, ref: str, value: RefValue, card: Card, *, clear_labels: bool,
@@ -447,6 +454,8 @@ def _complete(project: Project, actor: Actor, ref: str, value: RefValue, card: C
         return value, moved, None
     faults.point("v2_transition_after_comment")
     if closing:
+        from kankan import costs  # card-cost T§7.1: the card is in `Done`, moved there by kankan
+        costs.guard(project.paths, "finish", card.id, costs.finish, project.paths, card.id, record.short, value.oid)
         return (None if _delete(project, actor, ref, value) else value), moved, None
     settled = record.evolve(pos=card.pos, **_SETTLED)
     if posted is not None and isinstance(record.block, dict) and record.block.get("comment") is None \
@@ -570,6 +579,19 @@ def _converge_locked(project: Project, actor: Actor, card_id: str, value: RefVal
         record = record.evolve(**_SETTLED)
     elif card is not None and not gone and record.stage != "done" and card.list_id == cfg.lists.get(record.stage):
         return []
+    if isinstance(actor, InstanceActor) and card is not None and not gone and cfg.normalization \
+            and card.list_id == cfg.lists.get("normalization"):
+        from kankan import normalization_reset
+        try:
+            lifecycle = normalization_reset.read(project.refs, card_id)
+        except KankanError:
+            return []
+        lifecycle_state = lifecycle[0] if lifecycle is not None else None
+        if not normalization_reset.ordinary_entry(record, lifecycle_state) and (
+            record.held == "active" or record.analysis or record.plan or record.merge
+            or (lifecycle_state is not None and lifecycle_state.started)
+        ):
+            return []
     if record.holder is not None and isinstance(actor, InstanceActor):
         if record.to_dict() != Record.from_blob(value.meta).to_dict():
             _write(project, actor, ref, value, record)

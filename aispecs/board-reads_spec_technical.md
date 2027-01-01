@@ -170,9 +170,9 @@ kankan deletes or edits only its own comments (`alerts`, `boardsettings`). The l
 Implements F§2.5.
 
 - A bound reader records each refused combined read in `<gcd>/kankan/board-capabilities.json`:
-  - `{"format": 1, "board_id": ..., "nested_comments": {"refused_at": <time>}, "board_memberships": {"refused_at": <time>}}`;
+  - `{"format": 1, "board_id": ..., "nested_comments": {"refused_at": <time>}, "board_memberships": {"refused_at": <time>}, "card_plugin_data": {"refused_at": <time>}}` (`card_plugin_data` is optional and records the HTTP status as `status`; see [trello-power-up T§3.2](trello-power-up_spec_technical.md#32-b3-with-card_plugindatatrue));
   - written under the store lock, outside `board-cache/` like the marks.
-- A refusal holds for every process of the project from then on, so after the first refused attempt no request is spent on it (F§2.5). Deleting the file makes kankan try the combined requests again, for example after Trello starts accepting them.
+- A refusal holds for every process of the project from then on, so after the first refused attempt no request is spent on it (F§2.5), except a permission refusal on `card_plugin_data` (HTTP 401 or 403), which expires after 24 hours along with older `card_plugin_data` refusals without a status (`UNSUPPORTED_RETRY`; [trello-power-up T§3.2](trello-power-up_spec_technical.md#32-b3-with-card_plugindatatrue)). Deleting the file makes kankan try the combined requests again, for example after Trello starts accepting them.
 - An unbound reader keeps no file and never sends the combined requests.
 - `BoardReader` reads the file before choosing the request and passes the opt-in arguments of §2.1 and §5.1. The client stays stateless about these capabilities.
 

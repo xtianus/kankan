@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 
 from kankan import fastpoll_titles
-from kankan import (checklists, clock, faults, gitutil, instancestate, messages, partners, prefix, procutil, suitewarden,
+from kankan import (agy_quota_resume, checklists, clock, faults, gitutil, instancestate, messages, partners, prefix, procutil, suitewarden,
                     worktrees)
 from kankan.boardreader import LIVE
 from kankan.cards import Record, reassigning
@@ -220,7 +220,7 @@ def _mark_withdrawing(project: Project, card_id: str, op: str) -> None:
 
 # ---------------------------------------------------------------------- the episode (limit-reassign T§1)
 
-def _agent_identity(launcher: Launcher) -> tuple[int, Optional[int]]:
+def agent_identity(launcher: Launcher) -> tuple[int, Optional[int]]:
     pid = launcher.agent.pid if launcher.agent is not None else 0
     return pid, procutil.start_time(pid) if pid else None
 
@@ -238,13 +238,14 @@ def observe_limit(launcher: Launcher, cls: Classification) -> None:
     below evidence that the agent resumed from an earlier one). An episode ending this way retires its offer, or the
     former conversation after a reassignment."""
     current = episode(launcher)
-    pid, start = _agent_identity(launcher)
+    pid, start = agent_identity(launcher)
     if current is not None:
         same_process = current.get("pid") == pid and current.get("start") == start
         seen = int(current.get("resumes") or 0)
-        resumed = cls.limit_resumes > seen
+        # an unresolved Antigravity stall goes on through kankan's own `resume` (agy-quota-resume T§4)
+        resumed = cls.limit_resumes > seen and not (current.get("retire") is None and agy_quota_resume.holds(launcher))
         if same_process and not resumed:
-            if cls.limit_resumes < seen:  # earlier limit lines scrolled out of the capture: a lower baseline
+            if cls.limit_resumes != seen:  # earlier limit lines scrolled out of the capture: a lower baseline
                 _set_episode(launcher, {**current, "resumes": cls.limit_resumes})
             return
         if current.get("retire") is not None:
@@ -253,9 +254,12 @@ def observe_limit(launcher: Launcher, cls: Classification) -> None:
             return
         end_episode(launcher, current)
     task = launcher.task
-    _set_episode(launcher, {"id": new_id(), "pid": pid, "start": start, "resumes": cls.limit_resumes,
-                            "card": task["card"] if task else None,
-                            "assignment": task.get("assignment") if task else None, "since": clock.iso(clock.now())})
+    fresh = {"id": new_id(), "pid": pid, "start": start, "resumes": cls.limit_resumes,
+             "card": task["card"] if task else None,
+             "assignment": task.get("assignment") if task else None, "since": clock.iso(clock.now())}
+    if agy_quota_resume.declined(launcher):
+        fresh["declined"] = True
+    _set_episode(launcher, fresh)
 
 
 def end_episode(launcher: Launcher, current: Optional[dict[str, Any]] = None) -> None:
@@ -308,9 +312,10 @@ def poll(launcher: Launcher, cls: Classification) -> None:
     """On the held-card poll schedule while ``limited`` with a card: offer the item, finish an interrupted offer,
     read its tick and accept or reject a request, independently of `Resume` labels. Errors are logged and retried."""
     now = clock.monotonic()
-    if now < launcher.next_reassign_poll:
+    if now < min(launcher.next_reassign_poll, launcher.last_reassign_poll + launcher.card_poll_interval()):
         return
-    launcher.next_reassign_poll = now + launcher.setting("wait_poll_seconds")
+    launcher.last_reassign_poll = now
+    launcher.next_reassign_poll = now + launcher.card_poll_interval()
     try:
         data = pending(launcher)
         if data is not None:
@@ -328,7 +333,7 @@ def _poll(launcher: Launcher, cls: Classification) -> None:
     current = episode(launcher)
     if task is None or current is None or current.get("retire") is not None or current.get("card") != task["card"]:
         return
-    if cls.state != "limit" or task.get("phase") not in PHASES:
+    if not _stalled(launcher, cls) or task.get("phase") not in PHASES:
         return  # an unrecognized or logged-out screen pauses the offer; a reset estimate or label is not required
     card_id = task["card"]
     _, record = _read(project, card_id)
@@ -362,10 +367,29 @@ def _poll(launcher: Launcher, cls: Classification) -> None:
     if item is None:  # the user deleted the offered item: declined for the rest of the episode
         _clear(project, card_id, data["op"])
         _set_episode(launcher, {**current, "declined": True})
+        agy_quota_resume.decline(launcher)
         launcher.log("limit_reassign_declined", card=card_id, op=data["op"])
         return
     if item.state == "complete":
         request(launcher, cls, card, record, data)
+
+
+def _stalled(launcher: Launcher, cls: Classification) -> bool:
+    return cls.state == "limit" or agy_quota_resume.unresolved(launcher, cls)
+
+
+def requested(card: Card, record: Record) -> bool:
+    """The card's reassignment is asked for and not settled yet."""
+    data = payload(record)
+    item = _find_item(card, data) if data is not None and data.get("state") == OFFERED else None
+    return item is not None and item.state == "complete"
+
+
+def question_settling(project: Project, card: Card, record: Record) -> bool:
+    """The question is being closed or converted, or an answer of it is being posted."""
+    from kankan import qa_answer
+    return _closing_question(project, card) or bool(
+        record.conversation and qa_answer.read_pending(project.paths, record.conversation) is not None)
 
 
 def _offer(launcher: Launcher, card: Card, record: Record, current: dict[str, Any]) -> None:
@@ -635,7 +659,7 @@ def _recheck(launcher: Launcher, data: dict[str, Any], worktree: Path, branch: O
     project = launcher.project
     cls = launcher.screen()
     current = episode(launcher)
-    if cls.state != "limit" or current is None or current.get("id") != data["episode"] \
+    if not _stalled(launcher, cls) or current is None or current.get("id") != data["episode"] \
             or cls.limit_resumes > int(current.get("resumes") or 0):
         return "the agent resumed"
     reason = worktrees.handoff_obstacle(project.paths.repo, worktree, branch, None)
@@ -770,6 +794,10 @@ def _mark_retirement(launcher: Launcher, data: dict[str, Any]) -> None:
     worktree = Path(data["worktree"])
     marker = {"op": data["op"], "card": data.get("card") or launcher.held_task["card"], "worktree": str(worktree),
               "branch": data.get("branch"), "head": data.get("head"), "reflog": worktrees.reflog_length(worktree)}
+    recovery = agy_quota_resume.open_record(launcher)
+    due = agy_quota_resume.due(recovery) if recovery is not None else None
+    if due is not None:
+        marker["due"] = due.isoformat()  # agy-quota-resume T§2: the conversation is retired then, without any input
 
     def put(state: instancestate.InstanceState) -> None:
         current = state.limit_episode or {"id": data["episode"]}

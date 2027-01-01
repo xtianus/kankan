@@ -133,9 +133,11 @@ def check_kankan_path() -> Check:
 def check_harnesses(main_checkout: Optional[Path], configured: Optional[Collection[str]], found: Found) -> None:
     """Each configured harness (``configured``; every harness with an adapter outside a clone or before agents are
     configured): the adapter valid (it refuses a command without its full-access arguments, agents T§2.1), its command
-    on the ``PATH`` and its login (a warning)."""
+    on the ``PATH`` and its login (a warning). Harnesses of one program share the last two, reported under the harness
+    that names the program (agy-quota-groups T§3)."""
+    programs = {adapters.program(harness) for harness in configured or ()}
     for harness in adapters.adapter_types(main_checkout):
-        if configured and harness not in configured:
+        if configured and adapters.program(harness) not in programs:
             continue
         try:
             adapter = adapters.load_adapter(main_checkout, harness)
@@ -144,6 +146,11 @@ def check_harnesses(main_checkout: Optional[Path], configured: Optional[Collecti
             found(Check(f"adapter:{harness}", MANUAL, messages.DOCTOR_ADAPTER_INVALID.format(
                 error=err.message, files=", ".join(files) or messages.DOCTOR_ADAPTER_SHIPPED),
                 messages.DOCTOR_FIX_ADAPTER.format(files=", ".join(files) or messages.DOCTOR_ADAPTER_SHIPPED)))
+            try:  # an invalid name stops this harness only: what its program shares is still checked
+                adapter = adapters.load_adapter(main_checkout, harness, names=False)
+            except KankanError:
+                continue
+        if adapters.program(harness) != harness:
             continue
         where = shutil.which(adapter.command[0]) if adapter.command else None
         if where is None:
@@ -167,14 +174,15 @@ def check_harnesses(main_checkout: Optional[Path], configured: Optional[Collecti
 
 
 def _overrides_harness(path: Path, harness: str) -> bool:
-    """Whether the ``agents.json`` at ``path`` changes ``harness`` (an unreadable file counts: it may)."""
+    """Whether the ``agents.json`` at ``path`` changes ``harness``, also through the entry it inherits
+    (agy-quota-groups T§3; an unreadable file counts: it may)."""
     if not path.exists():
         return False
     try:
         raw = json.loads(path.read_text())
     except (OSError, ValueError):
         return True
-    return not isinstance(raw, dict) or harness in raw
+    return not isinstance(raw, dict) or harness in raw or adapters.program(harness) in raw
 
 
 def _skill_state(loaded: List[adapters.Adapter]) -> List[Path]:
@@ -202,7 +210,8 @@ def check_skills(main_checkout: Optional[Path], fix: bool) -> Check:
     ``--force``; a real file or folder in the way is a manual step."""
     from kankan import skill_install
     try:
-        loaded = [adapters.load_adapter(main_checkout, harness) for harness in adapters.adapter_types(main_checkout)]
+        loaded = [adapters.load_adapter(main_checkout, harness, names=False)  # agy-quota-groups T§2: no model needed
+                  for harness in adapters.adapter_types(main_checkout)]
     except KankanError as err:
         return Check("skills", SKIPPED, err.message)
     wrong = _skill_state(loaded)
@@ -587,7 +596,7 @@ def _state_files(paths: Paths) -> List[Path]:
     root = paths.kankan_dir
     found = [root / name for name in ("dispatcher.state.json", "dispatcher.proc.json", "board-settings.json",
                                       "card-sections.json", "control-cards.json", "agent-login.json", "alerts.json",
-                                      "global-commands.json")]
+                                      "global-commands.json", "turbo.json")]
     instances_dir = root / "instances"
     if instances_dir.is_dir():
         found += sorted(instances_dir.glob("*.json"))
@@ -771,13 +780,19 @@ CATALOG_STALE_SECONDS = 48 * 3600  # devin-harness F§7: doctor warns after two 
 def _named_catalog_checks(main_checkout: Path, harness: str) -> List[Check]:
     """devin-harness T§4, T§5: for a named catalog (Devin's), a warning when its last successful reading is older than
     two days, one per model the catalog lists but kankan cannot name, and one per Devin list entry whose model the
-    catalog does not list."""
+    catalog does not list. The models and entries of every harness of ``harness``'s program are reported here, since
+    they share the catalog (agy-quota-groups T§3); an invalid one is left to the adapter checks."""
     from kankan import model_catalog
-    try:
-        adapter = adapters.load_adapter(main_checkout, harness)
-    except KankanError:
-        return []  # the adapter checks report it
-    if not adapters.named_catalog(adapter):
+    known = adapters.adapter_types(main_checkout, installed_only=False)
+    loaded: List[adapters.Adapter] = []
+    for member in adapters.program_harnesses(harness):
+        if member not in known:
+            continue
+        try:
+            loaded.append(adapters.load_adapter(main_checkout, member))
+        except KankanError:
+            continue
+    if not loaded or not adapters.named_catalog(loaded[0]):
         return []
     name = f"catalog:{harness}"
     checks: List[Check] = []
@@ -786,9 +801,9 @@ def _named_catalog_checks(main_checkout: Path, harness: str) -> List[Check]:
         checks.append(Check(name, WARN, messages.DEVIN_CATALOG_STALE.format(
             harness=harness, age=f"{int(age // 86400)} days")))
     checks += [Check(name, WARN, messages.DEVIN_MODEL_SKIPPED.format(harness=harness, uid=uid, reason=reason))
-               for uid, reason in adapter.catalog_skipped]
+               for adapter in loaded for uid, reason in adapter.catalog_skipped]
     checks += [Check(name, WARN, messages.DEVIN_NAME_UNLISTED.format(harness=harness, uid=uid))
-               for uid in adapter.unlisted_names]
+               for adapter in loaded for uid in adapter.unlisted_names]
     return checks
 
 

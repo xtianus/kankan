@@ -150,6 +150,24 @@ def test_failed_or_timed_out_returns_the_card(project, fake, agents, state, code
     assert verifications(agent)[tested]["ok"] is False
 
 
+@pytest.mark.parametrize("code", integrate.CANNOT_RUN_CODES)
+def test_a_command_that_could_not_run_keeps_the_card(project, fake, agents, code):
+    """T§9: exit codes 126 and 127 are no test failure; the ticket is used up, so the next `verify` runs again."""
+    card, agent = card_agent(project, fake, agents)
+    tested = head(agent)
+    directory = fabricate(project, agent, tested, "failed", exit_code=code)
+    (directory / "output.log").write_text("setsid: failed to execute .venv/bin/python\n")
+    status, envelope = agent.run("verify", "--tested", tested)
+    assert status == 14 and envelope["status"] == "needs_action" and envelope["data"]["cannot_run"] is True
+    assert "test_failed" not in envelope["data"] and "setsid" in envelope["data"]["output_tail"]
+    record = record_of(project, card["id"])
+    assert record.stage == "integration" and record.test_failures == 0 and record.holder == agent.instance
+    assert verifications(agent) == {} and agent.signal() != "done"
+    assert agent.run("integrate", "--tested", tested)[1]["status"] == "needs_action"  # an untested tip never merges
+    again = agent.ok("verify", "--tested", tested)
+    assert again["waiting"] and again["ticket"] != "T-abcd" and count(project) == 2
+
+
 def test_worktree_changed_during_the_run_is_discarded(project, fake, agents):
     card, agent = card_agent(project, fake, agents)
     tested = head(agent)

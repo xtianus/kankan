@@ -112,3 +112,51 @@ def test_non_catalog_alignment(agent_path):
     assert len(text.splitlines()) == len(rows)
     for row, line in zip(rows, text.splitlines()):
         assert line == f'{row["type"]:<{width}}  {row["uid"]}  -'
+
+
+def test_agy_catalog_has_no_cost_and_free_excludes_it(monkeypatch):
+    from kankan import adapters, agy_catalog
+
+    adapter = adapters.load_adapter(None, "agy")
+    adapter.models, _, _, _ = agy_catalog.parse_all("gemini-4-flash-high\tFlash\n")
+    monkeypatch.setattr(adapters, "load_adapter", lambda *args: adapter)
+    rows, text = models_cmd.models(None, "agy", False)
+    assert rows[0]["cost"] is None and rows[0]["kind"] is None
+    assert text == "agy-gemini4flash-high  gemini-4-flash-high  Flash"
+    assert models_cmd.models(None, "agy", True) == ([], "")
+
+
+def test_agy_and_agy3p_split_the_fixture_catalog(agent_path):
+    from kankan import model_catalog
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    agy_rows, _ = models_cmd.models(None, "agy", False)
+    agy3p_rows, _ = models_cmd.models(None, "agy3p", False)
+    agy_uids = {row["uid"] for row in agy_rows}
+    agy3p_uids = {row["uid"] for row in agy3p_rows}
+    cached = model_catalog.cached("agy")
+    assert cached is not None
+    assert not (agy_uids & agy3p_uids)
+    assert agy_uids | agy3p_uids == set(cached["models"])
+    assert "orchestrator" in agy_uids and "orchestrator" not in agy3p_uids
+    assert agy3p_uids == {"claude-opus-5-5-high", "claude-sonnet-5-5-medium"}
+    assert all(row["type"].startswith("agy-") for row in agy_rows)
+    assert all(row["type"].startswith("agy3p-") for row in agy3p_rows)
+
+
+@pytest.mark.parametrize("catalog, expected", [
+    ("uninstalled", "the agy3p harness is not installed"),
+    (None, "agy's catalog has not been read yet"),
+    ("tests/fixtures/models/agy-gemini-models.tsv",
+     "the agy3p harness is not available: Antigravity offers no Claude or GPT model to this account"),
+])
+def test_agy3p_refusals(agent_path, catalog, expected):
+    from tests.helpers import enable_agy
+
+    if catalog != "uninstalled":
+        enable_agy(agent_path, catalog=catalog)
+    with pytest.raises(KankanError) as error:
+        models_cmd.models(None, "agy3p", False)
+    assert error.value.status == Status.CONFIG_ERROR
+    assert error.value.message == expected

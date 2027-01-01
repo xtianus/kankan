@@ -818,3 +818,70 @@ def test_a_free_partner_type_ignores_the_reserve_of_its_harness(project, fake_tr
     listed = lead.ok("partner", "list")
     assert free in [entry["type"] for entry in listed["available"]]
     assert free not in [entry["type"] for entry in listed["left_out"]]
+
+
+@pytest.mark.parametrize("harness", ["agy", "agy3p"])
+def test_agy_session_cleanup_uses_recorded_home(tmp_path, monkeypatch, harness):
+    store = tmp_path / ".gemini" / "antigravity-cli"
+    store.mkdir(parents=True)
+    observed = {}
+
+    def clean(argv, **kwargs):
+        observed.update(argv=argv, env=kwargs["env"])
+        return subprocess.CompletedProcess(argv, 0)
+
+    monkeypatch.setattr(subprocess, "run", clean)
+    assert partners.delete_session(harness, SESSION, str(tmp_path), session_store=str(store))
+    assert observed["argv"] == ["agy", "conversations", "clean", "--yes", SESSION]
+    assert observed["env"]["HOME"] == str(tmp_path)
+
+
+def test_agy_resume_refusal_is_recognized():
+    assert "conversation not found" in partners.RESUME_REFUSALS
+
+
+@pytest.mark.parametrize("harness", ["agy", "agy3p"])
+def test_agy_sessions_are_in_stop_inventory(tmp_path, monkeypatch, harness):
+    session = "d2411f69-6c47-4daf-a3b6-a60fe512cd12"
+    monkeypatch.setattr(partners, "every_attempt", lambda paths: [
+        ("impl-1", tmp_path, {"harness": harness, "partner_session": session})])
+    monkeypatch.setattr(partners, "_entries", lambda path: [])
+    monkeypatch.setattr(partners, "root", lambda paths: tmp_path)
+    assert partners.instances_with_sessions(None) == ["impl-1"]
+
+
+@pytest.mark.parametrize("partner", ["agy-gemini4hydrogen-medium", "agy3p-opus55-high"])
+def test_agy_partner_receives_brief_and_keeps_its_conversation(
+        project, fake_trello, agents, agent_path, tmp_path, monkeypatch, partner):
+    from kankan.config import save_config
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    project.cfg.agents["partners"] = [partner]
+    save_config(project.paths, project.cfg)
+    prompt = tmp_path / "captured.json"
+    scenario = tmp_path / "agy-partner.json"
+    scenario.write_text(json.dumps({"agy": {"stream_response": "agy report", "stream_prompt": str(prompt)}}))
+    monkeypatch.setenv("FAKE_AGENT_SCENARIO", str(scenario))
+    _, lead = implementer(project, fake_trello, agents)
+    first = lead.ok("partner", "start", "--type", partner, "--brief", brief(tmp_path, "agy work"))
+    assert first["mode"] == "brief"
+    final = wait_final(project, lead)
+    assert final["status"] == "done" and final["partner_session"]
+    assert open(first["report"]).read() == "agy report"
+    content = json.loads(prompt.read_text())["message"]["content"]
+    assert "agy work" in content and "context.md" in content
+    followup = brief(tmp_path, "agy follow-up", name="agy-followup.md")
+    lead.ok("partner", "continue", "--id", "1", "--brief", followup)
+    latest = wait_final(project, lead, 2)
+    assert latest["status"] == "done" and latest["partner_session"] == final["partner_session"]
+    assert "agy follow-up" in json.loads(prompt.read_text())["message"]["content"]
+
+
+@pytest.mark.parametrize("harness", ["agy", "agy3p"])
+def test_agy_partner_session_is_found_in_its_output_without_a_recorded_id(tmp_path, harness):
+    """agy-quota-groups T§7: a runner killed before it recorded the ID left it in the log."""
+    session = "d2411f69-6c47-4daf-a3b6-a60fe512cd12"
+    (tmp_path / "output.log").write_text(json.dumps({"event": "init", "conversation_id": session}) + "\n")
+    record = {"harness": harness, "partner_session": None, "session_store": "/store"}
+    assert partners.session_ids(tmp_path, record) == {session}

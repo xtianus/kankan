@@ -14,7 +14,7 @@ from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
 from kankan.model_catalog import parse_type
 from tests.agent_helpers import configure
-from tests.helpers import MemoryState, bind_project, write_settings
+from tests.helpers import MemoryState, NoTmux, bind_project, write_settings
 
 ACTIONABLE = dict(verdict="actionable", title="Fix it", symptom="s", cause="c", evidence="e", prompt="p",
                   verification="v", responsible=None)
@@ -76,8 +76,8 @@ class Worker:
 
         def finish(journal):
             attempt = journal.occurrences[occ_id].attempt
-            attempt.status = status
-            attempt.blocked = "usage_limit" if status == "blocked" else None
+            attempt.status = "blocked" if status == "signed_out" else status
+            attempt.blocked = {"blocked": "usage_limit", "signed_out": "logout"}.get(status)
         inspectorstate.update(project.paths, finish)
 
     def poll(self, project, occ_id):
@@ -87,7 +87,6 @@ class Worker:
 
 @pytest.fixture
 def worker(project, monkeypatch):
-    monkeypatch.setattr(inspector_run, "sandbox_problem", lambda: None, raising=False)
     return Worker(project, monkeypatch)
 
 
@@ -126,6 +125,13 @@ def step(project):
 def only(project):
     [occ] = inspectorstate.load(project.paths).occurrences.values()
     return occ
+
+
+def set_wait(project, wait):
+    def apply(journal):
+        [occ] = journal.occurrences.values()
+        occ.wait = wait
+    inspectorstate.update(project.paths, apply)
 
 
 def comments_on(fake, card_id, needle):
@@ -324,6 +330,21 @@ def test_status_lists_waiting_inspections(project, fake, candidates, worker):
 
 def test_status_without_journal_has_no_inspector_entries(project):
     assert inspector_dispatch.status_entries(project) == []
+
+
+def test_status_shows_unconfirmed_cleanup_even_on_a_terminal_record(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+
+    def terminal(journal):
+        occ = next(iter(journal.occurrences.values()))
+        occ.state = inspectorstate.FAILED
+        occ.outcome_posted = True
+        occ.wait = inspector_dispatch.WAIT_CLEANUP_UNCONFIRMED
+    inspectorstate.update(project.paths, terminal)
+    entries = inspector_dispatch.status_entries(project)
+    assert [(e["card"], e["state"], e["wait"]) for e in entries] == [
+        (source, inspectorstate.FAILED, inspector_dispatch.WAIT_CLEANUP_UNCONFIRMED)]
 
 
 def test_a_created_fix_card_survives_the_recovery_of_its_source(project, fake, candidates, worker, monkeypatch):
@@ -550,10 +571,104 @@ def test_stop_runs_marks_the_attempt_suspended_and_the_next_cycle_relaunches_it(
     def real_like_stop(project, occ_id):  # what `inspector_run.stop` leaves
         _stopped(project, occ_id, suspended=False)
     monkeypatch.setattr(inspector_run, "stop", real_like_stop)
+    set_wait(project, inspector_dispatch.WAIT_CLEANUP_UNCONFIRMED)  # left by an earlier unconfirmed stop
     assert inspector_dispatch.stop_runs(project) == [occ.id]
-    assert only(project).attempt.suspended
+    assert only(project).attempt.suspended and only(project).wait is None
     step(project)
     assert len(worker.launched) == 2 and not only(project).attempt.suspended and not only(project).retried
+
+
+def test_suspension_recovers_if_stop_left_its_launch_record(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes += [("running", None), ("running", None)]
+    step(project)
+    occ = only(project)
+    first = occ.attempt.id
+
+    def suspend(journal):
+        attempt = journal.occurrences[occ.id].attempt
+        attempt.status = "reserved"
+        attempt.suspended = True
+    inspectorstate.update(project.paths, suspend)
+    monkeypatch.setattr(inspector_run, "stop", _stopped)
+
+    step(project)
+    assert [attempt_id for _, attempt_id in worker.launched] == [first, first]
+    assert not only(project).attempt.suspended
+    assert not only(project).retried
+
+
+def test_unconfirmed_cleanup_is_not_suspended_and_is_visible_in_status(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    occ = only(project)
+    folder = inspector_run.attempt_dir(project.paths, occ.id, occ.attempt.id)
+
+    def unconfirmed(project, occ_id):
+        raise OSError(inspector_run.CLEANUP_WAIT)
+    monkeypatch.setattr(inspector_run, "stop", unconfirmed)
+    with pytest.raises(OSError, match="Inspector process cleanup could not be confirmed"):
+        inspector_dispatch.stop_runs(project)
+    occ = only(project)
+    assert not occ.attempt.suspended and occ.wait == inspector_dispatch.WAIT_CLEANUP_UNCONFIRMED
+    assert (folder / "launch.json").exists()
+    assert inspector_dispatch.status_entries(project)[0]["wait"] == inspector_dispatch.WAIT_CLEANUP_UNCONFIRMED
+
+
+def test_kankan_stop_reports_unconfirmed_cleanup(project, fake, candidates, worker, monkeypatch):
+    from kankan import stopall
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+
+    def unconfirmed(project, occ_id):
+        raise OSError(inspector_run.CLEANUP_WAIT)
+    monkeypatch.setattr(inspector_run, "stop", unconfirmed)
+    with pytest.raises(KankanError) as caught:
+        stopall.stop_all(project, confirm=lambda text: True, say=lambda text: None, tmux=NoTmux())
+    assert inspector_dispatch.WAIT_CLEANUP_UNCONFIRMED in str(caught.value)
+
+
+def test_unconfirmed_cleanup_keeps_an_ended_occurrence_and_its_artifacts(project, fake, candidates, worker,
+                                                                         monkeypatch):
+    turn_on(project)
+    source = fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    occ = only(project)
+    folder = inspector_run.attempt_dir(project.paths, occ.id, occ.attempt.id)
+    labels.clear_label(project, source, project.cfg.labels["error"], None, None)
+
+    def unconfirmed(project, occ_id):
+        raise OSError(inspector_run.CLEANUP_WAIT)
+    monkeypatch.setattr(inspector_run, "stop", unconfirmed)
+    step(project)
+    occ = only(project)
+    assert occ.state == inspectorstate.RUNNING and occ.ended == "label_removed"
+    assert occ.wait == inspector_dispatch.WAIT_CLEANUP_UNCONFIRMED and folder.exists()
+
+
+def test_destroy_stop_propagates_unconfirmed_cleanup_without_removing_the_attempt(project, fake, candidates, worker,
+                                                                                 monkeypatch):
+    from kankan import destroy
+    turn_on(project)
+    fail_card(project, fake)
+    worker.outcomes.append(("running", None))
+    step(project)
+    occ = only(project)
+    folder = inspector_run.attempt_dir(project.paths, occ.id, occ.attempt.id)
+
+    def unconfirmed(paths, occ_id):
+        raise OSError(inspector_run.CLEANUP_WAIT)
+    monkeypatch.setattr(inspector_run, "stop_paths", unconfirmed)
+    with pytest.raises(OSError, match="Inspector process cleanup could not be confirmed"):
+        destroy._stop_inspectors(project.paths)
+    assert only(project).wait == inspector_dispatch.WAIT_CLEANUP_UNCONFIRMED
+    assert inspectorstate.exists(project.paths) and folder.exists()
 
 
 # --------------------------------------------------------------------- review 1: status and the record's files
@@ -709,15 +824,57 @@ def test_a_live_card_without_error_ends_the_occurrence_as_label_removed(project,
     assert all(o.ended == "label_removed" for o in journal.occurrences.values())
 
 
-def test_sandbox_problem_is_visible_in_status(project, fake, candidates, worker, monkeypatch):
+@pytest.mark.parametrize("legacy", sorted(inspector_dispatch.LEGACY_SANDBOX_WAITS))
+def test_a_legacy_sandbox_wait_is_retired_and_the_inspection_can_start(project, fake, candidates, worker, legacy):
     turn_on(project)
     fail_card(project, fake)
-    reason = "bubblewrap (bwrap) is not installed"
-    monkeypatch.setattr(inspector_run, "sandbox_problem", lambda: reason, raising=False)
+    set_wait(project, legacy)
+    worker.outcomes.append(("running", None))
     step(project)
-    assert only(project).wait == reason
-    assert inspector_dispatch.status_entries(project)[0]["wait"] == reason
-    assert not worker.launched
+    assert worker.launched and only(project).wait is None
+
+
+def test_a_legacy_sandbox_wait_is_retired_before_an_unreadable_live_read(project, fake, candidates, worker,
+                                                                        monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+    legacy = "bubblewrap (bwrap) is not installed"
+    set_wait(project, legacy)
+    snapshot = project.board.snapshot(LIVE)
+    monkeypatch.setattr(project.board, "card", _unreadable_card)
+    inspector_dispatch.step(project, snapshot, {})
+    assert only(project).wait is None and not worker.launched
+
+
+def test_an_unrelated_wait_is_display_state_and_not_retired(project, fake, candidates, worker, monkeypatch):
+    turn_on(project)
+    fail_card(project, fake)
+    set_wait(project, "kept observation")
+    snapshot = project.board.snapshot(LIVE)
+    monkeypatch.setattr(project.board, "card", _unreadable_card)
+    inspector_dispatch.step(project, snapshot, {})
+    assert only(project).wait == "kept observation" and not worker.launched
+
+
+def test_a_legacy_sandbox_wait_is_retired_while_the_inspector_is_disabled(project, fake, candidates, worker):
+    turn_on(project)
+    fail_card(project, fake)
+    write_settings(project.main_checkout, {"inspector_enabled": False})
+    legacy = "bubblewrap cannot create the Inspector's sandbox on this machine"
+    set_wait(project, legacy)
+    step(project)
+    assert only(project).wait == inspector_dispatch.WAIT_DISABLED and not worker.launched
+
+
+def test_a_legacy_sandbox_wait_does_not_keep_an_ended_error_open(project, fake, candidates, worker):
+    turn_on(project)
+    source = fail_card(project, fake)
+    set_wait(project, "bubblewrap (bwrap) is not installed")
+    fake.state["cards"][source]["idLabels"].remove(project.cfg.labels["error"])
+    step(project)
+    journal = inspectorstate.load(project.paths)
+    assert journal.active == {}
+    assert all(o.wait is None for o in journal.occurrences.values())
 
 # Review 3: live rechecks, publication recovery and worker discovery.
 
@@ -837,22 +994,24 @@ def test_stop_finds_reserved_attempt_only_when_launch_alive(project, fake, candi
     assert stopall._inspector_runs(project) == ([occ_id] if alive else [])
 
 
-def test_suspended_attempt_waits_for_the_sandbox_without_spending_its_retry(project, fake, candidates, worker,
-                                                                           monkeypatch):
-    """Team review: bubblewrap gone while the project was stopped never spends the retry of a suspended attempt."""
+@pytest.mark.parametrize("retried", [False, True])
+def test_a_suspended_attempt_whose_executable_disappeared_returns_to_candidate_selection(
+        project, fake, candidates, worker, monkeypatch, retried):
     turn_on(project)
-    fail_card(project, fake)
-    worker.outcomes.append(("running", None))
+    fail_card(project, fake, agent=None)  # no failed harness: claude inspects first
+    worker.outcomes += [("running", None), ("running", None)]
     step(project)
-    _stopped(project, only(project).id)
-    before = only(project)
-    calls = []
-    monkeypatch.setattr(inspector_run, "launch", lambda *args: calls.append(args))
-    monkeypatch.setattr(inspector_run, "sandbox_problem", lambda: "bubblewrap (bwrap) is not installed")
-    inspector_dispatch.step(project, project.board.snapshot(LIVE), {})
+    first = only(project)
+    assert first.attempt.harness == "claude"
+    first_id = first.attempt.id
+    _stopped(project, first.id)
+    inspectorstate.update(project.paths, lambda journal: setattr(journal.occurrences[first.id], "retried", retried))
+    monkeypatch.setattr(inspector_run, "available", lambda adapter: adapter.type != "claude")
+    step(project)
     occ = only(project)
-    assert occ.attempt.status == "reserved" and occ.attempt.suspended and occ.retried == before.retried
-    assert occ.wait == "bubblewrap (bwrap) is not installed" and calls == []
+    assert len(worker.launched) == 2 and occ.state == inspectorstate.RUNNING
+    assert occ.attempt.id != first_id and occ.attempt.harness == "codex"
+    assert occ.retried is retried and not occ.attempt.suspended
 
 
 def test_a_link_recorded_before_the_published_state_is_not_settled():
@@ -879,9 +1038,10 @@ def test_a_late_adoption_never_overwrites_a_recorded_fix_card():
 
 def test_brief_distinguishes_owned_and_user_fire(project, fake, monkeypatch):
     from kankan import fastpoll, fastpoll_titles
-    owned = fake.add_card(project.cfg.lists["kankan"], "Owned")
+    owned = fake.add_card(project.cfg.lists["analysis"], "Owned")
     user = fake.add_card(project.cfg.lists["kankan"], "🔥 User")
-    monkeypatch.setattr(fastpoll, "open_openings", lambda project, now=None: {owned["id"]: "opening"})
+    monkeypatch.setattr(fastpoll, "open_windows_meta",
+                        lambda project, now=None: {owned["id"]: ("opening", fastpoll.WORKFLOW)})
     fastpoll_titles.reconcile(project)
     fastpoll_titles.mutate_workflow_title(project, owned["id"], lambda name: "👷 " + name)
     assert owned["name"] == "🔥 👷 Owned"
@@ -936,3 +1096,69 @@ def test_the_inspector_ignores_the_reserve_of_its_harness(project, fake, candida
     worker.outcomes.append(("done", ACTIONABLE))
     step(project)
     assert worker.launched and only(project).attempt.agent_type == CODEX
+
+
+# ------------------------------------------------------------------------- two harnesses of one program (agy-quota-groups T§8)
+
+AGY = "agy-geminihelium-high"
+AGY3P = "agy3p-opus55-high"
+
+
+@pytest.fixture
+def both_agy(agent_path):
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+
+
+@pytest.mark.parametrize("failed", ["agy", "agy3p"])
+def test_the_program_of_the_failed_harness_is_excluded(project, candidates, worker, both_agy, failed):
+    candidates["analysis"] = [AGY, AGY3P, CODEX]
+    ctx = workflow.Context(project=project, snapshot=None, records={})
+    chosen, _ = inspector_dispatch.choose(project, ctx, failed, lambda t: True)
+    assert chosen.agent_type.name == CODEX
+    candidates["analysis"] = [AGY, AGY3P]
+    chosen, reason = inspector_dispatch.choose(project, ctx, failed, lambda t: True)
+    assert chosen is None and "than agy and agy3p" in reason
+
+
+@pytest.mark.parametrize("outcome, next_harness", [("signed_out", "codex"), ("blocked", "agy3p")])
+def test_a_sign_out_blocks_both_harnesses_and_a_usage_limit_only_its_own(project, fake, candidates, worker, both_agy,
+                                                                         outcome, next_harness):
+    candidates["analysis"] = [AGY, AGY3P, CODEX]
+    turn_on(project)
+    fail_card(project, fake, agent=None)  # no failed harness: agy comes first by name
+    worker.outcomes += [(outcome, None), ("running", None)]
+    step(project)
+    assert only(project).attempt.harness == "agy"
+    step(project)
+    occ = only(project)
+    assert occ.attempt.harness == next_harness and not occ.retried and len(worker.launched) == 2
+    assert occ.blocked_login == (outcome == "signed_out")
+
+
+def test_a_sign_out_waits_while_only_the_same_program_is_left(project, fake, candidates, worker, both_agy):
+    candidates["analysis"] = [AGY, AGY3P]
+    turn_on(project)
+    fail_card(project, fake, agent=None)
+    worker.outcomes += [("signed_out", None)]
+    step(project)
+    step(project)
+    step(project)
+    assert len(worker.launched) == 1 and only(project).wait == "agy logout"
+
+
+def test_the_wait_of_a_gemini_only_account_does_not_name_agy3p(project, candidates, worker, agent_path):
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path, catalog="tests/fixtures/models/agy-gemini-models.tsv")
+    candidates["analysis"] = [AGY]
+    ctx = workflow.Context(project=project, snapshot=None, records={})
+    chosen, reason = inspector_dispatch.choose(project, ctx, "agy", lambda t: True)
+    assert chosen is None and reason == "no available agent type in another harness than agy"
+
+
+def test_an_occurrence_saved_without_blocked_login_reads_as_false():
+    data = {"id": "o", "card_id": "c", "cause": "x", "at": "2027-01-01T00:00:00Z", "seq": 1,
+            "blocked_harness": "agy"}
+    assert inspectorstate.Occurrence.from_dict(data).blocked_login is False

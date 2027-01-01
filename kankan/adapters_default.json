@@ -162,14 +162,45 @@
     "skills_dir": "~/.claude/skills",
     "inspector": [
       "claude", "-p", "--no-session-persistence", "--model", "{model}", "--effort", "{effort}",
-      "--permission-mode", "plan", "--disallowedTools", "Edit,Write,NotebookEdit,Bash,WebFetch,WebSearch",
+      "--permission-mode", "plan", "--tools", "Read,Glob,Grep",
       "--setting-sources", "", "--strict-mcp-config"
     ],
-    "inspector_home": {"env": "HOME", "files": [".claude/.credentials.json"], "from": "~"},
+    "inspector_home": {"env": "CLAUDE_CONFIG_DIR", "files": [".credentials.json"]},
+    "teamreview_unsaved": [
+      "--no-session-persistence"
+    ],
     "teamreview": [
       "claude",
       "-p",
       "--no-session-persistence",
+      "--model",
+      "{model}",
+      "--effort",
+      "{effort}",
+      "--permission-mode",
+      "plan",
+      "--disallowedTools",
+      "Edit,Write,NotebookEdit"
+    ],
+    "teamreview_keep": [
+      "claude",
+      "-p",
+      "--session-id",
+      "{partner_session}",
+      "--model",
+      "{model}",
+      "--effort",
+      "{effort}",
+      "--permission-mode",
+      "plan",
+      "--disallowedTools",
+      "Edit,Write,NotebookEdit"
+    ],
+    "teamreview_continue": [
+      "claude",
+      "-p",
+      "--resume",
+      "{session}",
       "--model",
       "{model}",
       "--effort",
@@ -422,8 +453,12 @@
     "maker": "openai",
     "skills_dir": "~/.codex/skills",
     "inspector": [
-      "codex", "exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never",
+      "codex", "-a", "never", "exec", "--ephemeral", "--sandbox", "read-only", "--skip-git-repo-check", "--color", "never",
+      "-c", "features.apps=false", "-c", "features.plugins=false",
       "--model", "{model}", "-c", "model_reasoning_effort=\"{effort}\"", "-"
+    ],
+    "teamreview_unsaved": [
+      "--ephemeral"
     ],
     "teamreview": [
       "codex",
@@ -438,6 +473,40 @@
       "{model}",
       "-c",
       "model_reasoning_effort=\"{effort}\"",
+      "-"
+    ],
+    "teamreview_keep": [
+      "codex",
+      "exec",
+      "--sandbox",
+      "read-only",
+      "--skip-git-repo-check",
+      "--color",
+      "never",
+      "--model",
+      "{model}",
+      "-c",
+      "model_reasoning_effort=\"{effort}\"",
+      "--json",
+      "--output-last-message",
+      "{report}",
+      "-"
+    ],
+    "teamreview_continue": [
+      "codex",
+      "exec",
+      "--sandbox",
+      "read-only",
+      "resume",
+      "{session}",
+      "--skip-git-repo-check",
+      "--model",
+      "{model}",
+      "-c",
+      "model_reasoning_effort=\"{effort}\"",
+      "--json",
+      "--output-last-message",
+      "{report}",
       "-"
     ],
     "partner": [
@@ -611,6 +680,7 @@
     },
     "label_color": "purple",
     "skills_dir": "~/.config/devin/skills",
+    "teamreview_unsaved": [],
     "teamreview": [
       "devin",
       "--process-model",
@@ -621,6 +691,36 @@
       "dangerous",
       "--model",
       "{model}",
+      "-p"
+    ],
+    "teamreview_keep": [
+      "devin",
+      "--process-model",
+      "in-process",
+      "--respect-workspace-trust",
+      "false",
+      "--permission-mode",
+      "dangerous",
+      "--model",
+      "{model}",
+      "--export",
+      "{export}",
+      "-p"
+    ],
+    "teamreview_continue": [
+      "devin",
+      "--process-model",
+      "in-process",
+      "--respect-workspace-trust",
+      "false",
+      "--permission-mode",
+      "dangerous",
+      "--model",
+      "{model}",
+      "-r",
+      "{session}",
+      "--export",
+      "{export}",
       "-p"
     ],
     "partner": [
@@ -672,5 +772,247 @@
       "nemotron": "nvidia"
     },
     "names": {}
+  },
+  "agy": {
+    "optional": true,
+    "command": [
+      "agy",
+      "--dangerously-skip-permissions"
+    ],
+    "full_access": [
+      "--dangerously-skip-permissions"
+    ],
+    "login_check": [
+      "agy",
+      "login",
+      "--status"
+    ],
+    "login_check_confirms": true,
+    "login_check_out": [
+      "not signed in"
+    ],
+    "login_command": [
+      "agy",
+      "login",
+      "--no-browser"
+    ],
+    "login_terminal": "agy login",
+    "logged_out": [
+      "not signed in",
+      "run .?agy login",
+      "authentication required"
+    ],
+    "usage": {
+      "protocol": "agy-json",
+      "command": [
+        "agy",
+        "usage",
+        "--json"
+      ]
+    },
+    "new_conversation": "/clear",
+    "prompt_cache": {
+      "expiry": "estimated",
+      "lifetime_minutes": 5,
+      "reporter": null
+    },
+    "submit_key": "Enter",
+    "submit_delay_seconds": 0.05,
+    "queue_while_working": true,
+    "ready": [
+      "^\\? for shortcuts\\b"
+    ],
+    "working": [
+      "^esc to cancel\\b",
+      "generating\\.\\.\\.",
+      "thinking\\.\\.\\.",
+      "retrying in",
+      "attempt\\s+\\d+/\\d+"
+    ],
+    "limit": [
+      "you.?ve hit your monthly spend limit",
+      "hit your spend cap",
+      "you.?ve hit your (session|[0-9]+-hour|weekly|usage) limit",
+      "you.?ve (hit|reached|exceeded)[^.:;!?\\n]{0,80}limit",
+      "(session|weekly|usage|rate|quota)[ -]?limit[^.:;!?\\n]{0,30}(reached|exceeded)",
+      "(reached|exceeded)[^.:;!?\\n]{0,40}(session|weekly|usage|rate|quota)[ -]?limit",
+      "\u25b2[^\\S\\r\\n]+quota exhausted[^\\S\\r\\n]*$",
+      "wait until quota resets[^\\S\\r\\n]+(?:(?:(?:on[^\\S\\r\\n]+)?(?:(?:mon(?:day)?|tue(?:s|sday)?|wed(?:nesday)?|thu(?:rs|rsday)?|fri(?:day)?|sat(?:urday)?|sun(?:day)?)|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)[^\\S\\r\\n]+(?:0?[1-9]|[12][0-9]|3[01])(?:st|nd|rd|th)?,?(?:[^\\S\\r\\n]+[0-9]{4})?)[^\\S\\r\\n]+(?:at[^\\S\\r\\n]+)?)|at[^\\S\\r\\n]+)?(?:(?:0?[1-9]|1[0-2])(?::[0-5][0-9])?[^\\S\\r\\n]*(?:am|pm)(?!\\w)|(?:[01]?[0-9]|2[0-3]):[0-5][0-9](?![\\w:])(?![^\\S\\r\\n]*(?:am|pm)\\w*))(?![\\w:])",
+      "quota exhausted",
+      "workspace is out of credits",
+      "out of[^.:;!?\\n]{0,30}usage"
+    ],
+    "limit_line_prefix": "^[^\\S\\r\\n]*(?:\u26a0\ufe0f?[^\\S\\r\\n]*)?",
+    "prompt_line": [
+      "^\\s*>(\\s|$)"
+    ],
+    "background": [],
+    "limit_reset": [
+      "resets?\\s+(at\\s+)?[0-9]{1,2}(:[0-9]{2})?\\s*(am|pm)?",
+      "resets?\\s+(on\\s+)?(mon|tue|wed|thu|fri|sat|sun)",
+      "resets?\\s+(on\\s+)?(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)",
+      "(resets?|try again)\\s+in[:\\s]+[0-9]",
+      "try again at(\\s|$)"
+    ],
+    "trust": [
+      "do you trust the contents of this project\\?",
+      "yes, i trust this folder"
+    ],
+    "trust_answer": [
+      "Enter"
+    ],
+    "known": [],
+    "model_args": [
+      "--model",
+      "{model}"
+    ],
+    "effort_args": [],
+    "exit_command": "/exit",
+    "version_command": [
+      "agy",
+      "--version"
+    ],
+    "models_from": {
+      "protocol": "agy-tsv",
+      "command": [
+        "agy",
+        "models"
+      ]
+    },
+    "model_check": [
+      "agy",
+      "--no-server",
+      "--disable-slash-commands",
+      "--output-format",
+      "json",
+      "--model",
+      "{model}",
+      "-p",
+      "Reply OK"
+    ],
+    "model_check_home": {
+      "env": "HOME",
+      "files": [
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified",
+        ".gemini/antigravity-cli/antigravity-oauth-token-unified-session"
+      ],
+      "from": "~"
+    },
+    "label_color": "yellow",
+    "quota_group": "gemini",
+    "model_families": [
+      "gemini",
+      "gemma",
+      "orchestrator"
+    ],
+    "skills_dir": "~/.gemini/config/skills",
+    "teamreview_unsaved": [],
+    "teamreview": [
+      "agy",
+      "--no-server",
+      "--disable-slash-commands",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--settings",
+      "{{\"agentMode\":\"\",\"toolPermission\":\"request-review\",\"permissions\":{{\"deny\":[\"write_file(*)\",\"edit_file(*)\",\"command(*)\"]}}}}",
+      "--model",
+      "{model}"
+    ],
+    "teamreview_keep": [
+      "agy",
+      "--no-server",
+      "--disable-slash-commands",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--settings",
+      "{{\"agentMode\":\"\",\"toolPermission\":\"request-review\",\"permissions\":{{\"deny\":[\"write_file(*)\",\"edit_file(*)\",\"command(*)\"]}}}}",
+      "--model",
+      "{model}"
+    ],
+    "teamreview_continue": [
+      "agy",
+      "--no-server",
+      "--disable-slash-commands",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--settings",
+      "{{\"agentMode\":\"\",\"toolPermission\":\"request-review\",\"permissions\":{{\"deny\":[\"write_file(*)\",\"edit_file(*)\",\"command(*)\"]}}}}",
+      "--model",
+      "{model}",
+      "--resume",
+      "{session}"
+    ],
+    "partner": [
+      "agy",
+      "--no-server",
+      "--dangerously-skip-permissions",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--model",
+      "{model}"
+    ],
+    "partner_fork": [],
+    "partner_continue": [
+      "agy",
+      "--no-server",
+      "--dangerously-skip-permissions",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--model",
+      "{model}",
+      "--resume",
+      "{session}"
+    ],
+    "session_env": "",
+    "maker": "",
+    "makers": {
+      "gemini": "google",
+      "orchestrator": "google",
+      "claude": "anthropic",
+      "opus": "anthropic",
+      "sonnet": "anthropic",
+      "haiku": "anthropic",
+      "fable": "anthropic",
+      "gpt": "openai"
+    },
+    "names": {},
+    "model_rejected": [
+      "invalid model selection",
+      "is not recognized as a known model"
+    ],
+    "login_url": "https://accounts\\.google\\.com/o/oauth2/auth\\S*",
+    "login_code_prompt": "paste the authorization code",
+    "login_files": [
+      "~/.gemini/antigravity-cli/antigravity-oauth-token-unified",
+      "~/.gemini/antigravity-cli/antigravity-oauth-token-unified-session"
+    ],
+    "inspector": [
+      "agy",
+      "--no-server",
+      "--disable-slash-commands",
+      "--input-format",
+      "stream-json",
+      "--output-format",
+      "stream-json",
+      "--settings",
+      "{{\"agentMode\":\"\",\"toolPermission\":\"request-review\",\"permissions\":{{\"deny\":[\"write_file(*)\",\"edit_file(*)\",\"command(*)\"]}}}}",
+      "--model",
+      "{model}"
+    ]
+  },
+  "agy3p": {
+    "based_on": "agy",
+    "quota_group": "3p",
+    "label_color": "yellow_dark"
   }
 }

@@ -22,13 +22,13 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Optional
 
-from kankan import gitutil
+from kankan import gitutil, normalization_reset
 from kankan.boardreader import LIVE
 from kankan.config import check_registry, project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import Update, card_ref, instance_ref
 from kankan.trello import Card, Snapshot
-from kankan import (boardsettings, cards, deps, dirtyworktree, dispatcher, ibranches, instancestate, labels, messages,
+from kankan import (boardsettings, cards, deps, dirtyworktree, dispatcher, forcestart, ibranches, instancestate, labels, messages,
                     notify, qa, tune, workflow, worktrees)
 from kankan.cards import Record
 from kankan.instances import Lease, parse_name
@@ -80,8 +80,9 @@ TASK_FIELDS = "_task"
 
 
 # The steps after the activation's transaction, in this order (the members before the claim comment, notifications
-# F§3); the task's ``after_lock`` lists those still to do (``label``: the agent type label of the task's phase).
-AFTER_LOCK_STEPS = ("members", "label", "claim")
+# F§3); the task's ``after_lock`` lists those still to do (``label``: the agent type label of the task's phase;
+# ``force_start``: the deletion of the `Force start` item, force-start T§5, listed only when the card has it).
+AFTER_LOCK_STEPS = ("members", "label", "claim", "force_start")
 
 
 def assigned_to(project: Project, instance: str, held: tuple[str, ...] = ("assigned",)) -> list[Record]:
@@ -336,6 +337,8 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
         notify.kankan_member_id(project)  # Resolve the account before taking the project lock.
     failure: Optional[Failure] = None
     with project_lock(project.paths):
+        if normalization_reset.gated(project.refs, card_id):
+            return None
         fresh = project.board.card(card_id, LIVE)
         value, record = _read(project, card_id)
         if record is None or value is None or not _mine(record, instance, assignment):
@@ -376,7 +379,8 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
                 extra["review_head"] = gitutil.rev(project.paths.repo, f"refs/heads/{new.branch}")
             ident = task_id(assignment, restarts)
             labelled = set_implementer or (phase != "impl" and record.kind != "question")  # phase-labels T§2
-            steps = [step for step in AFTER_LOCK_STEPS if step != "label" or labelled]
+            steps = [step for step in AFTER_LOCK_STEPS if (step != "label" or labelled)
+                     and (step != "force_start" or forcestart.present(fresh))]
             task = {"id": ident, "card": card_id, "short": record.short, "phase": phase,
                     "kind": record.kind, "assignment": assignment, "branch": new.branch,
                     "worktree": str(worktree), "type": record.holder_type, "after_lock": steps,
@@ -397,9 +401,11 @@ def activate(project: Project, lease: Lease, card_id: str, assignment: str,
                 state.main_moved_count = 0
                 state.policy_seen, state.verify_seen, state.synced_with = None, None, None
                 state.verifications = {}
+            started = normalization_reset.started_op(project.refs, card_id, fresh.board_id, fresh.short)
             instancestate.update_state(project.paths, instance, put)
             oid = project.refs.write_blob(new.to_dict())
-            if not project.refs.transaction([*cards._verify(lease.actor()), Update(card_ref(card_id), oid, value.oid)]):
+            if not project.refs.transaction([*cards._verify(lease.actor()), Update(card_ref(card_id), oid, value.oid),
+                                             started]):
                 instancestate.update_state(project.paths, instance, _forget_task(ident))
                 project.log("activation_failed", instance=instance, card=card_id, status="already_claimed")
                 return None
@@ -526,9 +532,19 @@ def finish(project: Project, lease: Lease, record: Record, task: dict[str, Any],
     members, workflow F§14.1, before its first comment, so a failed ``members`` postpones ``claim``), ``label``
     (the agent type label of the task's phase: in Implementation the implementer label, listed only when the activation
     set ``implementer_type``, so that a label the user removed later is never added again, workflow T§8.1; in the other
-    phases ``phase_label``, listed for every task and merge request card, phase-labels T§2) and ``claim`` (the claim
-    comment, op-id ``claim-<assignment>``, idempotent).
+    phases ``phase_label``, listed for every task and merge request card, phase-labels T§2), ``claim`` (the claim
+    comment, op-id ``claim-<assignment>``, idempotent) and ``force_start`` (force-start T§5, independent of ``claim``).
     The steps left are written back to the task (here and in the instance state) and returned."""
+    with project_lock(project.paths):
+        _, current = _read(project, record.card)
+        if (normalization_reset.gated(project.refs, record.card) or current is None
+                or current.assignment != record.assignment or current.session != lease.session):
+            return []
+        return _finish_bound(project, lease, record, task, activated)
+
+
+def _finish_bound(project: Project, lease: Lease, record: Record, task: dict[str, Any],
+                  activated: Optional[Activated]) -> list[str]:
     pending = [step for step in task.get("after_lock") or [] if step in AFTER_LOCK_STEPS]
     done: list[str] = []
     for step in pending:
@@ -547,6 +563,8 @@ def finish(project: Project, lease: Lease, record: Record, task: dict[str, Any],
                 project.trello.comment_once(record.card, text, f"claim-{record.assignment}")
                 if activated is not None:
                     activated.claim = text
+            elif step == "force_start":
+                forcestart.clear(project, record.card)
         except KankanError as err:
             project.log("after_lock_failed", instance=lease.instance, card=record.card, step=step,
                         status=err.status.value, error=err.message)

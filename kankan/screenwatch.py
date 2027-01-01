@@ -166,14 +166,16 @@ def _recover(launcher: Launcher, episode: Dict[str, Any]) -> None:
 
 
 def _keys_poll(launcher: Launcher, episode: Dict[str, Any]) -> None:
-    """Every ``wait_poll_seconds`` while the episode's `Error` is on the card: board members' `keys:` comments
-    since the blocking comment, each used once. Other comments wait for the forwarding poll."""
+    """Every ``wait_poll_seconds`` (or ``fast_poll_seconds``, clamped to ``wait_poll_seconds``, while the held card
+    has a fast-poll window) while the episode's `Error` is on the card: board members' `keys:` comments since the
+    blocking comment, each used once. Other comments wait for the forwarding poll."""
     now = clock.monotonic()
-    if now < launcher.next_keys_poll or launcher.task is None:
+    if now < min(launcher.next_keys_poll, launcher.last_keys_poll + launcher.card_poll_interval()) or launcher.task is None:
         return
-    launcher.next_keys_poll = now + launcher.setting("wait_poll_seconds")
+    launcher.last_keys_poll = now
+    launcher.next_keys_poll = now + launcher.card_poll_interval()
     project, card_id = launcher.project, launcher.task["card"]
-    fresh = max_age(launcher.setting("wait_poll_seconds"))
+    fresh = max_age(launcher.card_poll_interval())
     try:
         card = project.board.card(card_id, fresh)
         if card is None or project.cfg.labels["error"] not in card.label_ids:

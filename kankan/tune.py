@@ -58,7 +58,7 @@ class Setting:
     local: bool
     description: str
     # bool, int, int_or_empty, float, list, relpath, name, list_prefix, session_prefix, worktree_root, user_path,
-    # skip_rules, usage_limits or text
+    # skip_rules, usage_limits, power_up_id or text
     kind: str = "text"
     minimum: float = 0
 
@@ -131,9 +131,15 @@ SETTINGS: list[Setting] = [
     _setting("Board polling", "wait_poll_seconds", "seconds, >= 5", "20", True, kind="int", minimum=5),
     _setting("Board polling", "settings_poll_seconds", "seconds, >= 5", "20", True, kind="int", minimum=5),
     _setting("Board polling", "fast_poll_seconds", "seconds, >= 1", "3", True, kind="int", minimum=1),
-    _setting("Board polling", "fast_window_seconds", "seconds, >= 0; 0 turns the fast-poll window off", "30", True,
+    _setting("Board polling", "fast_window_seconds", "seconds, >= 0; 0 turns the fast-poll window off", "60", True,
+             kind="int", minimum=0),
+    _setting("Board polling", "turbo_mode", "yes, no", "yes", True, kind="bool"),
+    _setting("Board polling", "turbo_idle_minutes", "minutes, >= 0; 0 turns inactivity pausing off", "30", True,
              kind="int", minimum=0),
     _setting("Board polling", "trello_timeout", "seconds, decimal, > 0", "5.0", True, kind="float"),
+    _setting("Board polling", "fast_poll_power_up_id",
+             "Trello Power-Up ID, `off` to disable, or empty to discover the enabled kankan Power-Up", "", True,
+             kind="power_up_id"),
     _setting("Alerts", "alert_min_interval_minutes", "minutes, >= 0; 0 posts every occurrence", "5", True,
              kind="int"),
     _setting("Attachments", "attachment_max_bytes", "bytes, >= 0", "26214400", kind="int"),
@@ -151,6 +157,7 @@ _DECIMAL = re.compile(r"[0-9]+(?:\.[0-9]*)?|\.[0-9]+")
 _NAME = re.compile(r"[A-Za-z0-9_-]*")
 _SESSION_PREFIX = re.compile(r"[A-Za-z0-9_]+-")
 _USAGE_LIMIT = re.compile(r"([A-Za-z0-9_-]+)\s*:\s*([0-9]+)")
+_POWER_UP_ID = re.compile(r"[A-Za-z0-9_-]+")
 
 
 def _usage_limits(raw: str) -> dict[str, int]:
@@ -195,6 +202,10 @@ def _parse(setting: Setting, raw: str, main_checkout: Path) -> Any:
             return raw
     elif kind == "name":
         if _NAME.fullmatch(raw):
+            return raw
+    elif kind == "power_up_id":
+        # ``off`` only as written: ``OFF`` taken as an ID would silently match no Power-Up
+        if raw == "" or (_POWER_UP_ID.fullmatch(raw) and (raw == "off" or raw.lower() != "off")):
             return raw
     elif kind == "list_prefix":
         return raw.strip()  # kankan adds the one space between the prefix and the name

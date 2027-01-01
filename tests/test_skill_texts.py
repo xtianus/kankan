@@ -294,6 +294,35 @@ def test_teamreview_outcome_format():
     assert "If `skipped` contains a reason, post it and any `notes` with `kankan note --json`" in team
 
 
+def test_teamreview_skill_describes_the_implementation_loop():
+    """Teamreview-loop F§3–§6: the commands, the comment formats, the ends and what counts as new and valid."""
+    team = skill_text("kankan-teamreview")
+    analysis, loop = team.split("## Team review in implementation", 1)
+    assert "In analysis there is one round per document" in analysis
+    assert "`<type>: <total> objections, <invalid> not valid`" in analysis and "--round" not in analysis
+    for words in ("`kankan teamreview --file <prompt> --json`",
+                  "`kankan teamreview --round <n> --check <conversation>=<file> … --json`",
+                  "`kankan teamreview --round <n> --json`",
+                  "`kankan teamreview --file <prompt> --fixes <fixes prompt> --json`",
+                  "`workflow.teamreview_rounds`", "`not_continued`", "never mentions earlier reviews",
+                  "A finding is **new and valid** when you judge it right for the first time in that round",
+                  "a refusal that the teammate contests successfully", "Your rating of the effects decides",
+                  "brings no new valid finding above minor", "in any case after round 3",
+                  "Team review outcome: 2 rounds, no new valid objection above minor in round 2",
+                  "(check): 1 objections, 1 not valid, 0 above minor", "(new look): 2 objections",
+                  "`3 rounds, limit reached`", "`1 round, card back from review`",
+                  "`1 round, card back from a test failure`", "`<n> rounds, stopped: <reason>`",
+                  "`Team review outcome: 0 rounds, stopped: <reason>`", "ended with an error",
+                  "the commands of earlier calls no longer run",
+                  "`stopped: the new look gave no answer`", "`not continued`", "no teammate checked them",
+                  "`Team review outcome: no round, nothing changed on the branch`"):
+        assert words in loop, words
+    implementation = skill_text("kankan-implementation")
+    assert "`workflow.teamreview_rounds`" in implementation
+    assert "No partner attempt is active when a round starts" in implementation
+    assert "`teamreview_rounds`" in skill_text("kankan-workflow")
+
+
 def test_teamreview_skill_asks_the_teammates_selected_on_the_board():
     """own-harness T§3: every selected teammate, the caller's own harness included."""
     team = skill_text("kankan-teamreview")
@@ -526,8 +555,8 @@ def test_suite_warden_integration_partners_and_teamreview():
     integration = skill_text("kankan-integration")
     assert "on `waiting: true`, end your turn" in integration
     assert "run the same `kankan verify` command again" in integration
-    assert ("Two obstacles are a `kankan fail` instead: a broken phase check (see Phase check) and, when "
-            "`workflow.suite_warden` is true, a test run the user stopped (step 3).") in integration
+    assert ("Three obstacles are a `kankan fail` instead: a broken phase check (see Phase check), a test command that "
+            "cannot run (step 3) and, when `workflow.suite_warden` is true, a test run the user stopped (step 3).") in integration
     partners = skill_text("kankan-partners")
     assert "`test runs: <p> by partners, <w> by the suite warden, <s> taken over`" in partners
     assert "Such a run needs no snapshot." in partners
@@ -572,6 +601,9 @@ def test_review_turns_a_refused_done_into_a_highly_rated_objection():
 def test_integration_synchronizes_again_and_returns_implementation_work():
     text = skill_text("kankan-integration")
     assert "commit, and run `kankan sync --json` again" in text
+    for words in ("prepare the worktree for the project's tests as its instructions say", "If it reports `cannot_run: true`",
+                  "prepare the worktree without changing tracked files and run the same `kankan verify` command again"):
+        assert words in text, words
     section = text.split("## Phase check\n", 1)[1].split("\n## ", 1)[0]
     for words in ("in a new commit and start again from step 1", "`kankan tests-failed --file <path> --json`",
                   "`kankan fail \"<reason>\" --json`"):

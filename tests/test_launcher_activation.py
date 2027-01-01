@@ -6,7 +6,7 @@ import pytest
 
 from kankan import gitutil
 from kankan.refstore import card_ref
-from kankan import (activation, boardsettings, checklists, dispatcher, instances, instancestate, tune,
+from kankan import (activation, boardsettings, checklists, costs, dispatcher, instances, instancestate, tune,
                        worktrees)
 from kankan.boardreader import LIVE
 from kankan.cards import Record
@@ -779,3 +779,139 @@ def test_a_card_given_back_for_an_exclusion_goes_to_the_other_type(project, fake
     dispatcher.cycle(project, start=lambda *args: True)
     record = record_of(project, raw["id"])
     assert (record.holder_type, record.held) == (CLAUDE, "assigned")
+
+
+# ---------------------------------------------------------------------- force start (force-start T§5)
+
+def force_items(fake, card_id):
+    return [item["state"] for c in fake.state["checklists"].values()
+            if c["idCard"] == card_id and c["name"] == checklists.USER_COMMANDS for item in c["checkItems"]
+            if item["name"] == checklists.FORCE_START]
+
+
+def forced_card(project, fake, ticked):
+    card = fake.add_card(project.cfg.lists["impl"], "Forced")
+    checklists.ensure_items(project.board, project.trello.card(card["id"]), checklists.USER_COMMANDS,
+                            [(checklists.FORCE_START, ticked)])
+    return card
+
+
+@pytest.mark.parametrize("ticked", [False, True])
+def test_the_activation_deletes_force_start(project, fake, leases, ticked):
+    lease = leases("impl-claude-1")
+    card = forced_card(project, fake, ticked)
+    reserve(project, card, "impl", lease.instance, "a" * 16)
+    done = activation.activate(project, lease, card["id"], "a" * 16)
+    assert done is not None and done.pending == []
+    assert force_items(fake, card["id"]) == []
+
+
+def test_a_failed_force_start_deletion_is_completed_by_finish(project, fake, leases):
+    lease = leases("impl-claude-1")
+    card = forced_card(project, fake, True)
+    reserve(project, card, "impl", lease.instance, "a" * 16)
+    fake.inject("DELETE", r"/checkItems/", "403")
+    done = activation.activate(project, lease, card["id"], "a" * 16)
+    assert done is not None and done.pending == ["force_start"]
+    assert force_items(fake, card["id"]) == ["complete"]
+    task = instancestate.load_state(project.paths, lease.instance).task
+    assert activation.finish(project, lease, record_of(project, card["id"]), task) == []
+    assert force_items(fake, card["id"]) == []
+
+
+def test_a_card_without_the_item_has_the_same_steps(project, fake, leases):
+    lease = leases("impl-claude-1")
+    card = fake.add_card(project.cfg.lists["impl"], "Plain")
+    reserve(project, card, "impl", lease.instance, "a" * 16)
+    fake.inject("POST", r"/actions/comments", "403")
+    done = activation.activate(project, lease, card["id"], "a" * 16)
+    assert done is not None and "force_start" not in done.task["after_lock"]
+
+
+def test_a_refused_activation_keeps_the_tick(project, fake, leases):
+    lease = leases("impl-claude-1")
+    card = forced_card(project, fake, True)
+    reserve(project, card, "impl", lease.instance, "a" * 16)
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    assert activation.activate(project, lease, card["id"], "a" * 16) is None
+    assert force_items(fake, card["id"]) == ["complete"]
+
+
+# ---------------------------------------------------------------------- the token count (card-cost T§3.3, §3.4)
+
+def holdings(project, card_id):
+    ledger = costs.load(project.paths, card_id)
+    return ledger["holdings"]
+
+
+def test_beginning_a_task_opens_a_holding_of_its_card(project, fake, tmp_path, monkeypatch):
+    from tests.launcher_fakes import make_launcher, release
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude"))
+    launcher = make_launcher(project, "impl-claude-1")
+    try:
+        card = fake.add_card(project.cfg.lists["impl"], "Card")
+        reserve(project, card, "impl", "impl-claude-1", "a" * 16)
+        assert launcher.try_activate(card["id"], "a" * 16) is True
+        holding, = holdings(project, card["id"])
+        assert (holding["state"], holding["instance"], holding["assignment"], holding["row"], holding["type"]) == (
+            "open", "impl-claude-1", "a" * 16, "impl", CLAUDE)
+        assert holding["worktree"] == str(project.paths.worktree_root / "impl-claude-1")
+        assert holding["stores"] == [str((tmp_path / "claude").resolve())]
+        assert costs.load(project.paths, card["id"])["earlier_work"] is None  # its own activation is no earlier work
+        assert costs.pending(project.paths) == [card["id"]]
+    finally:
+        release(project, launcher)
+
+
+def test_giving_an_unsent_task_back_ends_its_holding_as_not_worked(project, fake):
+    from tests.launcher_fakes import make_launcher, release
+    launcher = make_launcher(project, "impl-claude-1")
+    try:
+        card = fake.add_card(project.cfg.lists["impl"], "Card")
+        reserve(project, card, "impl", "impl-claude-1", "a" * 16)
+        assert launcher.try_activate(card["id"], "a" * 16) is True
+        assert launcher.give_back("stop") is True
+        holding, = holdings(project, card["id"])
+        assert (holding["state"], holding["worked"]) == ("ended", False)
+        assert holding["until"] - holding["ended_at"] == costs.TAIL_SECONDS
+    finally:
+        release(project, launcher)
+
+
+def test_the_next_task_cuts_the_tail_of_the_one_before(project, fake):
+    from tests.launcher_fakes import make_launcher, release
+    launcher = make_launcher(project, "impl-claude-1")
+    try:
+        first = fake.add_card(project.cfg.lists["impl"], "First")
+        second = fake.add_card(project.cfg.lists["impl"], "Second")
+        reserve(project, first, "impl", "impl-claude-1", "a" * 16)
+        assert launcher.try_activate(first["id"], "a" * 16) is True
+        launcher.end_task(clear_prefix=False)
+        ended, = holdings(project, first["id"])
+        assert ended["until"] > ended["ended_at"]
+        reserve(project, second, "impl", "impl-claude-1", "b" * 16)
+        assert launcher.try_activate(second["id"], "b" * 16) is True
+        cut, = holdings(project, first["id"])
+        assert cut["until"] <= holdings(project, second["id"])[0]["started_at"]
+    finally:
+        release(project, launcher)
+
+
+def test_an_agy_agent_holding_a_moved_type_restarts_with_its_model(project, fake, leases, agent_path):
+    """agy-quota-groups F§8 test 9: `agy` no longer offers the Claude type, and its agent still ends the card."""
+    from dataclasses import replace
+    from kankan import boardsettings
+    from kankan.errors import KankanError
+    from kankan.model_catalog import parse_type
+    from tests.helpers import enable_agy
+    enable_agy(agent_path)
+    lease = leases("impl-agy-1", "agy-geminihelium-high")
+    activate_with(project, fake, lease, "agy-geminihelium-high")
+
+    def before_the_split(state):
+        state.task["model"] = "claude-opus-5-5-high"
+    instancestate.update_state(project.paths, lease.instance, before_the_split)
+    old = replace(lease, type="agy-opus55-high")
+    with pytest.raises(KankanError):
+        parse_type(old.type, boardsettings.adapters_for(project))
+    assert model_of(launcher_holding(project, old).agent_command()) == "claude-opus-5-5-high"

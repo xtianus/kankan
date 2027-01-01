@@ -133,6 +133,45 @@ def _card_worktree(git_repo, tmp_path):
     return wt, branch, gitutil.rev(wt, "HEAD")
 
 
+def test_preserve_checkout_keeps_index_files_and_branch(git_repo, tmp_path):
+    wt, branch, tip = _card_worktree(git_repo, tmp_path)
+    (wt / "tracked.txt").write_text("staged\n")
+    git(wt, "add", "tracked.txt")
+    (wt / "tracked.txt").write_text("unstaged\n")
+    (wt / "new.txt").write_text("new\n")
+    identity = worktrees.recovery_identity(wt)
+    dest = tmp_path / "recovery" / "saved"
+    worktrees.preserve_checkout(git_repo, wt, dest, branch, tip, identity)
+    assert gitutil.rev(git_repo, branch) == tip
+    assert worktrees.detached(dest)
+    assert (dest / "tracked.txt").read_text() == "unstaged\n"
+    assert git(dest, "show", ":tracked.txt") == "staged"
+    assert (dest / "new.txt").read_text() == "new\n"
+    worktrees.preserve_checkout(git_repo, wt, dest, branch, tip, identity)
+
+
+def test_preserve_checkout_keeps_unfinished_merge(git_repo, tmp_path):
+    wt, branch, tip = _card_worktree(git_repo, tmp_path)
+    side = git(wt, "commit-tree", f"{tip}^{{tree}}", "-p", tip, "-m", "side")
+    git(wt, "merge", "-q", "--no-ff", "--no-commit", side)
+    identity = worktrees.recovery_identity(wt)
+    dest = tmp_path / "recovery"
+    worktrees.preserve_checkout(git_repo, wt, dest, branch, tip, identity)
+    assert worktrees.merge_in_progress(dest)
+    assert worktrees.detached(dest)
+    assert gitutil.rev(git_repo, branch) == tip
+
+
+def test_preserve_checkout_refuses_changed_index(git_repo, tmp_path):
+    wt, branch, tip = _card_worktree(git_repo, tmp_path)
+    identity = worktrees.recovery_identity(wt)
+    (wt / "tracked.txt").write_text("changed\n")
+    git(wt, "add", "tracked.txt")
+    with pytest.raises(KankanError):
+        worktrees.preserve_checkout(git_repo, wt, tmp_path / "recovery", branch, tip, identity)
+    assert wt.exists()
+
+
 def test_save_wip_keeps_every_change_like_a_stash(git_repo, tmp_path):
     """Staged, unstaged, deleted and untracked non-ignored files go into one kankan commit on the branch (first parent
     the old tip, a second parent with the distinct staged tree); ignored files stay untouched; a replay returns it."""

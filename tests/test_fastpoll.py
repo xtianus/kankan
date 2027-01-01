@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from kankan import agentcmds, boardsettings, diag, dispatcherstate, fastpoll, fastpoll_titles, messages, prefix, workflow
+from kankan import agentcmds, boardsettings, diag, dispatcherstate, fastpoll, fastpoll_titles, messages, prefix, turbo, workflow
 from kankan.boardreader import LIVE
 from kankan.cards import Record
 from kankan.errors import KankanError, Status
@@ -159,7 +159,7 @@ def test_kankan_account_and_marked_comments_open_nothing(board, fake_trello, clo
     assert fastpoll.windows(board) == []
 
 
-def test_f9_8_other_cards_never_have_a_window(board, fake_trello, clock):
+def test_f9_8_activity_opens_windows_only_on_eligible_cards(board, fake_trello, clock):
     prime(board, clock)
     kankan_list = board.cfg.lists["kankan"]
     other = fake_trello.add_card(board.cfg.lists["analysis"], "a task card")
@@ -169,11 +169,15 @@ def test_f9_8_other_cards_never_have_a_window(board, fake_trello, clock):
     question = fake_trello.add_card(board.cfg.lists["analysis"], "a question")
     fake_trello.state["cards"][question["id"]]["idLabels"].append(board.cfg.labels["question"])
     fake_trello.user_comment(question["id"], "why?")
-    observe(board, clock)
-    assert fastpoll.windows(board) == []
+    done = fake_trello.add_card(board.cfg.lists["done"], "Done")
+    fake_trello.user_comment(done["id"], "hello")
+    clock.offset += board.settings.get("fast_poll_seconds") + 0.1
+    fastpoll.observe(board, board.board.snapshot(LIVE))
+    assert {window.card_id for window in fastpoll.windows(board)} == {other["id"], question["id"]}
 
 
 def test_activity_older_than_the_window_still_opens_a_window_counted_from_noticing(board, fake_trello, clock):
+    write_settings(board.main_checkout, {"fast_window_seconds": 30})
     prime(board, clock)
     tick_by_member(fake_trello, board)
     backdate(fake_trello, 40, board)  # noticed 40 s after it happened, with a window of 30 s: it is the usual pace
@@ -184,7 +188,7 @@ def test_activity_older_than_the_window_still_opens_a_window_counted_from_notici
 
 def test_activity_older_than_the_opening_horizon_opens_nothing(board, fake_trello, clock):
     assert board.settings.get("fast_window_seconds") + board.settings.get("settings_poll_seconds") \
-        + board.settings.get("wait_poll_seconds") == 70  # the horizon of the default settings
+        + board.settings.get("wait_poll_seconds") == 100  # the horizon of the default settings
     prime(board, clock)
     tick_by_member(fake_trello, board)
     backdate(fake_trello, 120, board)  # left over from a stopped kankan: far past the horizon
@@ -213,17 +217,17 @@ def test_the_opening_horizon_follows_the_three_settings(board, fake_trello, cloc
     assert IMPL in names(board)
 
 
-@pytest.mark.parametrize("seconds, opens", [(66, True), (76, False)])
+@pytest.mark.parametrize("seconds, opens", [(96, True), (106, False)])
 def test_activity_age_comes_from_the_response_date(board, fake_trello, clock, seconds, opens):
     prime(board, clock)
     tick_by_member(fake_trello, board)
-    backdate(fake_trello, seconds, board)  # the horizon of the default settings is 70 s (the Date header has whole seconds)
+    backdate(fake_trello, seconds, board)  # the horizon of the default settings is 100 s (the Date header has whole seconds)
     observe(board, clock)
     if not opens:
         assert fastpoll.windows(board) == []
         return
     left = names(board)[IMPL].expires_at - clock.time()
-    assert 28 < left <= 30.5  # the age decides whether it counts; the expiry is noticed_at plus the duration
+    assert 58 < left <= 60.5  # the age decides whether it counts; the expiry is noticed_at plus the duration
 
 
 def test_an_extension_moves_noticed_at_to_the_later_read(board, fake_trello, clock):
@@ -260,7 +264,7 @@ def test_leaving_the_list_archiving_and_expiry_close_the_window(board, fake_trel
     fake_trello.user_archive(card(board, fake_trello, "Review Agents")["id"])
     observe(board, clock)
     assert set(names(board)) == {"Analysis Agents"}
-    clock.offset += 31
+    clock.offset += 61
     assert fastpoll.windows(board) == []
     observe(board, clock)
     assert json.loads((board.paths.kankan_dir / "fast-poll.json").read_text())["windows"] == {}
@@ -328,7 +332,7 @@ def test_a_failure_starts_the_back_off_and_windows_still_expire(board, fake_trel
     reads = len(activity_reads(fake_trello))
     observe(board, clock)  # inside the back-off: no read
     assert len(activity_reads(fake_trello)) == reads
-    clock.offset += 31
+    clock.offset += 61
     assert fastpoll.windows(board) == []  # expires although no check succeeded meanwhile
     clock.offset += 60
     assert not fastpoll.backing_off(board)
@@ -343,12 +347,12 @@ def test_a_malformed_state_file_reads_as_empty(board, fake_trello, clock):
 
 
 def test_settings_interval_is_fast_inside_a_settings_window_only(board, fake_trello, clock):
-    usual = board.settings.get("settings_poll_seconds")
+    usual = turbo.poll_interval(board, "settings_poll_seconds")
     assert fastpoll.settings_interval(board) == usual
     prime(board, clock)
     tick_by_member(fake_trello, board)
     observe(board, clock)
-    assert fastpoll.settings_interval(board) == board.settings.get("fast_poll_seconds")
+    assert fastpoll.settings_interval(board) == turbo.poll_interval(board, "fast_poll_seconds")
     fastpoll.failed(board, KankanError(Status.TRELLO_ERROR, "x"))
     assert fastpoll.settings_interval(board) == usual
     clock.offset += 31 + 60
@@ -412,7 +416,7 @@ def test_f9_2_a_tick_on_partner_agents_opens_a_window_and_a_later_tick_is_judged
     clock.offset += 31
     boardsettings.poll(project)
     assert names(project)["Partner Agents"].kind == "settings"
-    assert fastpoll.settings_interval(project) == project.settings.get("fast_poll_seconds")
+    assert fastpoll.settings_interval(project) == turbo.poll_interval(project, "fast_poll_seconds")
     clock.offset += 20
     tick_by_member(fake_trello, project, "Team Review Agents")
     observe(project, clock)
@@ -427,9 +431,9 @@ def test_f9_3_the_window_closes_without_activity(board, fake_trello, clock):
     clock.offset += 31
     boardsettings.poll(board)
     assert IMPL in names(board)
-    clock.offset += 31
+    clock.offset += 61
     assert fastpoll.windows(board) == []
-    assert fastpoll.settings_interval(board) == board.settings.get("settings_poll_seconds")
+    assert fastpoll.settings_interval(board) == turbo.poll_interval(board, "settings_poll_seconds")
     tick_by_member(fake_trello, board)
     clock.offset += 31
     boardsettings.poll(board)
@@ -498,7 +502,7 @@ def test_f9_11_fast_poll_seconds_sets_the_interval_and_the_feature_returns(board
     clock.offset += 31
     boardsettings.poll(board)
     assert IMPL in names(board)
-    assert fastpoll.settings_interval(board) == 5
+    assert fastpoll.settings_interval(board) == turbo.poll_interval(board, "fast_poll_seconds")
 
 
 # ------------------------------------------------------------------------------- the card's scenario (F§9 tests 13, 14)
@@ -514,7 +518,7 @@ def shown(fake, card_id, harness):
 def test_f9_13_a_first_change_noticed_late_still_opens_a_window_that_catches_the_next_tick(board, fake_trello, clock):
     """The card's scenario: with the usual pace of 30 s, a member's first change is noticed after the window's own
     duration; the window counts from noticing, so a second tick a moment later is answered within one fast interval."""
-    write_settings(board.main_checkout, {"settings_poll_seconds": 30})
+    write_settings(board.main_checkout, {"settings_poll_seconds": 30, "fast_window_seconds": 30})
     boardsettings.poll(board)  # the usual read places the cursor
     clock.offset += 31
     boardsettings.poll(board)
@@ -548,7 +552,7 @@ def test_f9_14_an_activity_older_than_the_horizon_opens_no_window_and_is_judged_
     settle(fake_trello)
     clock.offset += 31
     boardsettings.poll(board)
-    assert fastpoll.windows(board) == []  # 120 s old: past the 70 s horizon of the default settings
+    assert fastpoll.windows(board) == []  # 120 s old: past the 100 s horizon of the default settings
     applied = messages.SETTINGS_APPLIED.split("{", 1)[0]
     assert [c for c in kankan_comments(fake_trello, impl, applied) if "claude-opus55-high" in c]
 
@@ -668,3 +672,39 @@ def test_a_moved_card_awaiting_cleanup_shows_its_ordinary_title(board, fake_trel
     data = agentcmds.task_data(board, InstanceState(task={"phase": "impl"}), record, downloads=False)
     assert data["title"] == REVIEW
     assert title_of(fake_trello, review) == FIRE + REVIEW  # reading changes nothing
+
+
+def test_turbo_intervals_do_not_reduce_windows_horizon_or_failure_backoff(board, clock, monkeypatch):
+    from kankan import turbo
+    write_settings(board.main_checkout, {"fast_poll_seconds": 6, "settings_poll_seconds": 30,
+                                         "wait_poll_seconds": 15, "fast_window_seconds": 60})
+    active = [True]
+    monkeypatch.setattr(turbo, "is_active", lambda project, now=None: active[0])
+    assert fastpoll._interval(board) == 2
+    assert fastpoll.settings_interval(board) == 10
+    assert fastpoll._duration(board) == 60
+    assert fastpoll._horizon(board, 60) == 105
+    before = clock.time()
+    fastpoll.failed(board, KankanError(Status.NETWORK_ERROR, "down"))
+    assert fastpoll._load(board)["backoff_until"] == pytest.approx(before + 30, abs=0.1)
+    active[0] = False
+    assert fastpoll._interval(board) == 6
+    assert fastpoll.settings_interval(board) == 30
+    assert fastpoll._duration(board) == 60
+    assert fastpoll._horizon(board, 60) == 105
+
+
+def test_effective_interval_tracks_active_idle_and_disabled_states(board, monkeypatch):
+    write_settings(board.main_checkout, {"fast_poll_seconds": 6, "settings_poll_seconds": 30,
+                                         "turbo_idle_minutes": 30, "turbo_mode": True})
+    state = turbo._empty()
+    state["last_activity_at"] = 1000.0
+    monkeypatch.setattr(turbo, "_load", lambda project: state)
+    now = [1000.0]
+    monkeypatch.setattr(turbo, "_now_ts", lambda value: now[0])
+    assert (fastpoll._interval(board), fastpoll.settings_interval(board)) == (2, 10)
+    now[0] += 1800
+    assert (fastpoll._interval(board), fastpoll.settings_interval(board)) == (6, 30)
+    now[0] = 1000.0
+    state["board_enabled"] = False
+    assert (fastpoll._interval(board), fastpoll.settings_interval(board)) == (6, 30)

@@ -274,11 +274,33 @@ def test_integration_journey_and_failed_verify_returns_card(project, fake, agent
     assert second.signal() == "done"
     record = record_of(project, other["id"])
     assert record.stage == "impl" and record.test_failures == 1 and record.holder is None
+    assert record.test_failure_seq == 1
     assert fake.card_list(other["id"]) == project.cfg.lists["impl"]
     assert top_of(fake, project.cfg.lists["impl"])[0] == other["id"]
     failed = comments_with(fake, other["id"], "kankan: tests failed (1/3)")
     assert len(failed) == 1 and "exit code 1" in failed[0]
     assert "@boardowner" not in failed[0]  # the card goes back to Implementation: routine
+
+
+def test_verify_whose_command_cannot_run_keeps_the_card(git_repo, fake_trello, monkeypatch, tmp_path):
+    """Workflow T§10.3: a missing program is no test failure; once it is there, the same `verify` passes."""
+    tool = tmp_path / "tool"
+    project = make_project(git_repo, fake_trello, monkeypatch, test_command=f"setsid -w '{tool}'")
+    agents = Agents(project, fake_trello, monkeypatch)
+    try:
+        card, agent = integrator(project, fake_trello, agents, {"src/a.py": "a\n"})
+        agent.ok("sync")
+        for exit_code in (127, 126):  # missing, then there but not executable
+            code, envelope = agent.run("verify", "--tested", head(agent))
+            assert code == 14 and envelope["data"]["cannot_run"] is True and envelope["data"]["exit_code"] == exit_code
+            record = record_of(project, card["id"])
+            assert record.stage == "integration" and record.test_failures == 0
+            assert not comments_with(fake_trello, card["id"], "tests failed")
+            tool.write_text("#!/bin/sh\nexit 0\n")
+        tool.chmod(0o755)
+        assert agent.ok("verify", "--tested", head(agent))["ok"] is True
+    finally:
+        agents.release_all()
 
 
 def test_docs_only_and_skip_options(git_repo, fake_trello, monkeypatch):
@@ -408,6 +430,7 @@ def test_third_test_failure_blocks(project, fake, agents, tmp_path):
     assert data == {"card": card["id"], "stage": "blocked", "test_failures": 3}
     record = record_of(project, card["id"])
     assert record.stage == "blocked" and record.claim_order is None and record.holder is None
+    assert record.test_failure_seq == 3  # teamreview-loop T§3: counts from the older `test_failures`
     assert fake.card_list(card["id"]) == project.cfg.lists["blocked"]
     assert top_of(fake, project.cfg.lists["blocked"])[1] == card["id"]
     found = comments_with(fake, card["id"], "kankan: tests failed (3/3)")

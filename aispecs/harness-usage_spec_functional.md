@@ -20,7 +20,10 @@ Each harness reports two **windows**. For each one, it says what percentage is u
 | Claude Code | 5 hours | week |
 | Codex | 5 hours | week |
 | Devin | day | week |
+| Antigravity, Gemini models (`agy`) | 5 hours (when reported) | week |
+| Antigravity, Claude and GPT models (`agy3p`) | 5 hours (when reported) | week |
 
+- Antigravity has a quota for each of its two harnesses, reported by one reading ([agy-quota-groups F§4](agy-quota-groups_spec_functional.md#4-allowance-reserve-and-pauses)).
 - Devin has no 5-hour window. Its daily window is used wherever this specification says "short window".
 - The percentages are the ones the harness reports. Devin's free models can be used also when nothing is left, so the allowance does not limit them ([§4](#4-which-type-takes-a-card)).
 - A window that a harness does not report, while it reports the other one, does not limit it: it counts as 100% left, with no known reset.
@@ -40,12 +43,12 @@ Reading the allowance costs no tokens, does not touch the running agents and lea
 
 A harness whose usage reserve holds takes no new card with its paid types, even with allowance left ([usage-reserve F§5](usage-reserve_spec_functional.md#5-what-the-reserve-does)).
 
-The rules on which types are allowed and can take a card stay as they are (the [agent items](excluded-agents_spec_functional.md#3-what-a-tick-means), the implementer label, one working instance per type and phase, the login, the model check, a stalled instance, the maximum), except for what follows on free types. This feature adds the rule on used-up harnesses and changes the preference among the types that remain.
+The rules on which types are allowed and can take a card stay as they are (the [agent items](excluded-agents_spec_functional.md#3-what-a-tick-means), the implementer label, one working instance per type and phase, which question cards do not wait for ([question-slots F§2](question-slots_spec_functional.md#2-when-a-question-card-is-taken)), the login, the model check, a stalled instance, the maximum), except for what follows on free types. This feature adds the rule on used-up harnesses and changes the preference among the types that remain.
 
 **Free types.** A type is **free** when its model costs nothing: the types that `kankan status` marks `(free)`. Today only Devin has them. A fusion model with a paid lead and a free sidekick is paid. For a free type:
 - the allowance of its harness does not count: it takes cards also with 0% left in both windows;
 - a usage limit met by a paid type of the same harness, in an agent or in a model check, does not stop it. A usage limit met by a free type stops every type of the harness, as today;
-- the other rules apply as to any type. In particular, a free type that is already working on a card in the phase cannot take another one: the card does not wait for it and goes to another type that can take it.
+- the other rules apply as to any type. In particular, a free type that is already working on a card in the phase cannot take another task card: the card does not wait for it and goes to another type that can take it.
 
 **Used up.** A harness with 0% left in either window takes no new card with its paid types until that window resets, or until a new reading shows that something is left. A waiting card is taken within two minutes of a known reset. When that is why a card waits, `kankan status` shows the reason `<harness> allowance used up, resets YYYY-MM-DD hh:mm`, or `<harness> allowance used up` when the reset is not known. Cards that its agents already hold are not affected.
 
@@ -79,7 +82,7 @@ In the review phase, the independent review comes before the free type: a card i
 | Card | Claude | Chosen | Why |
 |---|---|---|---|
 | implementation | short 90%, week 80% | Devin | it is free |
-| implementation, while Devin works on another card of the phase | short 90%, week 80% | Claude | Devin cannot take a second card |
+| implementation of a task card, while Devin works on another card of the phase | short 90%, week 80% | Claude | Devin cannot take a second task card |
 | review of a Claude implementation | short 90%, week 80% | Devin | it is independent, and free |
 | review of a Devin implementation | short 90%, week 80% | Claude | it is independent |
 | review of a Devin implementation | short 90%, week 5% | Devin | Claude has less than 10% left in its week |

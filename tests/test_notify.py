@@ -115,19 +115,21 @@ def test_answers_are_the_comments_of_board_members_other_than_kankan(env):
     assert texts == ["an answer", "from an observer"]
 
 
-def test_the_members_are_read_at_the_poll_seconds_setting(git_repo, fake_trello, monkeypatch):
-    project = bind_project(git_repo, fake_trello, monkeypatch, poll_seconds=7, add_card_members=True)
+@pytest.mark.parametrize("turbo_mode, effective_poll", [(True, 2), (False, 7)])
+def test_the_members_are_read_at_the_poll_seconds_setting(git_repo, fake_trello, monkeypatch, turbo_mode, effective_poll):
+    project = bind_project(git_repo, fake_trello, monkeypatch, poll_seconds=7, add_card_members=True,
+                           turbo_mode=turbo_mode)
     ages = []
     real = project.board.members
     monkeypatch.setattr(project.board, "members", lambda fresh: ages.append(fresh) or real(fresh))
     card = fake_trello.add_card(project.cfg.lists["analysis"], "c")
     notify.ensure_members(project, card["id"])
-    assert ages == [max_age(7)]
+    assert ages == [max_age(effective_poll)]
     ages.clear()
     monkeypatch.setattr(project.board, "admins", lambda fresh: ages.append(fresh) or [])
     by_kankan = fake_trello.add_card(project.cfg.lists["analysis"], "made by kankan", creator=fake_trello.me["id"])
     notify.recipients(project, by_kankan["id"])  # no human creator: the admins are asked
-    assert ages == [max_age(7)]
+    assert ages == [max_age(effective_poll)]
 
 
 def test_kankans_account_is_read_from_trello_when_the_configuration_has_none(env):

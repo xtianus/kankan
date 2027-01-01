@@ -202,6 +202,9 @@ def _occupy(project: Project, name: str, pids: Optional[dict[str, Any]]) -> Leas
     call."""
     phase, harness, _ = parse_name(name)
     with project_lock(project.paths):
+        from kankan import normalization_reset
+        if name in normalization_reset.retiring_instances(project.refs):
+            raise KankanError(Status.CONFIG_ERROR, messages.INSTANCE_IN_USE.format(instance=name))
         fd = _try_flock(project.paths, name)
         if fd is None:
             raise KankanError(Status.CONFIG_ERROR, messages.INSTANCE_IN_USE.format(instance=name))
