@@ -1098,7 +1098,7 @@ function fixture(storage = 'ok') {
     assert proc.returncode == 0, proc.stderr
 
 
-def test_section_handles_throwing_local_storage_getter() -> None:
+def test_section_handles_throwing_local_storage_getter_and_missing_status() -> None:
     script = r"""
 const fs = require('node:fs');
 const vm = require('node:vm');
@@ -1111,11 +1111,12 @@ const window = {
 Object.defineProperty(window, 'localStorage', {
     get() { throw new Error('SecurityError'); },
 });
-const document = {querySelector: () => ({textContent: ''})};
+const document = {querySelector: () => null};
 vm.runInNewContext(fs.readFileSync(process.env.SECTION_PATH, 'utf8'), {
     window, document, Date, Math,
 });
 if (!passed || passed.storage !== null) process.exit(1);
+passed.onStatus('active');
 """
     assert NODE is not None
     proc = subprocess.run(

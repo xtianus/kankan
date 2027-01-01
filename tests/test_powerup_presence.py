@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 
 import pytest
 
-from kankan import fastpoll, fastpoll_titles, prefix
+from kankan import auditlog, fastpoll, fastpoll_titles, prefix
 from kankan.boardreader import LIVE
 from kankan.trello import BoardPlugin, PluginData
 from tests.helpers import write_settings
@@ -458,3 +458,14 @@ def test_normalization_fire_prefix_lifecycle(board, fake_trello, clock, monkeypa
     assert fake_trello.state["cards"][raw["id"]]["name"] == "🔥 Card"
     assert [window.card_id for window in fastpoll.windows(board)] == [raw["id"]]
     assert len(norm_comments()) == 1
+
+
+def test_card_plugin_data_permission_refusal_is_logged_once(board, fake_trello):
+    write_settings(board.main_checkout, {"fast_poll_power_up_id": PLUGIN})
+    fake_trello.inject("GET", f"/1/boards/{board.cfg.board_id}$", "403", times=1)
+
+    assert not board.board.snapshot(LIVE).has_card_plugin_data
+    assert not board.board.snapshot(LIVE).has_card_plugin_data
+
+    events = [entry for entry in auditlog.read(board.paths) if entry["event"] == "card_plugin_data_refused"]
+    assert [entry["status"] for entry in events] == [403]

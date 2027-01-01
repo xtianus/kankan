@@ -590,14 +590,13 @@ def test_card_plugin_data_refusal_is_recorded_alone(env):
 
 
 @pytest.mark.parametrize("status", [401, 403])
-def test_card_plugin_permission_refusal_expires_and_cached_board_is_refetched(env, status, caplog):
+def test_card_plugin_permission_refusal_expires_and_cached_board_is_refetched(env, status):
     fake, _, reader, board, card = env
     fake.set_card_plugin_data(card["id"], "plug1", {"presenceAt": 5})
     fake.inject("GET", f"/1/boards/{board['id']}$", str(status), times=1)
     reader.wants_plugin_data = lambda: True
     assert not reader.snapshot(max_age(3600)).has_card_plugin_data
     assert capabilities(reader)["card_plugin_data"]["status"] == status
-    assert f"HTTP {status}" in caplog.text
     before = len(board_queries(fake, board))
     assert not reader.snapshot(max_age(3600)).has_card_plugin_data
     assert len(board_queries(fake, board)) == before

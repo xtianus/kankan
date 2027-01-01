@@ -44,6 +44,7 @@ class Project:
         project = cls(paths=paths, cfg=cfg, main_checkout=paths.repo,
                       refs=RefStore(paths.repo, cfg.integration_branch, schema=2), trello=trello, board=board)
         board.wants_plugin_data = partial(fastpoll.plugin_data_wanted, project)
+        board.on_card_plugin_data_refusal = lambda status: project.log("card_plugin_data_refused", status=status)
         trello.on_rate_limit = partial(turbo.on_rate_limit, project)
         return project
 

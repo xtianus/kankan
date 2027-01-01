@@ -122,6 +122,7 @@ class BoardReader:
         self.client: TrelloClient = client
         self.board_id: Optional[str] = board_id
         self.wants_plugin_data: Optional[Callable[[], bool]] = wants_plugin_data
+        self.on_card_plugin_data_refusal: Optional[Callable[[int], None]] = None
 
     def card_mark(self, card_id: str) -> Optional[float]:
         return self._marks().get(f"card:{card_id}") if self.state_dir is not None else None
@@ -257,8 +258,11 @@ class BoardReader:
                 data[name]["status"] = status
             self.state_dir.mkdir(parents=True, exist_ok=True)
             atomic_write_json(path, data, sort_keys=False)
-            if name == CARD_PLUGIN_DATA:
-                logging.getLogger(__name__).warning("Trello refused card plugin data (HTTP %s)", status)
+        if name == CARD_PLUGIN_DATA and status is not None and self.on_card_plugin_data_refusal is not None:
+            try:
+                self.on_card_plugin_data_refusal(status)
+            except OSError:
+                logging.getLogger(__name__).warning("Could not log Trello card plugin data refusal (HTTP %s)", status)
 
     # ------------------------------------------------------------------ marks
     def on_write(self, effect: WriteEffect) -> None:

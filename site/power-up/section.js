@@ -19,6 +19,6 @@
 		setTimeout: window.setTimeout.bind(window),
 		clearTimeout: window.clearTimeout.bind(window),
 		random: Math.random,
-		onStatus: (value) => { status.textContent = labels[value] ?? ''; }
+		onStatus: (value) => { if (status) status.textContent = labels[value] ?? ''; }
 	});
 })();
