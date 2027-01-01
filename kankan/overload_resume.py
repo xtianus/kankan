@@ -229,14 +229,16 @@ def act(launcher: Launcher) -> None:
 
     def allowed() -> bool:
         try:  # an agent already asked to give the card back goes on with that
-            return resume_input.allowed(launcher, None if launcher.held_task.get("suspend_cause") else False)
+            return resume_input.allowed(launcher, None if record.typing.phase == "paste"
+                                        or launcher.held_task.get("suspend_cause") else False)
         except KankanError as err:
             launcher.log("overload_check_failed", error=err.message)
             return False
 
     resume_input.drive(launcher, record.typing, Request(
         text=PROMPT, reason=lambda reason: _reason(launcher, reason), fail=fail, allowed=allowed,
-        event="overload_input", card=launcher.held_task["card"], submitted=submitted))
+        event="overload_input", card=launcher.held_task["card"], submitted=submitted,
+        validate_paste=lambda screen: message(launcher.adapter, screen) is not None))
 
 
 def _reason(launcher: Launcher, reason: Optional[str]) -> None:

@@ -73,7 +73,7 @@ The composer *holds* a text when its rows, without marker, indentation and white
 | Devin | the resting placeholder at its row, with `.` for each comma | that placeholder absent |
 | Antigravity | as today | `? for shortcuts` absent |
 
-The cursor is also checked: at the start of the composer before the paste, behind the text before the submit key when the text fits one row. The one-row patterns `› resume`, `❭ resume`, `❭ /usage` and `> resume` are pinned as today. A wrapped text relies on the unchanged session activity, which proves that nobody typed since the paste. tmux 3.4 evaluates these patterns with their non-ASCII characters correctly, also without a UTF-8 locale in the environment.
+The cursor is also checked: at the start of the composer before the paste, behind the text before the submit key when the text fits one row. The one-row patterns `› resume`, `❭ resume`, `❭ /usage` and `> resume` are pinned as today. A wrapped text is checked row by row inside tmux against the captured composer, in addition to the session activity. If a row cannot be expressed in a tmux pattern or cannot be uniquely located, submission is withheld. tmux 3.4 evaluates these patterns with their non-ASCII characters correctly, also without a UTF-8 locale in the environment.
 
 A typed `resume` continues the interrupted turn, so it no longer calls `forget_turn`: the marker of a forwarded comment's turn survives ([approval-wait T§2](approval-wait_spec_technical.md#2-recognizing-an-abandoned-forwarded-turn)), and an agent that then answers without a signal returns to its approval wait instead of getting `Error`. The suspension request still discards the marker. Every submitted `resume` or suspension request calls `note_kankan_message`, as today's `resume` does; `/usage` does not.
 
@@ -128,7 +128,7 @@ The board check `_allowed` moves here as `allowed(launcher, suspension)`. With `
 - Any signal, and any state other than `working` and `suspending`, closes the record. So does a usage limit, and a full test run asked for since the error.
 - `Error` is removed when its recorded cause is `overload` and the agent has worked for 10 s or has given any signal. The cause is persisted, so this also holds after a restart.
 
-**Stop and suspension.** With an active record, also after the give-up, and no completion signal, a stop request ends the launcher at once with the card, in `step` and in `outage_step`. A pending suspension is sent by the existing path as soon as the input line is free, without waiting for `next_at`.
+**Stop and suspension.** With an active record, also after the give-up, and no completion signal, a stop request ends the launcher at once with the card, in `step` and in `outage_step`. A pending suspension is sent by the existing path as soon as the input line is free, without waiting for `next_at`. If a retry was already pasted, its exact draft is submitted first and the suspension follows once the input line is free. A reversal of the suspension leaves the retry to continue.
 
 ## 8. Order of a step
 

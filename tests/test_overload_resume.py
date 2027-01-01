@@ -756,3 +756,37 @@ def test_the_record_is_cleared(project, fake, launcher, held, monkeypatch, how):
         launcher.spawn_agent()
         launcher.agent.wait()
     assert launcher.overload == overload_resume.Overload() and state_of(project, launcher).overload is None
+
+
+@pytest.mark.parametrize("undo", [False, True])
+def test_hold_after_retry_paste_submits_retry(project, fake, launcher, held, undo):
+    fail_turn(launcher)
+    step_until(launcher, lambda: launcher.overload.typing.phase == "paste", step=1, limit=700)
+    fake.user_label(held["id"], project.cfg.labels["hold"])
+    launcher.next_board_check = 0.0
+    if undo:
+        launcher.board_check()
+        fake.user_label(held["id"], project.cfg.labels["hold"], add=False)
+        launcher.next_board_check = 0.0
+    step_until(launcher, lambda: launcher.overload.typing.phase == "submit", step=1)
+    assert launcher.tmux.inputs == TYPED
+    if not undo:
+        launcher.tmux.finish("• Continuing.")
+        step_until(launcher, lambda: launcher.state == "suspending", step=1)
+        assert state_of(project, launcher).task["suspend_cause"] == "hold"
+    else:
+        assert not launcher.suspend_pending()
+
+
+def test_retry_does_not_paste_if_error_clears_during_board_check(project, fake, launcher, held, monkeypatch):
+    fail_turn(launcher)
+    original = resume_input.allowed
+
+    def cleared(*args, **kwargs):
+        result = original(*args, **kwargs)
+        launcher.tmux.finish("• Completed.")
+        return result
+
+    monkeypatch.setattr(resume_input, "allowed", cleared)
+    pass_time(launcher, 11 * 60, step=1)
+    assert launcher.tmux.inputs == []

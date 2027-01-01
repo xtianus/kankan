@@ -1703,3 +1703,14 @@ def test_a_devin_limit_without_the_prompts_echo_does_not_confirm_it(project, fak
     wall(3, 18)
     run_steps(launcher, 60)
     assert "resume" not in tmux.inputs
+
+
+def test_stop_when_limit_first_seen_during_outage_without_reset(project, fake, harnessed, monkeypatch):
+    launcher = harnessed("codex")
+    card = held(project, fake, launcher, holder_type=TYPES["codex"])
+    take_board_down(project, launcher, monkeypatch)
+    launcher.tmux.exhaust(None)
+    run_steps(launcher, 1)
+    request_stop(project, launcher)
+    assert run_steps(launcher, 1)
+    assert record_of(project, card).holder == launcher.instance

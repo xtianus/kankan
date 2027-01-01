@@ -106,7 +106,7 @@ Files: `docs/developer-manual.md`, `docs/user-manual.md`, `aiknowledge/trello.md
 - tests/fakes/fake_trello.py
 - tests/live/test_trello_live.py
 - tests/test_acceptance_index.py
-- tests/test_agy_quota_resume.py
+- tests/test_auto_resume.py
 - tests/test_boardreader_reads.py
 - tests/test_config.py
 - tests/test_dispatcher_cycle.py

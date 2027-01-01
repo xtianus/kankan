@@ -10,7 +10,7 @@ The card branch starts at `75f529a`; `kankan-agents` is 251 commits ahead (versi
 
 - `agentcmds._still_bound` now also checks `normalization_reset.gated` and `instances.verify_owner`: the live suspension read of `yield_` (T§1.1 step 3) runs after it, under the same `project_lock`, unchanged in intent.
 - `Launcher.board_check`'s `cancel_suspension` now clears `suspend_requested` for `devin` **or** while an Antigravity quota recovery holds the card (`agy-quota-resume` T§2, `recovering`), and then restores `self.agy.unsent`. Step 1 makes the clearing unconditional and keeps the `recovering` restoration of the unsent writes as it is.
-- `agy-quota-resume`: while its record holds (`state == "limited"` and `agy_quota_resume.holds`), the launcher skips `screenwatch` and never reaches `working()`, so no reminder, `stopped` status or `Error` applies; when recovery returns the launcher to `working`, `set_state` has already cleared the stop state (T§3.4), so a later stop begins anew. `agy_quota_resume.Attempt.ready_since` is its own field and is not touched.
+- `agy-quota-resume`: while its record holds (`state == "limited"` and `auto_resume.holds`), the launcher skips `screenwatch` and never reaches `working()`, so no reminder, `stopped` status or `Error` applies; when recovery returns the launcher to `working`, `set_state` has already cleared the stop state (T§3.4), so a later stop begins anew. `auto_resume.Attempt.ready_since` is its own field and is not touched.
 - `Launcher.end_task` takes `worked=` and `drop_reassigned_task` also clears `agy_recovery`: the stop-state resets of T§3.4 are added beside them.
 - `kankan/tmux.py` already has `client_activity`, `session_activity` and `watchers` (used by `can_write`, Devin delivery and `guarded_input`); `terminal_activity` is added next to them without changing them. `guarded_input` compares `session_activity`, which the reminder's `paste` does not change.
 - `tests/launcher_fakes.py`: `FakeTmux` now has `client_activity`, `session_activity`, and subclasses (`DraftTmux`, the Antigravity fake with `watchers`/`guarded_input`) set `self.activity` when a person types. `terminal_activity` goes on `FakeTmux` so every subclass inherits it.
@@ -39,7 +39,7 @@ The card branch starts at `75f529a`; `kankan-agents` is 251 commits ahead (versi
    - `kankan/forward.py`: set `launcher.terminal_turn = True` on `resumed_from_terminal`; call `launcher.note_kankan_message()` in `reconcile_uncertain`.
    - `kankan/suitewait.py`: set `launcher.terminal_turn = True` when client input leaves `waiting_tests` for `working`; in `forgotten`, bypass `next_suite_check` throttle on the first step crossing `FORGOTTEN_SECONDS` (or `RESUMED_SECONDS` when a wait is active).
    - `kankan/approvalwait.py`: clear `state.stopped = None` in `_check`'s `persist` callback and call `launcher.clear_stopped()` in `_recovered`.
-   - Tests: `tests/test_instances.py` (`test_state_has_the_fields_of_agents_technical_4_6`), `tests/test_limits.py` (F§8 tests 6–19 and all edge cases in T§7), `tests/test_approval_wait.py` (update inactivity assertions for Text C reminder and updated `NO_SIGNAL` text), and `tests/test_resume_prompt.py` and `tests/test_agy_quota_resume.py` run unchanged as regression checks.
+   - Tests: `tests/test_instances.py` (`test_state_has_the_fields_of_agents_technical_4_6`), `tests/test_limits.py` (F§8 tests 6–19 and all edge cases in T§7), `tests/test_approval_wait.py` (update inactivity assertions for Text C reminder and updated `NO_SIGNAL` text), and `tests/test_resume_prompt.py` and `tests/test_auto_resume.py` run unchanged as regression checks.
 
 4. **`kankan status` stopped state and times (T§4).**
    - `kankan/messages.py`: add `STATUS_STOPPED` and `STATUS_STOPPED_REMINDED`.
@@ -75,7 +75,7 @@ The card branch starts at `75f529a`; `kankan-agents` is 251 commits ahead (versi
 - `kankan.tune/config.properties`
 - `kankan/VERSION`
 - `kankan/agentcmds.py`
-- `kankan/agy_quota_resume.py`
+- `kankan/auto_resume.py`
 - `kankan/approvalwait.py`
 - `kankan/diag.py`
 - `kankan/forward.py`
@@ -89,7 +89,7 @@ The card branch starts at `75f529a`; `kankan-agents` is 251 commits ahead (versi
 - `tests/launcher_fakes.py`
 - `tests/test_acceptance_index.py`
 - `tests/test_agentcmds.py`
-- `tests/test_agy_quota_resume.py`
+- `tests/test_auto_resume.py`
 - `tests/test_approval_wait.py`
 - `tests/test_instances.py`
 - `tests/test_limits.py`

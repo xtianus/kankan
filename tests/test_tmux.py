@@ -434,6 +434,19 @@ def test_guarded_submit_of_codex_and_devin_needs_exactly_the_draft(tmux_server, 
     assert pane.received() == b"\r"
 
 
+def test_guarded_wrapped_suspension_checks_each_row(tmux_server, tmp_path, utf8):
+    pane = Recorder(tmux_server, tmp_path, "unknown__codex_draft_suspend_80", "codex")
+    text = pane.screen.composer.typed
+    step = resume_input.make_step("submit", pane.screen, text)
+    original = pane.text
+    pane.redraw(original.replace("  on HOLD.", "  on FOLD."))
+    assert pane.send(step) == "withheld"
+    assert pane.received() == b""
+    pane.redraw(original)
+    assert pane.send(step) == "sent"
+    assert pane.received() == b"\r"
+
+
 def test_guarded_input_sends_nothing_without_the_pane_or_the_server(menu):
     """tmux evaluates the guard of a missing pane to false; a text it cannot load is withheld, a failed guarded
     command is uncertain."""

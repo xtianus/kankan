@@ -51,6 +51,10 @@ Create the worktree's `.venv` if it is missing. Run `.venv/bin/mypy`, then the t
 
 ## Affected files
 
+- `aiplans/agent-stops_plan.md`
+- `aiplans/agy-quota-groups_plan.md`
+- `aiplans/trello-power-up_plan.md`
+
 - `kankan/agy_quota_resume.py`
 - `kankan/auto_resume.py`
 - `kankan/resume_input.py`

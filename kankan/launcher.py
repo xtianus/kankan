@@ -1049,7 +1049,7 @@ class Launcher:
             else:
                 self.outage_stop(self.delivery_screen(cls))
         stopping = self.stop_requested()
-        if stopping and (self.recovery.hold or (self.state == "limited" and auto_resume.holds(self))) \
+        if stopping and (self.recovery.hold or auto_resume.holds(self)) \
                 and not self.completion_pending():
             return True
         if overload_resume.stops(self):
@@ -2233,6 +2233,9 @@ class Launcher:
         if stalled:
             self.clear_stopped()
         if self.state == "working" and self.suspend_pending():
+            if stalled and self.overload.typing.phase == "paste":
+                overload_resume.act(self)
+                return
             if not self.send_suspension(cls) and not stalled and not self.harness_step(cls):
                 self.check_inactivity(cls)  # a terminal that takes no write does not hide the stop
             return

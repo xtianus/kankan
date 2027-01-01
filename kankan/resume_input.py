@@ -247,6 +247,7 @@ class Step:
     kind: str
     checks: tuple[tuple[str, int], ...] = ()
     cursor: Optional[tuple[int, int]] = None
+    valid: bool = True
 
 
 def first_row(rows: tuple[str, ...], pattern: str) -> int:
@@ -268,6 +269,19 @@ def make_step(kind: str, screen: Screen, text: str = PROMPT) -> Step:
         patterns = screen.layout.submit_checks(text)
         if len(screen.composer.text) == 1:
             cursor = (2 + len(text), screen.composer.top + 1)
+        elif text not in PINNED:
+            checks = [(item, first_row(screen.rows, item)) for item in patterns]
+            for offset, row in enumerate(screen.composer.text, start=1):
+                row = row.rstrip()
+                if any(char in row for char in ",}#"):
+                    return Step(kind, valid=False)
+                escaped = "".join("\\" + char if char in r".[]\*^$+?(){}|" else char for char in row)
+                pattern = "^" + escaped + " *$"
+                expected = screen.composer.top + offset + 1
+                if first_row(screen.rows, pattern) != expected:
+                    return Step(kind, valid=False)
+                checks.append((pattern, expected))
+            return Step(kind, tuple(checks))
     else:
         patterns = screen.layout.paste_checks()
         cursor = (2, screen.composer.top + 1)
@@ -313,6 +327,7 @@ class Request:
     withheld: Callable[[], None] = field(default=_nothing)
     submitted: Callable[[], None] = field(default=_nothing)
     release: Optional[Callable[[], None]] = None
+    validate_paste: Optional[Callable[[Screen], bool]] = None
 
 
 def drive(launcher: Launcher, typing: Typing, request: Request) -> None:
@@ -338,6 +353,8 @@ def drive(launcher: Launcher, typing: Typing, request: Request) -> None:
     # the board requests took time: the same input must still be the right one on a new capture
     screen = shape.parse(launcher.tmux.capture(launcher.pane))
     if _kind(typing, request, screen) != step.kind:
+        return
+    if step.kind == "paste" and request.validate_paste is not None and not request.validate_paste(screen):
         return
     _send(launcher, typing, request, make_step(step.kind, screen, request.text), screen)
 
@@ -414,6 +431,9 @@ def _next(launcher: Launcher, typing: Typing, request: Request, screen: Screen, 
 def _send(launcher: Launcher, typing: Typing, request: Request, step: Step, screen: Screen) -> None:
     """One guarded input. A failure of the guarded command is treated as a sent input: only its visible effect goes on
     from here, and nothing is sent twice. A withheld input reached nothing and is tried again."""
+    if not step.valid:
+        request.reason("screen")
+        return
     if step.kind == "release":
         assert request.release is not None
         request.release()
