@@ -45,7 +45,7 @@ The setting `workflow.skip-all-tests` becomes `workflow.skip-focused-tests`: `ye
 
 `skip focused tests` is the new name of `skip all tests`, and the former name is read as the new one, as for the option renamed earlier ([renormalize F§3](renormalize_spec_functional.md#3-boxes-and-ticks)). It therefore skips only the focused tests: a card or a project that used it alone to skip every test now runs the full suite, until `skip full test suite and kankan verify` is ticked too.
 
-**Cards.** A `skip all tests` box already on a card counts as `skip focused tests`, ticked or not, while the card lacks the new item. When the card is normalized again, `skip focused tests` is added with the tick the former box has at that moment, which stays on the card and no longer has any effect. `skip full test suite and kankan verify` never depends on the former box.
+**Cards.** A `skip all tests` box already on a card counts as `skip focused tests`, ticked or not, while the card lacks the new item. When the card is normalized again, `skip focused tests` is added with the tick the former box has at that moment. The former box stays on the card and no longer has any effect. `skip full test suite and kankan verify` never depends on the former box.
 
 **Settings.** In each settings file, the key `workflow.skip-all-tests` counts as `workflow.skip-focused-tests` when the file does not set the new key. `kankan doctor` and `kankan status` report the former key with its line and ask to rename it. kankan does not change the line itself.
 

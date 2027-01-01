@@ -117,8 +117,8 @@ def offered_items(project: Project) -> list[str]:
 def wanted_items(project: Project, card: Card, record: Optional[Record], offered: list[str], *,
                  ignore_marker: bool = False) -> list[tuple[str, checklists.Tick]]:
     """The `Workflow` items normalization adds when missing, each with the value the option has without it on the card
-    read just before the item is added (the tick of the item under its former name, else the workflow default), except the two phase skips of a merge request, ticked;
-    the `do not use` items unticked (they have no default)."""
+    read just before the item is added (the tick of the item under its former name, else the workflow default), except
+    the two phase skips of a merge request, ticked; the `do not use` items unticked (they have no default)."""
     settings = project.settings
     ignore_marker = ignore_marker or normalization_reset.ignores_request(project.refs, card.id, card.desc)
     mr = merge_request(card, record, ignore_marker=ignore_marker)

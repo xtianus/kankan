@@ -114,8 +114,9 @@ def ensure_items(board: BoardReader, card: Card, checklist: str, wanted: Sequenc
     when no checklist of that name exists. The tick of an item already present is never changed (workflow functional
     §4.3), and a missing item is added unticked or ticked as asked. ``card`` says what to look for; before each write
     the card is read again, so an item or a checklist added meanwhile (by the user, or by an interrupted earlier call)
-    is not added twice, and a tick given as a function is decided from that read. A card that is gone needs nothing, and neither does one that ``accept``, asked about each of
-    those reads, refuses: the answer is then False, otherwise True."""
+    is not added twice, and a tick given as a function is decided from that read. A card that is gone needs nothing,
+    and neither does one that ``accept``, asked about each of those reads, refuses: the answer is then False,
+    otherwise True."""
     from kankan.boardreader import LIVE
     client = board.client
     for name, ticked in wanted:
