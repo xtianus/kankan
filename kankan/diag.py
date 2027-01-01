@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 
 from kankan import clock
-from kankan import fastpoll_titles
+from kankan import fastpoll, fastpoll_titles
 from kankan import gitutil
 from kankan import globalcommands
 from kankan.boardreader import LIVE, max_age
@@ -312,6 +312,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
         "integration": integration_branches(project),
         "settings_problems": project.settings.problems(),
         "fast_poll": fast_poll_windows(project),
+        "fast_poll_power_up_ambiguous": fastpoll.ambiguous_power_up(project),
         "inspector": _inspector_entries(project, snap),
         "settings_in_progress": settings_in_progress(project, settings_state) if not adapter_error else [],
     }
@@ -588,6 +589,10 @@ def status_text(data: Dict[str, Any]) -> str:
     if inspections:
         lines.append(messages.STATUS_INSPECTOR)
         lines += inspections
+    ambiguous = data.get("fast_poll_power_up_ambiguous")
+    if ambiguous:
+        lines.append("Multiple kankan Power-Ups match (" + ", ".join(ambiguous)
+                     + "). Select one with fast_poll_power_up_id.")
     windows = data.get("fast_poll") or []
     if windows:
         lines.append(messages.STATUS_FAST_POLL.format(windows=", ".join(

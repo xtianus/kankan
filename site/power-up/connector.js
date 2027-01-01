@@ -74,20 +74,39 @@
 			});
 	}
 
+	// The same tab can rerender both capabilities at the presence refresh cadence.
+	const capabilityCalls = new Map();
+
+	function recordVisit(t, cardSection) {
+		const context = typeof t.getContext === 'function' ? t.getContext() : null;
+		if (context?.board && (!cardSection || context.card)) {
+			const key = 'kankan.turboCapabilityAt:' + context.board + (cardSection ? ':' + context.card : '');
+			const now = Date.now();
+			const last = capabilityCalls.get(key) ?? readStored(key);
+			capabilityCalls.set(key, now);
+			writeStored(key, now);
+			const sent = lastSentByBoard.get(context.board) ?? readStored(STORAGE_PREFIX + context.board);
+			if (sent !== null && last !== null && now >= last && now - last < 20000) {
+				return;
+			}
+		}
+		recordActivity(t);
+	}
+
 	window.TrelloPowerUp.initialize({
 		'board-buttons': (t) => {
-			recordActivity(t);
+			recordVisit(t, false);
 			return [];
 		},
 		'card-back-section': (t) => {
-			recordActivity(t);
+			recordVisit(t, true);
 			return {
 				title: 'kankan',
 				icon: new URL('./icon.svg', window.location.href).href,
 				content: {
 					type: 'iframe',
 					url: t.signUrl('./section.html'),
-					height: 54
+					height: 40
 				}
 			};
 		}

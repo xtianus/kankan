@@ -148,15 +148,20 @@ class Launcher:
         self.limit_stop_since: Optional[float] = None
         self.limit_stop_reported = False
         self.next_board_check = 0.0
+        self.last_board_check = 0.0
         self.next_cleanup_retry = 0.0
+        self.last_cleanup_retry = 0.0
         self.next_registry_check = 0.0
         self.registry_loss: Optional[KankanError] = None
         self.board_unreachable = False
         self.next_scan = 0.0
         self.next_lease_check = 0.0
         self.next_comment_poll = 0.0
+        self.last_comment_poll = 0.0
         self.next_keys_poll = 0.0
+        self.last_keys_poll = 0.0
         self.next_duties = 0.0
+        self.last_duties = 0.0
         self.next_expiring_note = 0.0
         self.login_check: Optional[login.Check] = None
         self.login_in_until = 0.0
@@ -180,12 +185,14 @@ class Launcher:
         self.reconcile_attempt = 0
         self.reconcile_waiting = False  # the resumed task was `waitinguser` (workflow T§19.3)
         self.next_reconcile_check = 0.0
+        self.last_reconcile_check = 0.0
         self.unsent_pending: Optional[str] = None  # a give-back that could not release the card yet (agents T§5.5)
         self.unsent_writes: List[Write] = []  # the writes it held back, sent if the user undoes the change
         self.next_worktree_check = 0.0
         self.qa_prompted = False  # the agent process got the question task's prompt (workflow T§11.3)
         self.qa_resume_record: Optional[cards.Record] = None
         self.next_reassign_poll = 0.0  # limit-reassign T§1: the offer's poll, on the held-card schedule
+        self.last_reassign_poll = 0.0
         self.steps = 0  # the passes of ``step``: a screen of the pass that confirmed a forward is stale
         # approval-wait T§2: the forwarded turn that may return to its approval wait, its grace and the throttle of its
         # checks; after a recovery, what tells a classifier reversal from a new turn
@@ -224,6 +231,12 @@ class Launcher:
 
     def setting(self, key: str) -> Any:
         return turbo.poll_interval(self.project, key) if key in turbo.POLL_KEYS else self.project.settings.get(key)
+
+    def card_poll_interval(self) -> int:
+        from kankan import fastpoll
+        if self.task is None:
+            return int(self.setting("wait_poll_seconds"))
+        return fastpoll.wait_interval(self.project, self.task["card"])
 
     def attribution(self, detail: str, task: Optional[Dict[str, Any]] = None) -> Any:
         """The Inspector's failure-time attribution of an ``Error`` this launcher reports (inspector T§1): the failing
@@ -718,7 +731,8 @@ class Launcher:
         self.update(lambda s: setattr(s, "task", task) if s.task and s.task.get("id") == task["id"] else None)
         if outcome == "retry":
             self.qa_resume_record = record
-            self.next_comment_poll = clock.monotonic() + self.setting("wait_poll_seconds")
+            self.last_comment_poll = clock.monotonic()
+            self.next_comment_poll = self.last_comment_poll + self.card_poll_interval()
             self.resume_state = "working"
             return
         self.qa_resume_record = None
@@ -763,9 +777,10 @@ class Launcher:
             self.log("stop_honoured")
             return self.stop_step(cls)
         now = clock.monotonic()
-        if now < self.next_reconcile_check:
+        if now < min(self.next_reconcile_check, self.last_reconcile_check + self.card_poll_interval()):
             return self.exit_now
-        self.next_reconcile_check = now + self.setting("wait_poll_seconds")
+        self.last_reconcile_check = now
+        self.next_reconcile_check = now + self.card_poll_interval()
         task = self.held_task
         try:
             card = self.project.board.card(task["card"], LIVE)
@@ -957,7 +972,7 @@ class Launcher:
             return self.reconcile_step(cls)
         if self.qa_resume_record is not None and self.task is not None and self.state != "suspending" \
                 and not self.suspend_pending():
-            if clock.monotonic() >= self.next_comment_poll:
+            if clock.monotonic() >= min(self.next_comment_poll, self.last_comment_poll + self.card_poll_interval()):
                 self.resume_question(self.task, self.qa_resume_record)
                 if self.resume_state is not None:
                     self.set_state(self.resume_state)
@@ -1093,8 +1108,10 @@ class Launcher:
         window is open, the settings read runs every ``fast_poll_seconds`` (fast-poll T§5). Due title work of the
         fast-poll indicator has its own check, apart from the settings read's interval (fast-poll-indicator T§3)."""
         now = clock.monotonic()
-        if now >= self.next_duties:
-            self.next_duties = now + fastpoll.settings_interval(self.project)
+        interval = fastpoll.settings_interval(self.project)
+        if now >= min(self.next_duties, self.last_duties + interval):
+            self.last_duties = now
+            self.next_duties = now + interval
             try:
                 if not login.dispatcher_alive(self.project.paths):
                     boardsettings.poll(self.project)
@@ -1653,12 +1670,14 @@ class Launcher:
                     or (pending and pending.get("status") == "sending" and pending.get("recovery_published")))
 
     def retry_delivery_cleanup(self, *, immediate: bool = False) -> None:
-        """Remove the journaled delivery `Error` once the board accepts it, at most every ``wait_poll_seconds``; the
+        """Remove the journaled delivery `Error` once the board accepts it, at most every ``wait_poll_seconds`` (or
+        ``fast_poll_seconds``, clamped to ``wait_poll_seconds``, while the held card has a fast-poll window); the
         obligation is dropped, never executed, when the task or card changed or a newer delivery error exists."""
         now = clock.monotonic()
-        if not immediate and now < self.next_cleanup_retry:
+        if not immediate and now < min(self.next_cleanup_retry, self.last_cleanup_retry + self.card_poll_interval()):
             return
-        self.next_cleanup_retry = now + self.setting("wait_poll_seconds")
+        self.last_cleanup_retry = now
+        self.next_cleanup_retry = now + self.card_poll_interval()
         state = self.load()
         obligation = state.delivery_cleanup
         if obligation is None:
@@ -1677,13 +1696,15 @@ class Launcher:
 
     # ------------------------------------------------------------------ the card (agents T§5.2 step 9)
     def board_check(self, *, force: bool = False) -> None:
-        """Every ``wait_poll_seconds``: the card's convergence, `HOLD`, user moves, the `question` label on a held
-        analysis card, a removed delivery `Error`, and the title prefix (refreshed when the cache expiry passes). A
-        task whose card is lost removes the prefix when no other holder has the card (done-prefix T§2)."""
+        """Every ``wait_poll_seconds`` (or ``fast_poll_seconds``, clamped to ``wait_poll_seconds``, while the held card
+        has a fast-poll window): the card's convergence, `HOLD`, user moves, the `question` label on a held analysis
+        card, a removed delivery `Error`, and the title prefix (refreshed when the cache expiry passes). A task whose
+        card is lost removes the prefix when no other holder has the card (done-prefix T§2)."""
         now = clock.monotonic()
-        if not force and now < self.next_board_check:
+        if not force and now < min(self.next_board_check, self.last_board_check + self.card_poll_interval()):
             return
-        self.next_board_check = now + self.setting("wait_poll_seconds")
+        self.last_board_check = now
+        self.next_board_check = now + self.card_poll_interval()
         task = self.held_task
         card_id = task["card"]
         value = self.project.refs.read(card_ref(card_id))
@@ -1709,7 +1730,7 @@ class Launcher:
             return
         self.retry_limit_label_cleanup()
         try:
-            snapshot = self.project.board.snapshot(LIVE if force else max_age(self.setting("wait_poll_seconds")))
+            snapshot = self.project.board.snapshot(LIVE if force else max_age(self.card_poll_interval()))
             check_registry(self.project.cfg, snapshot.desc)
             observed = snapshot.cards.get(card_id)
             if (self.project.cfg.normalization and observed is not None

@@ -1589,7 +1589,13 @@ def _resume_gc(cycle: Cycle) -> None:
 def _settings(cycle: Cycle) -> None:
     """The setting cards (agents T§3.2), their programs not installed (harness-enable T§8), the model checks (run in a background thread, never holding the project lock) and the login coordinator (T§9)."""
     project = cycle.project
-    boardsettings.poll(project)
+    try:
+        fastpoll.observe(project, cycle.snapshot)
+    except KankanError as err:
+        fastpoll.failed(project, err)
+    error = boardsettings.poll(project, observe=False)
+    if error is not None and error.status in fastpoll.TRANSIENT and fastpoll.windows(project):
+        fastpoll.failed(project, error)
     boardsettings.record_installed(project)
     boardsettings.run_needed_checks(project)
     catalog_refresh(project)
@@ -2163,6 +2169,9 @@ def cycle(project: Project, actor: Optional[cards.DispatcherActor] = None, *, st
         except (KankanError, OSError) as err:
             if isinstance(err, KankanError) and err.status == Status.CONFIG_ERROR:
                 raise
+            if (name in ("control_cards", "global_commands", "settings") and isinstance(err, KankanError)
+                    and err.status in fastpoll.TRANSIENT and fastpoll.windows(project)):
+                fastpoll.failed(project, err)
             message = err.message if isinstance(err, KankanError) else str(err)
             run.report.errors[name] = message
             project.log("dispatcher_step_failed", step=name, error=message)
@@ -2196,12 +2205,16 @@ def wait_next_cycle(project: Project, actor: cards.DispatcherActor, report: Opti
     fast_started = started
     while True:
         deadline = started + turbo.poll_interval(project, "wait_poll_seconds")
+        if fastpoll.needs_dispatcher_cycle(project):
+            deadline = min(deadline, started + turbo.poll_interval(project, "fast_poll_seconds"))
         if clock.monotonic() >= deadline or dispatcherstate.load(project.paths).stop_requested \
                 or readings_ended(project, report):
             break
         clock.sleep(min(1.0, max(0.0, deadline - clock.monotonic())))
         now = clock.monotonic()
         deadline = started + turbo.poll_interval(project, "wait_poll_seconds")
+        if fastpoll.needs_dispatcher_cycle(project):
+            deadline = min(deadline, started + turbo.poll_interval(project, "fast_poll_seconds"))
         fast_due = fast_started + turbo.poll_interval(project, "fast_poll_seconds")
         # fast-poll-indicator T§3: a final window's expiry or a retry does not wait for the next fast step
         due_at = fastpoll_titles.next_due_at(project)
@@ -2262,6 +2275,8 @@ def main(cwd: Optional[str] = None) -> int:
                     raise
                 # agents T§6.1: only a binding, board-version or list error stops the dispatcher; the board being
                 # unreachable is retried at the next poll (an exit would make the supervisor give up in a minute)
+                if fastpoll.windows(project):
+                    fastpoll.failed(project, err)
                 project.log("dispatcher_cycle_failed", status=err.status.value, error=err.message)
             next_title = wait_next_cycle(project, actor, report, next_title)
     except KankanError as err:

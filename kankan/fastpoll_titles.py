@@ -7,12 +7,12 @@ import time
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional
 
-from kankan.boardreader import LIVE
+from kankan.boardreader import LIVE, max_age
 from kankan.boardconfig import activity
 from kankan.errors import KankanError, Status
 from kankan.trello import Card
 
-from kankan import prefix
+from kankan import prefix, turbo
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
 
 if TYPE_CHECKING:
@@ -370,11 +370,13 @@ def _recover_pending(project: Project, card_id: str, fresh: Card,
     return _update_entry(project, card_id, third), True
 
 
-def _reconcile_one(project: Project, card_id: str, *, force: bool = False) -> None:
+def _reconcile_one(project: Project, card_id: str, *, force: bool = False,
+                   archived_lists: Optional[set[str]] = None, observed: Optional[Card] = None) -> None:
     from kankan import fastpoll
     with title_lock(project, card_id):
         now = time.time()
-        openings = fastpoll.open_openings(project, now)
+        metadata = fastpoll.open_windows_meta(project, now)
+        openings = {key: value[0] for key, value in metadata.items()}
         raw_entry = view(project).entries.get(card_id)
         entry = _empty_entry()
         if raw_entry is not None:
@@ -386,6 +388,19 @@ def _reconcile_one(project: Project, card_id: str, *, force: bool = False) -> No
             return
         try:
             fresh = project.board.card(card_id, LIVE)
+            archived = archived_lists or set()
+            if fresh is not None and fresh.board_id == project.cfg.board_id and card_id in metadata:
+                previous_kind = metadata[card_id][1]
+                leaving_kankan = previous_kind in fastpoll.KANKAN_KINDS and fresh.list_id != project.cfg.lists["kankan"]
+                current_list_seen = observed is not None and observed.list_id == fresh.list_id
+                if archived_lists is None or not current_list_seen:
+                    fresh_presence = leaving_kankan and not current_list_seen and fastpoll.plugin_data_wanted(project)
+                    freshness = LIVE if fresh_presence else max_age(turbo.poll_interval(project, "poll_seconds"))
+                    snapshot = project.board.snapshot(freshness)
+                    info = snapshot.lists.get(fresh.list_id)
+                    if info is not None and info.closed:
+                        archived = archived | {info.id}
+                    observed = snapshot.cards.get(card_id, observed)
         except KankanError as err:
             if not _is_retryable_error(err):
                 raise
@@ -401,12 +416,14 @@ def _reconcile_one(project: Project, card_id: str, *, force: bool = False) -> No
                 data["entries"].pop(card_id, None)
                 _save_raw(project, data)
             return
-        eligible = (fresh.board_id == project.cfg.board_id and not fresh.closed
-                    and fresh.list_id == project.cfg.lists["kankan"])
+        kind = metadata[card_id][1] if card_id in metadata else None
+        eligible = fastpoll.is_eligible_card(project, fresh, expected_kind=kind, archived_lists=archived)
         if card_id in openings and not eligible:
             why = ("board_changed" if fresh.board_id != project.cfg.board_id
                    else ("archived" if fresh.closed else "left"))
-            fastpoll.drop_window(project, card_id, why)
+            presence_source = observed if observed is not None else fresh
+            timestamp = fastpoll.extract_presence_ms(presence_source, fastpoll.active_power_up_id(project))
+            fastpoll.drop_window(project, card_id, why, presence_at=timestamp)
         entry, stop = _recover_pending(project, card_id, fresh, entry)
         if stop:
             return
@@ -523,7 +540,8 @@ def _prune_stale(entries: dict[str, dict[str, Any]], openings: Mapping[str, str]
     return changed
 
 
-def reconcile(project: Project, observed_cards: Optional[Iterable[Card]] = None) -> None:
+def reconcile(project: Project, observed_cards: Optional[Iterable[Card]] = None, *,
+              archived_lists: Optional[set[str]] = None) -> None:
     """Reconcile fast-poll title indicators for all due cards (fast-poll-indicator T§2–§3)."""
     from kankan import fastpoll
     now = time.time()
@@ -535,7 +553,7 @@ def reconcile(project: Project, observed_cards: Optional[Iterable[Card]] = None)
         manual = _observed_manual_removal(card_id, entry, openings, observed, project)
         if not manual and not _is_due(card_id, entry, openings, now):
             continue
-        _reconcile_one(project, card_id, force=manual)
+        _reconcile_one(project, card_id, force=manual, archived_lists=archived_lists, observed=observed.get(card_id))
     prune_now = time.time()
     current_openings = fastpoll.open_openings(project, prune_now)
     if _prune_stale(copy.deepcopy(view(project).entries), current_openings, prune_now):

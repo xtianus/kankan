@@ -385,7 +385,7 @@ def _judge(project: Project, read: SettingsRead) -> None:
     drain_actions(project)
 
 
-def poll(project: Project, interval: Optional[int] = None) -> Optional[KankanError]:
+def poll(project: Project, interval: Optional[int] = None, *, observe: bool = True) -> Optional[KankanError]:
     """The settings read of the dispatcher (and of a launcher while no dispatcher runs): at most one per ``interval``
     for the project, reserved under the project lock (agents T§3.2). The interval is ``settings_poll_seconds``, or
     ``fast_poll_seconds`` while a setting card's fast-poll window is open (fast-poll T§5). After a successful read,
@@ -405,10 +405,16 @@ def poll(project: Project, interval: Optional[int] = None) -> Optional[KankanErr
         state.last_fast_read = now
         _save(project, state)
     try:
-        read = project.board.settings_cards(kankan_list(project), max_age(interval))
+        snap = project.board.snapshot(max_age(interval))
+        list_id = kankan_list(project)
+        info = snap.lists.get(list_id)
+        read = (SettingsRead(sorted((card for card in snap.cards.values() if card.list_id == list_id),
+                                    key=lambda card: card.pos), snap.response_date, True)
+                if info is not None and not info.closed else SettingsRead([], None, False))
         _judge(project, read)
         tree_step(project, read)
-        fastpoll.observe(project, read.cards)
+        if observe:
+            fastpoll.observe(project, snap)
     except KankanError as err:
         project.log("settings_read_failed", error=err.message)
         return err
