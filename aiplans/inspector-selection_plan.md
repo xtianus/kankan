@@ -43,3 +43,4 @@ Prepare the implementation worktree's own environment via [developer manual §1]
 - tests/test_inspector_dispatch.py
 - tests/test_inspector_run.py
 - tests/test_status.py
+- tests/test_suitewait.py

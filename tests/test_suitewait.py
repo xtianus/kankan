@@ -9,7 +9,7 @@ from typing import Any, Optional
 
 import pytest
 
-from kankan import boardsettings, checklists, diag, instancestate, messages, prefix, suitewait, suitewarden, workflow
+from kankan import boardsettings, checklists, clock, diag, instancestate, messages, prefix, suitewait, suitewarden, workflow
 from kankan.boardreader import LIVE
 from kankan.config import atomic_write_json, save_config
 from tests.helpers import bind_project
@@ -315,7 +315,9 @@ def test_typing_in_terminal_returns_to_working_then_waits_again(project, launche
     assert launcher.state == "waiting_tests" and launcher.tmux.pastes == []
 
 
-def test_forgotten_wait(project, launcher):
+def test_forgotten_wait(project, launcher, monkeypatch, virtual_time):
+    start = clock.monotonic() - virtual_time[0]
+    monkeypatch.setattr(clock, "monotonic", lambda: start + virtual_time[0])
     directory = ticket(project, launcher, wait=0, board={})
     launcher.tmux.show("ready")
     run_steps(launcher, 50)
