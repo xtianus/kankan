@@ -1,12 +1,13 @@
 """Offline checks for limit-implementer-label F§5 and T§6."""
 
+from contextlib import contextmanager
 from datetime import datetime, timezone
 
 import pytest
 
-from kankan import (analysis, auditlog, boardsettings, checklists, clock, dispatcher, globalcommands, gitutil,
+from kankan import (analysis, auditlog, boardsettings, checklists, clock, deps, dispatcher, globalcommands, gitutil,
                     inspector_publish, instances, instancestate, limit_reassign, login, messages, model_catalog,
-                    usage, worktrees)
+                    normalization_reset, usage, worktrees)
 from kankan.boardreader import LIVE
 from kankan.cards import Record
 from kankan.config import save_config
@@ -89,6 +90,17 @@ def test_stalled_analyst_and_used_up_daily_window_frees_returned_card(project, f
     assert project.cfg.labels["error"] not in fake.state["cards"][raw["id"]]["idLabels"]
     assert fake.card_comments(raw["id"]) == before
     assert report.reasons[later["id"]].startswith("overlaps")
+    # Once Codex finishes the returned card, the later overlapping card is no longer held up by Claude's reset.
+    fake.user_move(raw["id"], project.cfg.lists["done"])
+    value = project.refs.read(card_ref(raw["id"]))
+    assert project.refs.update(card_ref(raw["id"]),
+                               project.refs.write_blob(record_of(project, raw["id"]).evolve(
+                                   holder=None, holder_type=None, held=None, assignment=None).to_dict()),
+                               value.oid)
+    save_instance_state(project, rec.holder, state="idle", launcher_state="idle")
+    run(project)
+    run(project)
+    assert record_of(project, later["id"]).holder_type == CODEX
 
 
 @pytest.mark.parametrize("usage_state", ["positive", "stale", "unknown"])
@@ -180,19 +192,30 @@ def test_stale_or_passed_reset_reading_waits_for_fresh_reading(project, fake, vi
     assert record_of(project, raw["id"]).holder_type == CODEX
 
 
-def test_unknown_or_failed_allowance_keeps_label(project, fake, virtual_time, monkeypatch):
-    """F§5 test 4: failed readings beyond KEEP_SECONDS (unknown allowance) never count as used up."""
+@pytest.mark.parametrize("mode", ["failed_old", "unsupported"])
+def test_unknown_or_failed_allowance_keeps_label(project, fake, virtual_time, monkeypatch, mode):
+    """F§5 test 4: failed readings beyond KEEP_SECONDS or unsupported harness never count as used up."""
     both_types(project)
-    reading(project, "claude", short=100, short_in=7200, age=usage.KEEP_SECONDS + 60)
     reading(project, "codex", short=10)
-    monkeypatch.setattr(usage, "refresh", lambda proj, harness: None)
+    monkeypatch.setattr(usage, "refresh", lambda proj, harnesses: None)
     monkeypatch.setattr(usage, "refresh_due", lambda proj: None)
-    # Mark claude as not stale (e.g. failed recently so no usable reading remains).
-    adapter = boardsettings.adapters_for(project)["claude"]
-    usage._store(usage.cache_key(adapter), {"short": None, "week": None,
-                                            "at": clock.now().timestamp() - usage.KEEP_SECONDS - 60,
-                                            "tried_at": clock.now().timestamp(), "error": "timeout"})
-    raw, label = sent_back(project, fake, "Unknown")
+    if mode == "failed_old":
+        reading(project, "claude", short=100, short_in=7200, age=usage.KEEP_SECONDS + 60)
+        adapter = boardsettings.adapters_for(project)["claude"]
+        usage._store(usage.cache_key(adapter), {"short": None, "week": None,
+                                                "at": clock.now().timestamp() - usage.KEEP_SECONDS - 60,
+                                                "tried_at": clock.now().timestamp(), "error": "timeout"})
+    else:
+        real_adapters = boardsettings.adapters_for
+
+        def no_claude_usage(proj):
+            found = dict(real_adapters(proj))
+            from dataclasses import replace
+            found["claude"] = replace(found["claude"], usage={})
+            return found
+
+        monkeypatch.setattr(boardsettings, "adapters_for", no_claude_usage)
+    raw, label = sent_back(project, fake, "Unknown " + mode)
     report = run(project)
     assert not removed(report, raw)
     assert label_present(fake, raw, label)
@@ -526,6 +549,8 @@ def test_force_start_can_use_a_reserved_alternative(project, fake, virtual_time)
     assert removed(report, raw)
     assert not label_present(fake, raw, label)
     assert record_of(project, raw["id"]).holder_type == CODEX
+    assert any(event["event"] == "assigned" and event["card"] == raw["id"] and event["forced"] is True
+               for event in auditlog.read(project.paths))
 
 
 def test_ticked_force_start_keeps_label_under_reserve_alone(project, fake, virtual_time):
@@ -564,6 +589,9 @@ def test_ticked_force_start_with_busy_alternative_and_reserve_plus_limit(project
     assert removed(report, raw)
     assert not label_present(fake, raw, label)
     assert record_of(project, raw["id"]).holder_type == CODEX
+    if case == "busy_alt":
+        assert any(event["event"] == "assigned" and event["card"] == raw["id"] and event["forced"] is True
+                   for event in auditlog.read(project.paths))
 
 
 @pytest.mark.parametrize("obstacle", ["stalled", "check_limit", "logged_out", "unverified"])
@@ -607,6 +635,7 @@ def test_conflicting_implementer_inputs_keep_labels(project, fake, virtual_time,
     if conflict == "second_label":
         assert label_present(fake, raw, other["id"])
     assert not report.assignments
+    assert project.cfg.labels["error"] in fake.state["cards"][raw["id"]]["idLabels"]
     assert any("error" in comment.lower() for comment in fake.card_comments(raw["id"]))
 
 
@@ -635,6 +664,24 @@ def test_inspector_gate_keeps_label(project, fake, virtual_time, monkeypatch):
     report = run(project)
     assert not removed(report, raw)
     assert label_present(fake, raw, label)
+
+
+def test_normalization_reset_gate_and_config_error(project, fake, virtual_time, monkeypatch):
+    """T§2: normalization_reset.gated keeps the label on the limit-only path, and CONFIG_ERROR propagates."""
+    both_types(project)
+    reading(project, "claude", short=100)
+    reading(project, "codex", short=10)
+    raw, label = sent_back(project, fake, "Reset gated")
+    monkeypatch.setattr(normalization_reset, "gated", lambda _refs, cid: cid == raw["id"])
+    report = run_implementer_labels(project)
+    assert not removed(report, raw)
+    assert label_present(fake, raw, label)
+    monkeypatch.setattr(normalization_reset, "gated", lambda _refs, _cid: False)
+    monkeypatch.setattr(dispatcher, "_replaceable",
+                        lambda *_a, **_kw: (_ for _ in ()).throw(KankanError(Status.CONFIG_ERROR, "bad config")))
+    with pytest.raises(KankanError) as exc_info:
+        run_implementer_labels(project)
+    assert exc_info.value.status == Status.CONFIG_ERROR
 
 
 @pytest.mark.parametrize("change", ["hold", "restriction", "second_label", "revised_plan_unticked"])
@@ -708,11 +755,42 @@ def test_late_force_start_on_reserve_plus_limit_defers_without_extra_locked_read
             fake.user_tick_check_item(raw["id"], item["id"], True)
         return result
 
+    real_lock = dispatcher.project_lock
+    in_lock = False
+    locked_reads = []
+
+    @contextmanager
+    def spy_lock(paths):
+        nonlocal in_lock
+        with real_lock(paths):
+            in_lock = True
+            try:
+                yield
+            finally:
+                in_lock = False
+
+    real_card = project.board.card
+    real_thread = project.board.thread
+
+    def spy_card(cid, *args, **kwargs):
+        if in_lock:
+            locked_reads.append(("card", cid))
+        return real_card(cid, *args, **kwargs)
+
+    def spy_thread(cid, *args, **kwargs):
+        if in_lock:
+            locked_reads.append(("thread", cid))
+        return real_thread(cid, *args, **kwargs)
+
+    monkeypatch.setattr(dispatcher, "project_lock", spy_lock)
+    monkeypatch.setattr(project.board, "card", spy_card)
+    monkeypatch.setattr(project.board, "thread", spy_thread)
     monkeypatch.setattr(dispatcher, "_replaceable", tick_late)
-    first = run(project)
+    first = run_implementer_labels(project)
     assert ticked
     assert not removed(first, raw)
     assert label_present(fake, raw, label)
+    assert locked_reads == [("card", raw["id"])]
     # Next cycle runs pre-lock eligibility and removes the label.
     monkeypatch.setattr(dispatcher, "_replaceable", real)
     second = run(project)
@@ -722,29 +800,37 @@ def test_late_force_start_on_reserve_plus_limit_defers_without_extra_locked_read
 
 
 def test_pre_lock_laziness_on_hold_avoids_dependency_and_comment_reads(project, fake, virtual_time, monkeypatch):
-    """T§6: a card on HOLD short-circuits before reading dependencies or comments in _implementer_labels."""
+    """T§6: a card on HOLD short-circuits before evaluating dependencies or reading comments in _implementer_labels."""
     both_types(project)
     reading(project, "claude", short=100)
     reading(project, "codex", short=10)
     dep = fake.add_card(project.cfg.lists["review"], "Dependency")
-    raw, label = sent_back(project, fake, "Hold lazy")
+    raw, label = sent_back(project, fake, "Hold lazy",
+                           plan={"path": "aiplans/p.md", "revised": True, "revised_approved": False,
+                                 "approval_requested_at": datetime.now(timezone.utc).isoformat()})
+    add_item(project, raw["id"], checklists.USER_COMMANDS, analysis.REVISED_PLAN_ITEM, False)
     fake.add_attachment(raw["id"], dep["url"])
     fake.user_label(raw["id"], project.cfg.labels["hold"])
     thread_calls = []
+    dep_eval_calls = []
     real_thread = project.board.thread
+    real_eval = deps.Evaluator.evaluate
 
     def spy_thread(card_id, *args, **kwargs):
         thread_calls.append(card_id)
         return real_thread(card_id, *args, **kwargs)
 
+    def spy_eval(self, card, *args, **kwargs):
+        dep_eval_calls.append(card.id)
+        return real_eval(self, card, *args, **kwargs)
+
     monkeypatch.setattr(project.board, "thread", spy_thread)
-    actor = dispatcher.occupy_lease(project)
-    cycle = dispatcher.Cycle(project, actor, lambda _p, _n: True, None)
-    dispatcher._read(cycle)
-    thread_calls.clear()
-    dispatcher._implementer_labels(cycle)
+    monkeypatch.setattr(deps.Evaluator, "evaluate", spy_eval)
+    report = run_implementer_labels(project)
+    assert not removed(report, raw)
     assert label_present(fake, raw, label)
     assert raw["id"] not in thread_calls
+    assert raw["id"] not in dep_eval_calls
 
 
 def test_one_card_error_does_not_prevent_later_label_removal(project, fake, virtual_time, monkeypatch):

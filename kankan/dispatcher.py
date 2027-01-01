@@ -1528,6 +1528,7 @@ def _implementer_labels(cycle: Cycle) -> None:
                 reserve_snap = _reserve_replaceable(card, labelled[0], ctx)
                 if not reserve_snap:
                     if (record is not None and (record.stage != "impl" or record.target_list is not None)
+                            or normalization_reset.gated(project.refs, card.id)
                             or inspector_publish.gated(project, card)):
                         continue
                     comments_read = False
@@ -1564,12 +1565,24 @@ def _implementer_labels(cycle: Cycle) -> None:
                         if not prechecked:
                             continue
                         if (current is not None and (current.stage != "impl" or current.target_list is not None)
+                                or normalization_reset.gated(project.refs, fresh.id)
                                 or inspector_publish.gated(project, fresh)
                                 or ctx.dependency_input(fresh, current) != decided):
                             continue
                         assert dep_status is not None
-                        lock_ctx = replace(ctx, snapshot=replace(ctx.snapshot, cards={**ctx.snapshot.cards,
-                                                                                     fresh.id: fresh}),
+                        lock_snapshot = replace(ctx.snapshot, cards={**ctx.snapshot.cards, fresh.id: fresh})
+                        lock_records = {**ctx.records, fresh.id: current} if current is not None else {
+                            k: v for k, v in ctx.records.items() if k != fresh.id}
+
+                        def _lock_label_branch(c: Card, r: Optional[cards.Record]) -> Optional[str]:
+                            names = [lock_snapshot.labels[lbl].name for lbl in c.label_ids
+                                     if lbl in lock_snapshot.labels]
+                            return ibranches.label_branch(names, r, default=project.cfg.integration_branch,
+                                                          user=project.cfg.user_branch, store=project.refs)[0]
+
+                        lock_ctx = replace(ctx, snapshot=lock_snapshot, records=lock_records,
+                                           overlaps=workflow.overlaps(project, lock_snapshot, lock_records,
+                                                                      _lock_label_branch),
                                            comments=lambda _cid: cached_comments,
                                            _deps={**ctx._deps, card.id: dep_status}, _branches=None)
                         if workflow.eligibility(fresh, current, "impl", lock_ctx.snapshot, lock_ctx) != workflow.ELIGIBLE:
@@ -1597,6 +1610,8 @@ def _implementer_labels(cycle: Cycle) -> None:
             project.log("implementer_label_removed", card=card.id, type=labelled[0].name, reason=reason)
             cycle.report.unheld.append((card.id, "implementer_label_removed"))
         except KankanError as err:
+            if err.status == Status.CONFIG_ERROR:
+                raise
             project.log("implementer_label_failed", card=card.id, error=err.message)
     cycle.refresh()
 
