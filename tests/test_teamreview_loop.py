@@ -18,6 +18,7 @@ from kankan import (agentcmds, auditlog, boardconfig, boardsettings, checklists,
 from kankan.config import save_config
 from tests.agent_helpers import CODEX, Agents, configure
 from tests.helpers import bind_project, enable_devin
+from tests.launcher_fakes import FakeTmux
 
 CLAUDE_MATE = "claude-opus55-high"
 DEVIN_MATE = "devin-swe21-medium"
@@ -1024,7 +1025,7 @@ def test_analysis_task_data_has_no_rounds(loop):
 
 
 def end_task(loop):
-    ended = launcher.Launcher(loop.project, None, loop.agent.instance)
+    ended = launcher.Launcher(loop.project, FakeTmux(), loop.agent.instance)
     ended.lease = loop.agent.lease
     ended.task = dict(loop.agent.state().task)
     ended.end_task(clear_prefix=False)

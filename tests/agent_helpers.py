@@ -17,7 +17,7 @@ def configure(project, monkeypatch):
     project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 2}, {"type": CODEX, "max": 2}]
                                      for phase in ("analysis", "impl", "review", "integration")}}
     save_config(project.paths, project.cfg)
-    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type, **kwargs: "ok")
 
 
 def record_of(project, card_id):

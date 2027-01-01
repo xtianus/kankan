@@ -547,7 +547,7 @@ def waiting_poll(launcher: Launcher) -> Optional[str]:
     if not valid_conversation(conversation):
         return None
     try:
-        inputs = pending_inputs(project, task["card"], conversation, max_age(launcher.setting("wait_poll_seconds")))
+        inputs = pending_inputs(project, task["card"], conversation, max_age(launcher.card_poll_interval()))
         turn = read_turn(project.paths, conversation) or {}
         delivered = Inputs.from_dict(turn.get("inputs")) if turn.get("token") == task.get("turn") else Inputs()
         if not any(c not in delivered.comments for c in inputs.comments) \

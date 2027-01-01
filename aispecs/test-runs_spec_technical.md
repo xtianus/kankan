@@ -11,13 +11,13 @@ Implements [test-runs F§2–F§4](test-runs_spec_functional.md). Changes [workf
 Two pure functions are added next to `policy` in `kankan/integrate.py`:
 
 - `verify_required(policy, test_command) -> bool`: `policy == "full"` and `test_command` not blank after `strip()`. It replaces the three inline copies of this condition: in `agentcmds.task_data` (`workflow.verify`), in `integrate.verify` (the `skipped` branch) and in `integrate.integrate` (the `verifications[<hash>]` check).
-- `phase_tests(phase, policy, verify) -> Literal["full", "focused", "none"]`, the table of F§2:
+- `phase_tests(phase, policy, verify, skip_focused) -> Literal["full", "focused", "none"]`, the table of F§2:
   - `no_changes` or `docs_only` → `none`;
-  - `phase == "review"` and `policy == "full"` → `focused`;
+  - `phase == "review"` and `policy == "full"` → `none` when `skip_focused`, otherwise `focused`;
   - `phase == "integration"` and `verify` → `none`;
   - otherwise the policy itself (`none`, `focused` or `full`).
 
-`agentcmds.task_data` computes `verify = verify_required(found_policy, settings.get("test_command"))` once, and sets `workflow.tests = phase_tests(phase, found_policy, verify)` and `workflow.verify = verify`. The phase is the task's phase (`analysis`, `impl`, `review`, `integration`); a question card keeps the value it has today, since `phase_tests` returns the policy for `impl`. The private key `_policy` stays the card's policy; a new private key `_verify` carries `verify`.
+`agentcmds.task_data` computes `verify = verify_required(found_policy, settings.get("test_command"))` once, and sets `workflow.tests = phase_tests(phase, found_policy, verify, options[SKIP_FOCUSED])` and `workflow.verify = verify`. The phase is the task's phase (`analysis`, `impl`, `review`, `integration`); a question card keeps the value it has today, since `phase_tests` returns the policy for `impl`. The private key `_policy` stays the card's policy; a new private key `_verify` carries `verify`.
 
 ## 2. Staleness of the verification requirement
 
@@ -44,7 +44,7 @@ The user manual's description of the phases ([user manual §5.2](../docs/user-ma
 
 ## 5. Test strategy
 
-- **Unit** (`tests/test_integrate.py`): `phase_tests` over every policy × phase × `verify`; `verify_required` with blank, whitespace and set commands.
+- **Unit** (`tests/test_integrate.py`): `phase_tests` over every policy × phase × `verify` × `skip_focused`; `verify_required` with blank, whitespace and set commands.
 - **Task JSON** (`tests/test_task_json.py`): a full-policy card's task in review says `focused`; in integration `none` with `verify` true when `test_command` is set and `full` with `verify` false when it is blank; `verify_seen` recorded; a question card's task keeps today's values.
 - **Staleness** (`tests/test_integrate.py`): with a test command, the integrator reads its task, the command is cleared, then `verify` and `integrate` answer 14 with the new message and no merge; after `task` again the task says `full`, `verify` skips and `integrate` merges with the agent-tested hash. The reverse (command set after reading) refuses too. A state with `verify_seen` missing is refused until `task`, and a merge already recorded is still returned by a repeated `integrate`. The integration branch moving during verification answers `needs_action`, and the integrator syncs, reads the task and verifies again.
 - **Existing**: `test_policy_seen_staleness_refused_in_verify_and_integrate`, the `main_moved` and unverified-tip tests keep passing; `tests/test_instances.py` `STATE_FIELDS` gains `verify_seen`.

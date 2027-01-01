@@ -301,10 +301,48 @@ def test_commands_that_give_the_card_up_end_the_ticket(project, agents, fake_tre
     command, _ = blocker(tmp_path)
     ticket = submit(agent, command)["ticket"]
     wait_state(project, ticket, "running")
+    if argv == ["yield"]:  # only a suspended card is given back
+        fake_trello.user_label(agent.state().task["card"], project.cfg.labels["hold"])
     code, envelope = agent.run(*argv)
     assert code == 0, envelope
     record = finished(project, ticket)
     assert record["state"] == "cancelled" and record["reason"] == "its agent gave the card back"
+
+
+def test_yield_ends_the_run_before_the_card_is_released(project, agents, fake_trello, monkeypatch):
+    """Agent-stops T§1.1 step 5: a card released without its signal yet would look lost to the launcher."""
+    from kankan import agentcmds
+    agent = implementer(project, fake_trello, agents)
+    card_id = agent.state().task["card"]
+    fake_trello.user_label(card_id, project.cfg.labels["hold"])
+    holders = []
+    leftover = agent.worktree / "report.xml"  # of the run, which ends before the worktree is checked
+    leftover.write_text("unfinished")
+    actual = suitewarden.end_tickets
+
+    def spy(*args, **kwargs):
+        if not kwargs:  # not the fixture's cleanup
+            holders.append(project.refs.read(f"refs/agent-cards/{card_id}").meta["holder"])
+            leftover.unlink()
+        return actual(*args, **kwargs)
+    monkeypatch.setattr(suitewarden, "end_tickets", spy)
+    agent.env()
+    key = agentcmds.command_key("yield")
+    agentcmds.yield_(agentcmds.context("yield", project=project, key=key), key)
+    assert holders == [agent.instance] and agent.signal() == "released"
+
+
+def test_agent_stops_3_a_refused_yield_leaves_the_run_open(project, agents, fake_trello, tmp_path):
+    agent = implementer(project, fake_trello, agents)
+    command, release = blocker(tmp_path)
+    ticket = submit(agent, command)["ticket"]
+    wait_state(project, ticket, "running")
+    code, envelope = agent.run("yield")
+    assert envelope["status"] == "needs_action" and "this card is not suspended" in envelope["message"], envelope
+    record = read(project, ticket)
+    assert suitewarden.is_open(record) and record["state"] == "running"
+    release()
+    assert finished(project, ticket)["state"] == "passed"
 
 
 def test_note_leaves_the_ticket_and_task_tells_of_it(project, agents, fake_trello, tmp_path):

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from typing import TYPE_CHECKING, Callable, Collection, Iterable, Literal, Sequence
+from typing import TYPE_CHECKING, Callable, Collection, Iterable, Literal, Sequence, Union
 
 from kankan.errors import KankanError, Status
 from kankan.trello import Action, Card, CheckItem, Checklist
@@ -31,7 +31,7 @@ WORKFLOW_ITEMS: tuple[str, ...] = (
     "skip implementation plan",
     "skip analysis phase",
     "skip review phase",
-    "skip all tests",
+    "skip focused tests",
     "skip full test suite and kankan verify",
     SKIP_AFFECTED_FILES_CHECK,
     "skip teamreview in analysis",
@@ -47,7 +47,13 @@ WORKFLOW_ITEMS: tuple[str, ...] = (
 
 # The former name of an item that was renamed: a card normalized before the rename keeps working (``option``), and the
 # workflow default's former key stays an alias (settings).
-FORMER_NAMES: dict[str, str] = {"skip partner in implementation": "skip strong-weak collaboration in implementation"}
+FORMER_NAMES: dict[str, str] = {
+    "skip focused tests": "skip all tests",
+    "skip partner in implementation": "skip strong-weak collaboration in implementation",
+}
+
+# The tick an item is added with: a fixed one, or one decided from the card as it is when the item is added.
+Tick = Union[bool, Callable[[Card], bool]]
 
 _PHASES = ("analysis", "impl", "review")  # the phases that have agent items, in the order they are offered
 _PHASE_NAMES = {"analysis": "analysis", "impl": "implementation", "review": "review"}
@@ -102,14 +108,15 @@ def do_not_use_items(phase_harnesses: dict[str, list[str]]) -> list[str]:
             for phase in _PHASES for harness in phase_harnesses.get(phase, [])]
 
 
-def ensure_items(board: BoardReader, card: Card, checklist: str, wanted: list[tuple[str, bool]],
+def ensure_items(board: BoardReader, card: Card, checklist: str, wanted: Sequence[tuple[str, Tick]],
                  accept: Callable[[Card], bool] | None = None) -> bool:
     """Add to the card's checklist ``checklist`` the ``wanted`` items (name, ticked) it lacks, creating the checklist
     when no checklist of that name exists. The tick of an item already present is never changed (workflow functional
     §4.3), and a missing item is added unticked or ticked as asked. ``card`` says what to look for; before each write
     the card is read again, so an item or a checklist added meanwhile (by the user, or by an interrupted earlier call)
-    is not added twice. A card that is gone needs nothing, and neither does one that ``accept``, asked about each of
-    those reads, refuses: the answer is then False, otherwise True."""
+    is not added twice, and a tick given as a function is decided from that read. A card that is gone needs nothing,
+    and neither does one that ``accept``, asked about each of those reads, refuses: the answer is then False,
+    otherwise True."""
     from kankan.boardreader import LIVE
     client = board.client
     for name, ticked in wanted:
@@ -127,7 +134,7 @@ def ensure_items(board: BoardReader, card: Card, checklist: str, wanted: list[tu
         else:
             pos = position_above(card, WORKFLOW) if checklist == USER_COMMANDS else None
             target = client.create_checklist(card.id, checklist, pos=pos)
-        client.create_check_item(target.id, name, ticked, card_id=card.id)
+        client.create_check_item(target.id, name, ticked(card) if callable(ticked) else ticked, card_id=card.id)
     return True
 
 

@@ -376,6 +376,7 @@ def step(launcher: Launcher, cls: Classification) -> None:
         launcher.suite_saw_ready = True
     elif cls.state == "working" and launcher.suite_saw_ready:
         if launcher.client_input_since(launcher.suite_since_wall):  # F§5.1: the user gave the agent something to do
+            launcher.terminal_turn = True
             leave(launcher, "working")
         else:  # a resume prompt or the classifier, as in ``forward.resume_not_answer``
             launcher.suite_saw_ready = False
@@ -392,7 +393,9 @@ def forgotten(launcher: Launcher, cls: Classification) -> bool:
     if launcher.suite_ready_since is None:
         launcher.suite_ready_since = now
     ready = now - launcher.suite_ready_since
-    if ready < RESUMED_SECONDS or now < launcher.next_suite_check:
+    crossed = any(launcher.next_suite_check - CHECK_SECONDS - launcher.suite_ready_since < threshold <= ready
+                  for threshold in (RESUMED_SECONDS, FORGOTTEN_SECONDS))
+    if ready < RESUMED_SECONDS or (now < launcher.next_suite_check and not crossed):
         return False
     launcher.next_suite_check = now + CHECK_SECONDS
     found = _task_ticket(launcher)

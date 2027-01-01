@@ -25,8 +25,13 @@ ITEMS = {"approve_functional": "Functional spec accepted", "approve_technical": 
 
 @pytest.fixture
 def project(git_repo, fake_trello, monkeypatch, virtual_time):
+    # No fast-poll windows: their real-time 🔥 indicator would change the asserted titles under parallel load.
+    # Drive approval grace periods only with the steps the test advances.
+    start = clock.monotonic() - virtual_time[0]
+    monkeypatch.setattr(clock, "monotonic", lambda: start + virtual_time[0])
     project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False, ready_settle_seconds=2,
-                           wait_poll_seconds=5, poll_seconds=5, idle_ready_minutes=1, harness_ready_seconds=3)
+                           wait_poll_seconds=5, poll_seconds=5, idle_ready_minutes=1, harness_ready_seconds=3,
+                           fast_window_seconds=0)
     project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 3}]
                                      for phase in ("analysis", "impl", "review", "integration")}}
     save_config(project.paths, project.cfg)
@@ -110,7 +115,7 @@ def events(project, name):
 
 
 def errors(fake, card):
-    return [c for c in fake.card_comments(card["id"]) if messages.NO_SIGNAL in c]
+    return [c for c in fake.card_comments(card["id"]) if "agent stopped without a signal" in c]
 
 
 @pytest.mark.parametrize("step", list(ITEMS))
@@ -186,8 +191,9 @@ def test_outside_an_approval_step_the_inactivity_rule_applies(project, fake, lau
     moved = record.evolve(analysis={**record.analysis, "step": "technical"})
     project.refs.update(card_ref(card["id"]), project.refs.write_blob(moved.to_dict()), value.oid)
     forward(launcher, fake, card)
+    launcher.tmux.on_paste = None  # the agent ignores the reminder
     launcher.tmux.show("ready")
-    run_steps(launcher, 70)
+    run_steps(launcher, 130)
     assert launcher.state == "working" and not events(project, "approval_wait_recovered")
     assert len(errors(fake, card)) == 1
 
@@ -216,13 +222,13 @@ def test_a_turn_that_did_work_keeps_the_inactivity_rule(project, fake, launchers
         monkeypatch.setattr(limit_reassign, "pending", lambda launcher: {"state": "accepted"})
     elif case == "terminal":
         launcher.tmux.activity = 10 ** 11
+    launcher.tmux.on_paste = None  # the agent ignores the reminder
     launcher.tmux.show(BACKGROUND if case == "background" else "ready")
-    run_steps(launcher, 70)
+    run_steps(launcher, 130)
     assert launcher.state == "working" and not events(project, "approval_wait_recovered")
-    if case == "background":
-        assert messages.BACKGROUND_REMINDER in launcher.tmux.pastes
-    else:
-        assert len(errors(fake, card)) == 1
+    if case != "terminal":
+        assert messages.REMINDER_APPROVAL in launcher.tmux.pastes
+    assert len(errors(fake, card)) == 1
 
 
 @pytest.mark.parametrize("case", ["hold", "move", "signal", "key"])
@@ -251,13 +257,15 @@ def test_readiness_must_be_continuous(project, fake, launchers):
     launcher, card = holding(project, fake, launchers)
     forward(launcher, fake, card)
     launcher.tmux.show("ready")
-    run_steps(launcher, 10)
+    run_steps(launcher, 1, seconds=10)  # few long steps: little real time adds to the virtual time
     launcher.tmux.show("working")
     run_steps(launcher, 2)
     launcher.tmux.show("ready")
-    run_steps(launcher, 13)
+    run_steps(launcher, 1, seconds=8)
+    run_steps(launcher, 1)
     assert launcher.state == "working" and not events(project, "approval_wait_recovered")
-    run_steps(launcher, 4)
+    run_steps(launcher, 1, seconds=7)
+    run_steps(launcher, 1)
     assert launcher.state == "waiting_human"
 
 
@@ -338,8 +346,9 @@ def test_a_replayed_forward_recovers_unless_a_commit_came_since_its_first_paste(
         if again.state == "working":
             break
     assert "Explain, please." in again.tmux.pastes[-1]
+    again.tmux.on_paste = None
     again.tmux.show("ready")
-    run_steps(again, 70)
+    run_steps(again, 130)
     if committed:
         assert again.state == "working" and not events(project, "approval_wait_recovered")
         assert len(errors(fake, card)) == 1
@@ -462,8 +471,9 @@ def test_a_restarted_launcher_during_the_grace_applies_the_inactivity_rule(proje
         if again.tmux.pastes and not again.writes and again.awaiting is None:
             break
     assert again.tmux.pastes and not again.writes and again.approval_turn is None
+    again.tmux.on_paste = None
     again.tmux.show("ready")
-    run_steps(again, 70)
+    run_steps(again, 130)
     assert again.state == "working" and not events(project, "approval_wait_recovered")
     assert len(errors(fake, card)) == 1
 
@@ -501,3 +511,14 @@ def test_a_new_turn_is_not_throttled_by_an_earlier_check(project, fake, launcher
     launcher.tmux.show("ready")
     run_steps(launcher, 20)
     assert launcher.state == "waiting_human" and len(events(project, "approval_wait_recovered")) == 2
+
+
+def test_agent_stops_18_edited_approval_file_gets_reminder(project, fake, launchers):
+    launcher, card = holding(project, fake, launchers)
+    forward(launcher, fake, card)
+    (project.paths.worktree_root / launcher.instance / "draft.md").write_text("changed\n")
+    launcher.tmux.show("ready")
+    run_steps(launcher, 1, seconds=61)
+    run_steps(launcher, 1)
+    assert messages.REMINDER_APPROVAL in launcher.tmux.pastes
+    assert not events(project, "approval_wait_recovered") and not errors(fake, card)

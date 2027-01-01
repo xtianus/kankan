@@ -506,8 +506,8 @@ def test_type_replaced_during_the_settings_step(project, fake, monkeypatch):
     card_id = add(project, fake, labels=[f"impl: {CLAUDE}"])
     real = boardsettings.poll
 
-    def change(project_):
-        real(project_)
+    def change(project_, *args, **kwargs):
+        real(project_, *args, **kwargs)
         configure(project, claude=LOW)
     monkeypatch.setattr(boardsettings, "poll", change)
     run(project)

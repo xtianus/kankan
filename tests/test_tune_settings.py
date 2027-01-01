@@ -61,7 +61,7 @@ def test_table_has_the_sections_in_order_and_one_workflow_key_per_fixed_item():
     assert all(s.default == "no" and not s.local for s in workflow)
     setting = by_key()["workflow.skip-affected-files-check"]
     assert (setting.default, setting.local, setting.kind) == ("no", False, "bool")
-    assert len(keys) == 17 + 50  # the 17 workflow defaults and the 50 other rows of the table
+    assert len(keys) == 17 + 51  # the 17 workflow defaults and the 51 other rows of the table
 
 
 def test_table_defaults_and_local_markers_are_those_of_the_specification():
@@ -77,7 +77,7 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                 "login_poll_minutes": "2", "login_attempt_minutes": "15",
                 "login_probe_seconds": "20", "poll_seconds": "60", "wait_poll_seconds": "20",
                 "settings_poll_seconds": "20", "fast_poll_seconds": "3", "fast_window_seconds": "60",
-                "turbo_mode": "yes", "turbo_idle_minutes": "30", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
+                "fast_poll_power_up_id": "", "turbo_mode": "yes", "turbo_idle_minutes": "30", "trello_timeout": "5.0", "alert_min_interval_minutes": "5",
                 "attachment_max_bytes": "26214400", "list_prefix": "kk:", "add_card_members": "no",
                 "overlap_ignore": "", "overlap_small_bytes": "100", "skip_objections_when": SKIP_DEFAULT,
                 "phase_check_command": "",
@@ -91,7 +91,7 @@ def test_table_defaults_and_local_markers_are_those_of_the_specification():
                      "screen_blocked_minutes", "ready_settle_seconds", "start_failure_threshold", "harness_ready_seconds",
                      "write_quiet_seconds", "tail_lines", "login_poll_minutes", "login_attempt_minutes", "login_probe_seconds",
                      "poll_seconds", "wait_poll_seconds", "settings_poll_seconds", "fast_poll_seconds", "fast_window_seconds",
-                     "turbo_mode", "turbo_idle_minutes", "trello_timeout",
+                     "turbo_mode", "turbo_idle_minutes", "trello_timeout", "fast_poll_power_up_id",
                      "alert_min_interval_minutes", "usage_limits", "usage_reserve_short_minutes",
                      "usage_reserve_week_minutes"}
     assert all(s.description and s.values and "\n" not in s.description for s in tune.SETTINGS)
@@ -136,20 +136,34 @@ def test_test_command_preserves_backslashes_and_colons(main):
     assert f"test_command={command}" in read(main, COMMITTED).splitlines()
 
 
-def test_the_former_workflow_key_is_an_alias_of_the_new_one_and_reported(main):
-    """strong-weak F§3: the former key applies when its file does not set the new one, and `problems()` asks to
-    rename it; the new key wins when both are set in a file."""
-    former, new = "workflow.skip-strong-weak-collaboration-in-implementation", "workflow.skip-partner-in-implementation"
-    put(main, COMMITTED, f"{former}=yes\n")
+FORMER_WORKFLOW_KEYS = [
+    ("skip focused tests", "workflow.skip-all-tests", "workflow.skip-focused-tests"),
+    ("skip partner in implementation", "workflow.skip-strong-weak-collaboration-in-implementation",
+     "workflow.skip-partner-in-implementation"),
+]
+
+
+@pytest.mark.parametrize(("item", "former", "new"), FORMER_WORKFLOW_KEYS)
+def test_the_former_workflow_key_is_an_alias_of_the_new_one_and_reported(main, item, former, new):
+    """strong-weak F§3, skip-focused-tests F§4 test 10: the former key applies when its file does not set the new one,
+    and `problems()` asks to rename it, naming its line; the new key wins when both are set in a file."""
+    put(main, COMMITTED, f"# a comment\n{former}=yes\n")
     settings = tune.Settings.load(main)
-    assert settings.workflow_default("skip partner in implementation") is True
-    assert len(settings.problems()) == 1 and "unknown" not in settings.problems()[0]
-    assert former in settings.problems()[0] and new in settings.problems()[0]
+    assert settings.workflow_default(item) is True
+    assert settings.workflow_default("skip full test suite and kankan verify") is False
+    assert settings.problems() == [messages.TUNE_RENAMED_KEY.format(
+        file=f"kankan.tune/{COMMITTED}", line=2, key=former, new=new)]
     put(main, COMMITTED, f"{former}=yes\n{new}=no\n")
-    assert tune.Settings.load(main).workflow_default("skip partner in implementation") is False
+    assert tune.Settings.load(main).workflow_default(item) is False
     put(main, COMMITTED, f"{new}=no\n")
     put(main, LOCAL, f"{former}=yes\n")  # a file's alias overrides the other file's value, like its new key would
-    assert tune.Settings.load(main).workflow_default("skip partner in implementation") is True
+    assert tune.Settings.load(main).workflow_default(item) is True
+    put(main, COMMITTED, f"{former}=yes\n")
+    put(main, LOCAL, f"{former}=no\n")
+    settings = tune.Settings.load(main)
+    assert settings.workflow_default(item) is False
+    assert settings.problems() == [messages.TUNE_RENAMED_KEY.format(file=f"kankan.tune/{name}", line=1, key=former,
+                                                                    new=new) for name in (COMMITTED, LOCAL)]
 
 
 def test_the_partner_items_of_review_and_integration_are_workflow_defaults(main):
@@ -165,12 +179,12 @@ def test_the_partner_items_of_review_and_integration_are_workflow_defaults(main)
     assert "#workflow.skip-partner-in-integration=no" in text and "workflow.skip-partner-in-review=yes" in text
 
 
-def test_maintain_keeps_a_former_key_line_and_documents_the_new_key(main):
-    former = "workflow.skip-strong-weak-collaboration-in-implementation=yes"
-    put(main, COMMITTED, former + "\n")
+@pytest.mark.parametrize(("item", "former", "new"), FORMER_WORKFLOW_KEYS)
+def test_maintain_keeps_a_former_key_line_and_documents_the_new_key(main, item, former, new):
+    put(main, COMMITTED, f"{former}=yes\n")
     tune.maintain_file(main / "kankan.tune" / COMMITTED, False)
     text = read(main, COMMITTED)
-    assert text.splitlines().count(former) == 1 and "#workflow.skip-partner-in-implementation=no" in text
+    assert text.splitlines().count(f"{former}=yes") == 1 and f"#{new}=no" in text
 
 
 def test_fast_window_default_and_explicit_overrides(main):
@@ -199,7 +213,8 @@ def test_local_overrides_committed_and_duplicate_key_reported(main):
 
 
 def test_invalid_value_takes_default_and_is_reported(main):
-    put(main, COMMITTED, "test_timeout=0\npoll_seconds=4\ntrello_timeout=-1\npush_main=maybe\nworkflow.skip-all-tests=true\n"
+    put(main, COMMITTED, "test_timeout=0\npoll_seconds=4\ntrello_timeout=-1\npush_main=maybe\n"
+                         "workflow.skip-focused-tests=true\n"
                          "main_moved_retries=1.5\ntail_lines=abc\ndoc_globs=\nidle_exit_minutes=0\nattachment_max_bytes=-5\n"
                          "unknown_key=1\nthis line has no equals sign\nspec_dir=ok\n")
     put(main, LOCAL, "login_poll_minutes=\nready_settle_seconds=0\nalert_min_interval_minutes=0\n")
@@ -209,12 +224,13 @@ def test_invalid_value_takes_default_and_is_reported(main):
     assert settings.get("main_moved_retries") == 5 and settings.get("tail_lines") == 30
     assert settings.get("doc_globs")[0] == "*.md" and settings.get("idle_exit_minutes") is None
     assert settings.get("attachment_max_bytes") == 26214400
-    assert settings.workflow_default("skip all tests") is False  # an invalid workflow default is no
+    assert settings.workflow_default("skip focused tests") is False  # an invalid workflow default is no
     assert settings.get("spec_dir") == "ok"
     assert settings.get("login_poll_minutes") == 2  # empty is not a number
     assert settings.get("ready_settle_seconds") == 0 and settings.get("alert_min_interval_minutes") == 0  # minimum 0
     text = "\n".join(settings.problems())
-    for fragment in ("`test_timeout`", "`poll_seconds`", "`trello_timeout`", "`push_main`", "`workflow.skip-all-tests`",
+    for fragment in ("`test_timeout`", "`poll_seconds`", "`trello_timeout`", "`push_main`",
+                     "`workflow.skip-focused-tests`",
                      "`main_moved_retries`", "`tail_lines`", "`doc_globs`", "`idle_exit_minutes`", "`attachment_max_bytes`",
                      "`login_poll_minutes`", "unknown_key", "line 12"):
         assert fragment in text, fragment

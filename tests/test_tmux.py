@@ -238,7 +238,7 @@ def menu(tmux_server, tmp_path, utf8):
 
 
 @contextlib.contextmanager
-def attached(server, session):
+def attached(server, session, *, already_detached=False):
     """A client attached to ``session``; yields the terminal's side, to type on."""
     master, terminal = pty.openpty()
     try:
@@ -248,7 +248,8 @@ def attached(server, session):
             try:
                 assert wait_for(lambda: server.client_activity(session) is not None)
                 yield master
-                server.run(["detach-client", "-s", session])
+                if not already_detached:
+                    server.run(["detach-client", "-s", session])
                 assert client.wait(timeout=5) == 0
             finally:
                 if client.poll() is None:
@@ -431,3 +432,38 @@ def test_kankans_keys_and_pastes_leave_the_session_activity_alone(tmux_server, t
         assert wait_for(lambda: tmux_server.watchers(pane)[1] > joined)
         typed = tmux_server.watchers(pane)[1]
     assert tmux_server.watchers(pane) == (0, typed)
+
+
+def test_terminal_activity_tracks_attach_typing_and_detach(tmux_server, tmp_path):
+    from kankan.tmux import TerminalActivity
+    session = "terminal-activity"
+    tmux_server.new_session(session, str(tmp_path), ["cat"])
+    pane = tmux_server.pane_of_session(session)
+    assert tmux_server.terminal_activity(session) == TerminalActivity(None, None, False)
+    tmux_server.paste(pane, "automatic")
+    tmux_server.send_keys(pane, ["Enter"])
+    assert tmux_server.terminal_activity(session) == TerminalActivity(None, None, False)
+    with attached(tmux_server, session) as master:
+        initial = tmux_server.terminal_activity(session)
+        assert initial.attached and initial.attached_at == initial.activity and initial.activity is not None
+        assert wait_for(lambda: time.time() >= initial.activity + 1)
+        os.write(master, b"x")
+        assert wait_for(lambda: tmux_server.terminal_activity(session).activity > initial.activity)
+        typed = tmux_server.terminal_activity(session)
+    detached = tmux_server.terminal_activity(session)
+    assert not detached.attached and detached.attached_at == initial.attached_at and detached.activity == typed.activity
+
+
+def test_terminal_activity_tracks_detach_prefix_before_client_leaves(tmux_server, tmp_path):
+    session = "terminal-detach-prefix"
+    tmux_server.new_session(session, str(tmp_path), ["cat"])
+    with attached(tmux_server, session, already_detached=True) as master:
+        initial = tmux_server.terminal_activity(session)
+        assert initial.attached and initial.activity is not None
+        assert wait_for(lambda: time.time() >= initial.activity + 1)
+        os.write(master, b"\x02")
+        assert wait_for(lambda: tmux_server.terminal_activity(session).activity > initial.activity)
+        prefix = tmux_server.terminal_activity(session)
+        assert prefix.attached and prefix.activity > initial.activity
+        os.write(master, b"d")
+        assert wait_for(lambda: not tmux_server.terminal_activity(session).attached)

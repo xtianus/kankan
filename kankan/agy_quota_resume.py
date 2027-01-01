@@ -704,6 +704,7 @@ def _send(launcher: Launcher, record: AgyRecovery, step: Step, screen: Screen) -
     if step.kind == "submit":
         launcher.fresh_agent = False
         launcher.note_write(PROMPT)
+        launcher.note_kankan_message()  # it sets the agent to work (agent-stops T§3.3)
 
 
 def _release(launcher: Launcher, record: AgyRecovery) -> None:

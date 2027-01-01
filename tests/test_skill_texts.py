@@ -256,7 +256,7 @@ def test_reviewer_skill_reports_its_passes():
     assert "Count only passes you really made." in step
     note = text.index("`kankan note --json`, in one of these forms")
     assert note < text.index("`kankan done --json`", note)
-    assert note < text.index("`kankan changes --file <path> --json`")
+    assert note < text.index("`kankan changes --file <path> --json`", note)
     assert step.index("Count only passes you really made.") < step.index("`kankan done --json`")
 
 
@@ -561,8 +561,47 @@ def test_suite_warden_integration_partners_and_teamreview():
     assert "`test runs: <p> by partners, <w> by the suite warden, <s> taken over`" in partners
     assert "Such a run needs no snapshot." in partners
     assert "applies to a new `kankan suite submit` of the same state" in partners
-    assert "give `focused` as the teammates' test policy" in skill_text("kankan-teamreview")
+    assert ("Otherwise it is `focused` when `workflow.suite_warden` is true and `workflow.tests` is `full` "
+            "(teammates then never run the full suite)") in skill_text("kankan-teamreview")
     assert "a full test run's ticket is not such a process" in skill_text("kankan-workflow")
+
+
+def test_skills_exclude_focused_runs_except_to_repair_a_failed_run():
+    """Skip-focused-tests F§4 test 2: a card that skips focused tests makes no focused runs, except to repair a failed
+    full run or verification, to judge load after a full run, or when a card instruction asks for more."""
+    workflow = skill_text("kankan-workflow")
+    assert "`skip_focused_tests` (whether the card skips focused tests, see Tests)" in workflow
+    assert '"skip_focused_tests": options[' in inspect.getsource(agentcmds.task_data)
+    tests = workflow.split("\n## Tests\n", 1)[1].split("\n### ", 1)[0]
+    for words in (
+            "The full policy gives reviewers `focused`, or `none` when `workflow.skip_focused_tests` is true",
+            "When `workflow.skip_focused_tests` is true, make no focused runs, neither yourself nor through partners "
+            "or teammates",
+            "To repair a failed full run or a failed `kankan verify`, while `workflow.tests` is `full`, the implementer "
+            "runs the failing tests and those needed to find the cause and check the fix, without the rest of the suite.",
+            "When the card skips the full suite too, `workflow.tests` is `none` and the repair runs no tests.",
+            "After a full run, a failing test can be run again on its own to judge load, in any phase, also by a "
+            "partner.",
+            "A card instruction that asks for more tests prevails.",
+            "Full runs are unchanged"):
+        assert words in tests, words
+    assert ("the tests to run: no focused runs when `workflow.skip_focused_tests` is true, except to repair a failed full "
+            "run or `kankan verify` while `workflow.tests` is `full`, to run a failing test of a full run again on its "
+            "own to judge load, or when a card instruction asks for them (a full run that Test runs gives to a "
+            "partner is unchanged);") in skill_text("kankan-partners")
+
+
+def test_team_review_teammates_run_no_tests_when_the_card_skips_focused_tests():
+    """Skip-focused-tests F§4 test 12: `skip_focused_tests` decides before the suite warden does, so the teammates run
+    no tests with it on or off; the implementer gives them the policy of that step, not `workflow.tests` itself."""
+    team = skill_text("kankan-teamreview")
+    assert ("The teammates' test policy is `none` when `workflow.skip_focused_tests` is true. Otherwise it is "
+            "`focused` when `workflow.suite_warden` is true and `workflow.tests` is `full` (teammates then never run "
+            "the full suite), and `workflow.tests` in the other cases.") in team
+    implementation = skill_text("kankan-implementation")
+    assert ("Give teammates the test policy that step 1 of `kankan-teamreview` derives from the refreshed "
+            "task.") in implementation
+    assert "Give teammates the refreshed `workflow.tests`" not in implementation
 
 
 def test_phase_check_section_says_the_time_limit_and_the_broken_check():
@@ -608,3 +647,46 @@ def test_integration_synchronizes_again_and_returns_implementation_work():
     for words in ("in a new commit and start again from step 1", "`kankan tests-failed --file <path> --json`",
                   "`kankan fail \"<reason>\" --json`"):
         assert words in section, words
+
+
+def test_agent_stops_22_skills_forbid_stopping_or_yielding_early():
+    """Agent-stops F§8 test 22: general turn-ending, refusal and reminder rules, and the reviewer rule."""
+    workflow = skill_text("kankan-workflow")
+    assert workflow.index("## Your phase") < workflow.index("## Finishing your turn") < workflow.index("## Progress and trouble")
+    finishing = workflow.split("## Finishing your turn\n", 1)[1].split("\n## ", 1)[0]
+    assert "Unfinished work is never a reason to end your turn or to run `kankan yield --json`." in finishing
+    for words in ("the command that finishes your phase",
+                  "`kankan done` with a file that waits for the user's approval",
+                  "`kankan yield --json` for a suspension",
+                  "`kankan ask --json`",
+                  "`kankan block --json`",
+                  "`kankan fail --json`",
+                  "`kankan wait --json`",
+                  "`workflow.suite_warden` is true, `kankan suite wait --json` or `kankan verify --json` with `waiting: true`",
+                  "`kankan answer --json` or `kankan handoff --json` on a question card",
+                  "only `resume`, end the turn with one line saying you still wait and run no command",
+                  "`no_work`, `ineligible`, `not_owner`, `needs_reconciliation`, `config_error` or `internal_error`",
+                  "stay stopped",
+                  "`kankan yield --json` is accepted only when the card is suspended",
+                  "Otherwise kankan refuses it.",
+                  "When kankan writes a reminder in your terminal because your turn ended without a signal",
+                  "go on with the task in that turn until it is finished, then signal kankan",
+                  "Wait for any process you started",
+                  "keep any pending approval in place",
+                  "obey a suspension request",
+                  "stay stopped if a kankan command told you to stop"):
+        assert words in finishing, words
+    suite_section = _suite_section()
+    assert "while `block`, `fail` and an accepted `yield` cancel it." in suite_section
+    assert "while `yield`, `block` and `fail` cancel it." not in suite_section
+    suspension = workflow.split("## Suspension\n", 1)[1].split("\n## ", 1)[0]
+    assert "Without a suspension, `kankan yield --json` is refused." in suspension
+
+    review = skill_text("kankan-review")
+    step = review.split("\n2. ", 1)[1].split("\n3. ", 1)[0]
+    rule = ("An incomplete review is never a reason to stop, to run `kankan yield --json` or to ask the user "
+            "whether to go on: make the remaining passes in the same turn and finish with `kankan done --json` or "
+            "`kankan changes --file <path> --json`.")
+    assert rule in step
+    assert step.index("Aim for at least 10 different problems.") < step.index(rule)
+    assert step.index(rule) < step.index("Problems from earlier reports follow")

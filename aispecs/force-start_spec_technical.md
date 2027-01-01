@@ -109,7 +109,7 @@ An assignment that ends before the activation (`release_unsent`: the card is no 
 - `forcestart.RESERVE` is in `IGNORED` of all four phases. `Integration` thus has `{RESERVE}`: its second pass keeps rules 2 and 3, which is the whole rule of F§2 and F§3 for that phase.
 - `_takers` does not leave out the types whose harness holds a reserve when `RESERVE` is in `ignored`, and `choose_type` does not give the reason of the reserve ([usage-reserve T§8](usage-reserve_spec_technical.md#8-force-start)).
 - **`Integration`:** when a slot and a reserve are both missing, `roomy_types` with `{RESERVE}` is empty, so the card is not offered the item (F§7 test 26).
-- The rule that removes the implementer label of a reserved harness (`_replaceable`) skips a card whose item is ticked (F§3).
+- The rule that removes the implementer label of a reserved harness (`_reserve_replaceable`) skips a card whose item is ticked (F§3). The rule for a usage limit or a used-up allowance (`_limit_replaceable`) does not skip it, and on a ticked card counts a reserved type as able to take over ([limit-implementer-label T§1](limit-implementer-label_spec_technical.md#1-predicates-in-kankandispatcherpy)).
 - Teammates and partners never read `IGNORED`, so the reserve stays in force for them.
 - **The reserve's comment** mentions `Force start` only on a card that has the item. `reserve_reports` runs after `force_start` and reads the card live just before it posts. A look at the snapshot would leave the sentence out of every first comment, and would name an item the user has just deleted.
 

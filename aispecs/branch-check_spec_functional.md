@@ -42,7 +42,7 @@ In integration it runs before the merge, the last moment when a refusal can stil
 
 In analysis the user is asked to approve the last file only after the command passed, and the approval does not run it again. A revision of that file does. When the user skips the remaining files while an earlier one awaits approval, the approval completes the analysis and the command does not run in that phase.
 
-It runs for task cards and merge requests, also when they change only documentation, in every phase the card goes through. A phase skipped with a `Workflow` item has no check, and no other item skips it, `skip all tests` included. It does not run:
+It runs for task cards and merge requests, also when they change only documentation, in every phase the card goes through. A phase skipped with a `Workflow` item has no check, and no other item skips it, `skip focused tests` included. It does not run:
 
 - when the card does not go on because its work is finished: a review report, a test failure, a block, a card on `HOLD` or given back. This includes the third review report, which sends the card to `Integration`, where the command runs as usual;
 - when the implementer hands over the revised plan, which does not end the phase;
@@ -101,7 +101,7 @@ The check starts when the user's checkout has both the setting and the script, a
 1. With the setting empty, every phase behaves as before.
 2. With a command that notes the phase and the integration branch it is told and always passes, a card goes through all phases without a refusal: the notes are `analysis`, `impl`, `review`, `integration` and `integration`, in this order, each with the card's integration branch. With `skip review phase` ticked, `review` is missing; for a merge request that skips analysis and review the notes are `impl` and the two `integration`.
 3. With a command that prints `no changelog entry` and fails in `impl`, the implementer declares a card done: it is refused with that text, the card stays in `Implementation` with the same agent, and it gets no comment or label. After a new commit that satisfies the command, the same declaration moves the card to `Review`.
-4. The same holds for a merge request declared done as a plain merge, and for a card with `skip all tests` or `skip review phase` ticked.
+4. The same holds for a merge request declared done as a plain merge, and for a card with `skip focused tests` ticked, alone or together with `skip full test suite and kankan verify`, or with `skip review phase` ticked.
 5. With a command that fails in `analysis`, the functional specification is attached and approved as usual. The last file is refused with the reason: it is not attached and the user is not asked to approve it. After a commit that satisfies the command, it is attached and its approval completes the analysis without another run. With all files skipped, a refusal keeps the card in `Analysis`.
 6. With a command that fails in `review`, a reviewer that found no problems is refused: the card stays in `Review`, without a comment. The reviewer sends a report with the reason: the card goes to the top of `Implementation` with `review_1.md`. A report is accepted without running the command.
 7. The implementer hands over the revised plan, and a question card is answered and closed: the command does not run.

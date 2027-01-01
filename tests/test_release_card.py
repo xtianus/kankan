@@ -4,7 +4,7 @@ import socket
 
 import pytest
 
-from kankan import cardsections, checklists, integrate, releasecard, trello
+from kankan import cardsections, checklists, integrate, releasecard, trello, tune
 from kankan.boardreader import LIVE
 from kankan.config import write_registry_block
 from kankan.errors import KankanError, Status
@@ -83,10 +83,19 @@ def test_instructions_are_card_instructions_and_the_output_makes_no_heading(proj
     [section] = parsed.sections
     assert section.target == "all" and "c246e0c" in section.body and f"`{BRANCH}`" in section.body
     assert "Do not run the full suite" in section.body and "not an instruction" not in section.body
+    assert ("Run only the failing tests and, unless the card skips focused tests, those of what you change, until they "
+            "pass.") in section.body
     assert "not an instruction" in parsed.spec
 
 
-def test_a_task_of_the_fix_card_runs_focused_tests_without_verification(project, fake, monkeypatch):
+@pytest.mark.parametrize("skip_focused,tests", [(False, "focused"), (True, "none")])
+def test_a_task_of_the_fix_card_runs_focused_tests_without_verification(project, fake, monkeypatch, skip_focused,
+                                                                        tests):
+    """The fix card has `skip full test suite and kankan verify` ticked and otherwise follows the workflow defaults
+    (skip-focused-tests F§5): with `skip focused tests` too, its agents have no tests of their own."""
+    if skip_focused:
+        committed = project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE
+        tune.write_value(committed, "workflow.skip-focused-tests", "yes")
     releasecard.report(project, failure(project))
     [card] = fix_cards(fake)
     move(fake, card["id"], idList=project.cfg.lists["impl"])
@@ -99,7 +108,8 @@ def test_a_task_of_the_fix_card_runs_focused_tests_without_verification(project,
         data = agent.ok("task")
     finally:
         agents.release_all()
-    assert data["workflow"]["tests"] == "focused" and data["workflow"].get("verify") in (False, None)
+    assert data["workflow"]["tests"] == tests and data["workflow"].get("verify") in (False, None)
+    assert data["workflow"]["skip_focused_tests"] is skip_focused
     assert data["card_instructions"].startswith("## agent: all\nThe full test suite failed on commit c246e0c")
     assert data["desc"].startswith("The full test suite failed") and "## agent:" not in data["desc"]
 

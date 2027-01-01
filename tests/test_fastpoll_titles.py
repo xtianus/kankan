@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from kankan import fastpoll, fastpoll_titles as titles
+from kankan import boardsettings, fastpoll, fastpoll_titles as titles
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
 from tests.helpers import bind_project
@@ -15,7 +15,12 @@ def setup_titles(git_repo, fake_trello, monkeypatch):
     project = bind_project(git_repo, fake_trello, monkeypatch)
     card = fake_trello.add_card(project.cfg.lists["kankan"], "Review Agents")
     openings = {card["id"]: "opening-1"}
-    monkeypatch.setattr(fastpoll, "open_openings", lambda project, now=None: dict(openings))
+    state = boardsettings.load(project)
+    state.settings["review"] = {"card_id": card["id"]}
+    boardsettings._save(project, state)
+    monkeypatch.setattr(fastpoll, "open_windows_meta",
+                        lambda project, now=None: {card_id: (opening, fastpoll.SETTINGS)
+                                                   for card_id, opening in openings.items()})
     return project, fake_trello, card, openings
 
 
@@ -174,7 +179,7 @@ def test_stale_prefix_repair_preserves_owned_fire(setup_titles):
 def test_cleanup_ineligible_or_deleted_card(setup_titles, monkeypatch, disposition):
     project, fake, card, openings = setup_titles
     titles.reconcile(project)
-    monkeypatch.setattr(fastpoll, "drop_window", lambda project, card_id, why: openings.pop(card_id, None))
+    monkeypatch.setattr(fastpoll, "drop_window", lambda project, card_id, why, **kwargs: openings.pop(card_id, None))
     if disposition == "moved":
         card["idList"] = project.cfg.lists["analysis"]
     elif disposition == "archived":
@@ -301,7 +306,7 @@ def test_lost_add_response_with_user_edit_keeping_fire_does_not_add_second_fire(
 
 def test_confirmed_deletion_removes_entire_journal_entry(setup_titles, monkeypatch):
     project, fake, card, openings = setup_titles
-    monkeypatch.setattr(fastpoll, "drop_window", lambda project, card_id, why: openings.pop(card_id, None))
+    monkeypatch.setattr(fastpoll, "drop_window", lambda project, card_id, why, **kwargs: openings.pop(card_id, None))
     titles._update_entry(project, card["id"], lambda entry: entry.update(
         ack={"mark": 1.0}, recent_removal={"decorated": "🔥 Review Agents", "mark": 1.0},
         suppressed_opening_id="opening-1"))
@@ -385,7 +390,7 @@ def test_prune_preserves_suppression_from_window_opened_mid_reconcile(setup_titl
     project, _, card, openings = setup_titles
     new_card = "new-card"
 
-    def reconcile_one(project, card_id, *, force=False):
+    def reconcile_one(project, card_id, *, force=False, archived_lists=None, observed=None):
         openings[new_card] = "new-opening"
         titles._update_entry(project, new_card, lambda entry: entry.update(suppressed_opening_id="new-opening"))
 
@@ -440,3 +445,54 @@ def test_manual_removal_preserves_old_read_projection(setup_titles):
     fake.user_rename(card["id"], "Review Agents")
     titles.reconcile(project, [project.board.card(card["id"], LIVE)])
     assert titles.effective_name(old, titles.view(project)) == "Review Agents"
+
+
+def test_reconcile_fix_preserves_owned_fire_on_workflow_card(git_repo, fake_trello, monkeypatch, capsys):
+    """F§6, F§11 test 8: ``kankan reconcile --fix`` keeps an owned ``🔥 `` on workflow cards."""
+    import json
+    import time
+
+    from kankan import cli as v2_cli
+    from kankan.cards import Record
+    from kankan.refstore import card_ref
+    from tests.helpers import write_settings
+
+    plugin = "kankan-test-powerup"
+    project = bind_project(git_repo, fake_trello, monkeypatch)
+    monkeypatch.chdir(git_repo)
+    write_settings(project.main_checkout, {"fast_poll_power_up_id": plugin, "turbo_mode": "no"})
+
+    stranded = fake_trello.add_card(project.cfg.lists["impl"], "👷 Stranded card")
+    stale = fake_trello.add_card(project.cfg.lists["impl"], "👷 Held-less card")
+    plain = fake_trello.add_card(project.cfg.lists["analysis"], "Open workflow card")
+    lone = fake_trello.add_card(project.cfg.lists["analysis"], "🔥 User title")
+    record = Record(card=stale["id"], short=stale["shortLink"], stage="impl")
+    project.refs.create(card_ref(stale["id"]), project.refs.write_blob(record.to_dict()))
+    now_ms = time.time() * 1000
+    for target in (stranded, stale, plain):
+        fake_trello.set_card_plugin_data(target["id"], plugin, {"presenceAt": now_ms})
+
+    fastpoll.observe(project, project.board.snapshot(LIVE))
+    assert stranded["name"] == "🔥 👷 Stranded card"
+    assert stale["name"] == "🔥 👷 Held-less card"
+    assert plain["name"] == "🔥 Open workflow card"
+
+    code = v2_cli.main(["reconcile", "--fix", "--json"])
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    issues = json.loads(out)["data"]
+    fixed = {(issue["kind"], issue["subject"]) for issue in issues if issue["fixed"]}
+    assert ("stranded_card_moved", stranded["id"]) in fixed
+    assert ("stale_prefix_removed", stale["id"]) in fixed
+    assert not any(issue["kind"] == "stale_prefix" and not issue["fixed"] for issue in issues)
+
+    assert stranded["idList"] == project.cfg.lists["analysis"]
+    assert stranded["name"] == "🔥 Stranded card"
+    assert stale["idList"] == project.cfg.lists["impl"]
+    assert stale["name"] == "🔥 Held-less card"
+    assert plain["name"] == "🔥 Open workflow card"
+    assert lone["name"] == "🔥 User title"
+    entries = titles.view(project).entries
+    for target, expected in ((stranded, "Stranded card"), (stale, "Held-less card"), (plain, "Open workflow card")):
+        assert entries[target["id"]]["state"] == "owned"
+        assert entries[target["id"]]["confirmed_source"] == expected

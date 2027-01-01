@@ -202,8 +202,8 @@ TUNE_DESCRIPTIONS = {
     "push_main": "Push the integration branch to origin after each integration.",
     "main_moved_retries": "How many times an integration is retried when the integration branch moved meanwhile.",
     "delete_card_branches": "Delete a card's branch once it is integrated and the card is in Done.",
-    "inspector_enabled": ("Let an Inspector agent of another harness diagnose each new card Error and create a fix "
-                          "card for it."),
+    "inspector_enabled": ("Let an Inspector agent diagnose each new card Error and create a fix card for it, "
+                          "preferring another harness program and using the failed harness only as a last resort."),
     "overlap_ignore": "Paths or globs left out of the check of overlapping cards in Implementation.",
     "overlap_small_bytes": ("Files of at most this many bytes on the integration branch are left out of the check "
                             "of overlapping cards; 0 turns this off."),
@@ -216,7 +216,7 @@ TUNE_DESCRIPTIONS = {
                          "members, so that Trello notifies them of every comment; without it, only the comments that "
                          "need the user mention someone."),
     "session_prefix": "Prefix of kankan's tmux session names: letters, digits or `_`, then `-`.",
-    "idle_ready_minutes": "Minutes an agent may show a ready screen without a signal before its card gets an Error label.",
+    "idle_ready_minutes": "Minutes a stopped agent may stay without a signal, counted from kankan's reminder if it got one, before its card gets an Error label; with 1, the reminder also comes after one minute instead of two.",
     "idle_exit_minutes": "Minutes an idle agent instance lives before it is asked to exit; empty: never.",
     "screen_blocked_minutes": "Minutes an unrecognized screen may last before the agent counts as blocked and its card is reported.",
     "ready_settle_seconds": "Seconds a ready screen must last without interruption before kankan's first write to an agent without a status channel.",
@@ -242,8 +242,11 @@ TUNE_DESCRIPTIONS = {
     "poll_seconds": "Seconds between polls of the board for new cards.",
     "wait_poll_seconds": "Seconds between polls of the cards that agents hold and of the replies to waiting agents.",
     "settings_poll_seconds": "Seconds between polls of the setting cards.",
-    "fast_poll_seconds": "Seconds between checks of a setting or control card while its fast-poll window is open.",
-    "fast_window_seconds": "Seconds after kankan noticed the last activity at which a fast-poll window closes; 0 turns the window off.",
+    "fast_poll_seconds": "Seconds between checks of a card of kankan's active lists, setting and control cards included, while its fast-poll window is open.",
+    "fast_window_seconds": ("Seconds after the last activity kankan noticed on a card, or the last time the Power-Up "
+                            "reported it open, at which its fast-poll window closes; 0 turns the window off."),
+    "fast_poll_power_up_id": ("ID of the kankan Trello Power-Up whose report of open cards opens fast-poll windows; "
+                              "`off` ignores it; empty: kankan looks for it among the board's enabled Power-Ups."),
     "turbo_mode": "Allow turbo mode on this board, reducing the four board polling intervals to one third (rounded down, minimum 1 second) while active; `no` turns turbo mode off even on an existing board.",
     "turbo_idle_minutes": "Minutes of user inactivity on the board after which turbo mode pauses; 0 turns inactivity pausing off.",
     "trello_timeout": "Seconds before a request to Trello times out (decimal).",
@@ -944,8 +947,53 @@ FORWARD_ATTACHMENT = "- {name}: {where} [{status}]"
 FORWARDED = "kankan: forwarded to the agent."
 RESUMED = "kankan: resumed (answered from the terminal)."
 APPROVAL_TICKED = "kankan: `{item}` ticked; go on with your task."  # workflow technical §7.3
-NO_SIGNAL = "kankan: agent stopped without a signal; it needs a look."  # agents technical §5.10
-# background-work F§3: the reminder written to an agent ready with background work, and its `Error` comment
+# agent-stops T§3.7: the `Error` comment of an agent that stopped without a signal, without and after a reminder
+NO_SIGNAL = ("kankan: agent stopped without a signal; it needs a look. Attach to its session (`tmux attach -t {session}`) "
+             "and tell it to go on.")
+NO_SIGNAL_REMINDED = ("kankan: agent stopped without a signal, also after a reminder; it needs a look. Attach to its "
+                      "session (`tmux attach -t {session}`) and tell it to go on.")
+# agent-stops F§2, T§1.3: what an agent can use in its phase instead of giving the card back (<way out>)
+WAY_OUT_ANALYSIS = ("If you need an answer from the user, run `kankan ask`. If something prevents you from going on, "
+                    "run `kankan fail`.")
+WAY_OUT_WORK = ("If you need an answer from the user, run `kankan ask`. If something prevents you from going on, run "
+                "`kankan block` or `kankan fail`.")
+WAY_OUT_INTEGRATION = "If something prevents you from going on, run `kankan block` or `kankan fail`."
+WAY_OUT_QUESTION = "If something prevents you from going on, run `kankan fail`."
+
+
+def way_out(phase: str, kind: str) -> str:
+    """agent-stops T§1.3: the <way out> of an agent of ``phase`` on a card of ``kind``."""
+    if kind == "question":
+        return WAY_OUT_QUESTION
+    if phase == "analysis":
+        return WAY_OUT_ANALYSIS
+    if phase == "integration":
+        return WAY_OUT_INTEGRATION
+    return WAY_OUT_WORK
+
+
+AGENT_YIELD_NOT_SUSPENDED = ("this card is not suspended (no `HOLD`, no move by the user, no request from kankan), so it "
+                             "cannot be given back. Unfinished work is no reason to stop: go on with the task until it is "
+                             "finished. {way_out}")
+# agent-stops F§3, T§3.7: the reminder to a stopped agent (text A, on a question card, and text C)
+STOP_REMINDER = ("kankan: you stopped without telling kankan that your task is finished, or why you cannot finish it. Go on "
+                 "with the task now, in this turn, until it is finished, then run the command that ends your phase. "
+                 "Unfinished work is no reason to stop. If a process you started is still running, wait for it. "
+                 "{way_out} If a kankan command told you to stop, stay stopped: kankan tells the user.")
+STOP_REMINDER_QUESTION = ("kankan: you stopped without telling kankan that your task is finished, or why you cannot finish "
+                          "it. Go on with the task now, in this turn, until it is finished, then answer with `kankan "
+                          "answer`, or run `kankan handoff` when the card is to be implemented. Unfinished work is no "
+                          "reason to stop. If a process you started is still running, wait for it. {way_out} If a kankan "
+                          "command told you to stop, stay stopped: kankan tells the user.")
+REMINDER_APPROVAL = ("kankan: you stopped without telling kankan why, while a file of this card waits for the user's "
+                     "approval. Do not go past the approval. If you changed the file, commit it and hand it over again. "
+                     "If you only answered a comment, run `kankan wait`. If you need an answer from the user, run "
+                     "`kankan ask`.")
+# agent-stops T§4.2: `kankan status` of an instance stopped for at least a minute
+STATUS_STOPPED = "(stopped since {since})"
+STATUS_STOPPED_REMINDED = "(stopped since {since}, reminded at {reminded})"
+# background-work F§3: the reminder written to an agent ready with background work (text B of agent-stops F§3), and its
+# `Error` comment
 BACKGROUND_REMINDER = ("kankan: your turn ended without a signal while a process you started is still running. Wait for "
                        "it to finish, or stop it if you no longer need it, then go on with your task or signal kankan. "
                        "Do not end your turn while it runs.")
@@ -1541,8 +1589,8 @@ INIT_SUITE_FOLDER_PROBLEM = "the turn folder `{folder}` cannot be used ({reason}
 INIT_ASK_LIST_PREFIX = "Prefix of kankan's lists (- for none) [{current}]: "
 INIT_ASK_DOC_GLOBS = "Documentation files (comma-separated Git pathspec globs) [{current}]: "
 INIT_WORKFLOW_TITLE = "Workflow customization"
-INIT_SKIP_FULL_HINT = ("With the next item ticked, cards run only focused tests: use `kankan release` to run the full suite "
-                       "before their work reaches `{user}`.")
+INIT_SKIP_FULL_HINT = ("With the next item ticked, cards never run the full suite, only focused tests unless you skip "
+                       "those too: use `kankan release` to run the full suite before their work reaches `{user}`.")
 INIT_ASK_BRANCH = "Default integration branch, where the agents integrate [{default}]: "
 INIT_BAD_BRANCH = "{name!r} is not a valid branch name"
 INIT_BRANCH_CHANGE_REFUSED = ("the agents integrate into {old}: stop the agents and finish their cards, or free them with "
@@ -1744,6 +1792,27 @@ STATUS_INSPECTOR_FIX = "fix card {card}"
 STATUS_INSPECTOR_LINK_FAILED = "the link on the source card could not be posted: {reason}"
 STATUS_INSPECTOR_UNCERTAIN = "the fix card's creation is uncertain (kankan reconcile)"
 STATUS_INSPECTOR_WAIT = "waiting: {reason}"
+# inspector-selection F§2: why no agent type can inspect, one group per harness (the reasons of a group joined by ", ",
+# the groups by "; "); every reason names its harness or agent type
+INSPECTOR_NO_CANDIDATE = "no available agent type: {reasons}"
+INSPECTOR_UNSUPPORTED = "{harness} does not support inspections"
+INSPECTOR_NO_EXECUTABLE = "{harness} Inspector executable `{program}` is not installed"
+INSPECTOR_ADAPTER_REMOVED = "{harness} has no adapter any more"
+INSPECTOR_ADAPTER_UNAVAILABLE = "{harness} was unavailable when Inspector selection began"
+INSPECTOR_CATALOG_EMPTY = "{harness} has no available models in its catalog"
+INSPECTOR_SHARED_CATALOG_UNREAD = "{harness} cannot inspect until the {program} catalog is read"
+INSPECTOR_ADAPTER_INVALID = "{harness} adapter is invalid"
+INSPECTOR_SHARED_PROGRAM = "{harness} shares the program of the failed {failed}"
+INSPECTOR_BLOCKED = "{harness} blocked during the last inspection run ({cause})"
+INSPECTOR_BLOCK_CAUSES = {"logout": "logout", "usage_limit": "usage limit"}
+INSPECTOR_LOGGED_OUT = "{harness} logged out"
+INSPECTOR_LIMITED = "{harness} usage limit"
+INSPECTOR_STALLED = "{harness} usage limit ({instance})"
+INSPECTOR_UNVERIFIED = "{type} model not verified"
+INSPECTOR_COST = "{type} refused for its cost on {card}"
+INSPECTOR_DISABLED = "{harness} is disabled on {cards}"
+INSPECTOR_UNCONFIGURED = "{harness} has no agent type configured"
+INSPECTOR_TYPE_UNAVAILABLE = "{type} on {card} is not available"
 STATUS_SETTINGS_PROGRESS = "{harness}: `{value}` in force, choice in progress on {card}"
 STATUS_FAST_POLL_WINDOW = "{name} ({left} s left)"
 ADAPTER_NEEDS_HARNESS = "a saved screen needs --harness <harness>"
@@ -2465,9 +2534,9 @@ RELEASE_CARD_FACTS = ("The full test suite failed on commit {commit} of `{branch
 RELEASE_CARD_INSTRUCTIONS = (
     "The full test suite failed on commit {commit} of `{branch}`, which your card branch contains. Find the failing tests "
     "in the attached log and fix the cause. If the suite was stopped by its time limit, find what made it slow or blocked "
-    "it. Run only the failing tests, and those of what you change, until they pass. Do not run the full suite: the user "
-    "runs `kankan release` again. If the failing tests pass on your branch without any change, tell the user so: the cause "
-    "may be the release folder or a test that does not always pass.")
+    "it. Run only the failing tests and, unless the card skips focused tests, those of what you change, until they pass. "
+    "Do not run the full suite: the user runs `kankan release` again. If the failing tests pass on your branch without "
+    "any change, tell the user so: the cause may be the release folder or a test that does not always pass.")
 RELEASE_CARD_AGAIN = ("kankan: the full test suite failed again, on commit {commit} of `{branch}`. If `git merge-base "
                       "--is-ancestor {full} HEAD` fails on the card branch, merge `{branch}` into it first.\n\n- Test "
                       "command: `{command}`\n- End of the run: {how}\n- Duration: {seconds}\n\nThe end of the output (the "
