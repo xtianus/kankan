@@ -24,13 +24,13 @@ Turbo mode ([turbo-mode T§3, T§5.2](turbo-mode_spec_technical.md#3-effective-p
 - **Context & storage key:** Read `boardId` and `cardId` from `t.getContext()` (`ctx.board` and `ctx.card`). Only use browser storage when both are non-empty strings, forming `kankan:presence:<boardId>:<cardId>` (never falling back to `undefined`). All `storage.getItem`, `storage.setItem`, and `storage.removeItem` calls are wrapped in `try/catch` so blocked or throwing browser storage degrades cleanly to Trello's shared data.
 - **Observer and archive guards:** On mount and before each write, await `t.memberCanWriteToModel('card')` and check `await t.card('closed')` (catching errors safely). If the viewer cannot write, set a sticky `readonly = true` flag, emit `readonly`, publish nothing, and schedule no timers (subsequent `visibilitychange` events leave `readonly` intact and do not overwrite status with `paused`). If `card.closed` is true, clear the status, publish nothing and schedule no timers. The `t.render` callback rechecks a card last seen archived or a check already in progress, allowing reporting to resume after a restore. Showing the tab again also rechecks the card.
 - **Visibility guard:** If `document.visibilityState === 'hidden'` (or `document.hidden`), clear any pending timer, emit `paused` (unless `readonly`), and publish nothing—including when Trello reloads the iframe while the tab is hidden. Listen to `visibilitychange`: becoming hidden pauses immediately; becoming visible immediately invokes `sync()`.
-- **Reentrancy protection:** Track `inFlight` and `pendingSync` flags, and clear any active timer at the start of `sync()`. If `sync()` is called while an earlier `sync()` is awaiting Trello promises, set `pendingSync = true` and return; when the active call finishes, run one follow-up `sync()` if `pendingSync` is set and not disposed/hidden/readonly.
+- **Reentrancy protection:** Track `inFlight` and `pendingSync` flags, and clear any active timer at the start of `sync()`. If `sync()` is called while an earlier `sync()` is awaiting Trello promises, set `pendingSync = true` and return; when the active call finishes, run one follow-up `sync()` if `pendingSync` is set and not disposed/hidden/readonly. A visibility pause or page departure abandons the current check so a late result cannot set status or schedule another refresh.
 - **Mount / `sync({ force = false })` flow (preventing reload loops and clock-skew stalls):**
   1. Abort if `disposed`, `readonly`, or hidden; check `t.memberCanWriteToModel('card')` and `t.card('closed')`.
   2. Read `localTs` from `localStorage` (0 if unavailable, invalid, `<= 0`, or `> now + MAX_FUTURE_SKEW_MS`).
   3. Read `trelloTs` from `await t.get('card', 'shared', PRESENCE_KEY)` (catching errors as 0; valid iff finite number `> 0`).
   4. **Remote future-skew handling:** If `!force` and `trelloTs > now + MAX_FUTURE_SKEW_MS`: do **not** write immediately (avoiding a cross-view ping-pong reload loop) and do **not** stall for the full skew; schedule a timer for `REFRESH_INTERVAL_MS + jitter` that invokes `sync({ force: true })` (which still respects `localTs` if this browser profile just wrote, so a reload never loops, and stores the retry deadline when local storage is available so repeated section remounts do not restart the wait).
-  5. Compute `effectiveTs = force ? localTs : Math.max(localTs, trelloTs)`.
+  5. Compute `effectiveTs` as the newest valid timestamp among `localTs`, the current section’s own last write, and `trelloTs` when the retry is unforced.
   6. If `effectiveTs > 0` and `now - effectiveTs < REFRESH_INTERVAL_MS`:
      - `delay = Math.min(REFRESH_INTERVAL_MS, Math.max(0, REFRESH_INTERVAL_MS - (now - effectiveTs)))`.
      - Schedule next `sync({ force: false })` after `delay + Math.floor(random() * MAX_JITTER_MS)` (never earlier than `delay`), emit `active`, and return **without writing**.
@@ -38,11 +38,12 @@ Turbo mode ([turbo-mode T§3, T§5.2](turbo-mode_spec_technical.md#3-effective-p
      - Re-check `!disposed`, `!readonly`, and not hidden after any awaited calls.
      - Capture `prevRaw` from `localStorage` (string or `null`) and `writeTs = now()`.
      - Optimistically write `String(writeTs)` to `localStorage` **before** awaiting `t.set(...)`, preventing a reload race where Trello remounts the iframe before `.then()` executes.
+     - If reading shared data failed and storage cannot retain the timestamp, defer the first write on this mount by one refresh interval. This keeps a remount from publishing immediately again.
      - Call `await t.set('card', 'shared', PRESENCE_KEY, writeTs)`.
      - On success: emit `active` and schedule next `sync({ force: false })` after `REFRESH_INTERVAL_MS + jitter`.
      - On failure: compare-and-restore `localStorage` only if the current stored value still equals `String(writeTs)` (calling `removeItem` when `prevRaw === null`, otherwise `setItem(key, prevRaw)` so a newer write from another tab in the same profile is never clobbered), emit `error`, and schedule retry after `REFRESH_INTERVAL_MS + jitter`.
 - **Reload outcome:** When `t.set()` triggers Trello's card-back section reload, the freshly mounted iframe observes `localTs == writeTs` (when storage works) and `trelloTs == writeTs` (even when storage is blocked), takes step 6, writes nothing, and schedules the next refresh in ~15 seconds.
-- **Close / unload:** Listeners on `pagehide` and `beforeunload` set `disposed = true` and clear any pending timer. They perform **no** `t.set()` or `t.remove()`, leaving the last timestamp in place so concurrent views keep refreshing and a final view's timestamp ages out naturally.
+- **Close / unload:** The `pagehide` listener suspends presence and clears the pending timer. A persisted `pageshow` resumes presence. These listeners perform **no** `t.set()` or `t.remove()`, leaving the last timestamp in place so concurrent views keep refreshing and a final view's timestamp ages out naturally.
 
 ## 2. Configuration (`kankan/tune.py`, `kankan/messages.py`)
 
@@ -74,9 +75,9 @@ Turbo mode ([turbo-mode T§3, T§5.2](turbo-mode_spec_technical.md#3-effective-p
   - `members=True` adds `idMembers` to `card_fields` and `memberships=all&memberships_member=true&memberships_member_fields=username`.
   - `plugin_data=True` adds the board-level `pluginData=true` (turbo mode, unchanged).
   - `card_plugin_data=True` adds `card_pluginData=true`.
-- **400 capability isolation:** `card_pluginData` is dropped first, then turbo mode's existing chain runs unchanged:
-  1. When a request with `card_plugin_data=True` receives HTTP 400, retry the same request without `card_pluginData` (keeping `members` and `plugin_data`). If 200: `card_plugin_data_refused=True`, `card_plugin_data=False`, and the answer is validated as usual (`_memberships_valid`, non-list board `pluginData`).
-  2. If that retry is also 400, continue with turbo mode's chain as if `card_pluginData` had never been asked (drop `pluginData`, then `members`), with `card_plugin_data_refused=False` so the next read independently tests `card_plugin_data`.
+- **Optional card data refusal:** `card_pluginData` is dropped first, then turbo mode's existing chain runs unchanged:
+  1. When a request with `card_plugin_data=True` receives HTTP 400, 401 or 403, retry the same request without `card_pluginData` (keeping `members` and `plugin_data`). If 200: `card_plugin_data_refused=True`, `card_plugin_data=False`, and the answer is validated as usual (`_memberships_valid`, non-list board `pluginData`).
+  2. If that retry is also 400, continue with turbo mode's chain as if `card_pluginData` had never been asked (drop `pluginData`, then `members`), with `card_plugin_data_refused=False` so the next read independently tests `card_plugin_data`. A 401 or 403 from the retry surfaces as a credentials error.
   - When `retry=False` (`members_only` fetch in `BoardReader`), `BoardReader` passes `card_plugin_data=False` so a 400 tests only what turbo mode's chain tests; the `board.json` it stores carries `card_plugin_data: false` and is a cache miss for a reader that wants card data (below).
   - A nested card whose `pluginData` is missing or not a list decodes with empty `plugin_data`; it is never a refusal.
 - **`BoardReader` persistence and `_fetch_board()`:**

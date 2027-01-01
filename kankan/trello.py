@@ -921,19 +921,22 @@ class TrelloClient:
         """The nested board read behind ``snapshot``, with every label when the first page is full: ``(payload,
         response date, refused, plugin_data_refused, card_plugin_data_refused, card_plugin_data_given)``. ``members``
         adds the memberships and the cards' members (board-reads T§5.1); ``plugin_data`` adds ``pluginData=true``
-        (turbo-mode T§5.2); ``card_plugin_data`` adds ``card_pluginData=true`` (trello-power-up T§3.2). A 400 with
-        ``card_plugin_data`` is retried once without it: it is refused when that answers 200, and otherwise the read
-        goes on as if it had never been asked. A 400 with ``plugin_data`` is retried once without it (keeping
-        ``members``); if that still answers 400, ``members`` falls back as before without falsely marking
+        (turbo-mode T§5.2); ``card_plugin_data`` adds ``card_pluginData=true`` (trello-power-up T§3.2). HTTP 400, 401 or 403
+        with ``card_plugin_data`` is retried once without it. A 200 marks card data refused, a 401 or 403 surfaces
+        as an authorization error, and a 400 continues the fallback. A 400 with ``plugin_data`` is retried once
+        without it (keeping ``members``); if that still answers 400, ``members`` falls back without marking
         ``pluginData`` refused. Without ``retry`` (the caller needs only the memberships) a 400 after dropping
         ``pluginData`` is answered ``(None, date, True, False, False, False)`` at once."""
         base_params = BOARD_WITH_MEMBERS_PARAMS if members else _BOARD_PARAMS
         params = dict(base_params, pluginData="true") if plugin_data else base_params
         path = f"/1/boards/{board_id}"
-        response = self._request("GET", path, dict(params, card_pluginData="true") if card_plugin_data else params)
+        if card_plugin_data:
+            response = self._request("GET", path, dict(params, card_pluginData="true"), ok_codes=(200, 401, 403))
+        else:
+            response = self._request("GET", path, params)
         card_refused = False
         card_given = card_plugin_data and response.status == 200
-        if card_plugin_data and response.status == 400:
+        if card_plugin_data and response.status in (400, 401, 403):
             response = self._request("GET", path, params)
             card_refused = response.status == 200
         refused = False
@@ -1424,13 +1427,13 @@ class TrelloClient:
     def read_board_activity(self, board_id: str, since: Optional[str], limit: int = 1000) -> ActivityRead:
         """M13 (fast-poll T§2): the check-item state changes and comments of the whole board after ``since``
         (exclusive; no lower bound when None), newest first by date, at most ``limit`` (at most 1000), with the
-        response's ``Date``. A 400 or 404 answer is a refusal, not an error."""
+        response's ``Date``. HTTP 400, 401, 403 and 404 are refusals."""
         params = {"filter": "commentCard,updateCheckItemStateOnCard", "fields": "idMemberCreator,data,date,type",
                   "memberCreator_fields": "username", "limit": str(limit)}
         if since is not None:
             params["since"] = since
-        response = self._request("GET", f"/1/boards/{board_id}/actions", params)
-        if response.status in (400, 404):
+        response = self._request("GET", f"/1/boards/{board_id}/actions", params, ok_codes=(200, 401, 403))
+        if response.status in (400, 401, 403, 404):
             return ActivityRead([], response.response_date, refused=True)
         if response.status != 200:
             raise KankanError(Status.TRELLO_ERROR,

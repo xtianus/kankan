@@ -1344,6 +1344,23 @@ def test_card_plugin_data_refusal_is_dropped_first(fake, board, members, retry):
     assert isinstance(read.payload.get("memberships"), list) == members
 
 
+@pytest.mark.parametrize("status", [401, 403])
+@pytest.mark.parametrize("board_readable", [True, False])
+def test_card_plugin_data_permission_fallback_preserves_board_auth_errors(fake, board, status, board_readable):
+    board_id = board[0]["id"]
+    fake.inject("GET", f"/1/boards/{board_id}$", str(status), times=1 if board_readable else 2)
+    c = client(fake)
+    if board_readable:
+        read = c.read_board(board_id, card_plugin_data=True)
+        assert read.card_plugin_data_refused and not read.card_plugin_data
+        assert read.payload["name"] == board[0]["name"]
+    else:
+        with pytest.raises(KankanError) as exc:
+            c.read_board(board_id, card_plugin_data=True)
+        assert exc.value.status == Status.CONFIG_ERROR
+    assert [params.get("card_pluginData") for _, _, params in fake.request_params[-2:]] == ["true", None]
+
+
 @pytest.mark.parametrize("attribute, flags, requests", [
     ("board_plugin_data", (False, True), 3),
     ("board_memberships", (True, False), 4),

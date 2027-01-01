@@ -11,6 +11,10 @@
 	function create(options) {
 		const { t, document, storage, now, setTimeout, clearTimeout, random, onStatus } = options;
 		let disposed = false;
+		let suspended = false;
+		let run = 0; // Changes on every pause, so a check begun before it cannot act after it.
+		let ownTs = 0; // This mount's last publish, known even when nothing else can be read.
+		let notBefore = 0; // Earliest publish while neither Trello nor browser storage has a record.
 		let readonly = false;
 		let inFlight = false;
 		let pendingSync = false;
@@ -45,7 +49,7 @@
 			timer = null;
 		}
 		function schedule(delay, force = false) {
-			if (disposed || readonly || hidden()) return;
+			if (disposed || suspended || readonly || hidden()) return;
 			clear();
 			timer = setTimeout(() => sync({ force }), delay + Math.floor(random() * 2000));
 		}
@@ -55,9 +59,17 @@
 			if (archived) onStatus('archived');
 			return archived;
 		}
+		// Gives up on the check in progress: its promises may settle late, or never.
+		function abandon() {
+			run++;
+			inFlight = false;
+			pendingSync = false;
+			pendingForce = false;
+			clear();
+		}
 		async function sync({ force = false } = {}) {
 			clear();
-			if (disposed || readonly) return;
+			if (disposed || suspended || readonly) return;
 			if (hidden()) {
 				if (!archived) onStatus('paused');
 				return;
@@ -68,25 +80,31 @@
 				return;
 			}
 			inFlight = true;
+			const mine = run;
+			const stale = () => disposed || mine !== run || hidden();
 			try {
-				if (!await t.memberCanWriteToModel('card')) {
+				const writable = await t.memberCanWriteToModel('card');
+				if (stale()) return;
+				if (!writable) {
 					readonly = true;
 					onStatus('readonly');
 					return;
 				}
 				const card = await t.card('closed');
-				if (disposed || hidden()) return;
+				if (stale()) return;
 				if (pauseIfArchived(card)) return;
 				const current = now();
 				const raw = read();
 				let local = Number(raw);
 				if (!Number.isFinite(local) || local <= 0 || local > current + SKEW) local = 0;
 				let remote = 0;
+				let remoteRead = false;
 				try {
 					const value = await t.get('card', 'shared', 'presenceAt');
+					remoteRead = true;
 					if (typeof value === 'number' && Number.isFinite(value) && value > 0) remote = value;
 				} catch (_error) {}
-				if (disposed || hidden()) return;
+				if (stale()) return;
 				const retryKey = ':skew-retry';
 				const storedRetry = read(retryKey);
 				if (!force && remote > current + SKEW) {
@@ -103,20 +121,23 @@
 					force = true;
 				}
 				if (storedRetry !== null) write(null, retryKey);
-				const latest = force ? local : Math.max(local, remote);
+				const own = ownTs <= current + SKEW ? ownTs : 0;
+				const latest = Math.max(local, own, force ? 0 : remote);
 				if (latest > 0 && current - latest < INTERVAL) {
 					onStatus('active');
 					schedule(Math.min(INTERVAL, Math.max(0, INTERVAL - (current - latest))));
 					return;
 				}
 				// Check permissions again immediately before publishing.
-				if (!await t.memberCanWriteToModel('card')) {
+				const stillWritable = await t.memberCanWriteToModel('card');
+				if (stale()) return;
+				if (!stillWritable) {
 					readonly = true;
 					onStatus('readonly');
 					return;
 				}
 				const latestCard = await t.card('closed');
-				if (disposed || hidden()) return;
+				if (stale()) return;
 				if (pauseIfArchived(latestCard)) return;
 				const previous = read();
 				const timestamp = now();
@@ -128,52 +149,81 @@
 					return;
 				}
 				write(String(timestamp));
+				// A publish reloads the section. With no record that survives the reload, only
+				// publish after this mount has waited one interval, or each reload would publish.
+				if (!remoteRead && read() !== String(timestamp)) {
+					if (!(notBefore > 0 && notBefore <= timestamp + INTERVAL)) {
+						notBefore = timestamp + INTERVAL;
+					}
+					if (notBefore > timestamp) {
+						onStatus('error');
+						schedule(notBefore - timestamp);
+						return;
+					}
+				}
+				const previousOwn = ownTs;
+				ownTs = timestamp;
+				notBefore = timestamp + INTERVAL;
 				try {
 					await t.set('card', 'shared', 'presenceAt', timestamp);
-					if (!disposed && !hidden()) onStatus('active');
+					if (!stale()) onStatus('active');
 				} catch (_error) {
 					if (read() === String(timestamp)) write(previous);
-					if (!disposed && !hidden()) onStatus('error');
+					if (ownTs === timestamp) ownTs = previousOwn;
+					if (!stale()) onStatus('error');
 				}
-				schedule(INTERVAL);
+				if (!stale()) schedule(INTERVAL);
 			} catch (_error) {
-				if (!disposed && !hidden()) {
+				if (!stale()) {
 					onStatus('error');
 					schedule(INTERVAL);
 				}
 			} finally {
-				inFlight = false;
-				const follow = pendingSync;
-				const followForce = pendingForce;
-				pendingSync = false;
-				pendingForce = false;
-				if (follow && !disposed && !readonly && !hidden()) {
-					void sync({ force: followForce });
+				// An abandoned check leaves these to the check that replaced it.
+				if (mine === run) {
+					inFlight = false;
+					const follow = pendingSync;
+					const followForce = pendingForce;
+					pendingSync = false;
+					pendingForce = false;
+					if (follow && !disposed && !readonly && !hidden()) {
+						void sync({ force: followForce });
+					}
 				}
 			}
 		}
 		function visibility() {
-			if (readonly || disposed) return;
+			if (readonly || disposed || suspended) return;
 			if (hidden()) {
-				clear();
+				abandon();
 				if (!archived) onStatus('paused');
 			} else {
 				void sync();
 			}
 		}
+		// The browser may keep a left page and restore it later, so leaving it only suspends.
+		function suspend() {
+			suspended = true;
+			abandon();
+		}
+		function restore(event) {
+			if (disposed || !event.persisted) return;
+			suspended = false;
+			void sync();
+		}
 		function dispose() {
 			disposed = true;
-			clear();
+			abandon();
 			document.removeEventListener('visibilitychange', visibility);
 			if (options.window) {
-				options.window.removeEventListener('pagehide', dispose);
-				options.window.removeEventListener('beforeunload', dispose);
+				options.window.removeEventListener('pagehide', suspend);
+				options.window.removeEventListener('pageshow', restore);
 			}
 		}
 		document.addEventListener('visibilitychange', visibility);
 		if (options.window) {
-			options.window.addEventListener('pagehide', dispose);
-			options.window.addEventListener('beforeunload', dispose);
+			options.window.addEventListener('pagehide', suspend);
+			options.window.addEventListener('pageshow', restore);
 		}
 		void sync();
 		if (typeof t.render === 'function') {

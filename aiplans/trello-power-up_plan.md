@@ -75,6 +75,7 @@ Files: `docs/developer-manual.md`, `docs/user-manual.md`, `aiknowledge/trello.md
 - aiknowledge/architecture.md
 - aiplans/trello-power-up_plan.md
 - aiknowledge/trello.md
+- aispecs/fast-poll_spec_technical.md
 - aispecs/kanban_requirements.md
 - aispecs/trello-power-up_spec_functional.md
 - aispecs/trello-power-up_spec_technical.md

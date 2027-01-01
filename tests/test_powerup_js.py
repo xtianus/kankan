@@ -921,6 +921,183 @@ function fixture(opts = {}) {
     assert proc.returncode == 0, proc.stderr
 
 
+def test_presence_read_failures_and_page_restoration() -> None:
+    script = r"""
+const assert = require('node:assert/strict');
+const {create} = require(process.env.PRESENCE_PATH);
+const flush = () => new Promise(resolve => setImmediate(resolve));
+// storage is 'ok', 'blocked' (every access throws) or 'full' (only reads work).
+function fixture(storage = 'ok') {
+    let clock = 100000;
+    let nextId = 0;
+    const timers = new Map(), values = new Map(), writes = [], statuses = [];
+    const page = {}, handlers = {};
+    const doc = {
+        hidden: false, visibilityState: 'visible',
+        addEventListener(name, fn) { handlers[name] = fn; },
+        removeEventListener(name) { delete handlers[name]; },
+    };
+    const t = {
+        getContext: () => ({board: 'b', card: 'c'}),
+        memberCanWriteToModel: async () => true,
+        card: async () => ({closed: false}),
+        get: async () => 0,
+        set: async (_scope, _access, _key, value) => { writes.push(value); },
+    };
+    const options = {
+        t, document: doc, now: () => clock, random: () => 0,
+        window: {
+            addEventListener(name, fn) { page[name] = fn; },
+            removeEventListener(name) { delete page[name]; },
+        },
+        storage: {
+            getItem(key) { if (storage === 'blocked') throw Error('blocked'); return values.get(key) ?? null; },
+            setItem(key, value) { if (storage !== 'ok') throw Error('blocked'); values.set(key, value); },
+            removeItem(key) { if (storage !== 'ok') throw Error('blocked'); values.delete(key); },
+        },
+        setTimeout: (fn, delay) => { const id = ++nextId; timers.set(id, {fn, delay}); return id; },
+        clearTimeout: id => timers.delete(id),
+        onStatus: status => statuses.push(status),
+    };
+    return {
+        t, options, doc, page, handlers, timers, writes, statuses,
+        advance(ms) { clock += ms; },
+        setHidden(value) {
+            doc.hidden = value;
+            doc.visibilityState = value ? 'hidden' : 'visible';
+            handlers.visibilitychange();
+        },
+        async tick() {
+            assert.equal(timers.size, 1);
+            const [id, timer] = timers.entries().next().value;
+            timers.delete(id);
+            clock += timer.delay;
+            timer.fn();
+            await flush();
+            return timer.delay;
+        },
+    };
+}
+(async () => {
+    // With no record of the last report, reloading the section must not publish.
+    for (const storage of ['blocked', 'full']) {
+        const f = fixture(storage);
+        f.t.get = () => { throw Error('read failed'); };
+        for (let i = 0; i < 4; i++) {
+            const view = create(f.options);
+            await flush();
+            view.dispose();
+            f.advance(5000);
+        }
+        assert.deepEqual(f.writes, []);
+
+        let view = create(f.options);
+        await flush();
+        assert.equal(f.statuses.at(-1), 'error');
+        f.advance(5000);
+        await view.sync();
+        assert.equal(f.writes.length, 0);
+        assert.equal(await f.tick(), 10000);
+        assert.equal(f.writes.length, 1);
+
+        // The reload caused by that write waits a whole interval again.
+        view.dispose();
+        view = create(f.options);
+        await flush();
+        assert.equal(f.writes.length, 1);
+        assert.equal(await f.tick(), 15000);
+        assert.equal(f.writes.length, 2);
+        assert.equal(await f.tick(), 15000);
+        assert.equal(f.writes.length, 3);
+        view.dispose();
+    }
+
+    // Working browser storage is record enough to publish at once.
+    const stored = fixture();
+    stored.t.get = async () => { throw Error('read failed'); };
+    for (let i = 0; i < 3; i++) {
+        const view = create(stored.options);
+        await flush();
+        view.dispose();
+    }
+    assert.equal(stored.writes.length, 1);
+
+    const cached = fixture();
+    const restored = create(cached.options);
+    await flush();
+    cached.page.pagehide({persisted: true});
+    assert.equal(cached.timers.size, 0);
+    cached.advance(20000);
+    cached.setHidden(false);
+    await restored.sync();
+    cached.page.pageshow({persisted: false});
+    await flush();
+    assert.equal(cached.writes.length, 1);
+    cached.page.pageshow({persisted: true});
+    await flush();
+    assert.equal(cached.writes.length, 2);
+    assert.equal(cached.timers.size, 1);
+    cached.page.pagehide({persisted: true});
+    cached.advance(20000);
+    cached.page.pageshow({persisted: true});
+    await flush();
+    assert.equal(cached.writes.length, 3);
+    restored.dispose();
+    assert.deepEqual(Object.keys(cached.page), []);
+    assert.equal(cached.timers.size, 0);
+
+    // A check left unanswered across a restore neither blocks the next one nor acts late.
+    const late = fixture('blocked');
+    const answers = [];
+    late.t.get = () => new Promise(resolve => answers.push(resolve));
+    const lateView = create(late.options);
+    await flush();
+    late.page.pagehide({persisted: true});
+    late.page.pageshow({persisted: true});
+    await flush();
+    assert.equal(answers.length, 2);
+    answers[1](0);
+    await flush();
+    assert.equal(late.writes.length, 1);
+    answers[0](0);
+    await flush();
+    assert.equal(late.writes.length, 1);
+    assert.equal(late.timers.size, 1);
+    lateView.dispose();
+
+    // Showing the tab while a write is pending does not repeat it.
+    const pending = fixture('blocked');
+    let rejectWrite;
+    pending.t.set = (_scope, _access, _key, value) => {
+        pending.writes.push(value);
+        return new Promise((_resolve, reject) => { rejectWrite = reject; });
+    };
+    const pendingView = create(pending.options);
+    await flush();
+    pending.setHidden(true);
+    pending.setHidden(false);
+    await flush();
+    assert.equal(pending.writes.length, 1);
+    assert.equal(pending.timers.size, 1);
+    rejectWrite(Error('failed'));
+    await flush();
+    assert.equal(pending.timers.size, 1);
+    await pending.tick();
+    assert.equal(pending.writes.length, 2);
+    pendingView.dispose();
+})().catch(err => { console.error(err); process.exitCode = 1; });
+"""
+    assert NODE is not None
+    proc = subprocess.run(
+        [NODE, "-e", script],
+        env={"PRESENCE_PATH": str(POWERUP_DIR / "presence.js")},
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert proc.returncode == 0, proc.stderr
+
+
 def test_section_handles_throwing_local_storage_getter() -> None:
     script = r"""
 const fs = require('node:fs');

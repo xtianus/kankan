@@ -1692,3 +1692,29 @@ def test_dispatcher_transient_errors_back_off_open_windows(project, monkeypatch,
         monkeypatch.setattr(dispatcher, "wait_next_cycle", finish_wait)
         assert dispatcher.main(str(project.paths.repo)) == 0
     assert fastpoll.backing_off(project)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_refused_activity_keeps_presence_acceleration(project, fake, monkeypatch, status):
+    from time import time
+
+    from kankan import fastpoll
+
+    plugin = "kankan-test-powerup"
+    write_settings(project.main_checkout, {"fast_poll_power_up_id": plugin, "turbo_mode": "no"})
+    card = fake.add_card(project.cfg.lists["analysis"], "Open card")
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    fake.set_card_plugin_data(card["id"], plugin, {"presenceAt": time() * 1000})
+    read_activity = project.board.board_activity
+
+    def refuse_activity(*args, **kwargs):
+        fake.inject("GET", r"/1/boards/[^/]+/actions$", str(status))
+        return read_activity(*args, **kwargs)
+
+    monkeypatch.setattr(project.board, "board_activity", refuse_activity)
+    report = run(project)
+    assert "settings" not in report.errors
+    assert fastpoll._load(project)["unsupported"] is not None
+    assert not fastpoll.backing_off(project)
+    assert card["id"] in {window.card_id for window in fastpoll.windows(project)}
+    assert fastpoll.needs_dispatcher_cycle(project)
