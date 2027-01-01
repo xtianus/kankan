@@ -1,16 +1,15 @@
 """Offline checks for limit-implementer-label F§5 and T§6."""
 
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from kankan import (analysis, auditlog, boardsettings, checklists, clock, deps, dispatcher, globalcommands, gitutil,
-                    inspector_publish, instances, instancestate, limit_reassign, login, messages, model_catalog,
+from kankan import (analysis, auditlog, boardsettings, checklists, clock, deps, dispatcher, globalcommands,
+                    inspector_publish, instances, instancestate, limit_reassign, login, model_catalog,
                     normalization_reset, usage, worktrees)
 from kankan.boardreader import LIVE
 from kankan.cards import Record
-from kankan.config import save_config
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref, instance_ref
 from tests.test_dispatcher_cycle import (CLAUDE, CODEX, PAUSE_CLAUDE, add_item, both_types, fake, items,
@@ -148,11 +147,16 @@ def test_model_check_usage_limit_frees_card_immediately(project, fake, virtual_t
     assert fake.card_comments(raw["id"]) == before
 
 
-@pytest.mark.parametrize("age, reset", [(0, 7200), (180, 7200), (0, 900)])
-def test_used_up_reading_frees_the_card_immediately(project, fake, virtual_time, age, reset):
-    """F§5 tests 4 and 5: usable 0%, including an old reading (>2 min, <=30 min) and a 15-minute short reset."""
+@pytest.mark.parametrize("short, week, age, reset", [
+    (100, 20, 0, 7200),
+    (100, 20, 180, 7200),
+    (100, 20, 0, 900),
+    (10, 100, 0, 7200),
+])
+def test_used_up_reading_frees_the_card_immediately(project, fake, virtual_time, short, week, age, reset):
+    """F§5 tests 4 and 5: usable 0% (short or week), including an old reading (>2 min, <=30 min) and a 15-min reset."""
     both_types(project)
-    reading(project, "claude", short=100, short_in=reset, age=age)
+    reading(project, "claude", short=short, week=week, short_in=reset, age=age)
     reading(project, "codex", short=10)
     raw, label = sent_back(project, fake, "Returned", review_cycle=1)
     before = list(fake.card_comments(raw["id"]))
@@ -450,9 +454,9 @@ def test_hold_delays_limit_removal_until_it_clears(project, fake, virtual_time, 
     assert record_of(project, raw["id"]).holder_type == (CLAUDE if recover else CODEX)
 
 
-@pytest.mark.parametrize("blocker", ["dependency", "overlap", "revised_plan"])
+@pytest.mark.parametrize("blocker", ["dependency", "overlap", "revised_plan", "revised_plan_comment"])
 def test_ineligible_cards_keep_label_until_blocker_clears(project, fake, virtual_time, blocker):
-    """F§5 test 12: dependency, overlap, or Revised plan accepted wait keeps the label until cleared."""
+    """F§5 test 12: dependency, overlap, or Revised plan accepted wait (tick or comment) keeps label until cleared."""
     both_types(project)
     reading(project, "claude", short=100)
     reading(project, "codex", short=10)
@@ -466,9 +470,11 @@ def test_ineligible_cards_keep_label_until_blocker_clears(project, fake, virtual
         raw, label = sent_back(project, fake, "Overlapping")
         plan_branch(project, fake, raw["id"], ["src/a.py"], stage="impl", implementer_type=CLAUDE)
     else:
+        requested_at = (datetime.now(timezone.utc) - timedelta(hours=1)
+                        if blocker == "revised_plan_comment" else datetime.now(timezone.utc)).isoformat()
         raw, label = sent_back(project, fake, "Needs approval",
                                plan={"path": "aiplans/p.md", "revised": True, "revised_approved": False,
-                                     "approval_requested_at": datetime.now(timezone.utc).isoformat()})
+                                     "approval_requested_at": requested_at})
         add_item(project, raw["id"], checklists.USER_COMMANDS, analysis.REVISED_PLAN_ITEM, False)
     first = run(project)
     assert not removed(first, raw)
@@ -478,6 +484,8 @@ def test_ineligible_cards_keep_label_until_blocker_clears(project, fake, virtual
         fake.user_move(dep["id"], project.cfg.lists["done"])
     elif blocker == "overlap":
         fake.user_move(started["id"], project.cfg.lists["done"])
+    elif blocker == "revised_plan_comment":
+        fake.user_comment(raw["id"], "Please revise step 2")
     else:
         item = next(item for checklist in fake.state["checklists"].values()
                     if checklist["idCard"] == raw["id"] for item in checklist["checkItems"]
@@ -684,7 +692,7 @@ def test_normalization_reset_gate_and_config_error(project, fake, virtual_time, 
     assert exc_info.value.status == Status.CONFIG_ERROR
 
 
-@pytest.mark.parametrize("change", ["hold", "restriction", "second_label", "revised_plan_unticked"])
+@pytest.mark.parametrize("change", ["hold", "restriction", "second_label", "revised_plan_unticked", "overlap_unticked"])
 def test_live_recheck_keeps_label_after_board_change(project, fake, virtual_time, monkeypatch, change):
     """T§6: a board change between snapshot and live read wins."""
     both_types(project)
@@ -700,6 +708,11 @@ def test_live_recheck_keeps_label_after_board_change(project, fake, virtual_time
         add_item(project, raw["id"], checklists.WORKFLOW, "do not use codex for implementation", False)
     elif change == "revised_plan_unticked":
         add_item(project, raw["id"], checklists.USER_COMMANDS, analysis.REVISED_PLAN_ITEM, True)
+    elif change == "overlap_unticked":
+        started = fake.add_card(project.cfg.lists["review"], "Started")
+        plan_branch(project, fake, started["id"], ["src/a.py"], stage="review", claim_order=1)
+        plan_branch(project, fake, raw["id"], ["src/a.py"], stage="impl", implementer_type=CLAUDE)
+        add_item(project, raw["id"], checklists.WORKFLOW, checklists.SKIP_AFFECTED_FILES_CHECK, True)
     real = dispatcher._replaceable
     changed = False
 
@@ -717,6 +730,11 @@ def test_live_recheck_keeps_label_after_board_change(project, fake, virtual_time
                             if checklist["idCard"] == raw["id"] for item in checklist["checkItems"]
                             if item["name"] == "do not use codex for implementation")
                 fake.user_tick_check_item(raw["id"], item["id"], True)
+            elif change == "overlap_unticked":
+                item = next(item for checklist in fake.state["checklists"].values()
+                            if checklist["idCard"] == raw["id"] for item in checklist["checkItems"]
+                            if item["name"] == checklists.SKIP_AFFECTED_FILES_CHECK)
+                fake.user_tick_check_item(raw["id"], item["id"], False)
             else:
                 item = next(item for checklist in fake.state["checklists"].values()
                             if checklist["idCard"] == raw["id"] for item in checklist["checkItems"]
@@ -725,7 +743,8 @@ def test_live_recheck_keeps_label_after_board_change(project, fake, virtual_time
         return result
 
     monkeypatch.setattr(dispatcher, "_replaceable", mutate)
-    report = run_implementer_labels(project) if change == "revised_plan_unticked" else run(project)
+    report = (run_implementer_labels(project)
+              if change in ("revised_plan_unticked", "overlap_unticked") else run(project))
     assert changed
     assert not removed(report, raw)
     assert label_present(fake, raw, label)
@@ -832,6 +851,36 @@ def test_pre_lock_laziness_on_hold_avoids_dependency_and_comment_reads(project, 
     assert label_present(fake, raw, label)
     assert raw["id"] not in thread_calls
     assert raw["id"] not in dep_eval_calls
+
+
+@pytest.mark.parametrize("dep_list", ["done", "review"])
+def test_shared_dependency_evaluator_fetches_missing_card_once(project, fake, virtual_time, monkeypatch, dep_list):
+    """T§2: _implementer_labels shares one deps.Evaluator across waiting cards (eligible and ineligible)."""
+    both_types(project)
+    reading(project, "claude", short=100)
+    reading(project, "codex", short=10)
+    dep = fake.add_card(project.cfg.lists[dep_list], "Archived dependency")
+    fake.user_archive(dep["id"])
+    waiting = [sent_back(project, fake, f"Waiting {n}") for n in range(3)]
+    for raw, _ in waiting:
+        fake.add_attachment(raw["id"], dep["url"])
+    card_reads = []
+    real_card = project.board.card
+
+    def spy_card(card_id, *args, **kwargs):
+        card_reads.append(card_id)
+        return real_card(card_id, *args, **kwargs)
+
+    monkeypatch.setattr(project.board, "card", spy_card)
+    report = run_implementer_labels(project)
+    assert [cid for cid in card_reads if cid in (dep["id"], dep["shortLink"])] == [dep["shortLink"]]
+    for raw, label in waiting:
+        if dep_list == "done":
+            assert removed(report, raw)
+            assert not label_present(fake, raw, label)
+        else:
+            assert not removed(report, raw)
+            assert label_present(fake, raw, label)
 
 
 def test_one_card_error_does_not_prevent_later_label_removal(project, fake, virtual_time, monkeypatch):
