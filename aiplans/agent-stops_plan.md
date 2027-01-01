@@ -4,12 +4,27 @@ Implements [agent-stops functional](../aispecs/agent-stops_spec_functional.md) (
 
 Every step leaves the program working, `.venv/bin/mypy` at exit 0, and the named focused tests green.
 
+## Revision against `kankan-agents` (implementation, `check_plan`)
+
+The card branch starts at `75f529a`; `kankan-agents` is 251 commits ahead (version `0.3.89`). The plan stays sound; what changed in the code it touches:
+
+- `agentcmds._still_bound` now also checks `normalization_reset.gated` and `instances.verify_owner`: the live suspension read of `yield_` (T§1.1 step 3) runs after it, under the same `project_lock`, unchanged in intent.
+- `Launcher.board_check`'s `cancel_suspension` now clears `suspend_requested` for `devin` **or** while an Antigravity quota recovery holds the card (`agy-quota-resume` T§2, `recovering`), and then restores `self.agy.unsent`. Step 1 makes the clearing unconditional and keeps the `recovering` restoration of the unsent writes as it is.
+- `agy-quota-resume`: while its record holds (`state == "limited"` and `agy_quota_resume.holds`), the launcher skips `screenwatch` and never reaches `working()`, so no reminder, `stopped` status or `Error` applies; when recovery returns the launcher to `working`, `set_state` has already cleared the stop state (T§3.4), so a later stop begins anew. `agy_quota_resume.Attempt.ready_since` is its own field and is not touched.
+- `Launcher.end_task` takes `worked=` and `drop_reassigned_task` also clears `agy_recovery`: the stop-state resets of T§3.4 are added beside them.
+- `kankan/tmux.py` already has `client_activity`, `session_activity` and `watchers` (used by `can_write`, Devin delivery and `guarded_input`); `terminal_activity` is added next to them without changing them. `guarded_input` compares `session_activity`, which the reminder's `paste` does not change.
+- `tests/launcher_fakes.py`: `FakeTmux` now has `client_activity`, `session_activity`, and subclasses (`DraftTmux`, the Antigravity fake with `watchers`/`guarded_input`) set `self.activity` when a person types. `terminal_activity` goes on `FakeTmux` so every subclass inherits it.
+- `tests/test_resume_prompt.py` asserts `launcher.ready_since is None` after a resume that is no answer: `ready_since` keeps its meaning (T§3.2), so it stays green; it is run with the focused tests of step 3.
+- `kankan/VERSION` is raised above `kankan-agents` at the time of the last commit (today `0.3.90`).
+
 ## Steps
+
+0. **Bring the card branch up to date.** Merge `kankan-agents` into `26kankan-J3Lr3ufz` (`git merge --no-ff kankan-agents`), create the worktree's `.venv`, and check `.venv/bin/mypy` exits 0 before any change.
 
 1. **Refuse `kankan yield` without a suspension (T§1).**
    - `kankan/messages.py`: add `WAY_OUT_ANALYSIS`, `WAY_OUT_WORK`, `WAY_OUT_INTEGRATION`, `WAY_OUT_QUESTION`, `way_out(phase, kind)`, and `AGENT_YIELD_NOT_SUSPENDED`.
    - `kankan/agentcmds.py`: remove `"yield"` from `PARTNER_RELEASING` and `SUITE_ENDING`; add `_delivered_suspend_cause(state, task_id)`; allow `_remember` to store `cause` in `task["command"]`; in `yield_`, check delivered suspension or live board suspension (`HOLD`, moved, archived/deleted/other-board, `question` on analysis task card) before partner checks, `require_clean`, and suite cancellation; on refusal, clear any stale `state.suspend_requested` for the task, log `yield_refused`, and raise `Status.NEEDS_ACTION` with `AGENT_YIELD_NOT_SUSPENDED`; on acceptance, check `partners.require_none_active` (for `PARTNER_PHASES`), check `require_clean` (for non-question cards), release under `project_lock`, then call `suitewarden.end_tickets` outside `project_lock` (for `PARTNER_PHASES`) before signalling `released`; reuse stored `cause` on `ctx.rerun`.
-   - `kankan/launcher.py`: in `send_suspension`, persist `state.task["suspend_cause"]` (and update `self.task["suspend_cause"]`) **before** `paste`, and clear `state.suspend_requested` after `paste` succeeds; in `board_check`, have `cancel_suspension` clear `state.suspend_requested = None` for all harnesses (leaving `state.task["suspend_cause"]` intact).
+   - `kankan/launcher.py`: in `send_suspension`, persist `state.task["suspend_cause"]` (and update `self.task["suspend_cause"]`) **before** `paste`, and clear `state.suspend_requested` after `paste` succeeds; in `board_check`, have `cancel_suspension` clear `state.suspend_requested = None` for all harnesses (leaving `state.task["suspend_cause"]` intact, and keeping the `recovering` restoration of `self.agy.unsent`).
    - Tests: `tests/test_agentcmds.py` (F§8 tests 1, 2, 4, 5; update `test_yield_needs_clean_worktree_and_is_recognized_when_repeated` to suspend the card first; add dirty-worktree, stale-`suspend_requested`, and removed-before-paste refusal cases), `tests/test_partners.py` (update `test_releasing_and_turn_ending_commands_refuse_while_a_partner_runs` to put `HOLD` on the card for `yield` and add unsuspended `yield` with active partner returning the F§2 refusal), `tests/test_suitewarden.py` (F§8 test 3; update `test_commands_that_give_the_card_up_end_the_ticket` to put `HOLD` on the card for `yield` and add refused `yield` leaving the ticket open), `tests/test_suspension.py` (`send_suspension` race safety and `cancel_suspension` on all harnesses).
 
 2. **Terminal user-activity helper (T§2.1–T§2.2).**
@@ -24,7 +39,7 @@ Every step leaves the program working, `.venv/bin/mypy` at exit 0, and the named
    - `kankan/forward.py`: set `launcher.terminal_turn = True` on `resumed_from_terminal`; call `launcher.note_kankan_message()` in `reconcile_uncertain`.
    - `kankan/suitewait.py`: set `launcher.terminal_turn = True` when client input leaves `waiting_tests` for `working`; in `forgotten`, bypass `next_suite_check` throttle on the first step crossing `FORGOTTEN_SECONDS` (or `RESUMED_SECONDS` when a wait is active).
    - `kankan/approvalwait.py`: clear `state.stopped = None` in `_check`'s `persist` callback and call `launcher.clear_stopped()` in `_recovered`.
-   - Tests: `tests/test_instances.py` (`test_state_has_the_fields_of_agents_technical_4_6`), `tests/test_limits.py` (F§8 tests 6–19 and all edge cases in T§7), `tests/test_approval_wait.py` (update inactivity assertions for Text C reminder and updated `NO_SIGNAL` text).
+   - Tests: `tests/test_instances.py` (`test_state_has_the_fields_of_agents_technical_4_6`), `tests/test_limits.py` (F§8 tests 6–19 and all edge cases in T§7), `tests/test_approval_wait.py` (update inactivity assertions for Text C reminder and updated `NO_SIGNAL` text), and `tests/test_resume_prompt.py` and `tests/test_agy_quota_resume.py` run unchanged as regression checks.
 
 4. **`kankan status` stopped state and times (T§4).**
    - `kankan/messages.py`: add `STATUS_STOPPED` and `STATUS_STOPPED_REMINDED`.
