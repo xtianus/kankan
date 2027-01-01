@@ -2,6 +2,8 @@
 
 Card [c7GHyNdy](https://trello.com/c/c7GHyNdy). Follow the [functional specification](../aispecs/auto-resume_spec_functional.md) (F) and the [technical specification](../aispecs/auto-resume_spec_technical.md) (T). T§1 holds the observed screens; build the fixtures from its rows. Commit after each step. Run the focused tests named in each step while working.
 
+Checked against `kankan-agents` at 6b4b238. What changed since the analysis: the [reminder of a stopped agent](../aispecs/agent-stops_spec_functional.md) after 2 minutes, which the recovery of step 5 must hold back, the record of a delivered suspension (`suspend_cause`) without which `kankan yield` is refused (step 4), and one more document that names the script (step 6).
+
 ## 1. Move the Antigravity recovery without changing it
 
 Rename `kankan/agy_quota_resume.py` to `kankan/auto_resume.py` and its test file to `tests/test_auto_resume.py`. Move the parser, the guard steps and the typing sequence to `kankan/resume_input.py` behind a layout for `agy` (T§2–4). Rename `Launcher.agy`, the state field (with the migration) and the log events. Only `agy` has a layout at the end of this step.
@@ -25,17 +27,17 @@ Enable the layouts. Add the token from `resume_window`, Devin's `/usage` through
 
 ## 4. Suspend a card at the reset
 
-Type the suspension request in place of `resume` for all three harnesses, keep it pending until the turn goes on, and derive the status reason (T§6, T§9).
+Type the suspension request in place of `resume` for all three harnesses, keep it pending until the turn goes on, record `suspend_cause` before the submit key, and derive the status reason (T§6, T§9).
 
 - **Files:** `kankan/auto_resume.py`, `kankan/resume_input.py`, `kankan/launcher.py`, `kankan/messages.py`.
-- **Tests:** F§7 test 8 for each harness, with `HOLD`, a move and the `question` label; `HOLD` removed before the reset; the limit still there after the request; an instance that waited for the user. The Antigravity tests that expect the reason `suspension` and no input change accordingly.
+- **Tests:** F§7 test 8 for each harness, with `HOLD`, a move and the `question` label; `HOLD` removed before the reset; the limit still there after the request; an instance that waited for the user; `kankan yield` accepted right after the request, also with `HOLD` removed meanwhile. The Antigravity tests that expect the reason `suspension` and no input change accordingly.
 
 ## 5. Recover from temporary errors
 
 Add the adapter key, the recognition and `kankan/overload_resume.py`, and place it in the step (T§7–8). Add the status object and its texts. Add this recovery's card read to `aispecs/kanban_requirements.md`, in the same commit.
 
 - **Files:** `kankan/overload_resume.py`, `kankan/adapters.py`, `kankan/adapters_default.json`, `kankan/launcher.py`, `kankan/instancestate.py`, `kankan/diag.py`, `kankan/messages.py`, `tests/fixtures/screens/`.
-- **Tests:** classification tests for every row of T§1, with the content filter as the negative case. F§7 tests 10–12 and the remaining parts of 7 and 13 in `tests/test_overload_resume.py`. One test for each way out of the record: a paste that never appears, or a user attaching between paste and submission, six times; an error that returns a poll after the echo, also at the sixth attempt; a signal, also from a question card's answer; a second give-up, which posts its own comment; 10 minutes of idle screen between two errors, which do not reset the count. Also: an open full test run, for which nothing is typed; an approval turn; a graceful stop during a board outage that began before the error; `Error` removed after a restart; `Error` of another cause left alone.
+- **Tests:** classification tests for every row of T§1, with the content filter as the negative case. F§7 tests 10–12 and the remaining parts of 7 and 13 in `tests/test_overload_resume.py`. One test for each way out of the record: a paste that never appears, or a user attaching between paste and submission, six times; an error that returns a poll after the echo, also at the sixth attempt; a signal, also from a question card's answer; a second give-up, which posts its own comment; 10 minutes of idle screen between two errors, which do not reset the count. Also: no reminder after 2 minutes and no `stopped` status while an error is open, in an outage and after the give-up, and the ordinary reminder once the agent went on and stopped without an error; an open full test run, for which nothing is typed; an approval turn; a graceful stop during a board outage that began before the error; `Error` removed after a restart; `Error` of another cause left alone.
 
 ## 6. Documents and the references to the script
 
@@ -92,6 +94,7 @@ Create the worktree's `.venv` if it is missing. Run `.venv/bin/mypy`, then the t
 - `aiplans/auto-resume_plan.md`
 - `aispecs/auto-resume_spec_functional.md`
 - `aispecs/auto-resume_spec_technical.md`
+- `aispecs/agent-stops_spec_*.md`
 - `aispecs/agy-quota-*.md`
 - `aispecs/approval-wait_spec_*.md`
 - `aispecs/devin-*.md`
