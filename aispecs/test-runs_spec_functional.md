@@ -39,7 +39,7 @@ This revises [workflow F§4.3](v0.2/workflow_spec_functional.md#43-card-checklis
 
 1. A source card with no test option ticked, in a project with a test command: the implementer's task says `full`; the reviewer's says `focused`; the integrator's says `none` with verification required. The integrator synchronizes, has kankan verify and integrate the tip, and the merge's `Kankan-Tested` names the verified commit.
 2. The same card in a project without a test command: the reviewer's task says `focused`; the integrator's says `full` without verification, and the merge's `Kankan-Tested` names the commit the integrator tested.
-3. A card with `skip full test suite and kankan verify` ticked: every phase's task says `focused` and no verification is required.
+3. A card with only `skip full test suite and kankan verify` ticked: every phase's task says `focused` and no verification is required.
 4. A card with both test options ticked, and a documentation-only card: every phase's task says `none`.
 5. A failing test command at verification, on a card whose integrator ran no tests: the card goes back to `Implementation` with `kankan: tests failed (1/3)`.
 6. A card whose integrator read `tests: none` with verification required: clear the project's test command before the integrator verifies. `verify` and `integrate` refuse and ask the integrator to read its task again; the new task says `full` without verification, and the integrator runs the full suite before kankan merges.
