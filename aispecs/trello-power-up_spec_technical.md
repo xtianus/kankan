@@ -1,6 +1,8 @@
 # kankan Trello Power-Up and card-open fast polling — technical specification (not implemented)
 
-Implements [trello-power-up F§1–§11](trello-power-up_spec_functional.md). Changes [fast-poll T§1–§7](fast-poll_spec_technical.md), [fast-poll-indicator T§2–§4](fast-poll-indicator_spec_technical.md#2-ownership-and-title-updates), [board-reads T§5, T§7](board-reads_spec_technical.md#5-the-board-read), [operations T§2.5, T§6, T§9.1](workflowops_spec_technical.md#25-settings), [agents T§5.2, T§6.1–§6.2, T§8](workflowagents_spec_technical.md#61-process) and [kanban requirements](kanban_requirements.md) (B3, B10, M13, Power-Up section).
+Implements [trello-power-up F§1–§11](trello-power-up_spec_functional.md). Changes [fast-poll T§1–§7](fast-poll_spec_technical.md), [fast-poll-indicator T§2–§4](fast-poll-indicator_spec_technical.md#2-ownership-and-title-updates), [board-reads T§5, T§7](board-reads_spec_technical.md#5-the-board-read), [operations T§2.5, T§6, T§9.1](workflowops_spec_technical.md#25-settings), [agents T§5.2, T§6.1–§6.2, T§8](workflowagents_spec_technical.md#61-process), [turbo-mode T§5.2 and T§9](turbo-mode_spec_technical.md#52-optional-power-up-passive-presence) (the connector keeps turbo mode's board-level `turboActivityAt` signal; `section.html` loses its `presenceProbeAt` probe) and [kanban requirements](kanban_requirements.md) (B3, B10, M13, Power-Up section).
+
+Turbo mode ([turbo-mode T§3, T§5.2](turbo-mode_spec_technical.md#3-effective-polling-intervals)) already reads the board-level `pluginData=true` in B3 (`Snapshot.plugin_data`, `Read.plugin_data_refused`, capability `board_plugin_data`) and scales `poll_seconds`, `wait_poll_seconds`, `settings_poll_seconds` and `fast_poll_seconds` through `turbo.poll_interval`. This feature adds the **card-level** `card_pluginData=true` beside it, under distinct names, and every interval below is the turbo-scaled one.
 
 ## 1. Static Power-Up on GitHub Pages (`site/power-up/`)
 
@@ -9,7 +11,7 @@ Implements [trello-power-up F§1–§11](trello-power-up_spec_functional.md). Ch
 ### 1.1 Files and connector
 
 - `site/power-up/index.html`: unchanged connector entry point loading `https://p.trellocdn.com/power-up.min.js` and `./connector.js`.
-- `site/power-up/connector.js`: registers `card-back-section` with title `'kankan'`, icon `new URL('./icon.svg', window.location.href).href`, signed iframe URL `t.signUrl('./section.html')`, and compact height `40`.
+- `site/power-up/connector.js`: keeps turbo mode's IIFE unchanged (`recordActivity(t)` writing the board-level `turboActivityAt` with its 30-second per-board throttle from both `board-buttons`, which returns `[]`, and `card-back-section`; [turbo-mode T§5.2](turbo-mode_spec_technical.md#52-optional-power-up-passive-presence)). The only change is the `card-back-section` iframe height, from `54` to the compact `40`; title `'kankan'`, icon and signed URL `t.signUrl('./section.html')` stay.
 - `site/power-up/icon.svg`: unchanged icon.
 - `site/power-up/section.html`: replaces the manual `#probe` button with a minimal status container (`<p id="status" role="status"></p>`) and loads `https://p.trellocdn.com/power-up.min.js`, `./presence.js` and `./section.js`.
 - `site/power-up/presence.js`: pure dual-environment module (`module.exports` under Node for offline unit tests, `window.KankanPresence` in the browser) implementing the presence controller.
@@ -17,7 +19,7 @@ Implements [trello-power-up F§1–§11](trello-power-up_spec_functional.md). Ch
 
 ### 1.2 Shared card data, guards and reload-loop prevention
 
-- **Data contract:** `t.set('card', 'shared', 'presenceAt', timestampMs)` where `timestampMs` is `Date.now()` (finite positive Unix epoch milliseconds). Using `card` scope keeps each card isolated and far below Trello's 4,096-character scope/visibility limit. Replaces `presenceProbeAt`.
+- **Data contract:** `t.set('card', 'shared', 'presenceAt', timestampMs)` where `timestampMs` is `Date.now()` (finite positive Unix epoch milliseconds). Using `card` scope keeps each card isolated and far below Trello's 4,096-character scope/visibility limit. Replaces `presenceProbeAt`. It is independent of the board-level `turboActivityAt`, which the connector (not the section iframe) writes; a section remount caused by any Trello data change, including that board-level write, goes through the same throttled mount flow below and writes nothing within the refresh interval.
 - **Constants:** `PRESENCE_KEY = 'presenceAt'`, `REFRESH_INTERVAL_MS = 15000`, `MAX_JITTER_MS = 2000`, `STORAGE_PREFIX = 'kankan:presence:'`, `MAX_FUTURE_SKEW_MS = 5000`.
 - **Context & storage key:** Read `boardId` and `cardId` from `t.getContext()` (`ctx.board` and `ctx.card`). Only use browser storage when both are non-empty strings, forming `kankan:presence:<boardId>:<cardId>` (never falling back to `undefined`). All `storage.getItem`, `storage.setItem`, and `storage.removeItem` calls are wrapped in `try/catch` so blocked or throwing browser storage degrades cleanly to Trello's shared data.
 - **Observer and archive guards:** On mount and before each write, await `t.memberCanWriteToModel('card')` and check `await t.card('closed')` (catching errors safely). If the viewer cannot write, set a sticky `readonly = true` flag, emit `readonly`, publish nothing, and schedule no timers (subsequent `visibilitychange` events leave `readonly` intact and do not overwrite status with `paused`). If `card.closed` is true, publish nothing and schedule no timers.
@@ -63,24 +65,24 @@ Implements [trello-power-up F§1–§11](trello-power-up_spec_functional.md). Ch
 - `BoardPlugin` (frozen dataclass): `id: str`, `name: str`, `connector_url: str`.
 - `PluginsRead` (frozen dataclass): `plugins: list[BoardPlugin]`, `refused: bool = False`.
 - `Card` gains `plugin_data: list[PluginData] = field(default_factory=list)`. `_card()` decodes `data.get("pluginData")` when it is a list, keeping entries that are dicts with non-empty string `idPlugin` and string `value` (preserving `scope` and `access` strings when present, defaulting to `""` if omitted by the API).
-- `Snapshot` gains `sent_at: Optional[float] = None` (populated by `decode_snapshot` with `sent_at`) and `has_plugin_data: bool = False` (true when the board read included `card_pluginData=true`).
-- `Read` gains `plugin_data_refused: bool = False` and `plugin_data: bool = False` (retaining `refused: bool = False` for `board_memberships` / `nested_comments`).
+- `Snapshot` gains `sent_at: Optional[float] = None` (populated by `decode_snapshot` with `sent_at`) and `has_card_plugin_data: bool = False` (true when the board read included `card_pluginData=true`). Its existing board-level `plugin_data` (turbo mode) is unchanged.
+- `Read` gains `card_plugin_data_refused: bool = False` and `card_plugin_data: bool = False` (retaining `refused` for `board_memberships` / `nested_comments` and turbo mode's `plugin_data_refused` for `board_plugin_data`).
 
 ### 3.2 B3 with `card_pluginData=true`
 
-- `_board_read(board_id, members=False, plugin_data=False, retry=True)` and `read_board(board_id, members=False, plugin_data=False, retry=True)` build query parameters from `_BOARD_PARAMS`:
+- `_board_read(board_id, members=False, retry=True, plugin_data=False, card_plugin_data=False)` and `read_board(board_id, members=False, retry=True, plugin_data=False, card_plugin_data=False)` keep turbo mode's parameters and order and add `card_plugin_data` last (keyword); `_board_read` returns a fifth element, `card_plugin_data_refused`, and `read_board` also sets `Read.card_plugin_data` (whether the answer came from a request with `card_pluginData=true`):
   - `members=True` adds `idMembers` to `card_fields` and `memberships=all&memberships_member=true&memberships_member_fields=username`.
-  - `plugin_data=True` adds `card_pluginData=true`.
-- **400 capability isolation:**
-  - When `retry=False` (`members_only` fetch in `BoardReader`), `BoardReader` passes `plugin_data=False` so a 400 unambiguously tests `board_memberships`.
-  - When `retry=True` and `(members=True, plugin_data=True)` receives HTTP 400:
-    1. Retry with `(members=True, plugin_data=False)`. If 200: validate `_memberships_valid(data.get("memberships"))` as usual (setting `members_refused=True` and stripping invalid `memberships` if malformed), and return with `plugin_data_refused=True`, `plugin_data=False` (so `card_plugin_data` is recorded as refused, and malformed memberships are still detected).
-    2. If step 1 also returns 400: retry plain `(members=False, plugin_data=False)`. If 200: return with `members_refused=True`, `plugin_data_refused=False`, `plugin_data=False` (recording `board_memberships` as refused; the next read with `members=False, plugin_data=True` independently tests `card_plugin_data`).
-  - When `retry=True` and `(members=False, plugin_data=True)` receives HTTP 400: retry plain `(members=False, plugin_data=False)`; if 200, return with `plugin_data_refused=True`, `plugin_data=False`.
+  - `plugin_data=True` adds the board-level `pluginData=true` (turbo mode, unchanged).
+  - `card_plugin_data=True` adds `card_pluginData=true`.
+- **400 capability isolation:** `card_pluginData` is dropped first, then turbo mode's existing chain runs unchanged:
+  1. When a request with `card_plugin_data=True` receives HTTP 400, retry the same request without `card_pluginData` (keeping `members` and `plugin_data`). If 200: `card_plugin_data_refused=True`, `card_plugin_data=False`, and the answer is validated as usual (`_memberships_valid`, non-list board `pluginData`).
+  2. If that retry is also 400, continue with turbo mode's chain as if `card_pluginData` had never been asked (drop `pluginData`, then `members`), with `card_plugin_data_refused=False` so the next read independently tests `card_plugin_data`.
+  - When `retry=False` (`members_only` fetch in `BoardReader`), `BoardReader` passes `card_plugin_data=False` so a 400 tests only what turbo mode's chain tests; the `board.json` it stores carries `card_plugin_data: false` and is a cache miss for a reader that wants card data (below).
+  - A nested card whose `pluginData` is missing or not a list decodes with empty `plugin_data`; it is never a refusal.
 - **`BoardReader` persistence and `_fetch_board()`:**
-  - Add capability `CARD_PLUGIN_DATA = "card_plugin_data"` in `<gcd>/kankan/board-capabilities.json` alongside `nested_comments` and `board_memberships`.
-  - In `_fetch_board(members_only=False, want_plugins=False)`: persist `CARD_PLUGIN_DATA` via `self._refuse(CARD_PLUGIN_DATA)` whenever `read.plugin_data_refused` is true, independently of `read.refused` (`BOARD_MEMBERSHIPS`). Store `plugin_data: bool` in the `board.json` cache document (`_store_all` / `_load` preserve `read.plugin_data`). Unbound readers (`init`, `destroy`) and `board_payload()` never send `card_pluginData=true`.
-- **Cache-miss check on `plugin_data`:** In `BoardReader._board(fresh)`, when `want_plugins` is `True`, a cached `board.json` whose stored `plugin_data` flag is `False` is treated as a cache miss (matching how `BoardReader.members()` treats a `board.json` lacking `memberships`), ensuring switching `fast_poll_power_up_id` on or activating discovery takes effect on the next `snapshot()` without waiting for the old cache to expire.
+  - Add capability `CARD_PLUGIN_DATA = "card_plugin_data"` in `<gcd>/kankan/board-capabilities.json` alongside `nested_comments`, `board_memberships` and turbo mode's `board_plugin_data`.
+  - In `_fetch_board(members_only=False)`: pass `card_plugin_data=self._capable(CARD_PLUGIN_DATA) and wants_plugin_data()` (and `False` with `members_only`); persist `CARD_PLUGIN_DATA` via `self._refuse(CARD_PLUGIN_DATA)` whenever `read.card_plugin_data_refused` is true, independently of `read.refused` (`BOARD_MEMBERSHIPS`) and `read.plugin_data_refused` (`BOARD_PLUGIN_DATA`). Store `card_plugin_data: bool` in the `board.json` cache document (`_store_all` / `_load` preserve `read.card_plugin_data`). Unbound readers (`init`, `destroy`) and `board_payload()` never send `card_pluginData=true`.
+- **Cache-miss check on `card_plugin_data`:** In `BoardReader._board(fresh)`, when `wants_plugin_data()` is `True` and `CARD_PLUGIN_DATA` is not refused, a cached `board.json` whose stored `card_plugin_data` flag is `False` is treated as a cache miss (matching how `BoardReader.members()` treats a `board.json` lacking `memberships`), ensuring switching `fast_poll_power_up_id` on or activating discovery takes effect on the next `snapshot()` without waiting for the old cache to expire.
 - **Snapshot patching preservation:** In `BoardReader._apply(snap, card_id, card)` (used at both patch call sites in `snapshot()`), when replacing an existing open card in `snap.cards[card_id]` with a fresher `card` whose `plugin_data` is empty while the replaced card had non-empty `plugin_data`, copy the board card's `plugin_data` onto `card` so C1 reads never erase Power-Up timestamps from B3.
 
 ### 3.3 Board plugin discovery (`GET /1/boards/{id}/plugins?filter=enabled`)
@@ -100,7 +102,7 @@ Implements [trello-power-up F§1–§11](trello-power-up_spec_functional.md). Ch
 - `Project.open` wires `wants_plugin_data` to `lambda: fastpoll.plugin_data_wanted(project)`.
 - **`fastpoll.plugin_data_wanted(project)` performs ZERO Trello HTTP requests and takes NO `fast-poll.lock`:** it reads only `project.settings` (`fast_window_seconds > 0` and `fast_poll_power_up_id`) and, when `fast_poll_power_up_id == ""`, checks the cached `discovered_power_up_id` field stored in `fast-poll.json` (`_load(project)`).
   - Consequently, `BoardReader.snapshot()` NEVER issues an unexpected `/plugins` HTTP request (keeping `launcher.board_ready()`, `kankan reconcile`, `kankan card read`, and all existing `BoardReader` tests—including under `KANKAN_TEST_NO_CACHE=1`—completely unaffected and preserving `board-reads T§2.4`'s single-fetch-lock invariant).
-  - Plugin discovery (`board_plugins(max_age(poll_seconds))`) runs exclusively inside `fastpoll.observe()` (outside `fast-poll.lock`, §5.3). When `observe()` discovers a Power-Up ID for the first time (transitioning `discovered_power_up_id` from `None` to a non-empty ID) and the snapshot it was handed had `snap.has_plugin_data == False`, `observe()` saves the discovered ID and reads one fresh `snapshot(LIVE)` (with `card_pluginData=true`, catching transient errors cleanly) so even the first poll cycle after enabling the Power-Up immediately detects open cards. On every subsequent read, `plugin_data_wanted()` already sees `discovered_power_up_id` locally and includes `card_pluginData=true` in the single B3 read.
+  - Plugin discovery (`board_plugins(max_age(poll_seconds))`) runs exclusively inside `fastpoll.observe()` (outside `fast-poll.lock`, §5.3). When `observe()` discovers a Power-Up ID for the first time (transitioning `discovered_power_up_id` from `None` to a non-empty ID) and the snapshot it was handed had `snap.has_card_plugin_data == False`, `observe()` saves the discovered ID and reads one fresh `snapshot(LIVE)` (with `card_pluginData=true`, catching transient errors cleanly) so even the first poll cycle after enabling the Power-Up immediately detects open cards. On every subsequent read, `plugin_data_wanted()` already sees `discovered_power_up_id` locally and includes `card_pluginData=true` in the single B3 read.
 
 ## 4. Power-Up resolution and timestamp parsing (`kankan/fastpoll.py`)
 
@@ -180,10 +182,10 @@ Top-level additions to `fast-poll.json` (loaded/validated in `_load`):
 
 ### 5.3 Observation flow (`observe(project, cards_or_snapshot, *, response_date=None)`)
 
-- Accepts either a `Snapshot` (production callers: `dispatcher`, `boardsettings.poll`, `fastpoll.step`, providing all open cards, `snapshot.lists` archived state, `snapshot.response_date`, `snapshot.sent_at`, and `snapshot.has_plugin_data`) or an `Iterable[Card]` (backward-compatible for existing unit tests).
+- Accepts either a `Snapshot` (production callers: `dispatcher`, `boardsettings.poll`, `fastpoll.step`, providing all open cards, `snapshot.lists` archived state, `snapshot.response_date`, `snapshot.sent_at`, and `snapshot.has_card_plugin_data`) or an `Iterable[Card]` (backward-compatible for existing unit tests).
 - **Phase 1 (outside `fast-poll.lock` — no Trello I/O under locks):**
   1. Check `duration = _duration(project)`. If `duration > 0`, resolve Power-Up via `resolution = resolve_power_up(project)` (which may call `board_plugins(max_age(poll_seconds))` under `board-plugins.fetch.lock`, never holding `fast-poll.lock`).
-  2. If `resolution.discovered_id` is non-empty, the previously stored `discovered_power_up_id` was `None`, and we were given a `Snapshot` with `snap.has_plugin_data == False`, persist `discovered_power_up_id` under `fast-poll.lock` and fetch one fresh `snap = project.board.snapshot(LIVE)` (catching transient `KankanError` cleanly) so the very first discovery cycle sees `pluginData`.
+  2. If `resolution.discovered_id` is non-empty, the previously stored `discovered_power_up_id` was `None`, and we were given a `Snapshot` with `snap.has_card_plugin_data == False`, persist `discovered_power_up_id` under `fast-poll.lock` and fetch one fresh `snap = project.board.snapshot(LIVE)` (catching transient `KankanError` cleanly) so the very first discovery cycle sees `pluginData`.
   3. Build `watched = _watched(project, cards, archived_lists=archived_lists)`.
 - **Phase 2 (under `fast-poll.lock` — local state update & presence evaluation):**
   1. If `duration <= 0`: close all windows (`why="off"`), clear `ambiguous_power_up` and `discovered_power_up_id`, save, unlock, reconcile titles (`list(snap.cards.values())` or `observed_cards`), return.
@@ -206,8 +208,9 @@ Top-level additions to `fast-poll.json` (loaded/validated in `_load`):
 ### 6.1 Shared helpers (`kankan/fastpoll.py`)
 
 - `open_windows_meta(project: Project, now: Optional[float] = None) -> dict[str, tuple[str, str]]`: returns `card_id -> (opening_id, kind)` for each open window (used by `fastpoll_titles._reconcile_one` alongside existing `open_openings`).
-- `wait_interval(project: Project, card_id: str) -> int`: returns `min(_interval(project), int(project.settings.get("wait_poll_seconds")))` when `card_id` has an open window and `not backing_off(project)`, else `int(project.settings.get("wait_poll_seconds"))`.
-- `login_interval(project: Project) -> float`: returns `min(_interval(project), int(project.settings.get("wait_poll_seconds")))` when any open window has `kind == LOGIN` and `not backing_off(project)`, else `float(project.settings.get("wait_poll_seconds"))`.
+- Every interval here is turbo-scaled: `_interval(project)` is already `turbo.poll_interval(project, "fast_poll_seconds")`, and the normal interval is `turbo.poll_interval(project, "wait_poll_seconds")` (written `wait` below).
+- `wait_interval(project: Project, card_id: str) -> int`: returns `min(_interval(project), wait)` when `card_id` has an open window and `not backing_off(project)`, else `wait`.
+- `login_interval(project: Project) -> float`: returns `float(min(_interval(project), wait))` when any open window has `kind == LOGIN` and `not backing_off(project)`, else `float(wait)` (today's `login.Coordinator.interval()` value).
 - `needs_dispatcher_cycle(project: Project) -> bool`: returns `False` when `backing_off(project)`; otherwise `True` iff any open window has `kind in (GLOBAL_COMMANDS, LOGIN)` or has `kind == WORKFLOW` and its card is unheld (reads `project.refs.read(card_ref(card_id))`, parses via `cards.Record.from_blob(value.meta)` inside `try/except KankanError`, and checks `record.holder` via `instances.liveness(project, record.holder) == "alive"`).
 
 ### 6.2 Dispatcher (`kankan/dispatcher.py`, `kankan/boardsettings.py`)
@@ -215,36 +218,33 @@ Top-level additions to `fast-poll.json` (loaded/validated in `_load`):
 - **`boardsettings.poll(project, interval=None, *, observe=True)`:** fetches `snap = project.board.snapshot(max_age(interval))` once, builds `SettingsRead` for `kankan_list(project)` from `snap` (identical to `settings_cards` with zero extra reads), runs `_judge` and `tree_step`, and when `observe=True` calls `fastpoll.observe(project, snap)`.
 - **`dispatcher._settings(cycle)`:** calls `fastpoll.observe(project, cycle.snapshot)` first (observing all active lists from `cycle.snapshot` on every regular cycle with zero extra B3 reads; note `_control_cards` does not refresh `cycle.snapshot` beforehand, and any newly created control card is picked up on the next poll), then calls `boardsettings.poll(project, observe=False)`. If `boardsettings.poll` returns a transient `KankanError` while windows are open, call `fastpoll.failed(project, error)`.
 - **Transient failure back-off in `dispatcher.cycle()` and `dispatcher.main()`:** when a transient `NETWORK_ERROR`/`TRELLO_ERROR` occurs in `dispatcher.main()` (`_read`) or inside `cycle()`'s `control_cards`, `global_commands`, or `settings` steps while `fastpoll.windows(project)` is non-empty, call `fastpoll.failed(project, err)` so early cycle wake backs off cleanly to `wait_poll_seconds`.
-- **`dispatcher.wait_next_cycle(project, actor, report, next_title)`:**
-  - Records `started = clock.monotonic()`, `normal_deadline = started + wait_poll_seconds`.
-  - In the 1-second sleep loop:
-    - If `fastpoll.needs_dispatcher_cycle(project)`: `effective_deadline = min(normal_deadline, started + min(fast_poll_seconds, wait_poll_seconds))`. If `clock.monotonic() >= effective_deadline`, return immediately so `dispatcher.main` runs the next `cycle()` at `fast_poll_seconds` (without running a redundant `_fast_step` on that same tick). If `title_due` fires *before* `effective_deadline`, still run `_fast_step(project, actor)` as before.
-    - Otherwise keep `normal_deadline` and run `_fast_step(project, actor)` every `fast_poll_seconds` (and on `title_due`), as before.
+- **`dispatcher.wait_next_cycle(project, actor, report, next_title)`:** keeps its current loop, which recomputes `deadline = started + turbo.poll_interval(project, "wait_poll_seconds")` on each 1-second tick and also ends on `stop_requested` or `readings_ended(project, report)`:
+  - When `fastpoll.needs_dispatcher_cycle(project)` is true, the tick's deadline becomes `min(deadline, started + turbo.poll_interval(project, "fast_poll_seconds"))`; reaching it returns at once so `dispatcher.main` runs the next `cycle()` at the fast interval (without a redundant `_fast_step` on that tick). A `title_due` *before* that deadline still runs `_fast_step(project, actor)` as today.
+  - Otherwise the loop is unchanged: `_fast_step(project, actor)` every fast interval (and on `title_due`).
 - **`fastpoll._check_windows(project, actor)`:** passes `snap` (the full `Snapshot`) to `observe(project, snap)`; runs `boardsettings.poll(project, interval=interval, observe=False)` for `SETTINGS`, `controlcards.ticks(..., only=controls)` for `CONTROL`, and—when `actor is not None` and any `GLOBAL_COMMANDS` window is open—`globalcommands.run(project, snap)` inside `try/except KankanError` (calling `failed(project, err)` on `TRANSIENT`).
 
 ### 6.3 Launchers and held-card pollers (`kankan/launcher.py`, `kankan/forward.py`, `kankan/qa.py`, `kankan/screenwatch.py`, `kankan/limit_reassign.py`, `kankan/login.py`)
 
-- Add `Launcher.card_poll_interval() -> int`: calls `fastpoll.wait_interval(self.project, self.task["card"])` when `self.task` is set, else `self.setting("wait_poll_seconds")`.
+- Add `Launcher.card_poll_interval() -> int`: calls `fastpoll.wait_interval(self.project, self.task["card"])` when `self.task` is set, else `self.setting("wait_poll_seconds")` (which is already turbo-scaled).
 - Track last poll monotonic timestamps (`last_board_check`, `last_comment_poll`, `last_reconcile_check`, `last_cleanup_retry`, `last_keys_poll`, `last_reassign_poll`) alongside `next_*` so that when a fast-poll window opens mid-wait, `now >= min(next_*, last_* + interval)` fires within `fast_poll_seconds` instead of waiting out the remaining `wait_poll_seconds` timer.
 - Use `interval = launcher.card_poll_interval()` for both scheduling and `BoardReader` freshness (`max_age(interval)`) in:
   - `launcher.board_check` (also driving `suitewait.board_step`, `HOLD`, moves, `question` label, and `delivery_label_removed`);
-  - `launcher.reconcile_step`, `launcher.retry_delivery_cleanup`, and `launcher.qa_resume_record` retries (`launcher.py` lines 697 and 915–916);
+  - `launcher.reconcile_step`, `launcher.retry_delivery_cleanup`, and `launcher.qa_resume_record` retries;
   - `forward.step`, `forward.poll`, `forward.has_new_input`;
   - `qa.waiting_poll`;
   - `screenwatch._keys_poll`;
   - `limit_reassign.poll`.
-- In `login.Coordinator`: update `interval()` to return `fastpoll.login_interval(self.project)`, and track `self.last_card = 0.0` so `card_step()` checks `if now < min(self.next_card, self.last_card + self.interval()): return`, waking immediately when a `LOGIN` fast-poll window opens mid-wait.
+- In `login.Coordinator`: update `interval()` (today `float(turbo.poll_interval(self.project, "wait_poll_seconds"))`) to return `fastpoll.login_interval(self.project)`, and track `self.last_card = 0.0` so `card_step()` checks `if now < min(self.next_card, self.last_card + self.interval()): return`, waking immediately when a `LOGIN` fast-poll window opens mid-wait.
 - **Shared budget:** All launchers share `<gcd>/kankan/board-cache/` (`board.json` and `log.json`). Because `BoardReader` serves concurrent `max_age(fast_poll_seconds)` callers from one fetch under its fetch locks, multiple simultaneously open held cards share one snapshot and one board comment-log refresh per `fast_poll_seconds`.
 
-### 6.4 Title indicator and ordinary-name projection (`kankan/fastpoll_titles.py`, `kankan/login.py`, `kankan/dispatcher.py`, `kankan/deps.py`, `kankan/diag.py`)
+### 6.4 Title indicator and ordinary-name projection (`kankan/fastpoll_titles.py`, `kankan/login.py`, `kankan/diag.py`)
 
 - **`fastpoll_titles.reconcile(project, observed_cards=None, *, archived_lists=None)` and `_reconcile_one`:**
   - Use `fastpoll.open_windows_meta(project, now)` to obtain `(opening_id, window_kind)` per card.
   - Check eligibility via `fastpoll.is_eligible_card(project, fresh, expected_kind=window_kind, archived_lists=archived)`. When `archived_lists` is not passed by the caller (for example during a standalone `title_due` reconcile), look up the card's list via `project.board.list_info(fresh.list_id, max_age(project.settings.get("poll_seconds")))` *inside* the existing retryable `try/except KankanError` block so transient errors schedule a retry rather than aborting `reconcile()`.
   - When dropping an ineligible window, pass `presence_at=fastpoll.extract_presence_ms(fresh, ...)` (if available) to `fastpoll.drop_window(project, card_id, why)` so `suppressed_presence` is recorded for moved `kankan`-list cards.
-- **`kankan/login.py` (lines 747, 754, 918):** read `journal = fastpoll_titles.view(self.project)` *after* `settings_cards(..., LIVE)` returns (preserving the `recent_removal` fence), and compare `fastpoll_titles.effective_name(c, journal) == messages.LOGIN_TITLE`.
-- **`kankan/dispatcher.py` (`_overlap_reports`):** project `blocker.name` via `fastpoll_titles.effective_title(project, blocker, journal)` (with `journal` read after the snapshot).
-- **`kankan/deps.py` (`Evaluator`):** store `self.project = project` in `Evaluator.__init__` and project `target.name` via `fastpoll_titles.effective_title(self.project, target)` (reading the journal *after* `self._lookup(short)` completes so the `recent_removal` fence applies to freshly fetched targets).
+- **`kankan/login.py` (the `Login` card lookups that compare `c.name == messages.LOGIN_TITLE`, in `Coordinator` and the module-level lookup):** read `journal = fastpoll_titles.view(self.project)` *after* `settings_cards(..., LIVE)` returns (preserving the `recent_removal` fence), and compare `fastpoll_titles.effective_name(c, journal) == messages.LOGIN_TITLE`.
+- `dispatcher._overlap_reports` and `deps.Evaluator` already project the blocker and target titles through `fastpoll_titles.effective_title` ([waiting-prefix T§](waiting-prefix_spec_technical.md)); they need no change.
 - **`kankan/diag.py` (`status`):** read `fastpoll.ambiguous_power_up(project)` (from `fast-poll.json`, zero Trello requests), include `"fast_poll_power_up_ambiguous": [...]` in JSON output, and print a human-readable warning naming the matching IDs and `fast_poll_power_up_id` when non-empty.
 - **No effect on setting-card quiet period:** `fastpoll.observe` never alters `board-settings.json` activity baselines or `noticed_at` for presence refreshes. Confirm during plan §1 live verification that Trello Power-Up `t.set()` writes do not advance `dateLastActivity` on the card (if Trello ever did advance it, record it in `aiknowledge/trello.md` and handle it before proceeding).
 
@@ -253,14 +253,14 @@ Top-level additions to `fast-poll.json` (loaded/validated in `_load`):
 **Implements F§8.**
 
 - **`aispecs/kanban_requirements.md`** (updated in the same commit as the Trello client/boardreader changes, per `AGENTS.md`):
-  - **B3:** document optional `card_pluginData=true` on the bound board reader when Power-Up presence is active, and 400 fallback recorded in `board-capabilities.json`.
+  - **B3:** beside turbo mode's board-level `pluginData=true`, document optional `card_pluginData=true` on the bound board reader when Power-Up presence is active, and its 400 fallback (dropped first, before `pluginData` and memberships) recorded as `card_plugin_data` in `board-capabilities.json`.
   - **B10 (SHOULD — Board enabled Power-Ups):** `GET /1/boards/{id}/plugins?filter=enabled` returning enabled Power-Ups with `id`, `name`, `iframeConnectorUrl` (refusal 400/404 falls back gracefully; pinning `fast_poll_power_up_id` bypasses discovery).
   - **M13:** widen documented scope from setting/control cards to all active kankan lists (excluding `Done`, archived lists, `Alerts`, `Instructions`, and unrecognized `kankan` cards).
-  - **Power-Up section:** replace the probe-only paragraph with the implemented automatic presence contract (`card-back-section`, `t.memberCanWriteToModel('card')`, `t.card('closed')`, `t.get`/`t.set('card', 'shared', 'presenceAt', ...)`, reload-on-write behaviour).
+  - **Power-Up section:** keep the board-level `turboActivityAt` bullet and replace the card-level one-write probe bullet with the implemented automatic presence contract (`card-back-section`, `t.memberCanWriteToModel('card')`, `t.card('closed')`, `t.get`/`t.set('card', 'shared', 'presenceAt', ...)`, reload-on-write behaviour).
 - **`aiknowledge/trello.md`:** record live-observed `GET /1/boards/{id}/plugins?filter=enabled` response shape for private Workspace Power-Ups and live-observed `presenceAt` refresh & `dateLastActivity` behaviour on the disposable board.
 - **`docs/developer-manual.md` §10:** update from one-write probe to implemented Pages-only automatic presence, Workspace enablement for testing, auto-discovery vs `fast_poll_power_up_id`, refresh cadence & brief-open analysis, and end-to-end live verification procedure (with an explicit subsection heading referenced by `LIVE_CHECKS[("trello-power-up", 11)]`).
 - **`docs/user-manual.md` §9.5 & Appendix B:** update fast-poll prose and config reference table.
-- **`kankan/VERSION`:** bump version above integration branch (`0.3.64`) for the changes inside `kankan/`.
+- **`kankan/VERSION`:** bump version above the integration branch (`0.3.82` when this plan was checked) for the changes inside `kankan/`.
 
 ## 8. Test strategy
 
@@ -268,13 +268,13 @@ Top-level additions to `fast-poll.json` (loaded/validated in `_load`):
 
 ### 8.1 Fake Trello (`tests/fakes/fake_trello.py`)
 
-- Support `card_pluginData=true` on `GET /1/boards/{id}` returning per-card `pluginData: [{id, idPlugin, idModel, scope, access, value}]` when set via helper `set_card_plugin_data(card_id, plugin_id, value, *, scope="card", access="shared")`.
+- Beside the board-level `pluginData=true` support turbo mode added, support `card_pluginData=true` on `GET /1/boards/{id}` returning per-card `pluginData: [{id, idPlugin, idModel, scope, access, value}]` when set via helper `set_card_plugin_data(card_id, plugin_id, value, *, scope="card", access="shared")`.
 - Add `self.card_plugin_data = "serve"` mode (`"serve"`, `"refuse"` returning 400 when `card_pluginData=true`, `"ignore"` returning 200 without `pluginData`).
 - Support `GET /1/boards/{id}/plugins` (honouring `filter=enabled`) with helper `add_board_plugin(board_id, plugin_id, name, connector_url, *, enabled=True)` and `self.refuse_board_plugins = False` (400/404).
 
 ### 8.2 Offline automated tests
 
-- **Browser Power-Up logic tests (`tests/test_powerup_js.py`):** runs Node against `site/power-up/presence.js` with mocked `t`, `document`, `localStorage`, and fake clock:
+- **Browser Power-Up logic tests (`tests/test_powerup_js.py`, which turbo mode created for `connector.js`):** keep turbo mode's connector tests, updating the expected `card-back-section` height to `40`, and replace `test_section_html_probe_unchanged` with a check that `section.html` loads `presence.js` and `section.js`, has no `#probe` button and writes neither `presenceProbeAt` nor `turboActivityAt`. Add tests that run Node against `site/power-up/presence.js` with mocked `t`, `document`, `localStorage`, and fake clock (skipped cleanly without `node`, like turbo mode's):
   - immediate write on open, no second write across 3+ simulated iframe reloads (both with working `localStorage` and with `localStorage` throwing `SecurityError`, plus `section.js` getter throwing `SecurityError`);
   - per-board, per-card `localStorage` key isolation (and safe bypass when `t.getContext()` omits IDs);
   - concurrent views on the same card across two controllers sharing fake Trello state (closing view 1 leaves timestamp intact and view 2 continues refreshing);
@@ -316,5 +316,5 @@ Top-level additions to `fast-poll.json` (loaded/validated in `_load`):
   2. `GET /1/boards/{id}/plugins?filter=enabled` returns the enabled Power-Up's `id`, `name` and `iframeConnectorUrl` (recording the exact observed fields in `aiknowledge/trello.md`; if Trello omits private Workspace apps or `iframeConnectorUrl` from `/plugins` for a bot, adjust discovery accordingly before proceeding);
   3. writing shared card `pluginData` via `t.set()` does not advance `dateLastActivity` on the card.
 - **Post-implementation live acceptance check (F§11 Test 11):** On `available6` with the updated `site/power-up/` published on GitHub Pages, verify automatic refresh in one board read, multi-session different cards & duplicated card, close/browser-quit expiry, observer access, iframe reloads without loops, blocked storage, background-tab pause & foreground resume, discovery vs disabled opt-out, default (`60s`) vs short (`10s`) window cadence with brief opens, and card-open/comment/checkbox fast-poll triggers.
-- Add a live API test in `tests/live/test_trello_live.py` verifying `read_board(..., plugin_data=True)` and `read_board_plugins(...)` against the live test board.
+- Add a live API test in `tests/live/test_trello_live.py` verifying `read_board(..., card_plugin_data=True)` (together with turbo mode's `plugin_data=True`) and `read_board_plugins(...)` against the live test board.
 - Run `.venv/bin/mypy` (must exit 0) and the full test suite (`setsid -w .venv/bin/python -m pytest -q -n 16 --dist worksteal`).
