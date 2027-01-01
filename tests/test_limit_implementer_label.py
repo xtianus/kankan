@@ -738,6 +738,7 @@ def test_late_force_start_on_reserve_plus_limit_defers_without_extra_locked_read
     reading(project, "claude", short=85)
     reading(project, "codex", short=10)
     tick_reserve(project, fake, "claude")
+    run(project)
     add_stalled_instance(project, fake, "analysis-claude-1", CLAUDE)
     raw, label = sent_back(project, fake, "Late force")
     add_item(project, raw["id"], checklists.USER_COMMANDS, checklists.FORCE_START, False)
