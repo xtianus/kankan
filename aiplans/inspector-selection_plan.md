@@ -39,6 +39,7 @@ Prepare the implementation worktree's own environment via [developer manual §1]
 - kankan/messages.py
 - tests/agent_helpers.py
 - tests/test_acceptance_index.py
+- tests/test_approval_wait.py
 - tests/test_inspector_dispatch.py
 - tests/test_inspector_run.py
 - tests/test_status.py

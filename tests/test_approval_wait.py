@@ -26,7 +26,8 @@ ITEMS = {"approve_functional": "Functional spec accepted", "approve_technical": 
 @pytest.fixture
 def project(git_repo, fake_trello, monkeypatch, virtual_time):
     project = bind_project(git_repo, fake_trello, monkeypatch, normalization=False, ready_settle_seconds=2,
-                           wait_poll_seconds=5, poll_seconds=5, idle_ready_minutes=1, harness_ready_seconds=3)
+                           wait_poll_seconds=5, poll_seconds=5, idle_ready_minutes=1, harness_ready_seconds=3,
+                           fast_window_seconds=0)
     project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 3}]
                                      for phase in ("analysis", "impl", "review", "integration")}}
     save_config(project.paths, project.cfg)
@@ -246,8 +247,10 @@ def test_signals_holds_moves_and_later_writes_go_before_the_recovery(project, fa
     assert launcher.state == ("suspending" if case in ("hold", "move") else "working")
 
 
-def test_readiness_must_be_continuous(project, fake, launchers):
+def test_readiness_must_be_continuous(project, fake, launchers, monkeypatch, virtual_time):
     """T§2.2: a working screen during the grace starts it again."""
+    start = clock.monotonic() - virtual_time[0]
+    monkeypatch.setattr(clock, "monotonic", lambda: start + virtual_time[0])
     launcher, card = holding(project, fake, launchers)
     forward(launcher, fake, card)
     launcher.tmux.show("ready")
