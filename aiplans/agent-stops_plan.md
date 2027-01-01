@@ -72,6 +72,7 @@ The card branch starts at `75f529a`; `kankan-agents` is 251 commits ahead (versi
 - `aispecs/agent-stops_spec_technical.md`
 - `aispecs/kanban_requirements.md`
 - `docs/user-manual.md`
+- `kankan.tune/config.properties`
 - `kankan/VERSION`
 - `kankan/agentcmds.py`
 - `kankan/agy_quota_resume.py`

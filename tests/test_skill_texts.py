@@ -617,12 +617,13 @@ def test_agent_stops_22_skills_forbid_stopping_or_yielding_early():
     finishing = workflow.split("## Finishing your turn\n", 1)[1].split("\n## ", 1)[0]
     assert "Unfinished work is never a reason to end your turn or to run `kankan yield --json`." in finishing
     for words in ("the command that finishes your phase",
+                  "`kankan done` with a file that waits for the user's approval",
                   "`kankan yield --json` for a suspension",
                   "`kankan ask --json`",
                   "`kankan block --json`",
                   "`kankan fail --json`",
                   "`kankan wait --json`",
-                  "`workflow.suite_warden` is true, `kankan suite wait --json` with `waiting: true`",
+                  "`workflow.suite_warden` is true, `kankan suite wait --json` or `kankan verify --json` with `waiting: true`",
                   "`kankan answer --json`",
                   "only `resume`, end the turn with one line saying you still wait and run no command",
                   "`no_work`, `ineligible`, `not_owner`, `needs_reconciliation`, `config_error` or `internal_error`",

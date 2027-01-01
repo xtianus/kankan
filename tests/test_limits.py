@@ -16,7 +16,8 @@ from kankan.cards import Record
 from kankan.config import save_config
 from tests.helpers import bind_project, enable_agy
 from tests.launcher_fakes import make_launcher, release, run_steps
-from tests.test_suitewait import ticket
+from tests.test_approval_wait import forward as forward_comment, holding
+from tests.test_suitewait import finish as finish_run, ticket
 
 CLAUDE = "claude-opus55-medium"
 CODEX = "codex-gpt61sol-high"
@@ -666,6 +667,66 @@ def test_agent_stops_9_restarted_agent_can_be_reminded_again(project, fake, laun
     restarted.tmux.show("ready")
     advance(restarted, 61)
     assert len(stop_pastes(restarted)) == 1
+
+
+def test_agent_stops_9_approval_tick_rearms_the_reminder(project, fake, launchers):
+    """F§8-9: reminded at an approval step, waits again, gets the approval tick, stops again: a new reminder."""
+    launcher, card = holding(project, fake, launchers, "approve_revised_plan")
+    takes_messages(launcher)
+    forward_comment(launcher, fake, card)
+    draft = project.paths.worktree_root / launcher.instance / "draft.md"
+    draft.write_text("changed\n")  # an edited file: no return to the wait, so the reminder is written
+    launcher.tmux.show("ready")
+    advance(launcher, 61)
+    assert stop_pastes(launcher) == [messages.REMINDER_APPROVAL]
+    draft.unlink()
+    launcher.tmux.show("working")
+    run_steps(launcher, 2)
+    instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "waiting")
+    launcher.tmux.show("ready")
+    run_steps(launcher, 2)
+    assert launcher.state == "waiting_human"
+    found = checklists.find(project.trello.card(card["id"]), checklists.USER_COMMANDS, "Revised plan accepted")
+    fake.user_tick_check_item(card["id"], found.id)
+    tick = messages.APPROVAL_TICKED.format(item="Revised plan accepted")
+    for _ in range(30):
+        run_steps(launcher, 1)
+        if tick in launcher.tmux.pastes[-1]:
+            break
+    assert launcher.state == "working" and tick in launcher.tmux.pastes[-1]
+    run_steps(launcher, 2)
+    launcher.tmux.show("ready")
+    advance(launcher, 61)
+    assert len(stop_pastes(launcher)) == 2
+
+
+def test_agent_stops_9_full_test_run_result_rearms_the_reminder(project, fake, launchers):
+    """F§8-9: reminded, waits for a full test run, gets its result, stops again: a new reminder."""
+    launcher = launchers()
+    working(project, fake, launcher)
+    takes_messages(launcher)
+    launcher.tmux.show("ready")
+    advance(launcher, 61)
+    assert len(stop_pastes(launcher)) == 1
+    launcher.tmux.show("working")
+    run_steps(launcher, 2)
+    directory = ticket(project, launcher, wait=10 ** 6)
+    instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "waitingtests")
+    launcher.tmux.show("ready")
+    run_steps(launcher, 3)
+    assert launcher.state == "waiting_tests"
+    pastes = len(launcher.tmux.pastes)
+    finish_run(directory)
+    for _ in range(30):
+        run_steps(launcher, 1)
+        if len(launcher.tmux.pastes) > pastes:
+            break
+    assert launcher.state == "working" and len(launcher.tmux.pastes) > pastes
+    assert directory.name in launcher.tmux.pastes[-1]
+    run_steps(launcher, 2)
+    launcher.tmux.show("ready")
+    advance(launcher, 61)
+    assert len(stop_pastes(launcher)) == 2
 
 
 def test_agent_stops_10_background_process(project, fake, launchers):
@@ -1983,6 +2044,60 @@ def test_work_during_a_board_outage_ends_the_stop(project, fake, launchers, monk
     monkeypatch.setattr(launcher, "board_ready", lambda cls: False)
     launcher.tmux.show("working")
     run_steps(launcher, 1)
+    assert launcher.load().stopped is None and launcher.stopped_mono is None
+
+
+def test_stop_beginning_in_a_board_outage_is_shown_and_timed_from_its_return(project, fake, launchers, monkeypatch,
+                                                                              virtual_wall):
+    """T§3.4: a stop that begins in an outage is shown with its own time; reminder and `Error` wait for the board."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    ten_minutes(launcher)
+    board_ready = launcher.board_ready
+    monkeypatch.setattr(launcher, "board_ready", lambda cls: False)
+    launcher.tmux.show("ready")
+    began = launcher_mod._wall()
+    run_steps(launcher, 1)
+    advance(launcher, 45)
+    assert launcher.load().stopped is None
+    advance(launcher, 20)
+    first = launcher.load().stopped
+    assert first and first["reminded_at"] is None
+    since = datetime.fromisoformat(first["since"].replace("Z", "+00:00")).timestamp()
+    assert abs(since - began) <= 3
+    advance(launcher, 1200)
+    assert launcher.load().stopped == first
+    assert not stop_pastes(launcher) and "Error" not in label_names(fake, card["id"])
+    monkeypatch.setattr(launcher, "board_ready", board_ready)
+    run_steps(launcher, 3)
+    assert not stop_pastes(launcher) and "Error" not in label_names(fake, card["id"])
+    advance(launcher, 105)
+    assert not stop_pastes(launcher)
+    advance(launcher, 20)
+    assert len(stop_pastes(launcher)) == 1
+    reminded = launcher.load().stopped
+    assert reminded["since"] == first["since"] and reminded["reminded_at"]
+    advance(launcher, 570)
+    assert "Error" not in label_names(fake, card["id"])
+    advance(launcher, 40)
+    assert "Error" in label_names(fake, card["id"]) and len(stop_comments(fake, card)) == 1
+
+
+@pytest.mark.parametrize("why", ["signal", "write", "harness"])
+def test_no_stop_is_shown_in_a_board_outage_while_something_is_pending(project, fake, launchers, monkeypatch, why):
+    """T§3.4: a waiting signal, a queued write or an open harness episode keep an outage from showing a stop."""
+    launcher = launchers()
+    working(project, fake, launcher)
+    ten_minutes(launcher)
+    monkeypatch.setattr(launcher, "board_ready", lambda cls: False)
+    if why == "signal":
+        instancestate.write_signal(project.paths, launcher.instance, launcher.task["id"], "waiting")
+    elif why == "write":
+        launcher.writes.append(launcher_mod.Write("prompt", "Go on."))
+    else:
+        launcher.harness_episode = {"op": "x", "excerpt": "", "seen_at": 0.0, "ready_since": None}
+    launcher.tmux.show("ready")
+    advance(launcher, 120)
     assert launcher.load().stopped is None and launcher.stopped_mono is None
 
 

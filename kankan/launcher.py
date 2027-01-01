@@ -1032,8 +1032,7 @@ class Launcher:
         reporting an actual screen block before the delivery failure (devin-delivery T§4)."""
         if self.state in ("working", "suspending"):
             self.track_terminal_input()
-            if cls.state != "ready":  # `kankan status` needs no board
-                self.went_on(cls)
+            self.outage_stop(self.delivery_screen(cls))
         stopping = self.stop_requested()
         if stopping and (self.agy.hold or (self.state == "limited" and agy_quota_resume.holds(self))) \
                 and not self.completion_pending():
@@ -1053,6 +1052,20 @@ class Launcher:
                 and not self.completion_pending():
             return self.stop_blocked("delivery", release=False)
         return False
+
+    def outage_stop(self, cls: Classification) -> None:
+        """Follow the agent's stop while the board is unreachable, since `kankan status` needs no board: only its time
+        is kept and shown. The wait for the reminder or `Error` starts once the board answers, so that an agent that
+        forgot to wait is put back to waiting first (agent-stops T§3.4)."""
+        if cls.state != "ready":
+            self.went_on(cls)
+        elif self.take_signal_peek():
+            self.clear_stopped()
+        elif self.task and self.harness_episode is None and not self.unstarted() and not self.writes \
+                and self.reconcile is None and self.qa_resume_record is None:
+            now = clock.monotonic()
+            self.begin_stop(now)
+            self.publish_stop_if_due(now)
 
     def delivery_screen(self, cls: Classification) -> Classification:
         if self.harness == "devin" and cls.state in ("unknown", "ready", "working"):
@@ -2269,6 +2282,17 @@ class Launcher:
         self.inactivity_reported = False
         self.clear_stopped()
 
+    def begin_stop(self, now: float) -> None:
+        """Keep the time of the first ready screen of a stop."""
+        if self.stopped_mono is None:
+            self.stopped_mono = self.ready_since if self.ready_since is not None else now
+            self.stopped_wall = _wall()
+
+    def publish_stop_if_due(self, now: float) -> None:
+        if not self.stopped_published and self.stopped_mono is not None \
+                and now - self.stopped_mono >= STOPPED_STATUS_SECONDS:
+            self.publish_stopped()
+
     def publish_stopped(self) -> None:
         """Save the stop, and its reminder if any, for `kankan status`."""
         if self.stopped_wall is None:
@@ -2353,15 +2377,12 @@ class Launcher:
         if cls.state != "ready":
             self.went_on(cls)
             return
-        now, wall = clock.monotonic(), _wall()
-        if self.stopped_mono is None:
-            self.stopped_mono = self.ready_since if self.ready_since is not None else now
-            self.stopped_wall = wall
+        now = clock.monotonic()
+        self.begin_stop(now)
         if self.ready_since is None:
             self.ready_since = now
         if self.inactivity_reported:
-            if not self.stopped_published and now - self.stopped_mono >= STOPPED_STATUS_SECONDS:
-                self.publish_stopped()
+            self.publish_stop_if_due(now)
             return
         cause = agentcmds._delivered_suspend_cause(self.load(), str(self.task["id"]))
         idle = self.setting("idle_ready_minutes") * 60
@@ -2372,8 +2393,7 @@ class Launcher:
                 and now - self.ready_since >= min(REMINDER_DELAY_SECONDS, idle) and not self.user_at_terminal():
             if self.send_reminder(cls, now) in ("sent", "abort"):
                 return
-        if not self.stopped_published and now - self.stopped_mono >= STOPPED_STATUS_SECONDS:
-            self.publish_stopped()
+        self.publish_stop_if_due(now)
         if now - self.ready_since < limit:
             return
         if self.task.get("kind") == "question":

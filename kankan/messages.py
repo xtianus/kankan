@@ -216,7 +216,7 @@ TUNE_DESCRIPTIONS = {
                          "members, so that Trello notifies them of every comment; without it, only the comments that "
                          "need the user mention someone."),
     "session_prefix": "Prefix of kankan's tmux session names: letters, digits or `_`, then `-`.",
-    "idle_ready_minutes": "Minutes an agent may show a ready screen without a signal before its card gets an Error label.",
+    "idle_ready_minutes": "Minutes a stopped agent may stay without a signal, counted from kankan's reminder if it got one, before its card gets an Error label; with 1, the reminder also comes after one minute instead of two.",
     "idle_exit_minutes": "Minutes an idle agent instance lives before it is asked to exit; empty: never.",
     "screen_blocked_minutes": "Minutes an unrecognized screen may last before the agent counts as blocked and its card is reported.",
     "ready_settle_seconds": "Seconds a ready screen must last without interruption before kankan's first write to an agent without a status channel.",

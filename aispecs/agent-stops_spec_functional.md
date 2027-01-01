@@ -50,7 +50,7 @@ A user who wants to take a card away from its agent puts `HOLD` on it, as today.
 
 An agent has **stopped** when its turn ended, its screen is ready for input, and it told kankan neither that it finished nor that it waits.
 
-Two minutes after an agent stopped, kankan writes one reminder in its terminal. The two minutes cannot be configured. When the user set the inactivity time (10 minutes by default) below two minutes, the reminder comes at the inactivity time.
+Two minutes after an agent stopped, kankan writes one reminder in its terminal. The two minutes cannot be configured. When the user set the inactivity time (10 minutes by default) below two minutes, the reminder comes at the inactivity time. For an agent that stopped while the board could not be reached, these times and those of [§4](#4-when-it-stops-again) count from when the board answers again.
 
 | The stopped agent | The reminder |
 |---|---|
@@ -122,7 +122,7 @@ An agent stopped for at least one minute is shown as `stopped` instead of `worki
     review-codex-2         alive       stopped      jl3nhqhZ cache warm until 20:37 (stopped since 2026-12-27 20:07, reminded at 2026-12-27 20:09)
 ```
 
-- The time is that of the first stop: an agent that ignores the reminder keeps it. It is shown until the agent works again or tells kankan something, also after the `Error`.
+- The time is that of the first stop: an agent that ignores the reminder keeps it. It is shown until the agent works again or tells kankan something, also after the `Error` and while the board cannot be reached.
 - It is shown for question cards and for an agent asked to give its card back too.
 - Shorter stops are not shown, since kankan resolves most of them by itself within a minute.
 - A stopped agent still counts as working when kankan looks for an agent for another card, and its card keeps the title prefix of a working one, as today.
@@ -130,7 +130,7 @@ An agent stopped for at least one minute is shown as `stopped` instead of `worki
 
 ## 6. What the agents are told
 
-- The general skill tells every agent, in every phase: unfinished work is never a reason to end the turn or to give the card back; a turn of work on a card ends only after the command that finishes the phase, asks the user, reports a problem or starts a wait succeeded (an agent that was already waiting and gets a resume prompt still runs no command, and one that kankan told to stop still stops); giving the card back is refused without a suspension; and what a reminder of kankan asks for.
+- The general skill tells every agent, in every phase: unfinished work is never a reason to end the turn or to give the card back; a turn of work on a card ends only after the command that finishes the phase, asks the user, reports a problem, hands over a file for approval or starts a wait succeeded (an agent that was already waiting and gets a resume prompt still runs no command, and one that kankan told to stop still stops); giving the card back is refused without a suspension; and what a reminder of kankan asks for.
 - The reviewer's skill adds that an incomplete review is never a reason to stop, to give the card back or to ask the user whether to go on: the reviewer makes the remaining passes in the same turn. The general rule covers it, but the incident happened between two passes, where the skill asks for a long repeated effort.
 
 ## 7. Decisions
