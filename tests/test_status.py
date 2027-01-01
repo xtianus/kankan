@@ -11,7 +11,7 @@ from kankan import globalcommands
 from kankan.config import atomic_write_json, save_config
 from kankan.refstore import instance_ref
 from kankan import cli as v2_cli
-from kankan import diag, dispatcher, dispatcherstate, ibranches, instances, instancestate, messages, tune, workflow
+from kankan import diag, dispatcher, dispatcherstate, ibranches, inspectorstate, instances, instancestate, messages, tune, workflow
 from tests.helpers import bind_project
 
 OPUS = "claude-opus55-medium"
@@ -448,7 +448,7 @@ def test_instance_limit_reason_in_both_status_formats(project, fake_trello, caps
     agent_type = "devin-swe21-medium"
     project.cfg.agents = {"phases": {"analysis": [{"type": agent_type, "max": 2}]}}
     save_config(project.paths, project.cfg)
-    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type, **kwargs: "ok")
     waiting = fake_trello.add_card(project.cfg.lists["analysis"], "Waiting for Devin")
     checklists.ensure_items(project.board, project.trello.card(waiting["id"]), "Workflow",
                             [("only use devin for analysis", True)])
@@ -480,6 +480,166 @@ def test_instance_limit_reason_in_both_status_formats(project, fake_trello, caps
         assert all(row["reason"] != reason for phase in data["phases"] for row in phase["waiting"])
     finally:
         for fd in fds:
+            os.close(fd)
+
+
+# ---------------------------------------------------------------------- why no Inspector starts (inspector-selection F§2)
+
+def test_status_explains_why_no_harness_can_inspect_and_then_shows_the_type(project, fake_trello, capsys, monkeypatch,
+                                                                           agent_path):
+    """inspector-selection F§3 tests 3–4: dispatch judges the saved settings and the active blockers; both status
+    formats show its wait, its changes, and the selected type once the inspection starts."""
+    from kankan import boardconfig, inspector, inspector_dispatch, inspector_run, labels
+    from kankan.boardreader import LIVE
+    from tests.agent_helpers import CLAUDE, CODEX, configure
+    from tests.helpers import MemoryState, enable_devin, write_settings
+
+    configure(project, monkeypatch)
+    enable_devin(agent_path)
+    write_settings(project.main_checkout, {"inspector_enabled": True})
+    disabled = {phase: {"value": {"claude": None}} for phase in boardconfig.PHASES}
+    atomic_write_json(project.paths.kankan_dir / "board-settings.json",
+                      boardconfig.SettingsState(settings=disabled).to_dict())
+    source = fake_trello.add_card(project.cfg.lists["impl"], "Failed")
+    labels.set_label(project, source["id"], project.cfg.labels["error"], "inactivity", MemoryState(),
+                     attribution=inspector.Attribution(detail="no signal", agent_type=CODEX, phase="impl",
+                                                       task_id="t1", screen="screen\n", screen_source="launcher"))
+    launched = []
+    monkeypatch.setattr(inspector_run, "launch", lambda project, occ_id, attempt_id: launched.append(occ_id))
+
+    def step():
+        inspector_dispatch.step(project, project.board.snapshot(LIVE), {})
+
+    def shown():
+        """The wait and the type of the one inspection, as the JSON form and the text form give them."""
+        code, output, error = run(capsys, ["status", "--json"])
+        assert code == 0, error
+        [entry] = json.loads(output)["data"]["inspector"]
+        code, output, error = run(capsys, ["status"])
+        assert code == 0, error
+        lines = output.splitlines()
+        line = lines[lines.index(messages.STATUS_INSPECTOR) + 1]
+        assert source["shortLink"] in line
+        return entry["wait"], entry["agent_type"], line
+
+    globalcommands.save(project.paths, {"codex": {"always": {"until": None, "name": None}}})
+    step()
+    wait, agent_type, line = shown()
+    assert agent_type is None and not launched
+    for reason in ("claude is disabled on Analysis Agents", "codex paused", "devin does not support inspections",
+                   "agy Inspector executable `agy` is not installed"):
+        assert reason in wait and reason in line, reason
+    assert "\n" not in wait
+
+    def limited(journal):
+        [occ] = journal.occurrences.values()
+        occ.blocks = {"codex": {"usage_limit": time.time() + 600}}
+    inspectorstate.update(project.paths, limited)
+    globalcommands.save(project.paths, {})
+    step()
+    wait, agent_type, line = shown()
+    blocked = "codex blocked during the last inspection run (usage limit)"
+    assert blocked in wait and blocked in line and "codex paused" not in wait and not launched
+
+    # Exercise actual setting-card attribution for cost and verification while Codex backs off.
+    unverified = "claude-sonnet5-medium"
+    settings = {**disabled,
+                "analysis": {"card_id": "analysis-settings", "value": {"claude": CLAUDE}},
+                "impl": {"value": {"claude": unverified}}}
+    atomic_write_json(project.paths.kankan_dir / "board-settings.json",
+                      boardconfig.SettingsState(settings=settings,
+                                                cards={"analysis-settings": {"costs": {"claude": CLAUDE}}}).to_dict())
+    with monkeypatch.context() as checks:
+        checks.setattr(boardsettings, "check_status",
+                       lambda project, agent_type, **kwargs: "needed" if agent_type.name == unverified else "ok")
+        step()
+    wait, agent_type, line = shown()
+    assert agent_type is None and not launched
+    for reason in (blocked, f"{CLAUDE} refused for its cost on Analysis Agents", f"{unverified} model not verified"):
+        assert reason in wait and reason in line, reason
+
+    atomic_write_json(project.paths.kankan_dir / "board-settings.json",
+                      boardconfig.SettingsState(settings=disabled).to_dict())
+
+    def clear_blocks(journal):
+        [occ] = journal.occurrences.values()
+        occ.blocks.clear()
+    inspectorstate.update(project.paths, clear_blocks)
+    step()
+    wait, agent_type, line = shown()
+    assert launched and wait is None and agent_type == CODEX
+    assert CODEX in line and "waiting" not in line
+
+
+@pytest.mark.parametrize("blocker", ["instance", "logout", "model check"])
+def test_inspector_status_reads_saved_harness_blockers(project, fake_trello, capsys, monkeypatch, agent_path, blocker):
+    """The real dispatch context exposes each saved blocker in both status formats."""
+    import os
+    from kankan import boardconfig, inspector, inspector_dispatch, inspector_run, labels, login
+    from kankan.boardreader import LIVE
+    from tests.agent_helpers import CODEX, configure
+    from tests.helpers import MemoryState, enable_devin, write_settings
+    from tests.test_dispatcher_cycle import idle_instance
+
+    configure(project, monkeypatch)
+    enable_devin(agent_path)
+    write_settings(project.main_checkout, {"inspector_enabled": True})
+    disabled = {phase: {"value": {"claude": None}} for phase in boardconfig.PHASES}
+    episodes = {}
+    if blocker == "model check":
+        episodes = {"codex": {"id": "codex-1", "contributors": [], "cause": "model check quota"}}
+    atomic_write_json(project.paths.kankan_dir / "board-settings.json",
+                      boardconfig.SettingsState(settings=disabled, limit_episodes=episodes).to_dict())
+    source = fake_trello.add_card(project.cfg.lists["impl"], "Failed")
+    labels.set_label(project, source["id"], project.cfg.labels["error"], "inactivity", MemoryState(),
+                     attribution=inspector.Attribution(detail="no signal", agent_type=CODEX, phase="impl",
+                                                       task_id="t1", screen="screen\n", screen_source="launcher"))
+    launched = []
+    monkeypatch.setattr(inspector_run, "launch", lambda project, occ_id, attempt_id: launched.append(occ_id))
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type, **kwargs: "ok")
+    fd = None
+    if blocker == "instance":
+        fd = idle_instance(project, "impl-codex-1", CODEX)
+
+        def stall(state):
+            state.state, state.launcher_state = "stalled", "limited"
+        instancestate.update_state(project.paths, "impl-codex-1", stall)
+        reason = "codex usage limit (impl-codex-1)"
+    elif blocker == "logout":
+        login.mark_out(project, "codex", "impl-codex-1")
+        reason = "codex logged out"
+    else:
+        reason = "Codex model check quota"
+
+    def inspector_line():
+        code, output, error = run(capsys, ["status"])
+        assert code == 0, error
+        lines = output.splitlines()
+        line = lines[lines.index(messages.STATUS_INSPECTOR) + 1]
+        assert source["shortLink"] in line
+        return line
+
+    try:
+        inspector_dispatch.step(project, project.board.snapshot(LIVE), {})
+        code, output, error = run(capsys, ["status", "--json"])
+        assert code == 0, error
+        [entry] = json.loads(output)["data"]["inspector"]
+        assert reason in entry["wait"] and entry["agent_type"] is None and not launched
+        assert reason in inspector_line()
+
+        if blocker == "instance":
+            def recover(state):
+                state.state, state.launcher_state = "idle", "idle"
+            instancestate.update_state(project.paths, "impl-codex-1", recover)
+            inspector_dispatch.step(project, project.board.snapshot(LIVE), {})
+            code, output, error = run(capsys, ["status", "--json"])
+            assert code == 0, error
+            [entry] = json.loads(output)["data"]["inspector"]
+            assert launched and entry["agent_type"] == CODEX and entry["wait"] is None
+            line = inspector_line()
+            assert CODEX in line and "waiting" not in line
+    finally:
+        if fd is not None:
             os.close(fd)
 
 
@@ -958,7 +1118,7 @@ def test_status_shows_what_keeps_a_ticked_card_waiting(project, fake_trello, mon
     """force-start F§5: not the busy agent, which the tick ignores, but what remains."""
     project.cfg.agents = {"phases": {"impl": [{"type": OPUS, "max": 1}]}}
     save_config(project.paths, project.cfg)
-    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type, **kwargs: "ok")
     used_up = usage.UsageView(0.0, {"claude": usage.Allowance(0.0, None, 50.0, None)}, frozenset())
     monkeypatch.setattr(usage, "view", lambda project: used_up)
     instances.create(project, "impl-claude-1", OPUS)
