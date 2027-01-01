@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Iterator, Mapping, MutableMapping, Optional, Sequence
 
 from kankan import auditlog, clock, faults, messages, tokenusage
+from kankan.adapters import program
 from kankan.config_io import atomic_write_json, file_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.tokenusage import Counts, Reading
@@ -224,21 +225,26 @@ def _change(paths: Paths, card: str, change: Callable[[Ledger], object], *, crea
 
 def _earlier_work(paths: Paths, card: str, own: Optional[str]) -> Optional[float]:
     """Now, when the audit log shows that an agent worked on the card before its ledger existed (T§3.4)."""
+    found = False
     try:
         with open(paths.kankan_dir / "log.jsonl", encoding="utf-8", errors="replace") as lines:
             for line in lines:
-                if card not in line or '"activated"' not in line:
+                if card not in line or ('"activated"' not in line and '"cost_reset"' not in line):
                     continue
                 try:
                     entry = json.loads(line)
                 except ValueError:
                     continue
-                if isinstance(entry, dict) and entry.get("event") == "activated" and entry.get("card") == card \
-                        and (own is None or entry.get("assignment") != own):
-                    return _now()
+                if not isinstance(entry, dict) or entry.get("card") != card:
+                    continue
+                event = entry.get("event")
+                if event == "cost_reset":
+                    found = False
+                elif event == "activated" and (own is None or entry.get("assignment") != own):
+                    found = True
     except FileNotFoundError:
         pass
-    return None
+    return _now() if found else None
 
 
 # ---------------------------------------------------------------------- holdings (T§3.3)
@@ -482,7 +488,7 @@ def _attempt_sessions(directory: Path, record: Mapping[str, Any], stores: Sequen
                                                  float(record["started_at"]))
             ids |= found
             readings.append(reading)
-    if not ids and record.get("harness") == "agy":
+    if not ids and program(str(record.get("harness"))) == "agy":
         for store in stores:
             reading = find_agy_attempt(directory, record, store)
             ids.update(session.id for session in reading.sessions)
@@ -541,7 +547,7 @@ def _read_conversation(conversation: Mapping[str, Any], session: Optional[str], 
     prompt_id = conversation.get("prompt_id")
     if not ids and prompt_id and store is not None:
         marker = messages.TEAMREVIEW_PROMPT_ID.format(folder=prompt_id)
-        if harness == "agy":
+        if program(harness) == "agy":
             found = tokenusage.agy_prompted(store, cwd, marker, since, _now())
             found.sessions = _owned(harness, found, since, None, set())
         else:  # Devin can stop before it leaves an export.
@@ -563,7 +569,7 @@ def count_conversation(paths: Paths, instance: str, task_id: str, conversation: 
     if conversation.get("card") is None:  # recorded by an earlier version
         return
     count, missing = _read_conversation(conversation, session, dropped=dropped)
-    if session is None and conversation["harness"] == "agy" and not count.unreadable and len(count.sessions) == 1:
+    if session is None and program(conversation["harness"]) == "agy" and not count.unreadable and len(count.sessions) == 1:
         conversation["session"] = count.sessions[0]
     if count.failed:
         conversation.setdefault("unread_since", _now())
@@ -633,18 +639,21 @@ def _read_round(ledger: Ledger, entry: Mapping[str, Any], until: float) -> _Roun
     named = {session for c in ledger["conversations"].values() for session in c["sessions"]}
     result = _RoundCount()
     models: dict[str, Counts] = {}
+    shared: dict[tuple[str, str], list[str]] = {}  # (program, store) -> its harnesses, which share the sessions
     for harness, store in entry["stores"].items():
-        reading = tokenusage.sessions(harness, Path(store), entry["cwd"], entry["at"], until, named)
-        own = _owned(harness, reading, entry["at"], end, named)
+        shared.setdefault((program(harness), store), []).append(harness)
+    for (main, store), harnesses in shared.items():  # agy-quota-groups T§7: a shared store is read once
+        reading = tokenusage.sessions(main, Path(store), entry["cwd"], entry["at"], until, named)
+        own = _owned(main, reading, entry["at"], end, named)
         count = _count([Reading(own, reading.unreadable)])
         result.requests += count.requests
         result.unreadable = result.unreadable or count.unreadable
         result.sessions += count.sessions
         for model, counts in count.usage.items():
             models.setdefault(model, Counts()).add(Counts.from_dict(counts))
-        if harness in (*tokenusage.SESSION_STORES, "agy"):  # Devin keeps its own
-            result.delete += [{"harness": harness, "store": store, "session": s.id} for s in own]
-        mates = [mate for mate in entry["teammates"] if mate["harness"] == harness]
+        if main in (*tokenusage.SESSION_STORES, "agy"):  # Devin keeps its own
+            result.delete += [{"harness": main, "store": store, "session": s.id} for s in own]
+        mates = [mate for mate in entry["teammates"] if mate["harness"] in harnesses]
         unmatched = sorted((s for s in own if s.parent is None), key=lambda s: s.created_at or 0.0)
         without = []
         for mate in mates:
@@ -709,7 +718,8 @@ def _read_lead(paths: Paths, ledger: Ledger, holding: Mapping[str, Any], until: 
     for task in _task_folders(paths, holding["instance"], holding["assignment"]):
         for directory, record in partners.attempts(paths, holding["instance"], task.name):
             ids, found = _attempt_sessions(directory, record,
-                                           stores if record.get("harness") == holding["harness"] else [])
+                                           stores if program(str(record.get("harness")))
+                                           == program(holding["harness"]) else [])
             named |= ids
             lookups += found
     readings = [tokenusage.sessions(holding["harness"], store, holding["worktree"], holding["started_at"], until, named)
@@ -1075,8 +1085,33 @@ def _settled_for(ledger: Ledger, at: float) -> bool:
         and all(r["state"] == "settled" for r in ledger["rounds"] if r["at"] <= at)
 
 
+def retire_publication(paths: Paths, card: str, *, clear: bool = False) -> None:
+    """Drop pending report output for a reset card, optionally clearing its ledger."""
+    def retire(ledger: Ledger) -> None:
+        for entry in ledger["finishes"]:
+            if entry["state"] in ("due", "attached"):
+                entry["state"] = "dropped"
+
+    try:
+        _change(paths, card, retire)
+    except KankanError as err:
+        if err.status != Status.NEEDS_RECONCILIATION:
+            raise
+        auditlog.append(paths, "cost_failed", operation="retire_publication", card=card, error=err.message)
+    with file_lock(folder(paths) / f"{card}.lock", timeout=LOCK_SECONDS, what="card cost lock"):
+        for intent in (folder(paths) / "finishes").glob(f"{card}-*.json"):
+            intent.unlink(missing_ok=True)
+        if clear:
+            _path(paths, card).unlink(missing_ok=True)
+            _pending_path(paths, card).unlink(missing_ok=True)
+            auditlog.append(paths, "cost_reset", card=card)
+
+
 def _report_card(project: Project, card: str) -> None:
+    from kankan import normalization_reset
     from kankan.refstore import card_ref
+    if normalization_reset.gated(project.refs, card):
+        return
     ledger = load(project.paths, card)
     for index, entry in enumerate(ledger["finishes"] if ledger is not None else []):
         if entry["state"] not in ("due", "attached"):

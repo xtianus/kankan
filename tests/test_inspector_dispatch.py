@@ -76,8 +76,8 @@ class Worker:
 
         def finish(journal):
             attempt = journal.occurrences[occ_id].attempt
-            attempt.status = status
-            attempt.blocked = "usage_limit" if status == "blocked" else None
+            attempt.status = "blocked" if status == "signed_out" else status
+            attempt.blocked = {"blocked": "usage_limit", "signed_out": "logout"}.get(status)
         inspectorstate.update(project.paths, finish)
 
     def poll(self, project, occ_id):
@@ -1095,3 +1095,69 @@ def test_the_inspector_ignores_the_reserve_of_its_harness(project, fake, candida
     worker.outcomes.append(("done", ACTIONABLE))
     step(project)
     assert worker.launched and only(project).attempt.agent_type == CODEX
+
+
+# ------------------------------------------------------------------------- two harnesses of one program (agy-quota-groups T§8)
+
+AGY = "agy-geminihelium-high"
+AGY3P = "agy3p-opus55-high"
+
+
+@pytest.fixture
+def both_agy(agent_path):
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+
+
+@pytest.mark.parametrize("failed", ["agy", "agy3p"])
+def test_the_program_of_the_failed_harness_is_excluded(project, candidates, worker, both_agy, failed):
+    candidates["analysis"] = [AGY, AGY3P, CODEX]
+    ctx = workflow.Context(project=project, snapshot=None, records={})
+    chosen, _ = inspector_dispatch.choose(project, ctx, failed, lambda t: True)
+    assert chosen.agent_type.name == CODEX
+    candidates["analysis"] = [AGY, AGY3P]
+    chosen, reason = inspector_dispatch.choose(project, ctx, failed, lambda t: True)
+    assert chosen is None and "than agy and agy3p" in reason
+
+
+@pytest.mark.parametrize("outcome, next_harness", [("signed_out", "codex"), ("blocked", "agy3p")])
+def test_a_sign_out_blocks_both_harnesses_and_a_usage_limit_only_its_own(project, fake, candidates, worker, both_agy,
+                                                                         outcome, next_harness):
+    candidates["analysis"] = [AGY, AGY3P, CODEX]
+    turn_on(project)
+    fail_card(project, fake, agent=None)  # no failed harness: agy comes first by name
+    worker.outcomes += [(outcome, None), ("running", None)]
+    step(project)
+    assert only(project).attempt.harness == "agy"
+    step(project)
+    occ = only(project)
+    assert occ.attempt.harness == next_harness and not occ.retried and len(worker.launched) == 2
+    assert occ.blocked_login == (outcome == "signed_out")
+
+
+def test_a_sign_out_waits_while_only_the_same_program_is_left(project, fake, candidates, worker, both_agy):
+    candidates["analysis"] = [AGY, AGY3P]
+    turn_on(project)
+    fail_card(project, fake, agent=None)
+    worker.outcomes += [("signed_out", None)]
+    step(project)
+    step(project)
+    step(project)
+    assert len(worker.launched) == 1 and only(project).wait == "agy logout"
+
+
+def test_the_wait_of_a_gemini_only_account_does_not_name_agy3p(project, candidates, worker, agent_path):
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path, catalog="tests/fixtures/models/agy-gemini-models.tsv")
+    candidates["analysis"] = [AGY]
+    ctx = workflow.Context(project=project, snapshot=None, records={})
+    chosen, reason = inspector_dispatch.choose(project, ctx, "agy", lambda t: True)
+    assert chosen is None and reason == "no available agent type in another harness than agy"
+
+
+def test_an_occurrence_saved_without_blocked_login_reads_as_false():
+    data = {"id": "o", "card_id": "c", "cause": "x", "at": "2027-01-01T00:00:00Z", "seq": 1,
+            "blocked_harness": "agy"}
+    assert inspectorstate.Occurrence.from_dict(data).blocked_login is False

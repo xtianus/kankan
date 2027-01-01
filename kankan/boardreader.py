@@ -30,6 +30,7 @@ MARKS = "board-marks.json"
 CAPABILITIES = "board-capabilities.json"  # the combined reads the board refused (board-reads T§7)
 NESTED_COMMENTS = "nested_comments"  # C1 with the card's comments
 BOARD_MEMBERSHIPS = "board_memberships"  # B3 with the memberships and the cards' members
+BOARD_PLUGIN_DATA = "board_plugin_data"  # B3 with pluginData=true (turbo-mode T§5.2)
 CACHE = "board-cache"
 REFETCH_LIMIT = 3  # a fetch overtaken by writes this many times in a row is returned as it is
 BOARD_PATCH_MAX = 0  # stale cards of a fresh board view: the whole board is read again (board-reads T§5.4)
@@ -252,6 +253,18 @@ class BoardReader:
             _write_cache_file(self.state_dir / MARKS, {"format": FORMAT, "board_id": self.board_id, "marks": marks})
 
     # ------------------------------------------------------------------ reads
+    def invalidate_reset(self, card_id: str) -> None:
+        """Invalidate the card, its thread, and the incremental board comment log after reset."""
+        if self.state_dir is None:
+            return
+        with file_lock(self.state_dir / STORE_LOCK, what="board cache store lock"):
+            now = time.time()
+            marks = self._marks()
+            for key in ("board", "log", "reset-log", f"card:{card_id}", f"thread:{card_id}"):
+                marks[key] = max(now, marks.get(key, now))
+            self.state_dir.mkdir(parents=True, exist_ok=True)
+            _write_cache_file(self.state_dir / MARKS, {"format": FORMAT, "board_id": self.board_id, "marks": marks})
+
     def _usable(self, read: Optional[Read], key: str, not_before: float, marks: Dict[str, float]) -> bool:
         return read is not None and read.sent_at >= not_before and read.sent_at > marks.get(key, float("-inf"))
 
@@ -383,15 +396,20 @@ class BoardReader:
 
     # ------------------------------------------------------------------ board view (operations T§6)
     def _fetch_board(self, members_only: bool = False) -> _Fetched:
-        """B3, with the memberships and the cards' members while the board allows it: the board unit, and the members
-        unit from the same request (board-reads T§5.2). With ``members_only`` a refusal by 400 is not read again
-        plainly: B6 answers instead, and the refusal is recorded once it did; an answer without the memberships is
-        followed by B6 as well; once the board refused, B6 alone is sent. All happen under the caller's board fetch
-        lock, so a process waiting for it finds the members."""
+        """B3, with the memberships and the cards' members while the board allows it, and ``pluginData=true`` while
+        the board allows it (board-reads T§5.2, turbo-mode T§5.2): the board unit, and the members unit from the same
+        request. With ``members_only`` a refusal of memberships by 400 is not read again plainly: B6 answers instead,
+        and the refusal is recorded once it did; an answer without the memberships is followed by B6 as well; once the
+        board refused memberships, B6 alone is sent. All happen under the caller's board fetch lock, so a process
+        waiting for it finds the members."""
         members = self._capable(BOARD_MEMBERSHIPS)
+        plugin_data = self._capable(BOARD_PLUGIN_DATA)
         if members_only and not members:  # refused meanwhile, by another process
             return _Fetched([("members", self.client.read_members(self._bound_board_id))])
-        read = self.client.read_board(self._bound_board_id, members=members, retry=not members_only)
+        read = self.client.read_board(self._bound_board_id, members=members, retry=not members_only,
+                                      plugin_data=plugin_data)
+        if read.plugin_data_refused:
+            self._refuse(BOARD_PLUGIN_DATA)
         if read.refused and read.payload is None:
             return _Fetched([("members", self.client.read_members(self._bound_board_id))], refuse=BOARD_MEMBERSHIPS)
         fetched = _Fetched([("board", read)])
@@ -556,6 +574,10 @@ class BoardReader:
         key = f"thread:{card_id}"
         read = self._read_units([key], fresh, "threads", lambda: _Fetched([(key, self.client.read_comments(card_id))]))
         return [decode_comment(raw) for raw in read[key].payload]
+
+    def live_comment_inventory(self, card_id: str) -> List[Comment]:
+        """Read the complete paginated action list for a reset cleanup."""
+        return self._m2_thread(card_id, LIVE)
 
     def thread(self, card_id: str, fresh: Freshness) -> List[Comment]:
         """Every comment of the card, oldest first by date: from the thread unit, otherwise read with the card (C1
@@ -733,6 +755,10 @@ class BoardReader:
         live, never stored, and unrelated to the comment log's unit and cursor."""
         return self.client.read_board_activity(self._bound_board_id, since, limit)
 
+    def board_user_activity(self, since: Optional[str], limit: int = 1000) -> ActivityRead:
+        """All actions of the board after ``since``, newest first (turbo-mode T§5.1): read live, never stored."""
+        return self.client.read_board_user_activity(self._bound_board_id, since, limit)
+
     def list_move_actions(self, card_id: str, limit: int = 50) -> List[Action]:
         """The card's moves between lists, newest first (operations technical §5.1): read live, never stored."""
         return self.client.list_move_actions(card_id, limit)
@@ -770,6 +796,8 @@ class BoardReader:
         (400/404) marks the log unsupported."""
         sent_at = time.time()
         stored = self._load("log")
+        if stored is not None and stored.sent_at <= self._marks().get("reset-log", 0):
+            stored = None
         log = stored.payload if stored is not None and isinstance(stored.payload, dict) else None
         if log is not None and log.get("unsupported") and sent_at - log.get("checked_at", 0) < LOG_KEEP:
             return Read(log, sent_at)  # M7 refused: probed again once a day

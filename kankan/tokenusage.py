@@ -16,6 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Collection, Iterator, Mapping, Optional, Sequence
 
+from kankan.adapters import program
+
 SESSION_STORES = {"claude": ("CLAUDE_CONFIG_DIR", ".claude"), "codex": ("CODEX_HOME", ".codex")}
 KINDS = ("input", "cache_write", "cache_read", "output")
 UNKNOWN_MODEL = "unknown"
@@ -106,7 +108,7 @@ def resolve_store(harness: str, env: Mapping[str, str], worktree: str) -> Option
 
 def store(harness: str, env: Mapping[str, str], worktree: str) -> Optional[Path]:
     """Where ``harness``, run in ``worktree`` with ``env``, keeps its records."""
-    if harness == "agy":
+    if program(harness) == "agy":
         return (Path(worktree) / Path(env.get("HOME") or Path.home()) / ".gemini" / "antigravity-cli").resolve()
     if harness != "devin":
         return resolve_store(harness, env, worktree)
@@ -120,8 +122,8 @@ def _read(harness: str, folder: Path, cwd: str, ids: Optional[frozenset[str]], s
     reading = Reading()
     if harness == "claude":  # the only one whose requests are told apart across files
         _claude(reading, folder, cwd, ids, since, until, leave_out)
-    elif harness in ("codex", "devin", "agy"):
-        ({"codex": _codex, "devin": _devin, "agy": _agy}[harness])(reading, folder, cwd, ids, since, until)
+    elif program(harness) in ("codex", "devin", "agy"):
+        ({"codex": _codex, "devin": _devin, "agy": _agy}[program(harness)])(reading, folder, cwd, ids, since, until)
         reading.sessions = [s for s in reading.sessions if s.id not in leave_out]
     if ids is None:  # a session of the folder's next card must not be taken for one of this window
         reading.sessions = [s for s in reading.sessions if s.created_at is None or s.created_at < until]
@@ -630,7 +632,7 @@ def _agy_message(value: int | bytes) -> dict[int, list[int | bytes]]:
     return _pb_fields(value)
 
 
-_AGY_MODEL_ID = re.compile(rb"(?:gemini|claude|gpt|orchestrator)[a-zA-Z0-9._-]{0,80}")
+_AGY_MODEL_ID = re.compile(rb"(?:gemini|gemma|claude|gpt|orchestrator)[a-zA-Z0-9._-]{0,80}")
 
 
 def _agy_model(fields: dict[int, list[int | bytes]], usage: dict[int, list[int | bytes]]) -> Optional[str]:

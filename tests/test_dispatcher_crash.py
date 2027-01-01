@@ -387,6 +387,16 @@ def test_dependency_reads_happen_outside_the_project_lock(project, fake, monkeyp
             finally:
                 reading.pop("card", None)
         monkeypatch.setattr(unheld.Unheld, method, bound)
+    from kankan import fastpoll_titles
+    real_mutate = fastpoll_titles.mutate_workflow_title
+
+    def mutate(project, card_id, *args, **kwargs):
+        reading["card"] = card_id
+        try:
+            return real_mutate(project, card_id, *args, **kwargs)
+        finally:
+            reading.pop("card", None)
+    monkeypatch.setattr(fastpoll_titles, "mutate_workflow_title", mutate)
     report = dispatcher.cycle(project, dispatcher.occupy_lease(project), start=Starts())
     assert impl["id"] in {a.card for a in report.assignments}
     assert under_lock == []
@@ -530,10 +540,16 @@ def test_a_card_on_hold_frees_its_files_until_hold_is_removed(project, fake, whe
     fake.user_label(a["id"], hold)
     report = dispatcher.cycle(project, dispatcher.occupy_lease(project), start=Starts())
     assert [assignment.card for assignment in report.assignments] == [b["id"]]
-    if where != "normalization":  # not a phase list: the dispatcher gives no reason there
-        assert report.reasons[a["id"]] == "hold"
     after = record_of(project, a["id"])
-    assert (after.branch, after.plan, after.claim_order) == (before["branch"], before["plan"], 1)
+    if where == "normalization":
+        from kankan import normalization_reset
+        assert after is None
+        reset = normalization_reset.read(project.refs, a["id"])
+        assert reset is not None and reset[0].operation is not None
+        assert reset[0].operation.stage == "setting_up"
+    else:
+        assert report.reasons[a["id"]] == "hold"
+        assert (after.branch, after.plan, after.claim_order) == (before["branch"], before["plan"], 1)
 
 
 def test_a_suspending_card_on_hold_blocks_no_other(project, fake):

@@ -34,6 +34,7 @@ from typing import Any, Callable, Iterable, Mapping, Optional, Sequence
 
 from kankan import fastpoll_titles
 from kankan import build, gitutil
+from kankan import turbo
 from kankan.boardreader import LIVE, max_age
 from kankan.config import project_lock, read_json
 from kankan.errors import KankanError, Status
@@ -320,6 +321,9 @@ def context(name: str, *, project: Optional[Project] = None, key: Optional[str] 
     phase, harness, _ = instances.parse_name(instance)
     lease = Lease(instance=instance, phase=phase, harness=harness, type=str(ref.meta.get("type") or task.get("type")),
                   session=session, ref_oid=ref.oid, fd=-1)
+    from kankan import normalization_reset
+    if normalization_reset.gated(project.refs, str(task["card"])):
+        raise _not_owner(task)
     value, record = _read_record(project, str(task["card"]))
     if value is not None and record is not None and _bound(record, instance, session, task):
         return _partners_checked(name, AgentContext(project, instance, session, lease, task, value, record))
@@ -372,6 +376,10 @@ def _remember(ctx: AgentContext, key: str, value: RefValue) -> None:
 def _still_bound(ctx: AgentContext) -> tuple[RefValue, Record]:
     """Under the project lock: the card's record as it is now, still the binding's (``not_owner`` otherwise). A rerun
     gets the record its first run started from."""
+    from kankan import normalization_reset
+    if normalization_reset.gated(ctx.project.refs, ctx.card_id):
+        raise _not_owner(ctx.task)
+    instances.verify_owner(ctx.project, ctx.instance, ctx.session)
     if ctx.rerun:
         return ctx.value, ctx.record
     value, record = _read_record(ctx.project, ctx.card_id)
@@ -741,7 +749,7 @@ def _file_entry(file: Committed, attachment: Attachment) -> dict[str, Any]:
 def _dependencies(ctx: AgentContext) -> Optional[unheld.Dependencies]:
     """The card's dependencies, outside the project lock (workflow T§3.4)."""
     project = ctx.project
-    snap = project.board.snapshot(max_age(project.settings.get("poll_seconds")))
+    snap = project.board.snapshot(max_age(turbo.poll_interval(project, "poll_seconds")))
     card = project.board.card(ctx.card_id, LIVE)
     return unheld.dependencies(project, snap, card) if card is not None else None
 
@@ -1232,7 +1240,7 @@ def _block_comment(text: str) -> bool:
         and f"`{MARKER_PREFIX}block-" in text
 
 
-def thread(project: Project, comments: Iterable[Comment]) -> list[dict[str, Any]]:
+def thread(project: Project, comments: Iterable[Comment], *, historical_before: str = "") -> list[dict[str, Any]]:
     """The ``comments`` of the task, oldest first: ``role`` ``user`` for board members, ``kankan`` for kankan's
     comments (``agent`` for its answers and handoff summaries), people outside the board left out; ``block`` marks a
     block announcement, ``answers_block`` a later board member's comment, naming the newest block before it."""
@@ -1249,7 +1257,9 @@ def thread(project: Project, comments: Iterable[Comment]) -> list[dict[str, Any]
             continue
         entry: dict[str, Any] = {"id": comment.id, "author": comment.username, "date": comment.date,
                                  "text": comment.text, "role": role, "block": False, "answers_block": None}
-        if role == "kankan" and _block_comment(comment.text):
+        if comment.date <= historical_before:
+            entry["historical"] = True
+        elif role == "kankan" and _block_comment(comment.text):
             entry["block"] = True
             last_block = comment.id
         elif role == "user":
@@ -1258,11 +1268,12 @@ def thread(project: Project, comments: Iterable[Comment]) -> list[dict[str, Any]
     return result
 
 
-def _reviews(project: Project, card: Card, inputs: list[dict[str, Any]], comments: list[dict[str, Any]]
-             ) -> list[dict[str, Any]]:
+def _reviews(project: Project, card: Card, inputs: list[dict[str, Any]], comments: list[dict[str, Any]],
+             historical_before: str = "") -> list[dict[str, Any]]:
     """The review reports kankan attached (``review_<n>.md``), oldest first, with the type of their header line."""
     me = notify.kankan_member_id(project)
-    mine = {att.id for att in card.attachment_items if att.is_upload and att.member_id == me}
+    mine = {att.id for att in card.attachment_items if att.is_upload and att.member_id == me
+            and (not historical_before or (att.date or "") > historical_before)}
     found = []
     for entry in inputs:
         matched = activation.REVIEW_NAME.fullmatch(str(entry.get("name") or ""))
@@ -1389,7 +1400,10 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
             problems = None
         else:
             instructions, problems = None, cardsections.problems_text(parsed.problems)
-    comments = thread(project, comments_raw)
+    from kankan import normalization_reset
+    boundary = normalization_reset.historical_boundary(project.refs, card.id)
+    comments = thread(project, comments_raw, historical_before=boundary)
+    active_comments = [comment for comment in comments if not comment.get("historical")]
     inputs = attachments.for_task(project, card, still_held or (lambda: attachments.Hold.HELD)) if downloads \
         else attachments.cached_entries(project, card)
     ilabel = record.integration_branch if record.integration_branch and record.integration_branch != \
@@ -1407,10 +1421,10 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
         "files": [{"artifact": artifact, "path": file.get("path"), "commit": file.get("commit"),
                    "approved": bool(progress.approved.get(artifact))}
                   for artifact, file in progress.files.items()],
-        "reviews": _reviews(project, card, inputs, comments),
+        "reviews": _reviews(project, card, inputs, active_comments, boundary),
         "review_cycle": record.review_cycle, "test_failures": record.test_failures,
         "implementer_type": _implementer_type(project, card, record),
-        "handoff": _handoff(comments_raw, record),
+        "handoff": _handoff([comment for comment in comments_raw if comment.date > boundary], record),
         "merge_request": ({"source": record.merge_request.get("source"), "commit": record.merge_request.get("commit")}
                           if record.kind == "merge_request" and record.merge_request else None),
         "branch": branch, "worktree": str(worktree), "integration_branch": integration_branch,

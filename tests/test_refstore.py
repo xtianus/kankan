@@ -255,3 +255,30 @@ def test_integration_op_creates_branch_and_refuses_moved_branch(git_repo):
     # v1's Main still updates the store's integration branch
     assert RefStore(git_repo, "cms-rework").transaction([Main(third, second)]) is True
     assert git(git_repo, "rev-parse", "refs/heads/cms-rework") == third
+
+
+def test_normalization_lifecycle_cas_and_validation(git_repo):
+    from kankan.normalization_reset import Lifecycle, Operation, read, started_op, write_op
+
+    store = RefStore(git_repo, "main", schema=2)
+    board = "b" * 24
+    assert store.transaction([started_op(store, CARD, board, "abcdefgh")])
+    lifecycle, old = read(store, CARD)
+    assert lifecycle.started
+    offered = Lifecycle(CARD, board, "abcdefgh", True, Operation("stay", "operation", "setting_up", {}))
+    first = write_op(store, offered, old)
+    stale = write_op(store, offered, old)
+    assert store.transaction([first])
+    assert not store.transaction([stale])
+    assert read(store, CARD)[0] == offered
+
+    malformed = offered.to_blob()
+    malformed["operation"]["stage"] = "unknown"
+    from kankan.refstore import normalization_ref
+
+    ref = normalization_ref(CARD)
+    current = store.read(ref)
+    assert store.update(ref, store.write_blob(malformed), current.oid)
+    with pytest.raises(KankanError) as error:
+        read(store, CARD)
+    assert error.value.status == Status.NEEDS_RECONCILIATION

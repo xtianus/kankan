@@ -554,3 +554,35 @@ def test_agy_malformed_protobuf_is_unreadable(tmp_path):
         db.execute("create table steps (idx integer, step_type integer, metadata blob)")
         db.execute("insert into steps values (0, 15, ?)", (b"\x0a\x7f",))
     assert tokenusage.sessions("agy", tmp_path, str(tmp_path), 0, 2000000000).unreadable
+
+
+def test_agy3p_reads_the_store_of_agy(tmp_path):
+    """agy-quota-groups T§7: the harnesses of one program keep one store, read in the same way."""
+    import json
+    import sqlite3
+    from kankan import tokenusage
+
+    home = tmp_path / "home"
+    env = {"HOME": str(home)}
+    folder = tokenusage.store("agy3p", env, str(tmp_path))
+    assert folder == tokenusage.store("agy", env, str(tmp_path))
+    (folder / "conversations").mkdir(parents=True)
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    with sqlite3.connect(folder / "conversation_summaries.db") as db:
+        db.execute("create table conversation_summaries (conversation_id text, workspace_uris text, last_modified_time int)")
+        db.execute("insert into conversation_summaries values (?, ?, ?)", ("abc", json.dumps([workspace.as_uri()]), 101))
+    with sqlite3.connect(folder / "conversations" / "abc.db") as db:
+        db.execute("create table steps (idx integer, step_type integer, metadata blob)")
+        db.execute("insert into steps values (0, 15, ?)",
+                   (_agy_field(1, _agy_field(1, 101)) + _agy_field(9, _agy_field(2, 20)),))
+    for reading in (tokenusage.sessions("agy3p", folder, str(workspace), 100.0, 102.0),
+                    tokenusage.by_id("agy3p", folder, str(workspace), ["abc"], 100.0, 102.0)):
+        assert not reading.unreadable and [(s.id, s.requests) for s in reading.sessions] == [("abc", 1)]
+
+
+@pytest.mark.parametrize("model", ["gemini-helium-low", "gemma-4-high", "claude-opus-5-5-high", "gpt-oss-120b"])
+def test_agy_recognizes_the_model_ids_of_both_quotas(model):
+    from kankan import tokenusage
+
+    assert tokenusage._agy_model({35: [model.encode()]}, {}) == model

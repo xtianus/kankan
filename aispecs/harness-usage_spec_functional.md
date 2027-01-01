@@ -20,7 +20,10 @@ Each harness reports two **windows**. For each one, it says what percentage is u
 | Claude Code | 5 hours | week |
 | Codex | 5 hours | week |
 | Devin | day | week |
+| Antigravity, Gemini models (`agy`) | 5 hours (when reported) | week |
+| Antigravity, Claude and GPT models (`agy3p`) | 5 hours (when reported) | week |
 
+- Antigravity has a quota for each of its two harnesses, reported by one reading ([agy-quota-groups F§4](agy-quota-groups_spec_functional.md#4-allowance-reserve-and-pauses)).
 - Devin has no 5-hour window. Its daily window is used wherever this specification says "short window".
 - The percentages are the ones the harness reports. Devin's free models can be used also when nothing is left, so the allowance does not limit them ([§4](#4-which-type-takes-a-card)).
 - A window that a harness does not report, while it reports the other one, does not limit it: it counts as 100% left, with no known reset.

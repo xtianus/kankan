@@ -895,3 +895,23 @@ def test_the_next_task_cuts_the_tail_of_the_one_before(project, fake):
         assert cut["until"] <= holdings(project, second["id"])[0]["started_at"]
     finally:
         release(project, launcher)
+
+
+def test_an_agy_agent_holding_a_moved_type_restarts_with_its_model(project, fake, leases, agent_path):
+    """agy-quota-groups F§8 test 9: `agy` no longer offers the Claude type, and its agent still ends the card."""
+    from dataclasses import replace
+    from kankan import boardsettings
+    from kankan.errors import KankanError
+    from kankan.model_catalog import parse_type
+    from tests.helpers import enable_agy
+    enable_agy(agent_path)
+    lease = leases("impl-agy-1", "agy-geminihelium-high")
+    activate_with(project, fake, lease, "agy-geminihelium-high")
+
+    def before_the_split(state):
+        state.task["model"] = "claude-opus-5-5-high"
+    instancestate.update_state(project.paths, lease.instance, before_the_split)
+    old = replace(lease, type="agy-opus55-high")
+    with pytest.raises(KankanError):
+        parse_type(old.type, boardsettings.adapters_for(project))
+    assert model_of(launcher_holding(project, old).agent_command()) == "claude-opus-5-5-high"

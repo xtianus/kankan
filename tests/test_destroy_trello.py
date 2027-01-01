@@ -3,10 +3,11 @@
 
 import pytest
 
-from kankan import messages
+from kankan import destroy, messages
 from kankan.config import REGISTRY_END, REGISTRY_START, registry_state, remove_registry_block, write_registry_block
 from kankan.errors import KankanError, Status
 from kankan.trello import TrelloClient
+from tests.destroy_helpers import Script, board_phrase, full_project, run  # noqa: F401
 from tests.fakes.fake_trello import KEY, TOKEN
 
 
@@ -130,3 +131,23 @@ def test_delete_card_error_omits_response_text(fake_trello, board):
     assert err.value.status == Status.TRELLO_ERROR
     assert "SecretBoardName" not in err.value.message and "trello.com/b" not in err.value.message
     assert "409" in err.value.message
+
+
+def test_429_during_destroy_writes_no_turbo_state_global_commands_or_comment(full_project, virtual_time):
+    """turbo-mode F§5, T§4.2: a rate limit during `kankan destroy` never writes `turbo.json`, recreates
+    `Global Commands` or posts a comment on the board being destroyed."""
+    full = full_project
+    global_commands = next(card for card in full.fake.state["cards"].values()
+                           if card["name"] == "Global Commands" and not card["closed"])
+    full.fake.user_delete(global_commands["id"])
+    ctx = destroy.Ctx.open(full.repo)
+    assert ctx.trello is not None and ctx.trello.on_rate_limit is None
+    comments_before = dict(full.fake.state["comments"])
+    full.fake.inject("DELETE", r"^/1/cards/", "429", times=10)
+    with pytest.raises(KankanError) as caught:
+        run(full.repo, Script(board_phrase()))
+    assert caught.value.status == Status.NEEDS_ACTION
+    assert not (full.paths.kankan_dir / "turbo.json").exists()
+    assert not [card for card in full.fake.state["cards"].values()
+                if card["name"] == "Global Commands" and not card["closed"]]
+    assert full.fake.state["comments"] == comments_before

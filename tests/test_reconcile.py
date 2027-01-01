@@ -562,3 +562,73 @@ def test_reconcile_reports_and_removes_leftover_prefixes_in_done_and_blocked(pro
     assert (cards[done["id"]]["idList"], cards[blocked["id"]]["idList"]) == (lists["done"], lists["blocked"])
     assert not any(fake_trello.card_comments(c["id"]) for c in (done, blocked, both))
     assert not kinds(diag.reconcile(project, fix=True), "stale_prefix_removed")
+
+
+def test_reconcile_ignores_waiting_prefix_in_phase_lists(project, fake_trello):
+    """waiting-prefix F§4, F§6 test 14, T§5: `🚦 ` in `Analysis` (with or without a local record, and while kankan is
+    stopped) is reported as neither `stale_prefix` nor `stranded_card`, and `--fix` leaves it alone."""
+    lists = project.cfg.lists
+    without_record = fake_trello.add_card(lists["analysis"], "\U0001F6A6 A")
+    with_record = fake_trello.add_card(lists["analysis"], "\U0001F6A6 B")
+    record(project, with_record, stage="analysis")
+    stop_recorded(project)
+    issues = diag.reconcile(project)
+    for card in (without_record, with_record):
+        assert card["id"] not in kinds(issues, "stale_prefix")
+        assert card["id"] not in kinds(issues, "stranded_card")
+    fixed = diag.reconcile(project, fix=True)
+    for card in (without_record, with_record):
+        assert card["id"] not in kinds(fixed, "stale_prefix_removed")
+        assert card["id"] not in kinds(fixed, "stranded_card_moved")
+        assert not fake_trello.card_comments(card["id"])
+    assert fake_trello.state["cards"][without_record["id"]]["idList"] == lists["analysis"]
+    assert fake_trello.state["cards"][with_record["id"]]["idList"] == lists["analysis"]
+    assert fake_trello.state["cards"][without_record["id"]]["name"] == "\U0001F6A6 A"
+    assert fake_trello.state["cards"][with_record["id"]]["name"] == "\U0001F6A6 B"
+
+
+def test_reconcile_ignores_waiting_prefix_in_normalization(git_repo, fake_trello, monkeypatch):
+    """waiting-prefix F§4, T§5: `🚦 ` in `Normalization` is reported as neither `stale_prefix` nor `stranded_card`,
+    and `--fix` leaves its list and title unchanged with no comments."""
+    project = bind_project(git_repo, fake_trello, monkeypatch, normalization=True)
+    monkeypatch.chdir(git_repo)
+    norm_list = project.cfg.lists["normalization"]
+    norm_card = fake_trello.add_card(norm_list, "\U0001F6A6 N")
+    issues = diag.reconcile(project)
+    assert norm_card["id"] not in kinds(issues, "stale_prefix")
+    assert norm_card["id"] not in kinds(issues, "stranded_card")
+    fixed = diag.reconcile(project, fix=True)
+    assert norm_card["id"] not in kinds(fixed, "stale_prefix_removed")
+    assert norm_card["id"] not in kinds(fixed, "stranded_card_moved")
+    assert not fake_trello.card_comments(norm_card["id"])
+    assert fake_trello.state["cards"][norm_card["id"]]["idList"] == norm_list
+    assert fake_trello.state["cards"][norm_card["id"]]["name"] == "\U0001F6A6 N"
+
+
+def test_reconcile_reports_and_removes_waiting_prefix_in_blocked_and_done(project, fake_trello):
+    """waiting-prefix F§4, F§6 tests 13 and 15, T§5: leftover `🚦 ` (alone or stacked with `✅ ` or an instance
+    prefix) in `Blocked` and `Done` is reported as `stale_prefix` and repaired by `--fix` while keeping `✅ `; user
+    lists and the `kankan` list are untouched."""
+    lists = project.cfg.lists
+    blocked = fake_trello.add_card(lists["blocked"], "\U0001F6A6 A")
+    done = fake_trello.add_card(lists["done"], "\U0001F6A6 B")
+    norm_wait = fake_trello.add_card(lists["done"], "\u2705 \U0001F6A6 E")
+    wait_norm = fake_trello.add_card(lists["done"], "\U0001F6A6 \u2705 F")
+    work_wait = fake_trello.add_card(lists["done"], "\U0001F477 \U0001F6A6 G")
+    mine = fake_trello.add_list(project.cfg.board_id, "Mine")
+    user_card = fake_trello.add_card(mine["id"], "\U0001F6A6 D")
+    kankan_card = fake_trello.add_card(lists["kankan"], "\U0001F6A6 D")
+    repaired = (blocked, done, norm_wait, wait_norm, work_wait)
+    stale = {c["id"] for c in repaired}
+    assert kinds(diag.reconcile(project), "stale_prefix") == stale
+    fixed = diag.reconcile(project, fix=True)
+    assert kinds(fixed, "stale_prefix_removed") == stale
+    cards = fake_trello.state["cards"]
+    assert [cards[c["id"]]["name"] for c in (*repaired, user_card, kankan_card)] == \
+        ["A", "B", "\u2705 E", "\u2705 F", "G", "\U0001F6A6 D", "\U0001F6A6 D"]
+    assert cards[blocked["id"]]["idList"] == lists["blocked"]
+    assert all(cards[c["id"]]["idList"] == lists["done"] for c in (done, norm_wait, wait_norm, work_wait))
+    assert cards[user_card["id"]]["idList"] == mine["id"]
+    assert cards[kankan_card["id"]]["idList"] == lists["kankan"]
+    assert not any(fake_trello.card_comments(c["id"]) for c in repaired)
+    assert not kinds(diag.reconcile(project, fix=True), "stale_prefix_removed")

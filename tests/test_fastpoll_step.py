@@ -7,7 +7,7 @@ import types
 import pytest
 
 from kankan import (boardsettings, checklists, controlcards, dispatcher, fastpoll, fastpoll_titles, gitutil, ibranches,
-                    launcher, login, prefix)
+                    launcher, login, prefix, turbo)
 from kankan.boardreader import LIVE
 from kankan.errors import KankanError, Status
 from tests.helpers import bind_project, dispatcher_actor, write_settings
@@ -229,7 +229,7 @@ def test_f9_10_all_windows_cost_one_snapshot_and_one_activity_read(project, fake
     fastpoll.step(project, actor)
     new = [path for _, path in fake.requests[before:]]
     boards = [p for p in new if p == f"/1/boards/{project.cfg.board_id}"]
-    assert polls == [FAST]  # the settings read ran, at the fast interval
+    assert polls == [turbo.poll_interval(project, "fast_poll_seconds")]  # the settings read ran at the effective interval
     assert len(boards) <= 1  # one snapshot (none when the cache is fresh enough) for the step and the settings read
     assert len(activity_reads(fake)) - before_activity == 1
 
@@ -276,7 +276,8 @@ def test_dispatcher_loop_runs_the_fast_step_every_interval_and_stops_at_once(pro
     # a fast step about every FAST seconds inside the wait between two cycles
     assert state["cycles"] >= 1 and state["steps"]
     gaps = [round(b - a) for a, b in zip(state["steps"], state["steps"][1:])]
-    assert min(gaps, default=FAST) == FAST
+    effective_fast = turbo.poll_interval(project, "fast_poll_seconds")
+    assert min(gaps, default=effective_fast) == effective_fast
     assert state["now"] < 50 + 1  # stopped at once when the request arrived
 
 

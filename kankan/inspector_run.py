@@ -32,7 +32,7 @@ from uuid import uuid4
 from typing import TYPE_CHECKING, Any, BinaryIO, Optional
 
 from kankan import build, clock, gitutil, inspector, inspector_supervisor, inspectorstate, modelcheck, procutil
-from kankan.adapters import Adapter, expand, load_adapter, partner_failure
+from kankan.adapters import Adapter, expand, load_adapter, partner_failure, program
 from kankan.config import Paths, atomic_write_json, read_json
 from kankan.config_io import FileLockTimeout
 from kankan.errors import KankanError, Status
@@ -482,7 +482,7 @@ def worker_main(directory_arg: str, cwd: Optional[str] = None) -> int:
     try:
         env = _environment(adapter, sandbox.work.name, sandbox.env)
         from kankan import agy_stream
-        agy_ndjson = attempt.harness == "agy" and agy_stream.is_agy_stream(argv)
+        agy_ndjson = program(attempt.harness) == "agy" and agy_stream.is_agy_stream(argv)
         try:
             started = _start_supervisor(folder, launch, argv, sandbox, env, attempt.deadline, agy_ndjson=agy_ndjson)
         except OSError as err:

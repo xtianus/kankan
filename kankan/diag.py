@@ -22,9 +22,9 @@ from kankan.refstore import INSTANCE_PREFIX, card_ref
 from kankan.trello import Card, Snapshot
 from kankan.adapters import Adapter
 from kankan.model_catalog import AgentType, cost, parse_type
-from kankan import (adapters, boardconfig, boardsettings, cards, cardsections, config, controlcards, deps,
+from kankan import (adapters, agy_quota_resume, boardconfig, boardsettings, cards, cardsections, config, controlcards, deps,
                     dispatcherstate, ibranches, instances, instancestate, login, messages, notify, prefix, promptcache,
-                    tune, usage, workflow, worktrees)
+                    tune, turbo, usage, workflow, worktrees)
 from kankan import reserve as reserves
 
 if TYPE_CHECKING:
@@ -170,6 +170,9 @@ def _instance_row(project: Project, name: str, type_name: str, holds: List[str],
     failures = state.start_failures or {}
     if dispatcher.not_starting(state, project.settings.get("start_failure_threshold")):
         row["blocked"].append({"kind": "agent not starting", "since": failures.get("since")})
+    recovery = agy_quota_resume.status_entry(state, holds) if liveness == "alive" else None
+    if recovery is not None:
+        row["quota_recovery"] = recovery
     return row
 
 
@@ -209,7 +212,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
     `integration:` branches, the settings problems, the board version and binding. The board is read at
     ``max_age(poll_seconds)``. ``verbose`` adds the last screen lines of the blocked instances."""
     cfg = project.reload_config()
-    snap = project.board.snapshot(max_age(project.settings.get("poll_seconds")))
+    snap = project.board.snapshot(max_age(turbo.poll_interval(project, "poll_seconds")))
     journal = fastpoll_titles.view(project)
     board: Dict[str, Any] = {"version": config.BOARD_VERSION, "bound": True, "problem": None}
     try:
@@ -229,7 +232,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
     maxima = dispatcher.maxima(project)
     state = dispatcherstate.load(project.paths)
     reasons = state.reasons
-    members = notify.input_members(project, max_age(project.settings.get("poll_seconds")))
+    members = notify.input_members(project, max_age(turbo.poll_interval(project, "poll_seconds")))
     dep_context = workflow.Context(project, snap, records, members=members,
                                    control_cards=controlcards.card_ids(project.paths))
     names = sorted(ref[len(INSTANCE_PREFIX):] for ref in project.refs.list_raw(INSTANCE_PREFIX))
@@ -304,6 +307,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
         "paused": {harness: None if end is None else clock.iso(datetime.fromtimestamp(end, timezone.utc))
                    for harness, end in globalcommands.paused(project).items()},
         "usage_reserve": [] if adapter_error else _reserve_entries(project),
+        "turbo": turbo.status_entry(project),
         "usage": [] if adapter_error else usage.status_entries(project),
         "integration": integration_branches(project),
         "settings_problems": project.settings.problems(),
@@ -438,6 +442,8 @@ def _instance_text(row: Dict[str, Any]) -> List[str]:
     lines = [" ".join(parts)]
     for blocked in row["blocked"]:
         lines.append(messages.STATUS_BLOCKED.format(kind=blocked["kind"], since=_clock(blocked["since"]) or "?"))
+    if row.get("quota_recovery"):
+        lines.append(agy_quota_resume.status_text(row["quota_recovery"]))
     lines += [f"      | {line}" for line in row.get("screen") or []]
     return lines
 
@@ -484,6 +490,25 @@ def inspector_lines(entries: List[Dict[str, Any]]) -> List[str]:
             details.append(messages.STATUS_INSPECTOR_WAIT.format(reason=entry["wait"]))
         lines.append(f"  {entry.get('short') or entry.get('card')}  " + ", ".join(details))
     return lines
+
+
+def _turbo_line(entry: Mapping[str, Any]) -> str:
+    """turbo-mode F§7, T§7: one summary line for turbo mode."""
+    state = entry.get("state")
+    reason = entry.get("reason")
+    if state == "on":
+        if entry.get("idle_minutes", 0) > 0 and entry.get("idle_remaining_minutes") is not None:
+            return messages.STATUS_TURBO_ON_IDLE.format(remaining=entry["idle_remaining_minutes"])
+        return messages.STATUS_TURBO_ON
+    if state == "paused":
+        return messages.STATUS_TURBO_PAUSED.format(elapsed=entry.get("idle_elapsed_minutes", 0))
+    if reason == "config":
+        source = entry.get("configured_source") or f"{tune.TUNE_DIR}/{tune.LOCAL_FILE}"
+        return messages.STATUS_TURBO_OFF_CONFIG.format(file=source)
+    if reason == "rate_limit":
+        rate_limit = entry.get("rate_limit") or {}
+        return messages.STATUS_TURBO_OFF_RATE_LIMIT.format(at=_clock(rate_limit.get("at")) or "?")
+    return messages.STATUS_TURBO_OFF
 
 
 def status_text(data: Dict[str, Any]) -> str:
@@ -544,6 +569,8 @@ def status_text(data: Dict[str, Any]) -> str:
             for harness, end in data["paused"].items())))
     if data.get("usage_reserve"):
         lines.append(messages.STATUS_RESERVE.format(harnesses=", ".join(map(_reserve_item, data["usage_reserve"]))))
+    if isinstance(data.get("turbo"), Mapping):
+        lines.append(_turbo_line(data["turbo"]))
     if data.get("usage"):
         lines.append(messages.STATUS_USAGE)
         lines += [f"  {_usage_line(entry)}" for entry in data["usage"]]
@@ -823,7 +850,7 @@ def _stranded(project: Project, snap: Snapshot, records: Dict[str, Any], livenes
             continue
         record = records.get(card.id)
         if card.list_id in phase_lists:
-            if record is None and fastpoll_titles.has_instance_prefix(card, journal):  # `✅ ` is no instance's
+            if record is None and fastpoll_titles.has_instance_prefix(card, journal):  # `✅ ` and `🚦 ` are no instance's
                 result.append((card, "another_clone"))
             elif record is not None and record.holder and liveness.get(record.holder, "free") in ("dead", "free") \
                     and not (project.paths.worktree_root / record.holder).exists():
@@ -897,13 +924,14 @@ def _detect(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Dic
                 short=record.short, state=data.get("state"), instance=data.get("instance")),
                                 instance=data.get("instance")))
     journal = fastpoll_titles.view(project)
-    phase_lists = {cfg.lists[phase] for phase in instances.PHASES}
     from kankan import dispatcher
-    prefix_lists = set().union(*dispatcher.stale_prefix_lists(project))
+    phase_lists, rest_lists = dispatcher.stale_prefix_lists(project)
     for card in sorted(snap.cards.values(), key=lambda c: c.pos):
         held = records.get(card.id)
         holder_alive = held is not None and held.holder is not None and liveness.get(held.holder) == "alive"
-        if card.list_id in prefix_lists and fastpoll_titles.has_instance_prefix(card, journal) and not holder_alive:
+        stale = ((card.list_id in phase_lists and fastpoll_titles.has_instance_prefix(card, journal))
+                 or (card.list_id in rest_lists and fastpoll_titles.has_non_normalized_prefix(card, journal)))
+        if stale and not holder_alive:
             issues.append(Issue("stale_prefix", card.id, messages.RECONCILE_STALE_PREFIX.format(short=card.short)))
     for card, why in _stranded(project, snap, records, liveness):
         issues.append(Issue("stranded_card", card.id, messages.RECONCILE_STRANDED.format(
@@ -914,7 +942,7 @@ def _detect(project: Project, snap: Snapshot, raw: Dict[str, Any], liveness: Dic
             issues.append(Issue(f"instance_{state}", name, messages.RECONCILE_INSTANCE.format(instance=name,
                                                                                             state=state),
                                 instance=name))
-    members = notify.input_members(project, max_age(project.settings.get("poll_seconds")))
+    members = notify.input_members(project, max_age(turbo.poll_interval(project, "poll_seconds")))
     dep_context = workflow.Context(project, snap, records, members=members,
                                    control_cards=controlcards.card_ids(project.paths))
     for card in sorted(snap.cards.values(), key=lambda c: c.pos):

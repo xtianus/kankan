@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Optional
 
 from kankan import notify
+from kankan import turbo
 from kankan.boardreader import max_age
 from kankan.config import atomic_write_json, file_lock, read_json
 from kankan.errors import KankanError, Status
@@ -109,7 +110,7 @@ def _duration(project: Project) -> int:
 
 
 def _interval(project: Project) -> int:
-    return int(project.settings.get("fast_poll_seconds"))
+    return turbo.poll_interval(project, "fast_poll_seconds")
 
 
 def _open(state: dict[str, Any], duration: int, now: float) -> list[Window]:
@@ -161,8 +162,8 @@ def settings_interval(project: Project) -> int:
     state, now = _load(project), time.time()
     fast = any(w.kind == SETTINGS for w in _open(state, _duration(project), now))
     if fast and not (state["backoff_until"] is not None and now < state["backoff_until"]):
-        return min(_interval(project), int(project.settings.get("settings_poll_seconds")))
-    return int(project.settings.get("settings_poll_seconds"))
+        return min(_interval(project), turbo.poll_interval(project, "settings_poll_seconds"))
+    return turbo.poll_interval(project, "settings_poll_seconds")
 
 
 def _close(project: Project, state: dict[str, Any], card_ids: Iterable[str], why: str) -> None:
@@ -275,7 +276,7 @@ def _observe(project: Project, kankan_cards: Iterable[Card]) -> None:
         read_at = time.time()
         actions = [a for a in read.actions if a.type in ACTIVITY_TYPES]
         relevant = [a for a in actions if (a.data.get("card") or {}).get("id") in watched]
-        members = notify.input_members(project, max_age(project.settings.get("poll_seconds"))) if relevant else set()
+        members = notify.input_members(project, max_age(turbo.poll_interval(project, "poll_seconds"))) if relevant else set()
     except KankanError as err:
         if err.status not in TRANSIENT:
             raise

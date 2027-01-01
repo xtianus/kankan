@@ -1,7 +1,9 @@
 """Reassigning a card whose holder is stalled by a usage limit (limit-reassign F§5), in-process with a fake tmux, the
 fake board, real Git worktrees and virtual time."""
+import dataclasses
 import subprocess
-from datetime import timedelta
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import pytest
 
@@ -12,13 +14,14 @@ from kankan.cards import Record
 from kankan.config import save_config
 from kankan.errors import KankanError
 from kankan.refstore import card_ref
-from tests.helpers import bind_project
+from tests.helpers import bind_project, enable_agy, enable_devin
 from tests.launcher_fakes import FakeTmux, make_launcher, release
 from tests.launcher_fakes import run_steps as launcher_steps
 
 CLAUDE = "claude-opus55-medium"
 IMPL_CLAUDE = "impl: claude-opus55-medium"  # the implementer label (workflow T§8.1)
 CODEX = "codex-gpt61sol-high"
+DEVIN = "devin-swe21-medium"
 ITEM = limit_reassign.ITEM
 RESUMED = "  ⎿  You've hit your session limit · resets 11pm\n❯ go on\n✶ Working… (3s · esc to interrupt)"
 
@@ -59,11 +62,11 @@ def launchers(project):
         release(project, launcher)
 
 
-def held(project, fake, launcher, stage="impl", title="Task", kind="task"):
+def held(project, fake, launcher, stage="impl", title="Task", kind="task", holder_type=CLAUDE):
     """A card ``launcher`` holds and works on (its card branch checked out by the activation)."""
     card = fake.add_card(project.cfg.lists[stage], title)
     record = Record(card=card["id"], short=card["shortLink"], stage=stage, kind=kind, holder=launcher.instance,
-                    holder_type=CLAUDE, assignment=card["id"][-16:].rjust(16, "0"), held="assigned")
+                    holder_type=holder_type, assignment=card["id"][-16:].rjust(16, "0"), held="assigned")
     project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
     launcher.tmux.on_paste = lambda text: launcher.tmux.show("working") \
         if text.startswith("Run the current kankan task") else None
@@ -525,7 +528,11 @@ def test_failed_handover_is_retried_live_without_a_restart(project, fake, launch
             raise subprocess.TimeoutExpired(["git"], 1)
         return real_save(*args, **kwargs)
     monkeypatch.setattr(worktrees, "save_wip", failing_save)
-    run_steps(launcher, 4)
+    for _ in range(4):
+        run_steps(launcher, 1)
+        if calls:
+            break
+    assert len(calls) == 1  # inspect the interrupted handover before its next retry
     record = record_of(project, card["id"])
     assert record.limit_reassign["state"] == "accepted" and record.holder == launcher.instance
     assert launcher.task is not None
@@ -664,7 +671,11 @@ def test_interrupted_discard_never_cleans_another_branch_at_the_same_tip(project
             raise subprocess.TimeoutExpired(["git"], 1)
         return real_discard(*args, **kwargs)
     monkeypatch.setattr(worktrees, "discard_merge", failing_discard)
-    run_steps(launcher, 4)
+    for _ in range(4):
+        run_steps(launcher, 1)
+        if calls:
+            break
+    assert len(calls) == 1  # inspect the interrupted handover before its next retry
     assert calls and record_of(project, card["id"]).limit_reassign["state"] == "accepted"
     git(path, "merge", "--abort")
     git(path, "checkout", "-q", "-b", "unrelated")
@@ -876,7 +887,11 @@ def test_wip_replay_never_resets_away_a_later_staged_edit(project, fake, launche
     stall(launcher)
     tick(fake, card["id"])
     calls = _fail_once(monkeypatch, gitutil, "run", lambda repo, args, *rest, **kwargs: args == ["reset", "-q"])
-    run_steps(launcher, 4)
+    for _ in range(4):
+        run_steps(launcher, 1)
+        if calls:
+            break
+    assert len(calls) == 1  # inspect the interrupted handover before its next retry
     assert calls and git(path, "rev-parse", f"refs/heads/{branch}") != tip  # the WIP is on the branch
     (path / "README.md").write_text("staged later\n")
     git(path, "add", "README.md")
@@ -918,7 +933,11 @@ def test_save_replay_never_clears_a_cherry_pick_started_since(project, fake, lau
     stall(launcher)
     tick(fake, card["id"])
     calls = _fail_once(monkeypatch, gitutil, "run", lambda repo, args, *rest, **kwargs: args[:2] == ["add", "-A"])
-    run_steps(launcher, 4)
+    for _ in range(4):
+        run_steps(launcher, 1)
+        if calls:
+            break
+    assert len(calls) == 1  # inspect the interrupted handover before its next retry
     assert calls and record_of(project, card["id"]).limit_reassign["state"] == "accepted"
     pick = worktrees.git_dir(path) / "CHERRY_PICK_HEAD"
     pick.write_text(tip + "\n")
@@ -956,7 +975,11 @@ def test_commit_before_the_detach_is_never_released(project, fake, launchers, mo
     stall(launcher)
     tick(fake, card["id"])
     calls = _fail_once(monkeypatch, worktrees, "detach")
-    run_steps(launcher, 4)
+    for _ in range(4):
+        run_steps(launcher, 1)
+        if calls:
+            break
+    assert len(calls) == 1  # inspect the interrupted handover before its next retry
     assert calls and record_of(project, card["id"]).limit_reassign.get("wip")
     (path / "later.txt").write_text("new work\n")
     git(path, "add", "later.txt")
@@ -1843,7 +1866,11 @@ def test_stale_holder_withdraws_only_its_own_offer(project, fake, launchers, log
         tick(fake, card["id"])
     assert launcher.task["card"] == limit_reassign.episode(launcher)["card"] == card["id"]
     launcher.tmux.show(RESUMED if transition == "resumption" else "logged_out")
-    launcher_steps(launcher, 1)
+    for _ in range(4):
+        launcher_steps(launcher, 1)
+        if limit_reassign.episode(launcher) is None and (
+                transition != "logout" or launcher.state == "logged_out"):
+            break
     assert limit_reassign.episode(launcher) is None
     assert (launcher.state == "logged_out") == (transition == "logout")
     record = record_of(project, card["id"])
@@ -1904,3 +1931,103 @@ def test_releasing_a_stalled_agent_ends_its_holding_without_a_tail(project, fake
     [holding] = costs.load(project.paths, card["id"])["holdings"]
     assert holding["state"] != "open"
     assert holding["until"] == holding["ended_at"]
+
+
+def test_agy_quota_menu_stalls_and_offers_reassignment_without_input(
+        project, fake, launchers, monkeypatch, agent_path):
+    enable_agy(agent_path)
+    agent_type = "agy-geminihelium-high"
+    fixed_now = datetime(2026, 12, 30, 20, tzinfo=timezone.utc)
+    monkeypatch.setattr(clock, "now", lambda: fixed_now)
+    launcher = launchers("analysis-agy-1", harness="agy", agent_type=agent_type)
+    card = held(project, fake, launcher, stage="analysis", holder_type=agent_type)
+    screen = (Path(__file__).parent / "fixtures/screens/limit__agy_quota_dialog.txt").read_text()
+    pastes = list(launcher.tmux.paste_calls)
+    keys = list(launcher.tmux.keys)
+    raw_keys = launcher.tmux.sent_keys()
+    launcher.tmux.show(screen)
+    run_steps(launcher, 8)
+    # Advance beyond the unknown-screen timeout with the menu still visible.
+    clock.sleep((launcher.setting("screen_blocked_minutes") + 1) * 60)
+    run_steps(launcher, 8)
+    assert launcher.state == "limited"
+    assert instancestate.load_state(project.paths, launcher.instance).state == "stalled"
+    local_now = fixed_now.astimezone()
+    reset = local_now.replace(hour=22, minute=16, second=0, microsecond=0)
+    if reset <= local_now:
+        reset += timedelta(days=1)
+    assert [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")] == [
+        labels.resume_label_name(reset)]
+    assert [item["state"] for item in offer_items(fake, card["id"])] == ["incomplete"]
+    assert "Error" not in label_names(fake, card["id"])
+    assert launcher.tmux.paste_calls == pastes
+    assert launcher.tmux.keys == keys
+    assert launcher.tmux.sent_keys() == raw_keys
+
+
+@pytest.mark.parametrize("harness, holder", [("claude", CLAUDE), ("codex", CODEX), ("devin", DEVIN)])
+def test_other_harnesses_get_no_automatic_quota_recovery(project, fake, launchers, monkeypatch, agent_path,
+                                                         virtual_time, harness, holder):
+    """agy-quota-resume F§3 test 8: past the reset nothing is typed or recorded for Claude Code, Codex and Devin,
+    a long pending stop is still reported and the retirement marker of a reassignment has no deadline."""
+    if harness == "devin":
+        enable_devin(agent_path)
+        project.cfg.agents = {"phases": {"impl": [{"type": DEVIN, "max": 3}, {"type": CLAUDE, "max": 3}]}}
+        save_config(project.paths, project.cfg)
+    launcher = launchers(f"impl-{harness}-1", harness=harness, agent_type=holder)
+    launcher.adapter = dataclasses.replace(launcher.adapter, status=None)  # no status pipe on the fake pane
+    card = held(project, fake, launcher, holder_type=holder)
+    guarded = []
+    launcher.tmux.watchers = lambda pane: guarded.append("watchers")
+    launcher.tmux.guarded_input = lambda pane, **kwargs: guarded.append(kwargs)
+    stall(launcher)
+    pastes, keys, raw_keys = list(launcher.tmux.paste_calls), list(launcher.tmux.keys), launcher.tmux.sent_keys()
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "stop_requested", True))
+    run_steps(launcher, 2)
+    later = clock.now() + timedelta(days=2)  # any reset on the screen has passed
+    monkeypatch.setattr(clock, "now", lambda: later)
+    clock.sleep(31 * 60)
+    run_steps(launcher, 8)
+    assert launcher.state == "limited"
+    assert len(comments_with(fake, card["id"], f"kankan instance recover {launcher.instance} --kill")) == 1
+    assert instancestate.load_state(project.paths, launcher.instance).agy_recovery is None
+    assert guarded == []
+    assert (launcher.tmux.paste_calls, launcher.tmux.keys, launcher.tmux.sent_keys()) == (pastes, keys, raw_keys)
+
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "stop_requested", False))
+    tick(fake, card["id"])
+    run_steps(launcher, 8)
+    assert launcher.task is None and launcher.state == "limited"
+    marker = limit_reassign.episode(launcher)["retire"]
+    assert "due" not in marker
+    later += timedelta(days=2)
+    run_steps(launcher, 8)
+    assert launcher.state == "limited" and limit_reassign.episode(launcher)["retire"] == marker
+    assert guarded == [] and launcher.tmux.paste_calls == pastes
+
+
+def test_stalled_agy_allows_agy3p_to_take_new_and_reassigned_cards(
+        project, fake, launchers, agent_path, monkeypatch):
+    """agy-quota-groups F§8 test 5: the stalled quota does not block the other group."""
+    enable_agy(agent_path)
+    gemini, third = "agy-geminihelium-high", "agy3p-opus55-high"
+    project.cfg.agents = {"phases": {phase: [{"type": gemini, "max": 1}, {"type": third, "max": 2}]
+                                     for phase in ("analysis", "impl", "review", "integration")}}
+    save_config(project.paths, project.cfg)
+    launcher = launchers("impl-agy-1", harness="agy", agent_type=gemini)
+    original = held(project, fake, launcher, holder_type=gemini)
+    screen = (Path(__file__).parent / "fixtures/screens/limit__agy_quota_limit.txt").read_text()
+    launcher.tmux.show(screen)
+    run_steps(launcher, 8)
+    assert launcher.state == "limited"
+    new = fake.add_card(project.cfg.lists["impl"], "New")
+    dispatcher.cycle(project, start=lambda project, name: True)
+    assert record_of(project, new["id"]).holder_type == third
+    from tests.test_dispatcher_cycle import release as finish_card
+    finish_card(project, fake, new)
+    dispatcher.cycle(project, start=lambda project, name: True)
+    tick(fake, original["id"])
+    run_steps(launcher, 8)
+    assert record_of(project, original["id"]).holder is None
+    report = dispatcher.cycle(project, start=lambda project, name: True)
+    assert record_of(project, original["id"]).holder_type == third, report.reasons

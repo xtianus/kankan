@@ -17,12 +17,13 @@ from typing import Literal, Mapping, TypedDict, cast
 from kankan.config import atomic_write_json, file_lock
 from kankan.errors import KankanError, Status
 from kankan import messages
-from kankan.adapters import (NAMED_CATALOGS, Adapter, ModelDefinition, absent_harness, adapter_types, compact, display,
+from kankan.adapters import (NAMED_CATALOGS, Adapter, ModelDefinition, absent_reason, adapter_types, compact, display,
                              expand, load_adapter, model_name, models_overridden, named_catalog, normalize_models,
-                             optional_harness, version_key)
+                             optional_harness, program, program_harnesses, version_key)
 
 __all__ = ["AgentType", "Catalog", "DoctorRefresh", "cache_path", "cached", "compact", "display", "offered_types",
-           "parse_catalog", "parse_claude_catalog", "parse_type", "refresh", "refresh_for_doctor", "resolve_alias"]
+           "moved_type", "parse_catalog", "parse_claude_catalog", "parse_type", "refresh", "refresh_for_doctor",
+           "resolve_alias"]
 
 # ``<harness>-<model name>-<effort>`` (devin-harness T§4); a harness without a named catalog splits the model name into
 # ``<family><version digits><variant>`` (agents T§2.3), where empty digits parse but are never a type.
@@ -74,6 +75,24 @@ def _name_map(adapter: Adapter) -> dict[tuple[str, str], str]:
     return mapping
 
 
+def moved_type(name: str, adapters: Mapping[str, Adapter]) -> AgentType | None:
+    """The type that another harness of the same program offers under the model name and effort of ``name``
+    (agy-quota-groups T§4); None when there is none, also when that harness is not in ``adapters``."""
+    found = TYPE_PATTERN.fullmatch(name)
+    if found is None:
+        return None
+    harness, model, effort = found.groups()
+    for other in program_harnesses(harness):
+        adapter = adapters.get(other)
+        if other == harness or adapter is None:
+            continue
+        wanted = f"{other}-{model}-{effort}"
+        for agent_type in offered_types(adapter):
+            if agent_type.name == wanted:
+                return agent_type
+    return None
+
+
 def parse_type(text: str, adapters: Mapping[str, Adapter]) -> AgentType:
     """The agent type named by ``text``, or a ``usage_error`` that says why it is not one. ``adapters`` maps each known
     harness to its adapter. A model alias without a version (``claude-sonnet-medium``) is never a type."""
@@ -83,16 +102,21 @@ def parse_type(text: str, adapters: Mapping[str, Adapter]) -> AgentType:
     harness, name, effort = found.groups()
     adapter = adapters.get(harness)
     if adapter is None:
-        if absent_harness(None, harness):
-            raise KankanError(Status.CONFIG_ERROR, messages.HARNESS_NOT_INSTALLED.format(harness=harness))
+        reason = absent_reason(None, harness)
+        if reason is not None:
+            raise KankanError(Status.CONFIG_ERROR, reason)
         if optional_harness(harness) and harness in adapter_types(None):
             load_adapter(None, harness)  # left out by `adapters_for` for its error: raise that config_error
         raise KankanError(Status.USAGE_ERROR, messages.TYPE_UNKNOWN_HARNESS.format(
             text=text, harness=harness, known=", ".join(sorted(adapters)) or "none"))
     if named_catalog(adapter):
+        slug = _name_map(adapter).get((name, effort))
+        moved = moved_type(text, adapters) if slug is None else None
+        if moved is not None:
+            raise KankanError(Status.USAGE_ERROR, messages.TYPE_MOVED.format(
+                text=text, harness=moved.harness, new=moved.name))
         if not adapter.models:
             raise KankanError(Status.CONFIG_ERROR, messages.DEVIN_CATALOG_UNREAD.format(harness=harness))
-        slug = _name_map(adapter).get((name, effort))
         if slug is None:
             raise KankanError(Status.USAGE_ERROR, messages.TYPE_UNKNOWN_MODEL.format(
                 text=text, harness=harness, model=name, names=messages.TYPE_NAMES_HINT.format(harness=harness)))
@@ -228,7 +252,8 @@ _Named = tuple[dict[str, ModelDefinition], list[list[str]], dict[str, ModelDefin
 
 
 def cache_path(harness: str) -> Path:
-    return Path.home() / '.cache' / 'kankan' / 'v2' / f'{harness}-models.json'
+    """The catalog file of ``harness``'s program, which its harnesses share (agy-quota-groups T§3)."""
+    return Path.home() / '.cache' / 'kankan' / 'v2' / f'{program(harness)}-models.json'
 
 
 def parse_catalog(data: object) -> dict[str, ModelDefinition]:
@@ -267,6 +292,7 @@ def parse_catalog(data: object) -> dict[str, ModelDefinition]:
 
 
 def cached(harness: str) -> Catalog | None:
+    """The whole catalog of ``harness``'s program; only ``load_adapter`` takes a harness's own models from it."""
     try:
         data: Catalog = json.loads(cache_path(harness).read_text())
         # Validate cached normalized models through the same strict parser.
@@ -347,9 +373,12 @@ def refresh(main_checkout: Path | None, harness: str, *, force: bool = False) ->
     """Prepare the harness's catalog: its CLI's own list, else the CLI's cached file, else the shipped list, cached for the
     CLI version. A harness without a catalog, or whose models a user or project file lists, is not discovered. Only
     ``json`` catalogs are probed here (migration); another protocol is left to ``kankan doctor`` (doctor-model-refresh
-    T§2): its cache, else the adapter's list, without starting a process or writing the cache."""
+    T§2): its cache, else the adapter's list, without starting a process or writing the cache. An inheriting harness
+    takes the catalog its program last read (agy-quota-groups T§3)."""
     observed_at = time.time_ns()
-    adapter = load_adapter(main_checkout, harness)
+    adapter = load_adapter(main_checkout, harness, names=False)
+    if program(harness) != harness:
+        return cached(harness) or {'version': '', 'source': 'shipped', 'models': {}, 'protocol': _protocol(adapter)}
     if not adapter.models_from or models_overridden(main_checkout, harness):
         return {'version': '', 'source': 'override', 'models': adapter.models}
     if _protocol(adapter) in NAMED_CATALOGS:
@@ -439,8 +468,11 @@ def refresh_for_doctor(main_checkout: Path, harness: str) -> DoctorRefresh | Non
     """Refresh the harness's catalog for ``kankan doctor`` (doctor-model-refresh T§2): ask the catalog command even when
     the CLI version is unchanged, within one deadline for the catalog and version commands, and fall back to the catalog
     saved earlier from the harness, its catalog file, then the shipped list. ``None`` for a harness whose models a file
-    lists or that has no catalog command: nothing runs and the cache is untouched. Never call it under a lock."""
-    adapter = load_adapter(main_checkout, harness)
+    lists, that has no catalog command or that shares the catalog of another (agy-quota-groups T§3): nothing runs and
+    the cache is untouched. Never call it under a lock."""
+    if program(harness) != harness:
+        return None
+    adapter = load_adapter(main_checkout, harness, names=False)
     if not adapter.models_from.get('command') or models_overridden(main_checkout, harness):
         return None
     observed_at = time.time_ns()

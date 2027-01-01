@@ -483,6 +483,120 @@ def test_instance_limit_reason_in_both_status_formats(project, fake_trello, caps
             os.close(fd)
 
 
+# ---------------------------------------------------------------------- Antigravity quota recovery (agy-quota-resume)
+
+AGY_TYPE = "agy-geminihelium-high"
+RESET = datetime(2026, 12, 31, 3, 16).astimezone()
+ASSIGNMENT = "a" * 16
+
+
+@pytest.fixture
+def quota_stall(project, fake_trello, agent_path):
+    """A running ``impl-agy-1``, stalled with the card it holds: ``show(state, **recovery)`` changes its saved state
+    and returns its status row and the text lines of `kankan status` below the instance."""
+    import os
+    from kankan.cards import Record
+    from kankan.refstore import card_ref
+    from tests.helpers import enable_agy
+    from tests.test_dispatcher_cycle import idle_instance
+
+    enable_agy(agent_path)
+    project.cfg.agents = {"phases": {"impl": [{"type": AGY_TYPE, "max": 1}]}}
+    save_config(project.paths, project.cfg)
+    card = fake_trello.add_card(project.cfg.lists["impl"], "Stalled")
+    record = Record(card=card["id"], short=card["shortLink"], stage="impl", holder="impl-agy-1",
+                    holder_type=AGY_TYPE, assignment=ASSIGNMENT, held="assigned")
+    project.refs.create(card_ref(card["id"]), project.refs.write_blob(record.to_dict()))
+    fds = [idle_instance(project, "impl-agy-1", AGY_TYPE)]
+
+    def stall(state):
+        state.state, state.launcher_state = "stalled", "limited"
+        state.task = {"id": "t-0", "card": card["id"], "assignment": ASSIGNMENT, "phase": "impl"}
+        state.agy_recovery = {
+            "card": card["id"], "assignment": ASSIGNMENT, "pid": 1, "start": 1, "token": "3:16 AM", "missing": False,
+            "observed_at": "2026-12-30T23:42:00Z", "reset_at": RESET.isoformat(), "attempted": None,
+            "not_before": None, "previous": "working", "declined": False, "released": False, "reason": None}
+    instancestate.update_state(project.paths, "impl-agy-1", stall)
+
+    def show(change=None, **recovery):
+        def apply(state):
+            if change is not None:
+                change(state)
+            if recovery:
+                state.agy_recovery.update(recovery)
+        instancestate.update_state(project.paths, "impl-agy-1", apply)
+        [row] = [row for phase in diag.status(project)["phases"] for row in phase["instances"]]
+        lines = diag._instance_text(row)
+        return row, lines[1:]
+    yield show, fds
+    for fd in fds:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("reason", [None, *messages.QUOTA_RECOVERY_REASONS])
+def test_status_says_what_a_stalled_agy_instance_waits_for(quota_stall, capsys, reason):
+    show, _ = quota_stall
+    missing = reason == "unknown_reset"
+    row, lines = show(reason=reason, missing=missing)
+    assert row["quota_recovery"] == {"reason": reason, "reset_at": None if missing else RESET.isoformat()}
+    expected = messages.STATUS_QUOTA_RECOVERY.format(reset="2026-12-31 03:16") if reason is None else \
+        messages.STATUS_QUOTA_WAITING.format(reason=messages.QUOTA_RECOVERY_REASONS[reason])
+    assert lines == [expected]
+    code, output, error = run(capsys, ["status", "--json"])
+    assert code == 0, error
+    [printed] = [item for phase in json.loads(output)["data"]["phases"] for item in phase["instances"]]
+    assert printed["quota_recovery"] == row["quota_recovery"]
+    code, output, error = run(capsys, ["status"])
+    assert code == 0, error
+    assert expected in output.splitlines()
+
+
+@pytest.mark.parametrize("case", ["another assignment", "another card", "released", "not stalled", "logged out",
+                                  "no record", "dead"])
+def test_status_omits_a_quota_recovery_that_is_not_the_stall_of_the_running_instance(quota_stall, case):
+    import os
+    show, fds = quota_stall
+    assert "quota_recovery" in show()[0]
+    change, fields = None, {}
+    if case == "another assignment":
+        fields = {"assignment": "b" * 16}
+    elif case == "another card":
+        fields = {"card": "0" * 24}
+    elif case == "released":
+        fields = {"released": True}
+    elif case == "not stalled":
+        def change(state):
+            state.state, state.launcher_state = "working", "working"
+    elif case == "logged out":
+        def change(state):
+            state.state, state.launcher_state = "stalled", "logged_out"
+    elif case == "no record":
+        def change(state):
+            state.agy_recovery = None
+    else:
+        os.close(fds.pop())
+    row, lines = show(change, **fields)
+    assert "quota_recovery" not in row and lines == []
+
+
+def test_status_has_no_quota_recovery_for_a_stalled_instance_of_another_harness(project, fake_trello):
+    import os
+    from tests.test_dispatcher_cycle import idle_instance
+
+    fd = idle_instance(project, "impl-claude-1", "claude-opus55-medium")
+    project.cfg.agents = {"phases": {"impl": [{"type": "claude-opus55-medium", "max": 1}]}}
+    save_config(project.paths, project.cfg)
+    try:
+        def limited(state):
+            state.state, state.launcher_state = "stalled", "limited"
+        instancestate.update_state(project.paths, "impl-claude-1", limited)
+        [row] = [row for phase in diag.status(project)["phases"] for row in phase["instances"]]
+        assert row["state"] == "stalled" and "quota_recovery" not in row
+        assert diag._instance_text(row)[1:] == []
+    finally:
+        os.close(fd)
+
+
 # ---------------------------------------------------------------------- team review and partner lines (status-settings)
 
 SONNET = "claude-sonnet5-medium"
@@ -918,3 +1032,58 @@ def test_status_has_no_reserve_line_without_a_reserve_on(project, monkeypatch):
     cache_reading(project, "claude", window("5h", 90))
     assert diag.status(project)["usage_reserve"] == []
     assert reserve_line(project) is None
+
+
+# ---------------------------------------------------------------------- turbo mode (turbo-mode F§7, T§7)
+
+def test_status_shows_the_turbo_line_after_paused_and_reserve_and_before_usage(project, monkeypatch):
+    """turbo-mode F§7, T§7: `turbo` in the data, and the `Turbo:` line after `Paused:`/`Usage reserve:` and before
+    `Usage:`."""
+    serve(monkeypatch, "claude")
+    cache_reading(project, "claude", window("5h", 90, int(clock.now().timestamp()) + 7200))
+    data = diag.status(project)
+    assert "turbo" in data and data["turbo"]["state"] == "on" and data["turbo"]["active"] is True
+    lines = diag.status_text(data).splitlines()
+    turbo_line = messages.STATUS_TURBO_ON_IDLE.format(remaining=30)
+    assert turbo_line in lines and lines.index(turbo_line) < lines.index(messages.STATUS_USAGE)
+
+    globalcommands.save(project.paths, {"devin": {"always": {"until": None, "name": None}}})
+    pauses = json.loads(globalcommands.state_path(project.paths).read_text())["pauses"]
+    atomic_write_json(globalcommands.state_path(project.paths), {"pauses": pauses, "reserves": ["claude"]})
+    lines = diag.status_text(diag.status(project)).splitlines()
+    reserve = next(line for line in lines if line.startswith("Usage reserve:"))
+    assert lines.index("Paused: devin") < lines.index(reserve) < lines.index(turbo_line) \
+        < lines.index(messages.STATUS_USAGE)
+
+    atomic_write_json(globalcommands.state_path(project.paths), {"pauses": pauses, "reserves": []})
+    lines = diag.status_text(diag.status(project)).splitlines()
+    assert lines.index("Paused: devin") < lines.index(turbo_line) < lines.index(messages.STATUS_USAGE)
+
+
+@pytest.mark.parametrize("groups, expected", [
+    ([{"name": "Gemini Models", "buckets": [{"id": "gemini-5h", "remaining_fraction": 0}]},
+      {"name": "Claude and GPT models", "buckets": [{"id": "3p-5h", "remaining_fraction": 0.75}]}],
+     ["  agy: 5h 0% left (read 1 min ago)", "  agy3p: 5h 75% left (read 1 min ago)"]),
+    ([{"name": "Gemini Models", "buckets": [{"id": "gemini-5h", "remaining_fraction": 0.6}]},
+      {"name": "Claude and GPT models", "buckets": [{"id": "3p-5h", "remaining_fraction": 0}]}],
+     ["  agy: 5h 60% left (read 1 min ago)", "  agy3p: 5h 0% left (read 1 min ago)"]),
+    ([{"name": "Other", "buckets": [{"window": "5h", "remaining_fraction": 0.5}]},
+      {"name": "New quota", "buckets": [{"window": "5h", "remaining_fraction": 0.25}]}],
+     ["  agy: 5h 25% left (read 1 min ago)", "  agy3p: 5h 25% left (read 1 min ago)"]),
+    ([{"name": "Claude and GPT models", "buckets": [{"id": "3p-5h", "remaining_fraction": 0.75}]}],
+     ["  agy: unknown (not reported by the harness)", "  agy3p: 5h 75% left (read 1 min ago)"]),
+])
+def test_antigravity_group_usage_lines(project, monkeypatch, agent_path, tmp_path, groups, expected):
+    """agy-quota-groups F§8 tests 4 and 10: both lines come from one Antigravity reading."""
+    from tests.helpers import enable_agy
+
+    enable_agy(agent_path)
+    scenario = tmp_path / "usage.json"
+    scenario.write_text(json.dumps({"agy": {"agy_usage": {"status": "SUCCESS", "command": {"data": {
+        "groups": groups}}}}}))
+    monkeypatch.setenv("FAKE_AGENT_SCENARIO", str(scenario))
+    serve(monkeypatch, "agy", "agy3p")
+    adapter = boardsettings.adapters_for(project)["agy"]
+    reading = usage.read(adapter)
+    usage._store(usage.cache_key(adapter), {**reading, "at": clock.now().timestamp() - 65})
+    assert usage_lines(project) == expected

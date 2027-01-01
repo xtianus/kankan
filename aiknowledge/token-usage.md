@@ -28,3 +28,4 @@ kankan counts the tokens agents, partners and team review teammates use on each 
 - The ledger lock is the last lock taken and held for one small write; records, board and log are read before it.
 
 - Antigravity stores workspace associations in `conversation_summaries.db` and model response records in `conversations/<id>.db`. Protobuf metadata reports fresh input and cache reads separately. The earliest timestamp in a conversation supplies its creation time. [Antigravity technical §7](../aispecs/agy-harness_spec_technical.md#7-token-usage-per-card)
+- `agy` and `agy3p` share this store: reading it once per harness would count a conversation twice, so readers group by `adapters.program` and store.

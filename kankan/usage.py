@@ -18,7 +18,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterable, Mapping, Optional
 
 from kankan import clock
-from kankan.adapters import DEVIN_USAGE_ROW, Adapter, adapter_types, installed, parse_resume
+from kankan.adapters import (DEVIN_USAGE_ROW, Adapter, adapter_types, installed, parse_resume, program,
+                             shipped_sandbox)
 from kankan.config_io import atomic_write_json, file_lock
 from kankan.errors import KankanError
 from kankan.tmux import Tmux
@@ -218,13 +219,18 @@ _AGY_WINDOWS.update(dict.fromkeys(("weekly", "week"), "week"))
 _AGY_RESET = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}[Tt][0-9]{2}:[0-9]{2}:[0-9]{2}"
                         r"(?:\.[0-9]+)?(?:[Zz]|[+-][0-9]{2}:[0-9]{2})")
 _AGY_FRACTION = re.compile(r"\.([0-9]+)")
+_AGY_GROUP_ID = re.compile(r"(gemini|3p)[ _-]")
+_AGY_GROUP_WORDS = {"gemini": re.compile(r"\bgemini\b"), "3p": re.compile(r"\b(?:claude|gpt)\b")}
 
 
 def _agy_window(bucket: Mapping[str, Any]) -> Optional[str]:
     for field in ("window", "id", "name"):
         value = bucket.get(field)
         if isinstance(value, str):
-            window = _AGY_WINDOWS.get(re.sub(r"[ -]+", "_", value.strip().lower()))
+            normalized = re.sub(r"[ -]+", "_", value.strip().lower())
+            window = _AGY_WINDOWS.get(normalized)
+            if window is None and field == "id" and normalized.startswith(("gemini_", "3p_")):
+                window = _AGY_WINDOWS.get(normalized.split("_", 1)[1])
             if window is not None:
                 return window
     return None
@@ -255,9 +261,17 @@ def parse_agy(answer: str, now: datetime) -> dict[str, Any]:
     if not isinstance(groups, list):
         raise UsageError("unexpected usage groups")
     windows: dict[str, Any] = {"short": None, "week": None}
+    quotas: dict[str, dict[str, Any]] = {key: {"short": None, "week": None} for key in ("gemini", "3p")}
     for group in groups:
         if not isinstance(group, dict) or not isinstance(group.get("buckets"), list):
             raise UsageError("unexpected usage group")
+        prefixes = {found[1] for bucket in group["buckets"]
+                    if isinstance(bucket, dict) and isinstance(bucket.get("id"), str)
+                    and (found := _AGY_GROUP_ID.match(bucket["id"].strip().lower()))}
+        group_name = group.get("name")
+        group_name = group_name.lower() if isinstance(group_name, str) else ""
+        named = {key for key, words in _AGY_GROUP_WORDS.items() if words.search(group_name)}
+        targets = prefixes or named or {"gemini", "3p"}
         for bucket in group["buckets"]:
             if not isinstance(bucket, dict):
                 raise UsageError("unexpected usage bucket")
@@ -269,14 +283,15 @@ def parse_agy(answer: str, now: datetime) -> dict[str, Any]:
                 raise UsageError("unexpected usage value")
             reset = _agy_reset(bucket.get("reset_time"))
             used = (1 - remaining) * 100
-            current = windows[name]
-            previous = current["resets_at"] if current is not None else None
-            if current is None or used > current["used"] or (
-                    used == current["used"] and reset is not None and (previous is None or reset > previous)):
-                windows[name] = _window_value("5h" if name == "short" else "week", used, reset)
+            for destination in [windows, *(quotas[target] for target in targets)]:
+                current = destination[name]
+                previous = current["resets_at"] if current is not None else None
+                if current is None or used > current["used"] or (
+                        used == current["used"] and reset is not None and (previous is None or reset > previous)):
+                    destination[name] = _window_value("5h" if name == "short" else "week", used, reset)
     if all(value is None for value in windows.values()):
         raise UsageError("no recognized usage window")
-    return windows
+    return {**windows, "groups": quotas}
 
 
 def _converse(argv: list[str], lines: list[str], accept: Callable[[str], bool], env: Mapping[str, str], cwd: str,
@@ -458,10 +473,16 @@ def _skipped() -> bool:
 
 
 def cache_key(adapter: Adapter) -> str:
-    """The harness, its ``usage`` object and the value of its home variable."""
+    """The harness's program, its ``usage`` object and the value of its home variable: harnesses of one program share
+    an entry and a reading (agy-quota-groups T§5). The ``env``, ``files`` and ``from`` of the reading's private home
+    count too when a configuration changes them from the shipped ones, so the other keys stay those of earlier
+    versions."""
     variable = adapter.model_check_home.get("env")
-    return hashlib.sha256(json.dumps([adapter.type, adapter.usage, os.environ.get(variable) if variable else None],
-                                     sort_keys=True).encode()).hexdigest()
+    data: list[object] = [program(adapter.type), adapter.usage, os.environ.get(variable) if variable else None]
+    sandbox = variable, tuple(adapter.model_check_home.get("files", [])), adapter.model_check_home.get("from")
+    if sandbox != shipped_sandbox(adapter.type):
+        data.append(sandbox)
+    return hashlib.sha256(json.dumps(data, sort_keys=True).encode()).hexdigest()
 
 
 def _load() -> dict[str, Any]:
@@ -484,18 +505,41 @@ def _entry(data: Mapping[str, Any], key: str) -> dict[str, Any]:
         return {}
     entry: dict[str, Any] = {name: _number(raw.get(name)) for name in ("at", "tried_at")}
     entry["error"] = raw.get("error")
-    for name in ("short", "week"):
-        window = raw.get(name)
-        used = _number(window.get("used")) if isinstance(window, dict) else None
-        entry[name] = None if used is None or not isinstance(window, dict) else {
-            "name": str(window.get("name", "")), "used": used, "resets_at": _number(window.get("resets_at"))}
+
+    def windows(source: Mapping[str, Any]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for name in ("short", "week"):
+            window = source.get(name)
+            used = _number(window.get("used")) if isinstance(window, dict) else None
+            result[name] = None if used is None or not isinstance(window, dict) else {
+                "name": str(window.get("name", "")), "used": used, "resets_at": _number(window.get("resets_at"))}
+        return result
+
+    entry.update(windows(raw))
+    if "groups" in raw:
+        groups = raw["groups"]
+        entry["groups"] = {name: windows(group) for name, group in groups.items() if isinstance(group, dict)} \
+            if isinstance(groups, dict) else {}
+    return entry
+
+
+def entry_of(data: Mapping[str, Any], adapter: Adapter) -> dict[str, Any]:
+    """The cache entry of ``adapter`` with the windows of its own quota (agy-quota-groups T§5); one written before the
+    quotas were told apart gives its merged windows to every harness of the program."""
+    entry = _entry(data, cache_key(adapter))
+    if adapter.quota_group and "groups" in entry:
+        group = entry["groups"].get(adapter.quota_group, {})
+        entry.update({name: group.get(name) for name in ("short", "week")})
     return entry
 
 
 def _store(key: str, change: Mapping[str, Any]) -> None:
     with file_lock(_directory() / "usage.lock", what="usage cache lock"):
         data = _load()
-        data[key] = {**_entry(data, key), **change}
+        entry = _entry(data, key)
+        if "at" in change and "groups" not in change:
+            entry.pop("groups", None)
+        data[key] = {**entry, **change}
         atomic_write_json(_directory() / "usage.json", data)
 
 
@@ -543,7 +587,7 @@ def _adapters(project: Project) -> dict[str, Adapter]:
 
 def _logged_out(project: Project) -> set[str]:
     from kankan import login
-    return set(login.out(project.paths))
+    return login.harnesses_out(project.paths)
 
 
 def _serving(project: Project) -> set[str]:
@@ -575,11 +619,15 @@ def refresh(project: Project, harnesses: Iterable[str]) -> None:
         adapters = _adapters(project)
         logged_out = _logged_out(project)
         step = _step(project)
+        started: dict[str, str] = {}
         for harness in sorted(set(harnesses)):
             adapter = adapters.get(harness)
             if adapter is not None and adapter.usage and harness not in logged_out \
                     and cache_key(adapter) not in _DISABLED:
-                step.requested[harness] = _start(project, adapter)
+                key = cache_key(adapter)
+                if key not in started:
+                    started[key] = _start(project, adapter)
+                step.requested[harness] = started[key]
     except Exception as err:  # noqa: BLE001 - a reading never stops the work
         project.log("usage_failed", reason=type(err).__name__)
 
@@ -599,20 +647,22 @@ def refresh_due(project: Project) -> None:
         return
     adapters = _adapters(project)
     logged_out, data, now = _logged_out(project), _load(), _now()
+    started: set[str] = set()
     for harness in sorted(set(adapters) - logged_out):
         adapter = adapters[harness]
         if not adapter.usage or not installed(adapter):
             continue
         key = cache_key(adapter)
-        if key not in _DISABLED and _due(_entry(data, key), now):
+        if key not in _DISABLED and key not in started and _due(entry_of(data, adapter), now):
             _start(project, adapter)
+            started.add(key)
 
 
 def begin_step(project: Project) -> None:
     """A dispatch step begins, before ``view``: the readings the step before asked for that have ended make their
     harness not stale for this step."""
     step = _step(project)
-    step.ended = frozenset(harness for harness, key in step.requested.items() if not _alive(key))
+    step.ended = frozenset(key for key in step.requested.values() if not _alive(key))
     step.requested = {}
 
 
@@ -637,12 +687,12 @@ def view(project: Project) -> UsageView:
         if not adapter.usage:
             continue
         key = cache_key(adapter)
-        entry = _entry(data, key)
+        entry = entry_of(data, adapter)
         known = allowance(entry, now)
         if known is not None:
             allowances[harness] = known
         tried = entry.get("tried_at")
-        if _skipped() or harness in logged_out or harness in ended or key in _DISABLED \
+        if _skipped() or harness in logged_out or key in ended or key in _DISABLED \
                 or (known is not None and known.used_up()):
             continue
         if tried is None or now - tried > FRESH_SECONDS:
@@ -657,7 +707,7 @@ def resets(project: Project) -> dict[str, dict[str, tuple[str, float, float]]]:
     data, now = _load(), _now()
     result: dict[str, dict[str, tuple[str, float, float]]] = {}
     for harness, adapter in _adapters(project).items():
-        entry = _entry(data, cache_key(adapter)) if adapter.usage else {}
+        entry = entry_of(data, adapter) if adapter.usage else {}
         if allowance(entry, now) is None:
             continue
         for key in ("short", "week"):
@@ -689,7 +739,7 @@ def status_entries(project: Project) -> list[dict[str, Any]]:
             continue
         adapter = adapters.get(harness)
         supported = adapter is not None and bool(adapter.usage)
-        entry = _entry(data, cache_key(adapter)) if adapter is not None and supported else {}
+        entry = entry_of(data, adapter) if adapter is not None and supported else {}
         failed = entry.get("error") is not None
         known = allowance(entry, now)
         reason: Optional[str] = None

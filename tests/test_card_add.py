@@ -134,7 +134,7 @@ def test_reserved_titles(project, fake, git_repo):
     integration branch, only in the `kankan` list."""
     kankan_list = project.cfg.lists["kankan"]
     project.refs.create(INTEGRATION_PREFIX + "26-cms", project.refs.write_blob({"branch": "26-cms"}))
-    for title in ("✅ Fix login", "\U0001F477 Busy"):
+    for title in ("✅ Fix login", "\U0001F477 Busy", "\U0001F6A6 Waiting"):
         code, envelope = run(project.cfg.lists["analysis"], title, "d")
         assert envelope["status"] == "needs_action" and "prefix" in envelope["message"]
     for title in ("Alerts", "Global Commands", "Instructions", "Login", "Analysis Agents", "Team Review Agents", "Integration 26-cms"):
