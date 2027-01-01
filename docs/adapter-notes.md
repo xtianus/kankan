@@ -10,7 +10,7 @@ Observations made on 2026-11-08 on the development server with Claude Code 2.1.3
 
 - **Trust window:** "Accessing workspace … Quick safety check … ❯ No, exit / Yes, I trust this folder". The cursor starts on *No, exit*; digits do not select. Answer: `Down`, `Enter`.
 - **Ready:** the input line starts with `❯` in column 0 (menus indent their `❯`).
-- **Working:** a spinner line such as `✶ Proofing… (2s · ↓ 175 tokens · thinking with medium effort)`. This version does **not** print "esc to interrupt"; the default adapter matches the `… (<n>s` shape plus the airesumer busy patterns. When finished the line becomes `✻ Sautéed for 3s · done 7:43 PM` (not working).
+- **Working:** a spinner line such as `✶ Proofing… (2s · ↓ 175 tokens · thinking with medium effort)`. This version does **not** print "esc to interrupt"; the default adapter matches the `… (<n>s` shape plus further busy patterns that were not taken from a captured screen. When finished the line becomes `✻ Sautéed for 3s · done 7:43 PM` (not working).
 - **New conversation:** `/new` is an alias shown as `/clear (new)`; the default sends `/clear` directly.
 - **Queueing while working:** documented behaviour of Claude Code (messages typed while it works are queued); `queue_while_working: true`.
 
@@ -91,9 +91,10 @@ Checked on 2026-11-08 with `kankan up` against a fake Trello board, a scratch re
 
 ## Not verified
 
-- Real Claude Code usage-limit screens: none has been captured, so its limit fixtures (`limit__claude_*.txt`) are synthetic, built from the airesumer patterns. Codex has one real capture (`limit__codex_limit_padded_composer.txt`, see [below](#codex-usage-limit-under-a-padded-composer-2026-12-13)); its other limit fixtures are synthetic. Check a new limit screen with `kankan adapter check <seat>` the first time it happens and add an override if needed, keeping in mind that the limit wording must start its line (see [Limit sentences in the agent's reply](#limit-sentences-in-the-agents-reply-2026-12-15)).
-- The screens after a resumed limit (`ready__*_limit_resumed.txt`, `working__*_limit_resumed_working.txt`, `limit__*_limit_after_resume.txt`) are synthetic too, like `working__*_resume_while_waiting.txt` (a waiting agent that quotes a limit line in a tool output and then gets `resume`): they assume that both agents echo a submitted message with the same marker as their input line (`❯` for Claude Code, as in the working fixture; `›` for Codex, as in the limit fixture), which is what the `prompt_line` patterns match. On 2026-12-04 `codex-1` stayed `limited` after `airesumer.sh` resumed it because its old limit message was still in the last 30 lines; the pane was not captured.
-- The Codex model-switch dialog (fixture built from the airesumer patterns).
+- Real Claude Code usage-limit screens: none has been captured, so its limit fixtures (`limit__claude_*.txt`) are synthetic, built from patterns that were not taken from a captured screen. Codex has one real capture (`limit__codex_limit_padded_composer.txt`, see [below](#codex-usage-limit-under-a-padded-composer-2026-12-13)); its other limit fixtures are synthetic. Check a new limit screen with `kankan adapter check <seat>` the first time it happens and add an override if needed, keeping in mind that the limit wording must start its line (see [Limit sentences in the agent's reply](#limit-sentences-in-the-agents-reply-2026-12-15)).
+- The screens after a resumed limit (`ready__*_limit_resumed.txt`, `working__*_limit_resumed_working.txt`, `limit__*_limit_after_resume.txt`) are synthetic too, like `working__*_resume_while_waiting.txt` (a waiting agent that quotes a limit line in a tool output and then gets `resume`): they assume that both agents echo a submitted message with the same marker as their input line (`❯` for Claude Code, as in the working fixture; `›` for Codex, as in the limit fixture), which is what the `prompt_line` patterns match. On 2026-12-04 `codex-1` stayed `limited` after it was resumed because its old limit message was still in the last 30 lines; the pane was not captured.
+- The Codex model-switch dialog (fixture built from patterns that were not taken from a captured screen).
+- The recovery of a Codex or Devin agent from a real quota stop, end to end, and what Devin shows after a `resume` with its quota used up. The `auto_resume_*` events of the launcher log show them at the first one.
 - The Claude Code limit menu row `❯ 1. Stop and wait for limit to reset` alone is no limit since the line rule (the `1.` ends the prefix's words); a screen with the limit message above it still is. Whether Claude Code ever shows the menu without the message is unknown until a real limit screen is captured.
 
 ## Model check outputs (`model_rejected`, `limit_causes`, `login_check_out`)
@@ -300,4 +301,28 @@ Observed in a disposable session on tmux 3.4.
 - **tmux activity.** `session_activity` does not change on `send-keys` or `paste-buffer`, so it tells what a user did at the terminal apart from what kankan typed.
 - **Continuation.** A turn interrupted with Escape continues its own task after `resume` is pasted and submitted.
 - **Usage buckets.** On a Google AI Pro account, `agy usage --json` lists two groups: `Gemini Models` with the bucket IDs `gemini-weekly` and `gemini-5h`, and `Claude and GPT models` with `3p-weekly` and `3p-5h`. The description of a group names its models, both Orchestrators in the first. A full bucket can have no `reset_time`. `agy models` does not tell the group of a model; the Orchestrator IDs are `gemini-pro-orchestrator` and `gemini-pro-orchestrator-neon`.
-- **Not observed yet.** A recovery from a real quota stop, end to end: the menu closed through `Not now` after the reset, followed by `resume`. The `agy_quota_*` events of the launcher log show it at the first one.
+- **Not observed yet.** A recovery from a real quota stop, end to end: the menu closed through `Not now` after the reset, followed by `resume`. The `auto_resume_*` events of the launcher log show it at the first one.
+
+## Codex and Devin input lines, usage limit and temporary errors (2027-01-01)
+
+Observed with codex-cli 0.180.0, Devin 3000.18.13 and tmux 3.4, in private tmux servers and without a model call. To observe Codex errors, start it with a throwaway `CODEX_HOME`, `--no-daemon` and a model provider that points at a local HTTP server, which answers with the error to observe: the error rows are then Codex's own and only the cause is simulated.
+
+- **Codex input line.** A `›` row between two rules, then one or more status rows and the footer `← for agents · ? for shortcuts`, which can end with a warning count. The footer shows only while the input line is empty; any draft hides it. A long text wraps into rows indented by two spaces.
+- **Devin input line.** A `❭` row between two rules, then the `<model> · bypass` row, which stays with a draft. An empty line shows `Ask Devin to build features, fix bugs, or work on your code` at rest and `Guide Devin while it works` during a turn. Wrapping as in Codex.
+- **Cursor and tmux activity (both).** The cursor is at column 2 of an empty line and behind the text of a pasted one. `session_activity` does not change on `send-keys` or `paste-buffer`.
+- **Devin `/usage`.** Typed, it opens a one-row suggestion below the status row. Submitted with the quota used up, it is echoed as `┃ /usage … 19:53` and answered within 5 s by `Daily` and `Weekly` rows such as `100% used · resets in 1d 13h`. No model is called.
+- **Codex usage limit.** The server's `usage_limit_reached` is drawn as `■ You’ve hit your usage limit. … or try again at 9:58 PM.`, wrapped anywhere, also between `9:58` and `PM.`. The displayed minute is the server's reset with its seconds cut off.
+- **`resume` in Codex.** It is echoed as `› resume`; the turn shows `• Working (0s • esc to interrupt)` and continues the conversation. A repeated limit or error is drawn below the echo.
+- **Codex without a network.** Codex stays in its turn with `• Reconnecting... waiting for network (13s • esc to interrupt)`. It is a working screen and needs nothing.
+
+After its own retries Codex ends the turn with one of these rows, always marked `■`, as the last thing above the input line. Without the adapter key `temporary_error` each of these screens reads as ready.
+
+| Cause | Row |
+|---|---|
+| HTTP 503, 529 | `■ unexpected status 503 Service Unavailable: <message>, url: <url>` |
+| HTTP 500 | `■ We’re currently experiencing high demand, which may cause temporary errors.` |
+| HTTP 429 that is no usage limit | `■ exceeded retry limit, last status: 429 Too Many Requests. …` |
+| `server_is_overloaded` | `■ Selected model is at capacity. Please try a different model.` |
+| The answer ends early | `■ stream disconnected before completion: stream closed before response.completed` |
+| A failure reported in the answer | `■ stream disconnected before completion: <message>` |
+| Content filter, **not temporary** | `■ stream disconnected before completion: Incomplete response returned, reason: content_filter` |

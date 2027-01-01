@@ -1,4 +1,4 @@
-# Stalled agents resume by themselves — functional specification (not implemented)
+# Stalled agents resume by themselves — functional specification
 
 kankan itself types `resume` into an agent that a usage limit or a temporary error of its model service stopped.
 

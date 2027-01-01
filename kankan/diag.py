@@ -22,8 +22,9 @@ from kankan.refstore import INSTANCE_PREFIX, card_ref
 from kankan.trello import Card, Snapshot
 from kankan.adapters import Adapter
 from kankan.model_catalog import AgentType, cost, parse_type
-from kankan import (adapters, agy_quota_resume, boardconfig, boardsettings, cards, cardsections, config, controlcards, deps,
-                    dispatcherstate, ibranches, instances, instancestate, login, messages, notify, prefix, promptcache,
+from kankan import (adapters, auto_resume, boardconfig, boardsettings, cards, cardsections, config, controlcards, deps,
+                    dispatcherstate, ibranches, instances, instancestate, login, messages, notify, overload_resume, prefix,
+                    promptcache,
                     tune, turbo, usage, workflow, worktrees)
 from kankan import reserve as reserves
 
@@ -179,9 +180,12 @@ def _instance_row(project: Project, name: str, type_name: str, holds: List[str],
     failures = state.start_failures or {}
     if dispatcher.not_starting(state, project.settings.get("start_failure_threshold")):
         row["blocked"].append({"kind": "agent not starting", "since": failures.get("since")})
-    recovery = agy_quota_resume.status_entry(state, holds) if liveness == "alive" else None
+    recovery = auto_resume.status_entry(state, holds) if liveness == "alive" else None
     if recovery is not None:
         row["quota_recovery"] = recovery
+    overloaded = overload_resume.status_entry(state, holds) if liveness == "alive" else None
+    if overloaded is not None:
+        row["overload_recovery"] = overloaded
     return row
 
 
@@ -459,7 +463,9 @@ def _instance_text(row: Dict[str, Any]) -> List[str]:
     for blocked in row["blocked"]:
         lines.append(messages.STATUS_BLOCKED.format(kind=blocked["kind"], since=_clock(blocked["since"]) or "?"))
     if row.get("quota_recovery"):
-        lines.append(agy_quota_resume.status_text(row["quota_recovery"]))
+        lines.append(auto_resume.status_text(row["quota_recovery"]))
+    if row.get("overload_recovery"):
+        lines.append(overload_resume.status_text(row["overload_recovery"]))
     lines += [f"      | {line}" for line in row.get("screen") or []]
     return lines
 

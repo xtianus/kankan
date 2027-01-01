@@ -9,13 +9,12 @@ from kankan import instances, tmux_names
 from kankan.instancestate import load_state, update_state
 from tests.helpers import bind_project, write_settings
 
-# `airesumer.sh` monitors a session when its name starts with one of its `SESSION_PREFIXES` (`session_monitored`);
-# it then looks for an agent among the processes of the session's panes (`agent_running`)
-AIRESUMER_PREFIXES = ("ai-", "kk-")
+# the session prefixes these tests give the agents' sessions: the default and another one
+AGENT_PREFIXES = ("ai-", "kk-")
 
 
-def monitored(session: str) -> bool:
-    return session.startswith(AIRESUMER_PREFIXES)
+def agents_kind(session: str) -> bool:
+    return session.startswith(AGENT_PREFIXES)
 
 
 @pytest.fixture
@@ -102,34 +101,34 @@ def test_hidden_prefix_refuses_an_invalid_prefix(prefix):
     assert exc.value.status == Status.CONFIG_ERROR
 
 
-# ---------------------------------------------------------------- airesumer.sh (operations functional §10 test 19)
+# ---------------------------------------------------------- the two kinds of names (operations functional §10 test 19)
 
 @pytest.mark.parametrize("prefix", ["kk-", "ai-"])
-def test_airesumer_session_matching_both_prefixes(project, prefix):
-    """The sessions `airesumer.sh` monitors are the agents' (`kk-…`, or `ai-…` with that prefix set); kankan's other
-    sessions are not: those that run an agent (starting, login, probe, resolve) hide behind `<prefix>x-`, and the
-    dispatcher's pane runs no agent. Tested on the names, so it does not depend on the installed script."""
+def test_the_two_kinds_of_session_names_with_both_prefixes(project, prefix):
+    """The agents' sessions carry the prefix (`kk-…`, or `ai-…` with that prefix set); kankan's own sessions do not:
+    those that run an agent (starting, login, probe, resolve) hide behind `<prefix>x-`, and the dispatcher's pane runs
+    no agent."""
     settings = settings_with(project, prefix)
     instance = tmux_names.session_name(settings, "proj", "impl-claude-1")
-    assert instance == f"{prefix}proj-impl-claude-1" and monitored(instance)
+    assert instance == f"{prefix}proj-impl-claude-1" and agents_kind(instance)
     hidden = [tmux_names.session_name(settings, "proj", "impl-claude-1", starting=True),
               tmux_names.login_session(settings, "proj", "claude"), tmux_names.probe_session(settings, "proj", "codex"),
               tmux_names.resolve_session(settings, "proj", "Ab12Cd34")]
     assert all(name.startswith(prefix[:-1] + "x-") for name in hidden)
-    assert not any(monitored(name) for name in hidden)
-    assert not monitored(tmux_names.dispatcher_session("proj"))
-    for project_name in ("proj", "kk", "ai", "x", "a b"):  # no project name makes a hidden session monitored
-        assert not monitored(tmux_names.login_session(settings, project_name, "claude"))
-        assert not monitored(tmux_names.dispatcher_session(project_name))
-    assert monitored(tmux_names.session_name(settings, "kk", "impl-claude-1"))
+    assert not any(agents_kind(name) for name in hidden)
+    assert not agents_kind(tmux_names.dispatcher_session("proj"))
+    for project_name in ("proj", "kk", "ai", "x", "a b"):  # no project name gives a hidden session the agents' prefix
+        assert not agents_kind(tmux_names.login_session(settings, project_name, "claude"))
+        assert not agents_kind(tmux_names.dispatcher_session(project_name))
+    assert agents_kind(tmux_names.session_name(settings, "kk", "impl-claude-1"))
 
 
-def test_airesumer_monitors_kankan_agents_even_when_the_prefix_changed(project):
-    """A session keeps its name when the prefix setting changes (the next session started uses the new one): both
-    spellings are monitored as long as they are `ai-` or `kk-`, and neither hidden spelling is."""
+def test_agent_sessions_keep_their_kind_when_the_prefix_changed(project):
+    """A session keeps its name when the prefix setting changes (the next session started uses the new one): the old and
+    the new spelling are both an agent's session."""
     old = tmux_names.session_name(settings_with(project, "kk-"), "proj", "impl-claude-1")
     new = tmux_names.session_name(settings_with(project, "ai-"), "proj", "impl-claude-1")
-    assert old != new and monitored(old) and monitored(new)
+    assert old != new and agents_kind(old) and agents_kind(new)
 
 
 # ---------------------------------------------------------------- finding sessions, names taken (§4.3)

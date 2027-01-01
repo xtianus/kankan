@@ -75,7 +75,7 @@ Text C:
 
 > kankan: you stopped without telling kankan why, while a file of this card waits for the user's approval. Do not go past the approval. If you changed the file, commit it and hand it over again. If you only answered a comment, run `kankan wait`. If you need an answer from the user, run `kankan ask`.
 
-**Once per message.** An agent gets at most one reminder, of whatever text, after each message kankan writes to set it to work: the start of its task, the user's answer or comment, an approval, the result of a full test run, a request to give the card back. When it stops again without a new message, [§4](#4-when-it-stops-again) applies. An agent restarted on its card gets the start of its task again, so it can be reminded again.
+**Once per message.** An agent gets at most one reminder, of whatever text, after each message kankan writes to set it to work: the start of its task, the user's answer or comment, an approval, the result of a full test run, a request to give the card back, a `resume` after a usage limit or a temporary error. When it stops again without a new message, [§4](#4-when-it-stops-again) applies. An agent restarted on its card gets the start of its task again, so it can be reminded again.
 
 **When the user is at the terminal.** kankan writes no reminder when the user is dealing with the agent directly, that is when the user:
 
@@ -88,10 +88,11 @@ Text C:
 
 - waits for the user, for an approval or for a full test run, including one that kankan itself puts back to waiting because it forgot to say so;
 - is stopped by a usage limit or logged out;
+- is a Codex agent that kankan is resuming after a temporary error of its model service, also after the last attempt ([auto-resume F§4](auto-resume_spec_functional.md#4-after-a-temporary-error-of-the-model-service));
 - shows an unrecognized screen or a question of its harness, or stopped just after such a question: that stop becomes a question to the user, as today, however long the user set the wait for it;
 - holds no card.
 
-An agent stopped by a temporary error of its service, such as an overload, does get the reminder, which sets it to work again like a `resume` typed by the user or by `airesumer.sh`.
+A Codex agent stopped by a temporary error of its model service that kankan recognizes gets `resume` instead of the reminder ([auto-resume F§4](auto-resume_spec_functional.md#4-after-a-temporary-error-of-the-model-service)). Any other agent stopped by a temporary error of its service, such as an overload, does get the reminder, which sets it to work again like a `resume` typed by the user.
 
 The reminder is otherwise an ordinary message of kankan: it is written only while the screen is still ready, only if the agent has told kankan nothing in the meantime, and it is recorded in the audit log.
 
@@ -127,6 +128,7 @@ An agent stopped for at least one minute is shown as `stopped` instead of `worki
 - Shorter stops are not shown, since kankan resolves most of them by itself within a minute.
 - A stopped agent still counts as working when kankan looks for an agent for another card, and its card keeps the title prefix of a working one, as today.
 - The machine-readable output adds the two times and keeps the state `working`.
+- A Codex agent that kankan is resuming after a temporary error is not shown as `stopped` ([auto-resume F§4](auto-resume_spec_functional.md#4-after-a-temporary-error-of-the-model-service)).
 
 ## 6. What the agents are told
 

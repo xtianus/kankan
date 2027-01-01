@@ -27,8 +27,8 @@ def _ignore_job_signals() -> None:
 
 
 def child_argv(instance: Optional[str]) -> List[str]:
-    """The launcher of ``instance`` (as ``--instance=<name>``: the ``=`` keeps ``airesumer.sh`` from mistaking the
-    process for an agent), or the dispatcher when ``instance`` is None."""
+    """The launcher of ``instance`` (as ``--instance=<name>``, one argument, so that no tool mistakes the process for an
+    agent), or the dispatcher when ``instance`` is None."""
     return build.command("launcher", f"--instance={instance}") if instance else build.command("dispatcher")
 
 

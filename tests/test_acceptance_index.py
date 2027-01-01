@@ -596,8 +596,8 @@ ACCEPTANCE = {
         ),
         18: ("prepush_hook:pre_push_refuses_internal_refs_and_owned_branch",),
         19: (
-            "session_names:airesumer_session_matching_both_prefixes",
-            "session_names:airesumer_monitors_kankan_agents_even_when_the_prefix_changed",
+            "session_names:the_two_kinds_of_session_names_with_both_prefixes",
+            "session_names:agent_sessions_keep_their_kind_when_the_prefix_changed",
         ),
         20: (
             "launcher_delivery:attached_user_typing_postpones_writes",

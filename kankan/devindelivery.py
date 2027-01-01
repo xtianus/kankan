@@ -94,7 +94,7 @@ def activity(launcher: Launcher, delivery: DeliveryState) -> bool:
 def evidence(launcher: Launcher, cls: Classification, delivery: DeliveryState) -> str | None:
     """Return confirmation or the composer state, using only the pane and local task state."""
     if not current(launcher, delivery) or delivery.get("retired") \
-            or cls.state not in ("ready", "working", "unknown", "draft", "ambiguous"):
+            or cls.state not in ("ready", "working", "unknown", "draft", "ambiguous", "limit"):
         return None
     expected = delivery.get("text", "")
     draft = composer(launcher, expected)
@@ -108,7 +108,7 @@ def evidence(launcher: Launcher, cls: Classification, delivery: DeliveryState) -
                 and not operator_input(launcher, delivery["sent_at"])) \
             or (initial and draft == "empty" and activity(launcher, delivery)):
         return "confirmed"
-    return draft
+    return None if cls.state == "limit" else draft  # a limit that no echo ties to this prompt says nothing about it
 
 
 def operator_input(launcher: Launcher, sent_at: float) -> bool:

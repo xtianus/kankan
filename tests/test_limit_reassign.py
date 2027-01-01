@@ -1969,15 +1969,11 @@ def test_agy_quota_menu_stalls_and_offers_reassignment_without_input(
     assert launcher.tmux.sent_keys() == raw_keys
 
 
-@pytest.mark.parametrize("harness, holder", [("claude", CLAUDE), ("codex", CODEX), ("devin", DEVIN)])
-def test_other_harnesses_get_no_automatic_quota_recovery(project, fake, launchers, monkeypatch, agent_path,
-                                                         virtual_time, harness, holder):
-    """agy-quota-resume F§3 test 8: past the reset nothing is typed or recorded for Claude Code, Codex and Devin,
+@pytest.mark.parametrize("harness, holder", [("claude", CLAUDE)])
+def test_other_harnesses_get_no_automatic_quota_recovery(project, fake, launchers, monkeypatch, virtual_time,
+                                                         harness, holder):
+    """auto-resume F§7 test 13: past the reset nothing is typed or recorded for Claude Code, which resumes by itself;
     a long pending stop is still reported and the retirement marker of a reassignment has no deadline."""
-    if harness == "devin":
-        enable_devin(agent_path)
-        project.cfg.agents = {"phases": {"impl": [{"type": DEVIN, "max": 3}, {"type": CLAUDE, "max": 3}]}}
-        save_config(project.paths, project.cfg)
     launcher = launchers(f"impl-{harness}-1", harness=harness, agent_type=holder)
     launcher.adapter = dataclasses.replace(launcher.adapter, status=None)  # no status pipe on the fake pane
     card = held(project, fake, launcher, holder_type=holder)
@@ -1994,7 +1990,7 @@ def test_other_harnesses_get_no_automatic_quota_recovery(project, fake, launcher
     run_steps(launcher, 8)
     assert launcher.state == "limited"
     assert len(comments_with(fake, card["id"], f"kankan instance recover {launcher.instance} --kill")) == 1
-    assert instancestate.load_state(project.paths, launcher.instance).agy_recovery is None
+    assert instancestate.load_state(project.paths, launcher.instance).limit_recovery is None
     assert guarded == []
     assert (launcher.tmux.paste_calls, launcher.tmux.keys, launcher.tmux.sent_keys()) == (pastes, keys, raw_keys)
 

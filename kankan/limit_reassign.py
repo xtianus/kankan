@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Iterator, Optional
 
 from kankan import fastpoll_titles
-from kankan import (agy_quota_resume, checklists, clock, faults, gitutil, instancestate, messages, partners, prefix, procutil, suitewarden,
+from kankan import (auto_resume, checklists, clock, faults, gitutil, instancestate, messages, partners, prefix, procutil, suitewarden,
                     worktrees)
 from kankan.boardreader import LIVE
 from kankan.cards import Record, reassigning
@@ -242,8 +242,8 @@ def observe_limit(launcher: Launcher, cls: Classification) -> None:
     if current is not None:
         same_process = current.get("pid") == pid and current.get("start") == start
         seen = int(current.get("resumes") or 0)
-        # an unresolved Antigravity stall goes on through kankan's own `resume` (agy-quota-resume T§4)
-        resumed = cls.limit_resumes > seen and not (current.get("retire") is None and agy_quota_resume.holds(launcher))
+        # an unresolved stall goes on through kankan's own `resume` (agy-quota-resume T§4)
+        resumed = cls.limit_resumes > seen and not (current.get("retire") is None and auto_resume.holds(launcher))
         if same_process and not resumed:
             if cls.limit_resumes != seen:  # earlier limit lines scrolled out of the capture: a lower baseline
                 _set_episode(launcher, {**current, "resumes": cls.limit_resumes})
@@ -257,7 +257,7 @@ def observe_limit(launcher: Launcher, cls: Classification) -> None:
     fresh = {"id": new_id(), "pid": pid, "start": start, "resumes": cls.limit_resumes,
              "card": task["card"] if task else None,
              "assignment": task.get("assignment") if task else None, "since": clock.iso(clock.now())}
-    if agy_quota_resume.declined(launcher):
+    if auto_resume.declined(launcher):
         fresh["declined"] = True
     _set_episode(launcher, fresh)
 
@@ -367,7 +367,7 @@ def _poll(launcher: Launcher, cls: Classification) -> None:
     if item is None:  # the user deleted the offered item: declined for the rest of the episode
         _clear(project, card_id, data["op"])
         _set_episode(launcher, {**current, "declined": True})
-        agy_quota_resume.decline(launcher)
+        auto_resume.decline(launcher)
         launcher.log("limit_reassign_declined", card=card_id, op=data["op"])
         return
     if item.state == "complete":
@@ -375,7 +375,7 @@ def _poll(launcher: Launcher, cls: Classification) -> None:
 
 
 def _stalled(launcher: Launcher, cls: Classification) -> bool:
-    return cls.state == "limit" or agy_quota_resume.unresolved(launcher, cls)
+    return cls.state == "limit" or auto_resume.unresolved(launcher, cls)
 
 
 def requested(card: Card, record: Record) -> bool:
@@ -794,8 +794,8 @@ def _mark_retirement(launcher: Launcher, data: dict[str, Any]) -> None:
     worktree = Path(data["worktree"])
     marker = {"op": data["op"], "card": data.get("card") or launcher.held_task["card"], "worktree": str(worktree),
               "branch": data.get("branch"), "head": data.get("head"), "reflog": worktrees.reflog_length(worktree)}
-    recovery = agy_quota_resume.open_record(launcher)
-    due = agy_quota_resume.due(recovery) if recovery is not None else None
+    recovery = auto_resume.open_record(launcher)
+    due = auto_resume.due(recovery) if recovery is not None else None
     if due is not None:
         marker["due"] = due.isoformat()  # agy-quota-resume T§2: the conversation is retired then, without any input
 

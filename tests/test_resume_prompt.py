@@ -1,5 +1,5 @@
 """Resume prompts while waiting for the user (resume-prompt F§2–F§5, T§3–§4): a turn that starts with the word `resume`
-(from `airesumer.sh` or by hand) is no answer typed in the terminal, and neither is any turn that starts while no
+(typed by kankan or by hand) is no answer typed in the terminal, and neither is any turn that starts while no
 attached client has typed since the wait began; in process with a fake tmux, a fake board and virtual time."""
 import pytest
 
@@ -113,7 +113,7 @@ def assert_still_waiting(project, fake, launcher, card, cause="ask"):
 
 @pytest.mark.parametrize("cause", ["ask", "fail"])
 def test_resume_with_nobody_attached_is_not_an_answer(project, fake, launchers, cause):
-    """F§5 tests 1 and 8: `airesumer.sh` types `resume` into an agent waiting after `ask` or `fail`: the label stays,
+    """F§5 tests 1 and 8: `resume` is typed into an agent waiting after `ask` or `fail`: the label stays,
     no "resumed" comment, still `waitinguser`; a comment posted afterwards is forwarded."""
     launcher = launchers()
     card = waiting(project, fake, launcher, cause)
@@ -229,8 +229,8 @@ def test_a_resume_prompt_at_an_approval_wait_accepts_nothing(project, fake, laun
 
 
 def test_a_resume_prompt_after_an_approval_wait_recovery_keeps_the_wait(project, fake, launchers):
-    """F§5 test 4 (after a recovery) and T§3: the recovered wait would read the resumer's turn, which has no client
-    input, as the classifier's reversal and go back to working; the resume check comes first, so it stays
+    """F§5 test 4 (after a recovery) and T§3: the recovered wait would read the turn of the resume prompt, which has
+    no client input, as the classifier's reversal and go back to working; the resume check comes first, so it stays
     `waitinguser` and, since the instance never works, the inactivity rule never raises an `Error`."""
     launcher, card = holding(project, fake, launchers)
     forward(launcher, fake, card)
@@ -253,7 +253,7 @@ def test_a_resume_prompt_after_an_approval_wait_recovery_keeps_the_wait(project,
 
 def test_a_limit_after_ask_then_resume_keeps_the_question_open(project, fake, launchers):
     """F§5 test 5: `ask` signalled, a usage limit stops the agent before it ends its turn: `limited` with the
-    `Resume` label; `airesumer.sh` types `resume`: the label goes, the instance returns to waiting, the turn is no
+    `Resume` label; `resume` is typed: the label goes, the instance returns to waiting, the turn is no
     answer and the card keeps `Answer needed`."""
     launcher = launchers()
     card = working(project, fake, launcher)

@@ -19,7 +19,7 @@ if TYPE_CHECKING:
     from kankan.launcher import Launcher
 
 
-# resume-prompt T§1: the text `airesumer.sh` types (its RESUME_TEXT) and the word of the user manual
+# resume-prompt T§1: the resume word, used by whoever types it, by hand (user manual) or kankan itself
 RESUME_PROMPT = "resume"
 
 

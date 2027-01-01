@@ -149,6 +149,8 @@ class Adapter:
     # the ``limit`` patterns anchored with ``limit_line_prefix``, in the same order, always rebuilt by ``load_adapter``
     # (an ordinary field so that ``dataclasses.replace`` copies it)
     limit_lines: List[str] = field(default_factory=list, repr=False)
+    # auto-resume T§7: the messages, with the harness's marker, that end a turn on a temporary error of the model service
+    temporary_error: List[str] = field(default_factory=list)
     # agents T§5.4: a prompt line, submitted message or composer; two below a limit message make it stale
     prompt_line: List[str] = field(default_factory=list)
     # background work (background-work T§2): matched only below the last ``prompt_line`` match of a ready screen
@@ -827,6 +829,7 @@ def load_adapter(main_checkout: Path | None, harness: str, *, names: bool = True
             raise ValueError("skills_dir must be a string")
         _check_known(adapter)
         _check_background(adapter)
+        _check_temporary_error(adapter)
         _check_makers(adapter)
         _check_group(adapter)
         if named:
@@ -1041,6 +1044,21 @@ def _check_background(adapter: Adapter) -> None:
         _compile(pattern)
 
 
+def _check_temporary_error(adapter: Adapter) -> None:
+    """``temporary_error`` (auto-resume T§7): a list (a bare string is refused, not iterated) of non-empty strings, each
+    compiling."""
+    found = adapter.temporary_error
+    if not isinstance(found, list) or not all(isinstance(item, str) and item for item in found):
+        raise ValueError("temporary_error must be a list of non-empty strings")
+    for pattern in found:
+        _compile(pattern)
+
+
+def temporary_error(adapter: Adapter, block: str) -> Optional[str]:
+    """``block``, the last message of a transcript with its rows joined, when it begins with a temporary error."""
+    return block if any(_compile(pattern).match(block) for pattern in adapter.temporary_error) else None
+
+
 def _status_config(raw: object) -> StatusConfig | None:
     """Validate the adapter's status channel (agents T§5.5)."""
     if raw is None:
@@ -1234,7 +1252,7 @@ def last_submitted_prompt(adapter: Adapter, text: str) -> Optional[str]:
         if adapter.type == "devin" and _DEVIN_ECHO.match(lines[index]):
             above = list(takewhile(_DEVIN_ECHO.match, reversed(lines[:index])))
             block = above[::-1] + list(takewhile(_DEVIN_ECHO.match, lines[index:]))
-            return "\n".join(_devin_echo_text(block)).strip()
+            return "\n".join(devin_echo_text(block)).strip()
         found = _compile(pattern).search(lines[index])
         return lines[index][found.end():].strip() if found else None
     return None
@@ -1276,7 +1294,7 @@ def _count_submitted_prompts(adapter: Adapter, lines: List[str]) -> int:
         if (adapter.type == "devin" and _DEVIN_ECHO.match(line)
                 and (index == 0 or not _DEVIN_ECHO.match(lines[index - 1]))
                 and (index + 1 == len(lines) or not _DEVIN_ECHO.match(lines[index + 1]))
-                and _devin_echo_text([line]) == ["/usage"]):
+                and devin_echo_text([line]) == ["/usage"]):
             continue
         count += 1
     return count
@@ -1468,12 +1486,12 @@ _DEVIN_WORKING_PLACEHOLDER = "guide devin while it works"
 _DEVIN_PLACEHOLDERS = {"ask devin to build features, fix bugs, or work on your code", _DEVIN_WORKING_PLACEHOLDER}
 
 
-def _devin_rows(screen: str) -> list[str]:
+def devin_rows(screen: str) -> list[str]:
     # The generic classifier strips URLs to avoid accidental classification matches. Here they are input.
     return [row.rstrip(" ") for row in _CSI.sub("", _OSC.sub("", screen)).split("\n")]
 
 
-def _devin_composer_span(rows: list[str]) -> tuple[int, int] | None:
+def devin_composer_span(rows: list[str]) -> tuple[int, int] | None:
     """The input row and the bottom rule of the bottom Devin composer, None when the rows do not end with one."""
     # A rstrip above can remove the marker's space when the editor has no visible text.
     index = next((i for i in range(len(rows) - 1, 0, -1) if _DEVIN_INPUT.match(rows[i])), None)
@@ -1487,8 +1505,8 @@ def _devin_composer_span(rows: list[str]) -> tuple[int, int] | None:
 
 def devin_working_composer(screen: str) -> bool:
     """The bottom Devin composer is empty and shows the placeholder of a turn at work (devin-echo T§3)."""
-    rows = _devin_rows(screen)
-    span = _devin_composer_span(rows)
+    rows = devin_rows(screen)
+    span = devin_composer_span(rows)
     if span is None:
         return False
     trailing = rows[span[1] + 2:]
@@ -1500,8 +1518,8 @@ def devin_working_composer(screen: str) -> bool:
 
 def devin_composer(screen: str, expected: Optional[str] = None) -> str:
     """Identify an empty or fully attributable draft in the bottom Devin composer."""
-    rows = _devin_rows(screen)
-    span = _devin_composer_span(rows)
+    rows = devin_rows(screen)
+    span = devin_composer_span(rows)
     if span is None:
         return "unknown"
     index, end = span
@@ -1546,7 +1564,7 @@ def _devin_hard_breaks(lines: list[str], columns: int | None) -> bool:
 
 
 def _devin_transcript(capture: str) -> tuple[list[str], list[int]]:
-    rows = _devin_rows(capture)
+    rows = devin_rows(capture)
     metadata: list[int] = []
     if rows and rows[0].startswith("kankan-pane-capture "):
         parts = rows.pop(0).split()[1:]
@@ -1607,7 +1625,12 @@ def _unique_devin_rows(rows: list[str], anchor: str) -> bool:
     return first >= 0 and transcript.find(anchor, first + 1) < 0
 
 
-def _devin_echo_text(rows: list[str]) -> list[str]:
+def devin_echo_row(row: str) -> bool:
+    """``row`` belongs to the echo of a submitted prompt."""
+    return _DEVIN_ECHO.match(row) is not None
+
+
+def devin_echo_text(rows: list[str]) -> list[str]:
     """The text of the rows of one echo block, without the mark and without the time Devin 3000.18 shows at the end of
     the first row. Exactly one time is removed: a text that itself ends in a time keeps its own."""
     texts = [_DEVIN_ECHO.sub("", row.rstrip(" "), count=1) for row in rows]
@@ -1623,4 +1646,4 @@ def _matches_devin_echo(rows: list[str], start: int, expected: str) -> bool:
         return False
     block = list(takewhile(_DEVIN_ECHO.match, rows[start:]))
     wanted = "".join(expected.split())
-    return bool(wanted) and "".join("".join(_devin_echo_text(block)).split()) == wanted
+    return bool(wanted) and "".join("".join(devin_echo_text(block)).split()) == wanted

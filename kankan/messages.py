@@ -1757,16 +1757,22 @@ STATUS_STOP_REQUESTED = "(stop requested)"
 STATUS_BLOCKED = "      blocked: {kind} since {since}"
 STATUS_QUOTA_RECOVERY = "      quota: resumes by itself after {reset}"
 STATUS_QUOTA_WAITING = "      quota: {reason}"
-# agy-quota-resume F§2: what the recovery of a stalled Antigravity instance waits for
+# auto-resume F§5: what the recovery of a stalled instance waits for
 QUOTA_RECOVERY_REASONS = {
     "attached": "resumes by itself once every user detached from its terminal",
     "draft": "resumes by itself once the text in its composer is sent or cleared",
-    "suspension": "the card was put on `HOLD` or moved, continue it in its terminal to suspend it",
+    "suspension": "the card was put on `HOLD` or moved, its agent is asked to suspend it after {reset}",
     "unknown_reset": "the reset time is unknown, resume it in its terminal or reassign the card when offered",
     "screen": "its screen is not recognized, resume it in its terminal or reassign the card when offered",
     "menu": "the quota menu did not react as expected, close it in its terminal with `Not now`",
     "delivery": "it is uncertain whether `resume` was received, continue it in its terminal",
 }
+# auto-resume F§4–5: an agent stopped by a temporary error of its model service
+STATUS_OVERLOAD_RECOVERY = "      overload: resumes by itself after {at}"
+STATUS_OVERLOAD_WAITING = "      overload: {reason}"
+STATUS_OVERLOAD_GAVE_UP = "      overload: gave up after {attempts} attempts, resume it in its terminal"
+OVERLOAD_GAVE_UP = ("kankan: the agent keeps stopping on a temporary error of its model service, also after {attempts} "
+                    "attempts to resume it: `{error}`. Type `resume` in its tmux session `{session}` to go on.")
 STATUS_DEPENDENCY_DETAIL = "      {short}  {title}  {detail}"
 STATUS_DEPENDENCY_ELSEWHERE = ("      dependency {dependency} was integrated into {branch}, not yet into {target}: merge "
                                "it with a merge request when this card needs its work")

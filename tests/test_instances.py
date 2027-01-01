@@ -797,7 +797,7 @@ STATE_FIELDS = {"task", "assignment_hint", "launcher_state", "state", "signal", 
                 "stop_requested",
                 "suspend_requested", "delivery", "task_activity", "turn_ended_at", "status_last", "status_silent",
                 "status_period", "screen_blocked", "prompt_cache", "prefix_written", "harness_prompt", "notes",
-                "pending_forward", "worktree_blocked", "question_checkout", "agy_recovery"}
+                "pending_forward", "worktree_blocked", "question_checkout", "limit_recovery", "overload"}
 
 
 def test_state_has_the_fields_of_agents_technical_4_6(project):
@@ -813,6 +813,17 @@ def test_state_has_the_fields_of_agents_technical_4_6(project):
     state = load_state(project.paths, NAME)  # no file: every field has its empty value
     assert state.task is None and state.launcher_state is None and state.state is None
     assert state.stop_requested is False and state.notes == {} and state.main_moved_count == 0
+
+
+@pytest.mark.parametrize("saved,expected", [
+    ({"agy_recovery": {"card": "old"}}, {"card": "old"}),
+    ({"agy_recovery": {"card": "old"}, "limit_recovery": {"card": "new"}}, {"card": "new"}),
+    ({"limit_recovery": {"card": "new"}}, {"card": "new"}),
+    ({}, None),
+], ids=["old-name", "both", "new-name", "none"])
+def test_a_saved_quota_stall_survives_the_update(saved, expected):
+    """auto-resume T§2 and §11: a saved ``agy_recovery`` is read as ``limit_recovery``."""
+    assert InstanceState.from_dict(dict(saved)).limit_recovery == expected
 
 
 def test_state_files_live_in_the_instances_directory(project):

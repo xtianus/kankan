@@ -742,7 +742,7 @@ def quota_stall(project, fake_trello, agent_path):
     def stall(state):
         state.state, state.launcher_state = "stalled", "limited"
         state.task = {"id": "t-0", "card": card["id"], "assignment": ASSIGNMENT, "phase": "impl"}
-        state.agy_recovery = {
+        state.limit_recovery = {
             "card": card["id"], "assignment": ASSIGNMENT, "pid": 1, "start": 1, "token": "3:16 AM", "missing": False,
             "observed_at": "2026-12-30T23:42:00Z", "reset_at": RESET.isoformat(), "attempted": None,
             "not_before": None, "previous": "working", "declined": False, "released": False, "reason": None}
@@ -753,7 +753,7 @@ def quota_stall(project, fake_trello, agent_path):
             if change is not None:
                 change(state)
             if recovery:
-                state.agy_recovery.update(recovery)
+                state.limit_recovery.update(recovery)
         instancestate.update_state(project.paths, "impl-agy-1", apply)
         [row] = [row for phase in diag.status(project)["phases"] for row in phase["instances"]]
         lines = diag._instance_text(row)
@@ -767,10 +767,14 @@ def quota_stall(project, fake_trello, agent_path):
 def test_status_says_what_a_stalled_agy_instance_waits_for(quota_stall, capsys, reason):
     show, _ = quota_stall
     missing = reason == "unknown_reset"
-    row, lines = show(reason=reason, missing=missing)
+    # a suspension is not stored as a reason: it is the held task's pending request (auto-resume T§9)
+    change = None if reason != "suspension" else \
+        lambda state: setattr(state, "suspend_requested", {"task_id": "t-0", "reason": "hold"})
+    row, lines = show(change, reason=None if reason == "suspension" else reason, missing=missing)
     assert row["quota_recovery"] == {"reason": reason, "reset_at": None if missing else RESET.isoformat()}
     expected = messages.STATUS_QUOTA_RECOVERY.format(reset="2026-12-31 03:16") if reason is None else \
-        messages.STATUS_QUOTA_WAITING.format(reason=messages.QUOTA_RECOVERY_REASONS[reason])
+        messages.STATUS_QUOTA_WAITING.format(
+            reason=messages.QUOTA_RECOVERY_REASONS[reason].format(reset="2026-12-31 03:16"))
     assert lines == [expected]
     code, output, error = run(capsys, ["status", "--json"])
     assert code == 0, error
@@ -779,6 +783,20 @@ def test_status_says_what_a_stalled_agy_instance_waits_for(quota_stall, capsys, 
     code, output, error = run(capsys, ["status"])
     assert code == 0, error
     assert expected in output.splitlines()
+
+
+@pytest.mark.parametrize("stored,expected", [(None, "suspension"), ("draft", "draft"), ("no-reset", "unknown_reset")])
+def test_status_gives_a_pending_suspension_after_any_other_reason(quota_stall, stored, expected):
+    """auto-resume F§5: the request already recorded with the task counts like a pending one, but whatever else holds
+    the input back, an unknown reset included, is shown instead."""
+    show, _ = quota_stall
+
+    def asked(state):
+        state.task["suspend_cause"] = "hold"
+    row, lines = show(asked, reason=None if stored == "no-reset" else stored, missing=stored == "no-reset")
+    assert row["quota_recovery"]["reason"] == expected
+    assert lines == [messages.STATUS_QUOTA_WAITING.format(
+        reason=messages.QUOTA_RECOVERY_REASONS[expected].format(reset="2026-12-31 03:16"))]
 
 
 @pytest.mark.parametrize("case", ["another assignment", "another card", "released", "not stalled", "logged out",
@@ -802,7 +820,7 @@ def test_status_omits_a_quota_recovery_that_is_not_the_stall_of_the_running_inst
             state.state, state.launcher_state = "stalled", "logged_out"
     elif case == "no record":
         def change(state):
-            state.agy_recovery = None
+            state.limit_recovery = None
     else:
         os.close(fds.pop())
     row, lines = show(change, **fields)

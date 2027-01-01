@@ -1,0 +1,50 @@
+
+⠀⣴⣾⣶⡄⠀⠀⠀⠀
+⠀⠛⠿⠟⠻⣶⣾⣶⡄  Devin CLI
+⠀⣤⣶⣦⣴⠿⢿⠿⠃  v3000.18.13
+⠀⠻⢿⠿⠃⠀⠀⠀⠀
+
+ N/A · 0% remaining (resets in 0d 00h)
+
+┃ /usage                                                                                                                                                  20:43
+
+ Usage
+ Daily   ░░░░░░░░░░░░░░░░░░░░  0% used · resets in 00h 00m
+ Weekly  ░░░░░░░░░░░░░░░░░░░░  000% used · resets in 0d 00h
+
+ No usage yet in this session.
+
+ ● /tmp/xxxxxxxxxxxxxxxxxxxxxxxxxx
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+❭ Ask Devin to build features, fix bugs, or work on your code
+────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────
+SWE-2.1 XHigh · bypass                                                                                             Use /help to see all available slash commands
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

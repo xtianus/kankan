@@ -66,11 +66,12 @@ class TaskActivity(TypedDict):
     at: float
 
 
-class AgyRecovery(TypedDict):
-    """The quota stall of an Antigravity agent (agy-quota-resume T§2); times are ISO texts with their zone."""
+class LimitRecovery(TypedDict):
+    """The stall of an agent kankan resumes after a usage limit (agy-quota-resume T§2, auto-resume T§2); times are ISO
+    texts with their zone."""
     card: str
     assignment: str
-    pid: int  # the agent process that reported the quota
+    pid: int  # the agent process that reported the limit
     start: int | None
     token: str | None  # the reset as the report states it
     missing: bool  # the newest report states no reset
@@ -82,6 +83,17 @@ class AgyRecovery(TypedDict):
     declined: bool  # the user deleted the reassignment offer
     released: bool  # a restarted agent got its prompt back after the reset
     reason: str | None  # why recovery waits, a key of ``messages.QUOTA_RECOVERY_REASONS``
+
+
+class OverloadRecovery(TypedDict):
+    """The temporary error of its model service that stopped the agent (auto-resume T§7), for `kankan status`."""
+    card: str
+    assignment: str
+    error: str
+    next_at: str | None  # the next `resume`, None after the last attempt
+    attempts: int
+    gave_up: str | None
+    reason: str | None  # why the next `resume` waits, a key of ``messages.QUOTA_RECOVERY_REASONS``
 
 
 @dataclass
@@ -141,13 +153,17 @@ class InstanceState:
     # limit-reassign T§1, T§4: the usage-limit episode of the harness process (id, pid, start, card, assignment,
     # after_resume) and, after a reassignment, the retirement of the old conversation and worktree (``retire``)
     limit_episode: dict[str, Any] | None = None
-    agy_recovery: AgyRecovery | None = None  # agy-quota-resume T§2
+    limit_recovery: LimitRecovery | None = None  # auto-resume T§2
+    overload: OverloadRecovery | None = None  # auto-resume T§7: only while the error is the last thing the agent shows
 
     @classmethod
     def from_dict(cls, data: dict[str, Any] | None) -> "InstanceState":
         """The state of ``data``; keys this version does not know are dropped."""
         known = {item.name for item in dataclasses.fields(cls)}
-        return cls(**{key: value for key, value in (data or {}).items() if key in known})
+        data = dict(data or {})
+        if "agy_recovery" in data:  # the name before kankan resumed other harnesses than Antigravity
+            data.setdefault("limit_recovery", data["agy_recovery"])
+        return cls(**{key: value for key, value in data.items() if key in known})
 
     # ``cards.ActorState`` (which includes ``labels.CauseStore``): label causes and convergence failure counts
 

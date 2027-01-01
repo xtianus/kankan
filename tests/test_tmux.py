@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from kankan import agy_quota_resume as recovery
+from kankan import auto_resume as recovery, resume_input
 from kankan.errors import KankanError, Status
 from kankan.tmux import Tmux, session_name
 
@@ -171,8 +171,8 @@ while data := os.read(0, 1024):
 class Recorder:
     """A pane running ``RECORDER`` on a fixture, its cursor in the composer; ``screen`` is the parsed capture."""
 
-    def __init__(self, server, tmp_path, fixture):
-        self.server = server
+    def __init__(self, server, tmp_path, fixture, harness="agy"):
+        self.server, self.layout = server, resume_input.LAYOUTS[harness]
         self.source, self.log = tmp_path / "screen.txt", tmp_path / "keys.log"
         self.text = (SCREENS / f"{fixture}.txt").read_text(encoding="utf-8").rstrip("\n")
         self.cursor = self.composer_cursor()
@@ -183,9 +183,11 @@ class Recorder:
         assert wait_for(self.log.exists)
 
     def composer_cursor(self):
-        composer = recovery.parse(self.text).composer
+        screen = self.layout.parse(self.text)
+        composer = screen.composer
         assert composer is not None
-        return len(composer.text[0].rstrip()) if not composer.empty else 2, composer.top + 1
+        drafted = composer.typed and not screen.idle  # the placeholder of an empty Codex or Devin line is no draft
+        return len(composer.text[0].rstrip()) if drafted else 2, composer.top + 1
 
     def write(self, text):
         column, row = self.cursor
@@ -195,7 +197,7 @@ class Recorder:
         """Wait until the pane shows the screen file's last row with its cursor in place."""
         last = [row for row in self.text.split("\n") if row.strip()][-1].rstrip()
         assert wait_for(lambda: last in self.server.capture(self.pane) and self.position() == self.cursor)
-        self.screen = recovery.parse(self.server.capture(self.pane))
+        self.screen = self.layout.parse(self.server.capture(self.pane))
 
     def redraw(self, text):
         self.text = text
@@ -264,19 +266,19 @@ MOVE_ROWS_SEEN = [True, False, False, False, True, True, True]
 
 
 def test_guarded_input_sends_one_key_to_the_screen_it_was_built_for(menu):
-    step = recovery._step("move", menu.screen)
+    step = resume_input.make_step("move", menu.screen)
     assert menu.screen.selected == 0 and [bool(row) for _, row in step.checks] == MOVE_ROWS_SEEN
     assert menu.send(step) == "sent"
     assert menu.received() == b"\x1b[B"
 
 
 def test_guarded_input_withholds_when_another_row_got_selected(menu):
-    step = recovery._step("move", menu.screen)
+    step = resume_input.make_step("move", menu.screen)
     menu.redraw(menu.text.replace("> Upgrade to AI Ultra", "  Upgrade to AI Ultra")
                 .replace("  Add AI credits", "> Add AI credits"))
     assert menu.send(step) == "withheld"
     assert menu.received() == b""
-    assert menu.send(recovery._step("move", menu.screen)) == "sent"
+    assert menu.send(resume_input.make_step("move", menu.screen)) == "sent"
     assert menu.received() == b"\x1b[B"
 
 
@@ -287,7 +289,7 @@ def test_guarded_input_withholds_a_moved_selection_below_a_quoted_one(tmux_serve
     assert quoted != pane.text
     selected = quoted.replace("> Upgrade to AI Ultra", "  Upgrade to AI Ultra").replace("  Not now\n", "> Not now\n")
     pane.redraw(selected)
-    step = recovery._step("confirm", pane.screen)
+    step = resume_input.make_step("confirm", pane.screen)
     assert pane.screen.selected == 3
     pane.redraw(quoted)
     assert pane.screen.selected == 0
@@ -296,17 +298,17 @@ def test_guarded_input_withholds_a_moved_selection_below_a_quoted_one(tmux_serve
 
 
 def test_guarded_input_withholds_a_key_once_the_composer_behind_the_menu_has_text(menu):
-    step = recovery._step("move", menu.screen)
+    step = resume_input.make_step("move", menu.screen)
     drafted = menu.text.replace("\n>\n", "\n> half a thought\n")
     assert drafted != menu.text
     menu.redraw(drafted)
-    assert menu.screen.selected == 0 and not menu.screen.composer.empty
+    assert menu.screen.selected == 0 and menu.screen.composer.typed
     assert menu.send(step) == "withheld"
     assert menu.received() == b""
 
 
 def test_guarded_input_withholds_when_the_menu_is_only_in_the_scrollback(menu):
-    step = recovery._step("move", menu.screen)
+    step = resume_input.make_step("move", menu.screen)
     menu.redraw(menu.text + "\n" * 60 + "later output")
     assert "> Upgrade to AI Ultra" in menu.server.capture_history(menu.pane)
     assert "> Upgrade to AI Ultra" not in menu.server.capture(menu.pane)
@@ -315,7 +317,7 @@ def test_guarded_input_withholds_when_the_menu_is_only_in_the_scrollback(menu):
 
 
 def test_guarded_input_withholds_for_another_activity_or_cursor(menu):
-    step = recovery._step("move", menu.screen)
+    step = resume_input.make_step("move", menu.screen)
     assert menu.send(step, activity=menu.activity() - 1) == "withheld"
     column, row = menu.position()
     assert menu.send(step, cursor=(column + 1, row)) == "withheld"
@@ -328,10 +330,10 @@ def test_guarded_input_withholds_for_another_activity_or_cursor(menu):
 def test_guarded_input_withholds_while_a_client_is_attached(menu):
     server = menu.server
     server.run(["set-option", "-w", "-t", "=agy:", "window-size", "manual"])  # the client must not reflow the screen
-    step = recovery._step("move", menu.screen)
+    step = resume_input.make_step("move", menu.screen)
     with attached(server, "agy"):
         assert server.watchers(menu.pane)[0] == 1
-        assert recovery.parse(server.capture(menu.pane)).rows == menu.screen.rows
+        assert resume_input.LAYOUTS["agy"].parse(server.capture(menu.pane)).rows == menu.screen.rows
         assert menu.send(step) == "withheld"
     assert menu.received() == b""
     assert server.watchers(menu.pane)[0] == 0
@@ -340,7 +342,7 @@ def test_guarded_input_withholds_while_a_client_is_attached(menu):
 
 
 def test_guarded_input_withholds_in_copy_mode(menu):
-    step = recovery._step("move", menu.screen)
+    step = resume_input.make_step("move", menu.screen)
     menu.server.run(["copy-mode", "-t", menu.pane])
     assert menu.send(step) == "withheld"
     menu.server.run(["send-keys", "-X", "-t", menu.pane, "cancel"])
@@ -351,7 +353,7 @@ def test_guarded_input_withholds_in_copy_mode(menu):
 
 def test_guarded_input_withholds_on_a_dead_pane(menu):
     server = menu.server
-    step = recovery._step("move", menu.screen)
+    step = resume_input.make_step("move", menu.screen)
     server.run(["set-option", "-w", "-t", "=agy:", "remain-on-exit", "on"])
     os.kill(server.pane_pid(menu.pane), signal.SIGKILL)
 
@@ -359,8 +361,8 @@ def test_guarded_input_withholds_on_a_dead_pane(menu):
         return server.run(["display-message", "-p", "-t", menu.pane, value]).stdout.strip()
     assert wait_for(lambda: shown("#{pane_dead}") == "1")
     # tmux's own line may have scrolled the screen: the rows as they are now, so that only the death withholds
-    rows = recovery.parse(server.capture(menu.pane)).rows
-    checks = tuple((pattern, recovery._first(rows, pattern)) for pattern, _ in step.checks)
+    rows = resume_input.LAYOUTS["agy"].parse(server.capture(menu.pane)).rows
+    checks = tuple((pattern, resume_input.first_row(rows, pattern)) for pattern, _ in step.checks)
     assert [bool(row) for _, row in checks] == MOVE_ROWS_SEEN
     assert all(shown("#{C/r:" + pattern + "}") == str(row) for pattern, row in checks)
     assert menu.send(step, checks=checks) == "withheld"
@@ -368,7 +370,7 @@ def test_guarded_input_withholds_on_a_dead_pane(menu):
 
 def test_guarded_paste_has_no_enter_and_leaves_no_buffer(tmux_server, tmp_path, utf8):
     pane = Recorder(tmux_server, tmp_path, "limit__agy_quota_limit")
-    step = recovery._step("paste", pane.screen)
+    step = resume_input.make_step("paste", pane.screen)
     assert step.cursor == pane.position()
     assert pane.send(step, activity=pane.activity() - 1) == "withheld"
     assert not [name for name in tmux_server.buffers() if name.startswith("kankan-")]
@@ -380,7 +382,7 @@ def test_guarded_paste_has_no_enter_and_leaves_no_buffer(tmux_server, tmp_path, 
 
 def test_guarded_submit_needs_exactly_the_draft(tmux_server, tmp_path, utf8):
     pane = Recorder(tmux_server, tmp_path, "unknown__agy_quota_resume_draft")
-    step = recovery._step("submit", pane.screen)
+    step = resume_input.make_step("submit", pane.screen)
     pane.redraw(pane.text.replace("\n> resume\n", "\n> resume now\n"))
     assert pane.send(step) == "withheld"
     assert pane.received() == b""
@@ -389,10 +391,53 @@ def test_guarded_submit_needs_exactly_the_draft(tmux_server, tmp_path, utf8):
     assert pane.received() == b"\r"
 
 
+LINES = {"codex": ("ready__codex_ruled_idle", "unknown__codex_draft_resume", "› resume"),
+         "devin": ("ready__devin_ruled_idle", "unknown__devin_draft_resume", "❭ resume")}
+
+
+@pytest.mark.parametrize("harness", LINES)
+def test_guarded_paste_of_codex_and_devin_needs_the_empty_line(tmux_server, tmp_path, utf8, harness):
+    """auto-resume F§7 test 3: a character typed after the capture withholds the paste."""
+    pane = Recorder(tmux_server, tmp_path, LINES[harness][0], harness)
+    step = resume_input.make_step("paste", pane.screen)
+    assert step.cursor == pane.position() and [bool(row) for _, row in step.checks] == [True]
+    idle = pane.text
+    column, row = pane.cursor
+    pane.cursor = (column + 1, row)
+    rows = idle.split("\n")
+    rows[row] = rows[row][:2] + "x"  # in place of the placeholder
+    pane.redraw("\n".join(rows))
+    assert pane.send(step) == "withheld"
+    assert pane.received() == b""
+    pane.cursor = (column, row)
+    pane.redraw(idle)
+    assert pane.send(step) == "sent"
+    assert pane.received() == b"resume"
+
+
+@pytest.mark.parametrize("harness", LINES)
+def test_guarded_submit_of_codex_and_devin_needs_exactly_the_draft(tmux_server, tmp_path, utf8, harness):
+    """auto-resume F§7 test 3: a character typed behind the pasted `resume` withholds the submit key."""
+    _, fixture, line = LINES[harness]
+    pane = Recorder(tmux_server, tmp_path, fixture, harness)
+    step = resume_input.make_step("submit", pane.screen)
+    column, row = pane.cursor
+    drafted = pane.text
+    assert line in drafted.split("\n")[row]
+    pane.cursor = (column + 1, row)
+    pane.redraw(drafted.replace(line, line + "x"))
+    assert pane.send(step) == "withheld"
+    assert pane.received() == b""
+    pane.cursor = (column, row)
+    pane.redraw(drafted)
+    assert pane.send(step) == "sent"
+    assert pane.received() == b"\r"
+
+
 def test_guarded_input_sends_nothing_without_the_pane_or_the_server(menu):
     """tmux evaluates the guard of a missing pane to false; a text it cannot load is withheld, a failed guarded
     command is uncertain."""
-    step = recovery._step("move", menu.screen)
+    step = resume_input.make_step("move", menu.screen)
     activity = menu.activity()
     assert menu.server.watchers("%999") is None
     assert menu.server.guarded_input("%999", checks=step.checks, activity=activity, key="Down") == "withheld"

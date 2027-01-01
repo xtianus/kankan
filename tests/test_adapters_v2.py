@@ -12,7 +12,7 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from kankan.errors import KankanError, Status
-from kankan import adapters, agy_quota_resume, model_catalog
+from kankan import adapters, auto_resume, model_catalog
 from kankan.adapters import adapter_types, classify, expand, load_adapter, parse_resume, saved_teamreview, tail
 
 SCREENS = Path(__file__).parent / "fixtures" / "screens"
@@ -1537,7 +1537,7 @@ def test_agy_quota_classification_names_the_row_that_states_the_reset(shipped, f
     result = classify(adapter, (SCREENS / f"{fixture}.txt").read_text())
     assert (result.state, result.limit_row) == ("limit", row)
     assert adapters.limit_line(adapter, row)
-    assert agy_quota_resume.reset_token(result.limit_row) == reset
+    assert auto_resume.reset_token(result.limit_row) == reset
 
 
 def test_agy_resume_echo_is_told_from_a_draft_of_the_same_text(shipped):

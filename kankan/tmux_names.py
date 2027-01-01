@@ -1,8 +1,9 @@
 """tmux session names, the hidden prefix and finding a project's sessions (agents technical §4.3).
 
-The agents' sessions are ``<prefix><project>-<instance>`` (``kk-`` by default), which ``airesumer.sh`` monitors. Every
-other session that runs an agent hides behind the **hidden prefix**, the prefix with an ``x`` before its final ``-``
-(``kk-`` gives ``kkx-``), so a hidden name never starts with the prefix. The tmux calls are those of ``kankan.tmux``."""
+The agents' sessions are ``<prefix><project>-<instance>`` (``kk-`` by default), so that users and tools tell them from
+kankan's own sessions. Every other session that runs an agent hides behind the **hidden prefix**, the prefix with an
+``x`` before its final ``-`` (``kk-`` gives ``kkx-``), so a hidden name never starts with the prefix. The tmux calls are
+those of ``kankan.tmux``."""
 
 from __future__ import annotations
 
@@ -41,8 +42,8 @@ def hidden_prefix(prefix: str) -> str:
 
 def session_name(settings: Settings, project: str, instance: str, starting: bool = False) -> str:
     """The session of an agent instance, ``<prefix><project>-<instance>``; with ``starting`` the name it has until its
-    launcher renames it, ``<hidden><project>-<instance>-starting-<6 hex>`` (hidden, so an agent that has not been
-    started under its name is not monitored). ``project`` is the project name (``Paths.project``)."""
+    launcher renames it, ``<hidden><project>-<instance>-starting-<6 hex>`` (hidden, so that an agent not yet started
+    under its name is not taken for an instance's). ``project`` is the project name (``Paths.project``)."""
     parse_name(instance)
     prefix = settings.get("session_prefix")
     if starting:
@@ -51,7 +52,7 @@ def session_name(settings: Settings, project: str, instance: str, starting: bool
 
 
 def dispatcher_session(project: str) -> str:
-    """The dispatcher's session, ``kankan-<project>``: its pane runs no agent, so ``airesumer.sh`` ignores it."""
+    """The dispatcher's session, ``kankan-<project>``: its pane runs no agent."""
     return f"kankan-{sanitize_project(project)}"
 
 

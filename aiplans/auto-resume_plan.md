@@ -65,6 +65,7 @@ Create the worktree's `.venv` if it is missing. Run `.venv/bin/mypy`, then the t
 - `kankan/adapters_default.json`
 - `kankan/approvalwait.py`
 - `kankan/forward.py`
+- `kankan/suitewait.py`
 - `kankan/supervisor.py`
 - `kankan/tmux_names.py`
 - `kankan/VERSION`
@@ -91,6 +92,7 @@ Create the worktree's `.venv` if it is missing. Run `.venv/bin/mypy`, then the t
 - `docs/developer-manual.md`
 - `docs/user-manual.md`
 - `aiknowledge/architecture.md`
+- `aiknowledge/workflow.md`
 - `aiplans/auto-resume_plan.md`
 - `aispecs/auto-resume_spec_functional.md`
 - `aispecs/auto-resume_spec_technical.md`

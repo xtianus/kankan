@@ -278,6 +278,12 @@ def _task_ticket(launcher: Launcher) -> Optional[tuple[Path, dict[str, Any]]]:
     return suitewarden.latest(launcher.project.paths, launcher.instance, str(task["id"]))
 
 
+def outstanding(launcher: Launcher) -> bool:
+    """A full test run of the task is not over, or the agent was not told its result."""
+    found = _task_ticket(launcher)
+    return found is not None and (suitewarden.is_open(found[1]) or not found[1].get("notified"))
+
+
 def enter(launcher: Launcher) -> None:
     """The task's ticket is waited for: the item and the comment are put on the card, then the instance is
     ``waitingtests``. A ticket already over resumes the agent at once."""

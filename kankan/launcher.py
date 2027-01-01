@@ -35,11 +35,11 @@ from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
 from kankan.tmux import TerminalActivity, Tmux
 from kankan.trello import Card
-from kankan import (activation, agy_quota_resume, alerts, approvalwait, boardsettings, cards, costs, dirtyworktree,
-                    dispatcher, instances, labels, limit_reassign, login, messages, modelcheck, prefix, promptcache,
-                    reviewloop, screenwatch, suitewait, suitewarden, teamreview, tmux_names)
-from kankan.adapters import DEVIN_QUOTA_BANNER, Adapter, Classification, classify, clean, expiring, harness_excerpt, \
-    load_adapter, parse_resume, program, start_command, tail
+from kankan import (activation, alerts, approvalwait, auto_resume, boardsettings, cards, costs, dirtyworktree, dispatcher,
+                    instances, labels, limit_reassign, login, messages, modelcheck, overload_resume, prefix, promptcache,
+                    resume_input, reviewloop, screenwatch, suitewait, suitewarden, teamreview, tmux_names)
+from kankan.adapters import Adapter, Classification, classify, clean, expiring, harness_excerpt, \
+    load_adapter, parse_resume, start_command, tail
 from kankan.instancestate import (DeliveryState, InstanceState, StatusLast, Store, count_start_failure, load_state,
                                  update_state)
 from kankan.model_catalog import parse_type
@@ -162,7 +162,6 @@ class Launcher:
         self.known_answered: Optional[str] = None
         self.trust_warned = False
         self.harness_episode: Optional[Dict[str, Any]] = None
-        self.devin_usage_requested = False
         self.resume_label: Optional[str] = None
         self.resume_window: Optional[str] = None
         self.limit_stop_since: Optional[float] = None
@@ -229,7 +228,9 @@ class Launcher:
         self.suite_saw_ready = False
         self.next_suite_check = 0.0
         self.suite_ready_since: Optional[float] = None
-        self.agy = agy_quota_resume.Attempt()  # agy-quota-resume T§2: the recovery of the current agent process
+        # auto-resume T§5, T§7: the recoveries of the current agent process, from a usage limit and a temporary error
+        self.recovery = auto_resume.Attempt()
+        self.overload = overload_resume.Overload()
         self.reassign_reported: Set[str] = set()  # obstacles to a reassignment already commented
 
     # ------------------------------------------------------------------ helpers
@@ -284,7 +285,7 @@ class Launcher:
         if state == "stopping":  # the instance keeps showing what it was until it exits
             return self.stop_shown
         if state == "starting":
-            return "stalled" if self.agy.hold else "working" if self.task else "idle"
+            return "stalled" if self.recovery.hold else "working" if self.task else "idle"
         return DERIVED.get(state, "idle")
 
     def set_state(self, state: str, also: Optional[Callable[[InstanceState], None]] = None) -> None:
@@ -318,7 +319,8 @@ class Launcher:
         text = self.tmux.capture(self.pane) if self.pane is not None else ""
         self.last_screen = text or ""
         self.last_screen_task = self.task.get("id") if self.task else None
-        return classify(self.adapter, self.last_screen, self.setting("tail_lines"), clock.now())
+        cls = classify(self.adapter, self.last_screen, self.setting("tail_lines"), clock.now())
+        return auto_resume.current_notice(self, cls)
 
     def quiet(self) -> bool:
         """No attached client typed during the last ``write_quiet_seconds`` (operations F§10 test 20)."""
@@ -426,7 +428,7 @@ class Launcher:
         # the held task first, so that ``starting`` is written with it (derived ``working``, agents T§5.3): the
         # dispatcher never sees this instance idle while it resumes a card
         self.resume_held(previous)
-        agy_quota_resume.started(self)
+        auto_resume.started(self)
         self.post_stop_comment()
         self.set_state("starting")
         if self.pane is not None:
@@ -463,7 +465,8 @@ class Launcher:
 
     def spawn_agent(self) -> None:
         self.forget_turn()  # approval-wait T§2.1: a restarted agent's turn is new
-        agy_quota_resume.new_process(self)
+        auto_resume.new_process(self)
+        overload_resume.new_process(self)
         worktree = self.project.paths.worktree_root / self.instance
         env = dict(os.environ)
         env.update(KANKAN_INSTANCE=self.instance, KANKAN_SESSION=self.held_lease.session,
@@ -527,7 +530,7 @@ class Launcher:
         def started(s: InstanceState) -> None:
             s.start_failures = None  # assignment fallback T§2: in the update that makes the instance ready
         target = (self.resume_state or "working") if self.task is not None else "idle"
-        if self.agy.hold:  # agy-quota-resume T§2: the task's prompt waits for the quota's reset
+        if self.recovery.hold:  # agy-quota-resume T§2: the task's prompt waits for the quota's reset
             self.prev_state, target = target, "limited"
         self.set_state(target, also=started)
         self.resume_state = None
@@ -658,7 +661,7 @@ class Launcher:
                 s.delivery = None
                 s.screen_blocked = None
                 s.suspension_logged = None
-                s.agy_recovery = None
+                s.limit_recovery = s.overload = None
             self.update(clear)
             return
         record = held[0]
@@ -692,7 +695,7 @@ class Launcher:
             if qa.valid_conversation(previous.get("conversation")):
                 qa.drop_orphan(self.project, record.card, previous["conversation"])
         waiting = state.state == "waitinguser" or state.launcher_state == "waiting_human" \
-            or agy_quota_resume.waited(self, state, record.assignment)
+            or auto_resume.waited(self, state, record.assignment)
         pending = state.pending_forward
         uncertain_forward = bool(self.harness == "devin" and same and pending and pending.get("card") == record.card
                                  and pending.get("status") == "sending")
@@ -919,7 +922,8 @@ class Launcher:
             return True
         procutil.reap_adopted(self.own_children())
         cls = self.screen() if self.agent is not None or self.state != "starting" else Classification("unknown")
-        agy_quota_resume.observe(self, cls)  # before the board check: an outage does not delay a report's date
+        auto_resume.observe(self, cls)  # before the board check: an outage does not delay a report's date
+        overload_resume.observe(self, cls)
         if not self.board_ready(cls):
             return self.outage_step(cls)
         self.check_code()
@@ -940,7 +944,7 @@ class Launcher:
         if self.state == "stopping":
             return self.stop_step(cls)
         if self.state == "starting":
-            if self.stop_requested() and (self.task is None or self.agy.hold):
+            if self.stop_requested() and (self.task is None or self.recovery.hold):
                 return True
             self.startup_step(cls)
             return self.exit_now
@@ -952,9 +956,10 @@ class Launcher:
                 self.track_terminal_input()
             self.clear_stopped()
             return False
-        recovering = self.state == "limited" and agy_quota_resume.holds(self)
-        # agy-quota-resume T§3: recovery reports a screen it does not know itself
-        if not recovering and screenwatch.step(self, cls):  # blocked: no write, no forwarding; the card's checks go on
+        recovering = self.state == "limited" and auto_resume.holds(self)
+        # agy-quota-resume T§3: recovery reports a screen it does not know itself; a draft below an error hides the
+        # prompt. Blocked: no write, no forwarding; the card's checks go on
+        if not recovering and not self.draft_over_error(cls) and screenwatch.step(self, cls):
             if self.state in ("working", "suspending"):
                 self.track_terminal_input()
             self.clear_stopped(keep_report=True)
@@ -975,7 +980,7 @@ class Launcher:
         self.track_limit(cls)
         if self.state == "limited":
             stopping = self.stop_requested()
-            recovering = agy_quota_resume.holds(self)
+            recovering = auto_resume.holds(self)
             if not recovering:
                 self.report_limit_stop(stopping)
             if self.task is not None:
@@ -984,12 +989,12 @@ class Launcher:
                 self.board_check()  # limit-reassign T§2: board changes apply after a pending handover's release
             if self.task is None:
                 if not stopping and self.state == "limited":
-                    agy_quota_resume.retire_due(self)
+                    auto_resume.retire_due(self)
             elif recovering and self.state == "limited" and limit_reassign.pending(self) is None:
                 if stopping:  # agy-quota-resume F§2: nothing is typed, the card stays held
                     self.log("stop_honoured", task=self.task.get("id"))
                     return True
-                agy_quota_resume.act(self, cls)
+                auto_resume.act(self, cls)
             return self.exit_now or (stopping and self.task is None)
         if self.state == "idle":
             return self.idle(cls)
@@ -1002,6 +1007,11 @@ class Launcher:
                 return self.stop_blocked("delivery")
         if self.exit_now:
             return True
+        if self.task is not None:
+            overload_resume.settle(self)
+            if overload_resume.stops(self):
+                self.log("stop_honoured", task=self.task["id"])
+                return True
         if self.reconcile is not None and self.task is not None:
             return self.reconcile_step(cls)
         if self.qa_resume_record is not None and self.task is not None and self.state != "suspending" \
@@ -1034,10 +1044,15 @@ class Launcher:
         reporting an actual screen block before the delivery failure (devin-delivery T§4)."""
         if self.state in ("working", "suspending"):
             self.track_terminal_input()
-            self.outage_stop(self.delivery_screen(cls))
+            if overload_resume.active(self):
+                self.clear_stopped()
+            else:
+                self.outage_stop(self.delivery_screen(cls))
         stopping = self.stop_requested()
-        if stopping and (self.agy.hold or (self.state == "limited" and agy_quota_resume.holds(self))) \
+        if stopping and (self.recovery.hold or (self.state == "limited" and auto_resume.holds(self))) \
                 and not self.completion_pending():
+            return True
+        if overload_resume.stops(self):
             return True
         delivery = self.delivery
         failed = stopping and delivery is not None and delivery.get("devin") and delivery["failed"]
@@ -1046,7 +1061,7 @@ class Launcher:
         uncertain = forward.uncertain_pending(self.load()) if stopping and self.harness == "devin" and delivery is None else None
         uncertain_recovered = uncertain is not None and forward.uncertain_echo(self, uncertain)
         blocked = self.state not in ("starting", "stopping", "logged_out") \
-            and not (self.state == "limited" and agy_quota_resume.holds(self)) \
+            and not (self.state == "limited" and auto_resume.holds(self)) and not self.draft_over_error(cls) \
             and screenwatch.step(self, self.delivery_screen(cls), publish=False)
         if blocked and stopping:
             return self.stop_blocked("screen", release=False)
@@ -1054,6 +1069,13 @@ class Launcher:
                 and not self.completion_pending():
             return self.stop_blocked("delivery", release=False)
         return False
+
+    def draft_over_error(self, cls: Classification) -> bool:
+        """The screen is unrecognized only for the draft below a temporary error (auto-resume T§7)."""
+        if cls.state != "unknown" or not overload_resume.active(self):
+            return False
+        self.unknown_since = None
+        return True
 
     def outage_stop(self, cls: Classification) -> None:
         """Follow the agent's stop while the board is unreachable, since `kankan status` needs no board: only its time
@@ -1255,7 +1277,7 @@ class Launcher:
             self.writes = [Write("prompt", activation.task_prompt(self.task["phase"]))]
             self.prompt_sent = False
             self.task["resumed"] = True
-        held = agy_quota_resume.relogin(self)  # agy-quota-resume T§2: the quota's deadline outlives the logout
+        held = auto_resume.relogin(self)  # agy-quota-resume T§2: the quota's deadline outlives the logout
         if (self.adapter.login_restart or self.prev_state == "starting") and self.agent is not None:
             # agents T§8: each launcher of the harness restarts its agent; one that never became ready always does
             agent = self.agent
@@ -1269,12 +1291,12 @@ class Launcher:
             if self.task is not None:
                 self.resume_state = "waiting_human" if self.reconcile is not None else self.resume_state \
                     if self.prev_state == "starting" and self.resume_state \
-                    else agy_quota_resume.previous(self) if held else "working"
+                    else auto_resume.previous(self) if held else "working"
             self.set_state("starting")
             self.spawn_agent()
             return
         if held:
-            self.prev_state = agy_quota_resume.previous(self)
+            self.prev_state = auto_resume.previous(self)
             self.set_state("limited")
             return
         self.set_state("idle" if self.task is None else "waiting_human" if self.reconcile is not None else "working")
@@ -1424,7 +1446,7 @@ class Launcher:
         self.inactivity_reports = 0
         self.forget_turn()
         self.count_from_now(task, activated=True)
-        agy_quota_resume.clear(self)
+        auto_resume.clear(self)
         self.task = task  # before a restart, so that `starting` is published with the card held
         restarted = self.restart_for_model(task)
         self.ready_since = None
@@ -1833,14 +1855,14 @@ class Launcher:
         pending_state = self.load()
         if pending_state.suspension_logged is not None or pending_state.suspend_requested is not None:
             # agy-quota-resume T§2: a stalled agent did not get the request, which would keep its recovery waiting
-            recovering = self.state in ("limited", "logged_out") and agy_quota_resume.holds(self)
+            recovering = self.state in ("limited", "logged_out") and auto_resume.holds(self)
 
             def cancel_suspension(state: InstanceState) -> None:
                 state.suspension_logged = None
                 state.suspend_requested = None
             self.update(cancel_suspension)
-            if recovering and self.agy.hold and not self.writes:
-                self.writes, self.agy.unsent = self.agy.unsent, []
+            if recovering and self.recovery.hold and not self.writes:
+                self.writes, self.recovery.unsent = self.recovery.unsent, []
             delivery = self.delivery
             if delivery and delivery.get("suspension_withheld") and devindelivery.composer(
                     self, delivery.get("text")) == "draft":
@@ -1986,8 +2008,8 @@ class Launcher:
                 self.end_task(clear_prefix=True, worked=False)
             return
         if self.writes and not devin_delivery:  # Devin reconciles a write before suspending
-            if self.agy.hold:
-                self.agy.unsent = list(self.writes)  # sent after all when the change is undone before the reset
+            if self.recovery.hold:
+                self.recovery.unsent = list(self.writes)  # sent after all when the change is undone before the reset
             else:  # not the one already pasted, nor a forward, which its journal queues again
                 unsent = self.writes[1:] if self.awaiting is not None else self.writes
                 self.suspended_writes = [write for write in unsent if not write.pending_forward]
@@ -2207,9 +2229,15 @@ class Launcher:
         if sig is not None:
             self.handle_signal(sig)
             return
+        stalled = overload_resume.active(self)  # its idle screen is no stop, question or end of a turn (auto-resume T§7)
+        if stalled:
+            self.clear_stopped()
         if self.state == "working" and self.suspend_pending():
-            if not self.send_suspension(cls) and not self.harness_step(cls):
+            if not self.send_suspension(cls) and not stalled and not self.harness_step(cls):
                 self.check_inactivity(cls)  # a terminal that takes no write does not hide the stop
+            return
+        if stalled:
+            overload_resume.act(self)
             return
         if self.harness_step(cls):
             return
@@ -2529,24 +2557,19 @@ class Launcher:
             if self.state == "closing" or (self.state == "idle" and self.task is None):
                 return  # false-usage-limits T§2: a finished task's output or an old conversation opens no limit
             if self.state != "limited":
-                if program(self.harness) == "agy" and self.delivery is not None and not self.delivery["failed"] \
+                if resume_input.layout(self.harness) is not None and self.delivery is not None \
+                        and not self.delivery["failed"] and not self.delivery.get("devin") \
                         and self.writes and self.writes[0].kind == "prompt":
-                    self.complete_write("confirmed")  # the quota answered the prompt: it is not sent again
+                    self.complete_write("confirmed")  # the limit answered the prompt: it is not sent again
                 self.prev_state = self.state
-                self.devin_usage_requested = False
                 self.set_state("limited")
-                agy_quota_resume.entered(self)
-            if (self.harness == "devin" and cls.pattern == DEVIN_QUOTA_BANNER and cls.resume_at is None
-                    and self.task is not None and not self.devin_usage_requested and self.quiet()
-                    and devindelivery.composer(self) == "empty"):
-                self.paste("/usage")
-                self.devin_usage_requested = True
+                auto_resume.entered(self)
             self.refresh_resume_label(cls)
             limit_reassign.observe_limit(self, cls)
         elif (completing or cls.state in ("working", "ready")) and self.state == "limited":
             # adapters.classify ends a stale limit: a prompt line and the ready screen, or working, below it; the held
             # task's completion signal ends it too, so the working path consumes the signal (false-usage-limits T§2)
-            if completing or not agy_quota_resume.holds(self):
+            if completing or not auto_resume.holds(self):
                 self.end_limit()
 
     def end_completed_limit(self) -> None:
@@ -2562,14 +2585,25 @@ class Launcher:
         self.limit_stop_since, self.limit_stop_reported = None, False
         if limit_reassign.observe_resume(self):  # limit-reassign T§4: the card was given away, a fresh agent starts
             return
-        agy_quota_resume.clear(self)
-        self.leave_limit()
+        suspended = self.recovery.suspended
+        auto_resume.clear(self)
+        self.leave_limit(suspended)
 
-    def leave_limit(self) -> None:
-        """The state before the limit, without its labels."""
-        if program(self.harness) == "agy" and self.prev_state == "waiting_human" and self.last_cls == "working":
+    def leave_limit(self, suspended: bool = False) -> None:
+        """The state before the limit, without its labels; ``suspending`` when the recovery asked the agent to give the
+        card back (auto-resume T§6)."""
+        waited = self.prev_state == "waiting_human"
+        if resume_input.layout(self.harness) is not None and waited and self.last_cls == "working":
             self.waiting_saw_ready = False  # the recovered turn goes on: its end is not the user's answer
-        self.set_state(self.prev_state or "working")
+        if suspended and self.task is not None:
+            self.update(lambda state: setattr(state, "suspend_requested", None))
+            self.suspended_writes = []
+            self.set_state("suspending")
+            if waited:
+                from kankan import forward
+                forward._clear_waiting_labels(self)
+        else:
+            self.set_state(self.prev_state or "working")
         if self.task:
             self.clear_limit_labels(self.task["card"])
         self.resume_label = self.resume_window = None
@@ -2641,7 +2675,7 @@ class Launcher:
         """Track the blocking limit's estimate on the card, independently of the reassignment offer."""
         if self.task is None:
             return
-        estimated = agy_quota_resume.estimate(self, cls)
+        estimated = auto_resume.estimate(self, cls)
         if estimated is None:
             return
         pinned, cls = estimated is not cls, estimated
@@ -2739,9 +2773,10 @@ class Launcher:
             s.suspension_logged = None
             s.signal = None
             s.harness_prompt = None
-            s.agy_recovery = None
+            s.limit_recovery = None
         self.update(clear)
-        agy_quota_resume.clear(self)
+        auto_resume.clear(self)
+        overload_resume.new_process(self)
         # strong-weak T§6.4: after the task is cleared from the state, so a `partner start` waiting for the partner
         # lock finds no task, and every attempt it could have started is ended here
         partners.remove_task(self.project.paths, self.instance, str(task["id"]))
@@ -2775,12 +2810,13 @@ class Launcher:
             s.signal = None
             s.harness_prompt = None
             s.question_checkout = False
-            s.agy_recovery = None
+            s.limit_recovery = s.overload = None
             s.verifications = {}
             if task is not None:
                 s.prefix_written.pop(task["card"], None)
         self.update(clear)
-        agy_quota_resume.clear(self)
+        auto_resume.clear(self)
+        overload_resume.new_process(self)
         if task is not None:
             paths = self.project.paths  # card-cost F§2.2: what the stalled agent does afterwards is not the card's
             costs.guard(paths, "end", task["card"], costs.end, paths, task, self.instance, self.harness, tail=0)

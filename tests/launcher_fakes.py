@@ -308,6 +308,102 @@ class AgyTmux(FakeTmux):
         self.render()
 
 
+class CodexTmux(AgyTmux):
+    """A Codex pane as captured (``ready__codex_ruled_idle``, ``…_error_*``): the footer shows only under an empty input
+    line, also during work, when a row above the input line says so. A long draft wraps at ``width``."""
+
+    def __init__(self, width=150):
+        self.width = width
+        super().__init__()
+        self.harness = "codex"
+
+    def pipe_open(self, pane, command):
+        pass
+
+    def wrapped(self, mark):
+        words, rows = self.draft.split(" "), [mark + " "]
+        for word in words:
+            if len(rows[-1]) + len(word) > self.width:
+                rows.append("  ")
+            rows[-1] += word + " "
+        rows[-1] = rows[-1][:-1]
+        return rows
+
+    def render(self):
+        rule = "─" * self.width
+        working = ["", "• Working (12s • esc to interrupt)"] if self.mode == "working" else []
+        box = self.wrapped("›") if self.draft else ["› Ask Codex to do anything"]
+        lines = [*self.transcript, *working, "", rule, *box, rule, "  fixture-model default · /tmp/x · Fix the tests",
+                 "" if self.draft else "  ← for agents · ? for shortcuts"]
+        row = len(self.transcript) + len(working) + 1 + len(box)
+        self.cursor = (len(box[-1]) if self.draft else 2, row)
+        self.text = "\n".join(lines)
+        if self.mangle is not None:
+            self.text = self.mangle(self.text)
+
+    def exhaust(self, reset="7:04 PM", menu=False):
+        again = f"Try again at {reset}." if reset else "Ask your workspace owner for more credits."
+        self.fail(f"You’ve hit your usage limit. {again}")
+
+    def fail(self, error="unexpected status 503 Service Unavailable: fixture error, url: http://127.0.0.1:8080/v1"):
+        """The turn ends with an error message of Codex."""
+        self.finish("", "■ " + error)
+
+    def submit(self, text):
+        self.transcript += ["", "› " + text]
+        self.mode = "working"
+        self.render()
+        if self.answer is not None:
+            self.answer(text)
+
+
+class DevinTmux(AgyTmux):
+    """A Devin pane as captured (``ready__devin_ruled_idle``, ``…_usage_report``); its quota notice is the assumed one.
+    ``usage`` is the reset `/usage` reports for the used-up allowance, None when it shows none used up."""
+
+    HEADER = ("  Devin CLI", "  v3000.18.13", " ● /tmp/x")  # an echo is found after rows that were there before
+
+    def __init__(self):
+        self.usage = "1d 13h"
+        super().__init__()
+        self.harness = "devin"
+        self.transcript = list(self.HEADER)
+        self.render()
+
+    def exhaust(self, reset=None, menu=False):
+        """The assumed notice; the reset comes only with `/usage`, unless ``reset`` replaces its report."""
+        self.usage = reset if reset is not None else self.usage
+        self.mode = "ready"
+        self.finish("", "▲ quota exhausted")
+
+    def render(self):
+        rule = "─" * 150
+        resting = "Guide Devin while it works" if self.mode == "working" \
+            else "Ask Devin to build features, fix bugs, or work on your code"
+        lines = [*self.transcript, "", rule, "❭ " + (self.draft or resting), rule, "SWE-2.1 XHigh · bypass"]
+        if self.draft == "/usage":
+            lines.append("┃ /usage              Show session usage of credits / ACUs")
+        self.cursor = (2 + len(self.draft), len(self.transcript) + 2)
+        self.text = "\n".join(lines)
+        if self.mangle is not None:
+            self.text = self.mangle(self.text)
+
+    def submit(self, text):
+        self.transcript += ["", f"┃ {text}" + " " * 40 + "20:43", ""]
+        if text == "/usage":
+            self.report()
+            return
+        self.mode = "working"
+        self.render()
+        if self.answer is not None:
+            self.answer(text)
+
+    def report(self):
+        used, reset = ("100", self.usage) if self.usage else ("40", "0d 05h")
+        self.finish(" Usage", f" Daily   ■■■■■■■■■■■■■■■■■■■■  {used}% used · resets in {reset}",
+                    " Weekly  ■■■■■■■■■■■■■■■■■■■■  10% used · resets in 5d 02h")
+
+
 def make_launcher(project, name, *, harness="claude", agent_type="claude-opus55-medium", state="idle", tmux=None):
     """A launcher of ``name`` (created when missing) that holds its lease, with a fake tmux and no agent: ready to
     ``step``; ``fresh_agent`` False, so a task starts with the new-conversation command. ``tmux`` replaces the fake."""

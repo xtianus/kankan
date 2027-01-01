@@ -196,7 +196,7 @@ def test_agy_quota_notice_stalls_beyond_inactivity_and_recovers(
         run_steps(launcher, 1)
         limit_reassign.converge(project)
     assert launcher.state == "working"
-    assert instancestate.load_state(project.paths, launcher.instance).agy_recovery is None
+    assert instancestate.load_state(project.paths, launcher.instance).limit_recovery is None
     assert record_of(project, card["id"]).holder == launcher.instance
     assert not [name for name in label_names(fake, card["id"]) if name.startswith("Resume ")]
     assert offers() == []
