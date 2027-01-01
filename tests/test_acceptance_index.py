@@ -1590,7 +1590,7 @@ ACCEPTANCE = {
             "powerup_js:presence_storage_concurrency_and_failure_scenarios"),
         4: ("powerup_js:presence_refresh_reload_visibility_and_observer",
             "powerup_js:presence_storage_concurrency_and_failure_scenarios",
-            "powerup_js:section_handles_throwing_local_storage_getter",
+            "powerup_js:section_handles_throwing_local_storage_getter_and_missing_status",
             "powerup_js:presence_read_failures_and_page_restoration"),
         5: ("powerup_js:presence_refresh_reload_visibility_and_observer",
             "powerup_js:presence_storage_concurrency_and_failure_scenarios"),

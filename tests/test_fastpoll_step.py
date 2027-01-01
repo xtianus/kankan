@@ -456,11 +456,13 @@ def test_discovery_refusal_preserves_comment_trigger(project, fake, clock, statu
 
 
 @pytest.mark.parametrize(("wait", "settings"), [(20, 40), (40, 20)])
-def test_activity_read_caps_fast_interval_at_ordinary_cadence(project, fake, clock, wait, settings):
+def test_activity_read_caps_fast_interval_at_ordinary_cadence(project, fake, clock, wait, settings, monkeypatch):
     from kankan import boardconfig
 
+    now = clock._real()
+    monkeypatch.setattr(clock, "_real", lambda: now)
     write_settings(project.main_checkout, {
-        "fast_poll_seconds": 100, "wait_poll_seconds": wait, "settings_poll_seconds": settings,
+        "turbo_mode": False, "fast_poll_seconds": 100, "wait_poll_seconds": wait, "settings_poll_seconds": settings,
     })
     card = fake.add_card(project.cfg.lists["kankan"], next(iter(boardconfig.TITLES.values())))
     fake.user_comment(card["id"], "before the first read", date="2020-01-01T00:00:00.000Z")
