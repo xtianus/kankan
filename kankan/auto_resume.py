@@ -214,7 +214,7 @@ def _fail(launcher: Launcher, record: LimitRecovery, reason: str) -> None:
     """The attempt stopped: the user continues in the terminal, or a new report starts another one."""
     launcher.recovery.typing.failed, launcher.recovery.typing.phase = reason, "idle"
     launcher.log("auto_resume_stopped", card=record["card"], reason=reason)
-    _reason(launcher, record, reason)
+    _reason(launcher, record, "draft" if reason == "withdrawn" else reason)
 
 
 # ---------------------------------------------------------------------- observation
@@ -462,10 +462,12 @@ def act(launcher: Launcher, cls: Classification) -> None:
     if attempt.hold and pending is not None:
         _release(launcher, record)  # nothing to resume: the suspension is delivered as after any restart
         return
+    if typing.failed == "withdrawn" and parse(launcher).idle:
+        typing.failed = None  # the unsubmitted request was cleared from the composer
     if typing.failed == "menu" and parse(launcher).idle:
         typing.failed = None  # the user closed the menu
     if typing.failed is not None:
-        _reason(launcher, record, typing.failed)
+        _reason(launcher, record, "draft" if typing.failed == "withdrawn" else typing.failed)
         return
     # asked before the stall to give the card back: asked again, whatever the board says now (agent-stops F§2)
     asked = launcher.held_task.get("suspend_cause")
@@ -473,7 +475,7 @@ def act(launcher: Launcher, cls: Classification) -> None:
     text = messages.SUSPEND_REQUEST.format(reason=messages.SUSPEND_REASONS.get(cause, cause)) if cause else PROMPT
     if typing.phase == "paste" and typing.text != text:
         if typing.text != PROMPT:
-            _fail(launcher, record, "delivery")  # the user undid the change while the request stood in the composer
+            _fail(launcher, record, "withdrawn")  # the unsubmitted request remains in the composer
             return
         text = PROMPT  # submitted all the same: the request follows as soon as the turn goes on
     before = record["attempted"], record["not_before"]

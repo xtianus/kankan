@@ -138,26 +138,22 @@ def test_the_guard_patterns_match_the_captured_screens(harness, idle, draft):
     assert submit.cursor == (2 + len(resume_input.PROMPT), paste.cursor[1])
 
 
-def test_wrapped_suspension_rows_are_guarded():
+def test_wrapped_suspension_checks_the_footer_when_the_rules_match():
     screen = parse("codex", "unknown__codex_draft_suspend_80")
     step = resume_input.make_step("submit", screen, SUSPEND)
-    assert step.cursor is None
-    assert len(step.checks) == 1 + len(screen.composer.text)
-    assert all(row > 0 for _, row in step.checks[1:])
-    changed = list(screen.rows)
-    changed[screen.composer.top + 2] += " changed"
-    assert resume_input.first_row(tuple(changed), step.checks[-1][0]) == 0
+    assert step.valid
+    assert len(step.checks) == 2 + len(screen.composer.text)
 
 
-def test_devin_wrapped_suspension_rows_are_guarded():
+def test_devin_wrapped_suspension_checks_the_footer_when_the_rules_match():
     text = read("unknown__devin_draft_resume")
     first, second = SUSPEND.split(" run ", 1)
     text = text.replace("❭ resume", "❭ " + first + " run\n  " + second)
     screen = resume_input.LAYOUTS["devin"].parse(text)
     assert screen.holds(SUSPEND)
     step = resume_input.make_step("submit", screen, SUSPEND)
-    assert len(step.checks) == 1 + len(screen.composer.text)
-    assert all(row > 0 for _, row in step.checks[1:])
+    assert step.valid
+    assert len(step.checks) == 2 + len(screen.composer.text)
 
 
 @pytest.mark.parametrize("name,token", [

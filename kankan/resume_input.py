@@ -255,6 +255,15 @@ def first_row(rows: tuple[str, ...], pattern: str) -> int:
     return next((index + 1 for index, row in enumerate(rows) if re.search(pattern, row.rstrip())), 0)
 
 
+def _literal_row(rows: tuple[str, ...], index: int) -> Optional[tuple[str, int]]:
+    row = rows[index].rstrip()
+    if any(char in row for char in ",}#"):
+        return None
+    escaped = "".join("\\" + char if char in r".[]\*^$+?(){}|" else char for char in row)
+    pattern = "^" + escaped + " *$"
+    return (pattern, index + 1) if first_row(rows, pattern) == index + 1 else None
+
+
 def make_step(kind: str, screen: Screen, text: str = PROMPT) -> Step:
     """``kind`` with what the tmux server must still see: patterns read alike by Python and by POSIX, without the
     characters ``,``, ``}`` and ``#`` of tmux formats."""
@@ -269,19 +278,30 @@ def make_step(kind: str, screen: Screen, text: str = PROMPT) -> Step:
         patterns = screen.layout.submit_checks(text)
         if len(screen.composer.text) == 1:
             cursor = (2 + len(text), screen.composer.top + 1)
-        elif text not in PINNED:
+        if text not in PINNED:
             checks = [(item, first_row(screen.rows, item)) for item in patterns]
-            for offset, row in enumerate(screen.composer.text, start=1):
-                row = row.rstrip()
-                if any(char in row for char in ",}#"):
+            top = screen.composer.top
+            bottom = top + len(screen.composer.text) + 1
+            if len(screen.composer.text) > 1:
+                cursor = (len(screen.composer.text[-1].rstrip()), bottom - 1)
+            for index in range(top + 1, bottom):
+                check = _literal_row(screen.rows, index)
+                if check is None:
                     return Step(kind, valid=False)
-                escaped = "".join("\\" + char if char in r".[]\*^$+?(){}|" else char for char in row)
-                pattern = "^" + escaped + " *$"
-                expected = screen.composer.top + offset + 1
-                if first_row(screen.rows, pattern) != expected:
-                    return Step(kind, valid=False)
-                checks.append((pattern, expected))
-            return Step(kind, tuple(checks))
+                checks.append(check)
+            # The top and bottom rules can be identical. In that case use the first
+            # status row below the composer to detect an added continuation row.
+            boundary = _literal_row(screen.rows, bottom)
+            if boundary is None:
+                footer = next((index for index in range(bottom + 1, len(screen.rows))
+                               if screen.rows[index].strip()), None)
+                if footer is not None:
+                    boundary = _literal_row(screen.rows, footer)
+                    if boundary is None:
+                        return Step(kind, valid=False)
+            if boundary is not None:
+                checks.append(boundary)
+            return Step(kind, tuple(checks), cursor)
     else:
         patterns = screen.layout.paste_checks()
         cursor = (2, screen.composer.top + 1)

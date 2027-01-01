@@ -1714,3 +1714,22 @@ def test_stop_when_limit_first_seen_during_outage_without_reset(project, fake, h
     request_stop(project, launcher)
     assert run_steps(launcher, 1)
     assert record_of(project, card).holder == launcher.instance
+
+
+def test_undone_hold_after_paste_recovers_after_draft_cleared(project, fake, harnessed, wall):
+    launcher = harnessed("codex")
+    tmux = launcher.tmux
+    card = stalled_on(project, fake, launcher)
+    put_hold(project, fake, launcher, card)
+    run_steps(launcher, 12)
+    wall(3, 18)
+    step_until(launcher, lambda: launcher.recovery.typing.phase == "paste")
+    assert tmux.draft == request_text("hold")
+    fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
+    launcher.next_board_check = 0.0
+    run_steps(launcher, 12)
+    assert tmux.draft == request_text("hold") and "Enter" not in tmux.inputs
+    tmux.draft = ""
+    tmux.render()
+    step_until(launcher, lambda: tmux.inputs[-2:] == ["resume", "Enter"])
+    assert tmux.inputs.count(request_text("hold")) == 1

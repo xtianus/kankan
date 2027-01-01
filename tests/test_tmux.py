@@ -436,10 +436,41 @@ def test_guarded_submit_of_codex_and_devin_needs_exactly_the_draft(tmux_server, 
 
 def test_guarded_wrapped_suspension_checks_each_row(tmux_server, tmp_path, utf8):
     pane = Recorder(tmux_server, tmp_path, "unknown__codex_draft_suspend_80", "codex")
-    text = pane.screen.composer.typed
-    step = resume_input.make_step("submit", pane.screen, text)
+    lines = pane.text.split("\n")
+    bottom = pane.screen.composer.top + len(pane.screen.composer.text) + 1
+    pane.cursor = (len(lines[bottom - 1].rstrip()), bottom - 1)
+    pane.redraw("\n".join(lines))
+    step = resume_input.make_step("submit", pane.screen, pane.screen.composer.typed)
+    assert step.valid
     original = pane.text
     pane.redraw(original.replace("  on HOLD.", "  on FOLD."))
+    assert wait_for(lambda: "on FOLD." in tmux_server.capture(pane.pane))
+    assert pane.send(step) == "withheld"
+    changed = original.split("\n")
+    changed.insert(bottom, "  additional text")
+    pane.redraw("\n".join(changed))
+    assert wait_for(lambda: "additional text" in tmux_server.capture(pane.pane))
+    assert pane.send(step) == "withheld"
+    assert pane.received() == b""
+    pane.redraw(original)
+    assert wait_for(lambda: "additional text" not in tmux_server.capture(pane.pane))
+    assert pane.send(step) == "sent"
+    assert pane.received() == b"\r"
+
+
+def test_guarded_single_row_suspension_checks_text(tmux_server, tmp_path, utf8):
+    pane = Recorder(tmux_server, tmp_path, "unknown__codex_draft_suspend_80", "codex")
+    lines = pane.text.split("\n")
+    top = pane.screen.composer.top
+    lines[top + 1] = "› kankan: yield"
+    lines.pop(top + 2)
+    pane.cursor = (len(lines[top + 1]), top + 1)
+    pane.redraw("\n".join(lines))
+    step = resume_input.make_step("submit", pane.screen, "kankan: yield")
+    assert step.valid
+    original = pane.text
+    pane.redraw(original.replace("yield", "field"))
+    assert wait_for(lambda: "kankan: field" in tmux_server.capture(pane.pane))
     assert pane.send(step) == "withheld"
     assert pane.received() == b""
     pane.redraw(original)
