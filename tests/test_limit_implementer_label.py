@@ -107,6 +107,8 @@ def test_stalled_instance_alone_frees_both_label_forms_without_usage_read(projec
                                                                           usage_state):
     """F§5 test 2: stalled instance removes both impl: and legacy bare labels immediately without waiting for usage."""
     both_types(project)
+    monkeypatch.setattr(usage, "_skipped", lambda: False)
+    monkeypatch.setattr(usage, "refresh_due", lambda _proj: None)
     add_stalled_instance(project, fake, "analysis-claude-1", CLAUDE)
     if usage_state == "positive":
         reading(project, "claude", short=20)
@@ -226,7 +228,7 @@ def test_unknown_or_failed_allowance_keeps_label(project, fake, virtual_time, mo
     assert record_of(project, raw["id"]).holder_type == CLAUDE
 
 
-@pytest.mark.parametrize("codex_state", ["working", "waiting"])
+@pytest.mark.parametrize("codex_state", ["working", "waitinguser"])
 @pytest.mark.parametrize("claude_recovers", [False, True])
 def test_busy_alternative_frees_card_and_label_does_not_return(project, fake, virtual_time, codex_state,
                                                                claude_recovers):
@@ -931,6 +933,56 @@ def test_pre_lock_laziness_on_hold_avoids_dependency_and_comment_reads(project, 
     assert label_present(fake, raw, label)
     assert raw["id"] not in thread_calls
     assert raw["id"] not in dep_eval_calls
+
+
+def test_prechecked_removal_reads_only_the_card_under_the_lock(project, fake, virtual_time, monkeypatch):
+    """T§2: the recheck reuses the pre-lock dependency status and comments, so it reads only the live card."""
+    both_types(project)
+    reading(project, "claude", short=100)
+    reading(project, "codex", short=10)
+    dep = fake.add_card(project.cfg.lists["done"], "Satisfied dependency")
+    fake.user_archive(dep["id"])  # outside the snapshot, so evaluating it takes a card read
+    requested_at = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
+    raw, label = sent_back(project, fake, "Prechecked",
+                           plan={"path": "aiplans/p.md", "revised": True, "revised_approved": False,
+                                 "approval_requested_at": requested_at})
+    add_item(project, raw["id"], checklists.USER_COMMANDS, analysis.REVISED_PLAN_ITEM, False)
+    fake.add_attachment(raw["id"], dep["url"])
+    fake.user_comment(raw["id"], "Please revise step 2")  # newer than the request: bypasses the approval wait
+    real_lock = dispatcher.project_lock
+    in_lock = False
+    reads = []
+
+    @contextmanager
+    def spy_lock(paths):
+        nonlocal in_lock
+        with real_lock(paths):
+            in_lock = True
+            try:
+                yield
+            finally:
+                in_lock = False
+
+    real_card = project.board.card
+    real_thread = project.board.thread
+
+    def spy_card(cid, *args, **kwargs):
+        reads.append((in_lock, "card", cid))
+        return real_card(cid, *args, **kwargs)
+
+    def spy_thread(cid, *args, **kwargs):
+        reads.append((in_lock, "thread", cid))
+        return real_thread(cid, *args, **kwargs)
+
+    monkeypatch.setattr(dispatcher, "project_lock", spy_lock)
+    monkeypatch.setattr(project.board, "card", spy_card)
+    monkeypatch.setattr(project.board, "thread", spy_thread)
+    report = run_implementer_labels(project)
+    assert removed(report, raw)
+    assert not label_present(fake, raw, label)
+    assert (False, "card", dep["shortLink"]) in reads
+    assert (False, "thread", raw["id"]) in reads
+    assert [(kind, cid) for locked, kind, cid in reads if locked] == [("card", raw["id"])]
 
 
 @pytest.mark.parametrize("dep_list", ["done", "review"])

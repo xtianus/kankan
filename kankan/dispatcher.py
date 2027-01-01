@@ -1553,9 +1553,11 @@ def _implementer_labels(cycle: Cycle) -> None:
                     pre_ctx = replace(ctx, comments=_comments, _deps={k: v for k, v in ctx._deps.items()
                                                                       if k != card.id})
                     pre_ctx._dep_evaluator = ctx._dep_evaluator
-                    eligible = workflow.eligibility(card, record, "impl", ctx.snapshot, pre_ctx)
-                    ctx._dep_evaluator = pre_ctx._dep_evaluator  # created lazily: shared with the next waiting cards
-                    ctx._branches = pre_ctx._branches  # likewise; `lock_ctx` reads a fresh view under the lock
+                    try:
+                        eligible = workflow.eligibility(card, record, "impl", ctx.snapshot, pre_ctx)
+                    finally:
+                        ctx._dep_evaluator = pre_ctx._dep_evaluator  # created lazily: shared with later waiting cards
+                        ctx._branches = pre_ctx._branches  # likewise; `lock_ctx` reads a fresh view under the lock
                     if eligible != workflow.ELIGIBLE:
                         continue
                     dep_status = pre_ctx._deps[card.id]
