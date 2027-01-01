@@ -2,7 +2,7 @@
 
 The `Workflow` item `skip all tests` becomes `skip focused tests`. Each of the two test items then skips its own kind of tests, and a card skips every test when both are ticked. The technical side is in the [technical specification](skip-focused-tests_spec_technical.md).
 
-Changes [workflow F§4.3](workflow_spec_functional.md#43-card-checklists), [workflow F§9.1](workflow_spec_functional.md#91-steps-and-guarantees) and [workflow F§15](workflow_spec_functional.md#15-acceptance-tests) test 43, [test-runs F§2–§3](test-runs_spec_functional.md#2-tests-in-each-phase), [suite warden F§2](suitewarden_spec_functional.md#2-which-test-runs-take-a-ticket) (team review), [ops F§2.1](workflowops_spec_functional.md#21-kankan-init) and [ops F§2.5](workflowops_spec_functional.md#25-workflow-customization) (the workflow default), [release F§2](release_spec_functional.md#2-full-suite-only-at-release) (the explanation of `kankan init`) and, for the former box only, [renormalize F§3](renormalize_spec_functional.md#3-boxes-and-ticks).
+Changes [workflow F§4.3](workflow_spec_functional.md#43-card-checklists), [workflow F§9.1](workflow_spec_functional.md#91-steps-and-guarantees) and [workflow F§15](workflow_spec_functional.md#15-acceptance-tests) test 43, [test-runs F§2–§3](test-runs_spec_functional.md#2-tests-in-each-phase), [suite warden F§2](suitewarden_spec_functional.md#2-which-test-runs-take-a-ticket) (team review), [ops F§2.1](workflowops_spec_functional.md#21-kankan-init) and [ops F§2.5](workflowops_spec_functional.md#25-workflow-customization) (the workflow default), [release F§2](release_spec_functional.md#2-full-suite-only-at-release) (the explanation of `kankan init`) and, as one more renamed option, [renormalize F§3](renormalize_spec_functional.md#3-boxes-and-ticks).
 
 ## 1. The two test items
 
@@ -42,26 +42,11 @@ The setting `workflow.skip-all-tests` becomes `workflow.skip-focused-tests`: `ye
 
 ## 3. Cards and settings of earlier versions
 
-What the user already chose with the former name keeps its effect until the user changes it.
+`skip focused tests` is the new name of `skip all tests`, and the former name is read as the new one, as for the option renamed earlier ([renormalize F§3](renormalize_spec_functional.md#3-boxes-and-ticks)). It therefore skips only the focused tests: a card or a project that used it alone to skip every test now runs the full suite, until `skip full test suite and kankan verify` is ticked too.
 
-**Cards.** kankan does not rename or remove a `skip all tests` box already on a card, and no longer adds it.
+**Cards.** A `skip all tests` box already on a card counts as `skip focused tests`, ticked or not, while the card lacks the new item. When the card is normalized again, `skip focused tests` is added with the tick of the former box, which stays on the card and no longer has any effect. `skip full test suite and kankan verify` never depends on the former box.
 
-- **Ticked**, it still skips every test, as if both items were ticked, until the user unticks it. This holds also when the card has the new item, for example after it returns to `Normalization`.
-- **On `Reset card`**, it is unticked, like every box without a workflow default ([normalization-reset F§3](normalization-reset_spec_functional.md)), and the two items take their defaults.
-- **Unticked**, it counts as an unticked `skip focused tests` on a card that lacks the new item, and has no effect on a card that has it.
-
-When such a card is normalized again, `skip focused tests` is added with the tick of the former box. `skip full test suite and kankan verify`, when the card lacks it, is added ticked if the former box is ticked, and otherwise with its default.
-
-**Settings.** The key `workflow.skip-all-tests` is still read. As for every key, `config.local.properties` wins over `config.properties`: when both set the former key, only the local value counts.
-
-- `yes` counts as `yes` for both `workflow.skip-focused-tests` and `workflow.skip-full-test-suite-and-kankan-verify`, in the file where it is written;
-- `no` counts as `no` for `workflow.skip-focused-tests` only, in the file where it is written;
-- a new key set in the same file wins over what the former one says for it;
-- another value is invalid: it is reported, and the default of `workflow.skip-focused-tests` applies.
-
-`kankan init` offers as default answers the values that result from these rules in `config.properties`.
-
-While a file has the former key, `kankan doctor` and `kankan status` report it with its line, name the two keys that replace it and ask to set them and delete the line. kankan does not change the line itself.
+**Settings.** In each settings file, the key `workflow.skip-all-tests` counts as `workflow.skip-focused-tests` when the file does not set the new key. `kankan doctor` and `kankan status` report the former key with its line and ask to rename it. kankan does not change the line itself.
 
 ## 4. Acceptance tests
 
@@ -72,10 +57,10 @@ While a file has the former key, `kankan doctor` and `kankan status` report it w
 5. A source card with only `skip full test suite and kankan verify` ticked behaves as before: focused tests in every phase, and `Kankan-Tested: skipped-full-suite`.
 6. A documentation-only card with any combination of the two items needs no tests, and its merge has `Kankan-Tested: docs-only`. A merge that changes no file needs none either and has `no-changes`.
 7. The user ticks `skip focused tests` while the integrator of a full-suite card works: the integrator goes on and the card is merged, without being asked to read its task again. On a card with `skip full test suite and kankan verify` ticked, the same tick makes kankan ask for it before the merge.
-8. A card of an earlier version has `skip all tests` ticked and `skip full test suite and kankan verify` unticked: its agents run no tests, kankan does not verify it and its merge has `Kankan-Tested: skipped-all`. After the card is normalized again it has `skip focused tests` ticked, and still no test runs. When the user unticks `skip all tests`, the card runs the full suite and no focused tests, as its two other boxes say.
+8. A card of an earlier version has `skip all tests` ticked, `skip full test suite and kankan verify` unticked and no new item: it behaves as the card of test 2 or 3. With both boxes ticked it behaves as the card of test 4. After it is normalized again it has `skip focused tests` ticked, and the tick of its `skip full test suite and kankan verify` is unchanged. Unticking `skip focused tests` then makes the reviewer's task ask for focused tests when the card runs the full suite, although `skip all tests` is still ticked.
 9. A card of an earlier version has `skip all tests` unticked and lacks the new item, in a project with `workflow.skip-focused-tests=yes`: the reviewer's task asks for focused tests.
-10. `config.properties` has `workflow.skip-all-tests=yes` and neither new key: new cards get both items ticked, and `kankan doctor` and `kankan status` name the two keys to set. With `workflow.skip-full-test-suite-and-kankan-verify=no` added to the same file, new cards get only `skip focused tests` ticked. With `workflow.skip-all-tests=no` in `config.local.properties` and `workflow.skip-full-test-suite-and-kankan-verify=yes` in `config.properties`, new cards get only the latter item ticked. With `workflow.skip-all-tests=yes` in `config.properties` and `no` in `config.local.properties`, new cards get neither.
-11. `kankan init` asks about `skip focused tests`, then shows the explanation of [§2](#2-the-workflow-default) and asks about `skip full test suite and kankan verify`. It does not ask about `skip all tests`. With `workflow.skip-all-tests=yes` in `config.properties`, both questions offer yes.
+10. `config.properties` has `workflow.skip-all-tests=yes` and no other key of the two test items: new cards get `skip focused tests` ticked and `skip full test suite and kankan verify` unticked, and `kankan doctor` and `kankan status` ask to rename the key to `workflow.skip-focused-tests`. With `workflow.skip-focused-tests=no` added to the same file, or `workflow.skip-all-tests=no` in `config.local.properties`, new cards get neither ticked.
+11. `kankan init` asks about `skip focused tests`, then shows the explanation of [§2](#2-the-workflow-default) and asks about `skip full test suite and kankan verify`. It does not ask about `skip all tests`. With only `workflow.skip-all-tests=yes` in `config.properties`, the first question offers yes and the second no.
 12. The instructions of the team review say that the teammates run no tests when the card skips focused tests, whether its own box or the workflow default says so, and with the suite warden on or off.
 
 ## 5. Out of scope
