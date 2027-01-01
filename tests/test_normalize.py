@@ -19,7 +19,8 @@ CLAUDE = "claude-opus55-medium"
 
 @pytest.fixture
 def project(git_repo, fake_trello, monkeypatch):
-    project = bind_project(git_repo, fake_trello, monkeypatch)
+    # No fast-poll windows: their real-time 🔥 indicator would change the asserted titles under parallel load.
+    project = bind_project(git_repo, fake_trello, monkeypatch, fast_window_seconds=0)
     project.cfg.agents = {"phases": {phase: [{"type": CLAUDE, "max": 1}]
                                      for phase in ("analysis", "impl", "review", "integration")}}
     save_config(project.paths, project.cfg)
