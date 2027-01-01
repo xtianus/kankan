@@ -98,7 +98,7 @@ Detection rules:
    - `forward.step`: `resumed_from_terminal` (`waiting_human → working`);
    - `suitewait.step`: client input leaving `waiting_tests → working`;
    - `Launcher.recover_delivery`: user typed the prompt after a failed delivery.
-3. **Recent attach or typing (`user_at_terminal`).** `Launcher.user_at_terminal(self) -> bool` is true when `self.terminal_turn` is true, **or** when `self.stopped_wall is not None` and `(ta := self.terminal_activity()).activity is not None` and `ta.activity >= math.floor(self.stopped_wall - USER_RECENT_SECONDS)` (opened the terminal or typed less than a minute before the stop, or at any time since, even after detaching).
+3. **Recent attach or typing (`user_at_terminal`).** `Launcher.user_at_terminal(self) -> bool` is true when `self.terminal_turn` is true, **or** when `self.stopped_wall is not None` and `(ta := self.terminal_activity()).activity is not None` and `ta.activity >= math.floor(self.stopped_wall - USER_RECENT_SECONDS)` (opened the terminal, typed or detached with `Ctrl-B d` less than a minute before the stop, or at any time since: after a detach, tmux does not tell its keys from others).
 4. **Reset.** `self.terminal_turn` is reset to `False` (with `self.terminal_input_seen` dropped and `self.kankan_message_wall` / `self.seen_terminal_activity` refreshed) by `note_kankan_message()`, `begin_task()`, `after_login()`, `end_task()`, and `drop_reassigned_task()`.
 
 ## 3. Launcher stop tracking, reminders and `Error`

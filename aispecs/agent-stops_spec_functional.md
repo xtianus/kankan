@@ -79,10 +79,10 @@ Text C:
 
 **When the user is at the terminal.** kankan writes no reminder when the user is dealing with the agent directly, that is when the user:
 
-- opened the agent's terminal or typed in it less than a minute before the agent stopped, or at any time since (the user may have interrupted it on purpose); or
+- opened the agent's terminal, typed in it or left it less than a minute before the agent stopped, or at any time since (the user may have interrupted it on purpose); or
 - set the agent to work with a message typed in its terminal, after the last message of kankan (the user may have told it to wait).
 
-`Error` then follows as today ([§4](#4-when-it-stops-again)). Having the terminal open while the agent works changes nothing, and neither does leaving it with Ctrl-B then D. kankan cannot tell a message from another key, so any other key pressed in the open terminal counts as one, scrolling included. A message typed in about a second by a user who leaves the terminal within the next five seconds can be taken for leaving: the agent can then be reminded when it stops.
+`Error` then follows as today ([§4](#4-when-it-stops-again)). Having the terminal open while the agent works changes nothing, and neither does leaving it with Ctrl-B then D more than a minute before the agent stops. kankan cannot tell a message from another key, so any other key pressed in the open terminal counts as one, scrolling included. A message typed in about a second by a user who leaves the terminal within the next five seconds can be taken for leaving: the agent can then be reminded when it stops.
 
 **Who gets none.** No reminder goes to an agent that:
 
