@@ -1264,8 +1264,8 @@ DEVIN_USAGE_ROW = (r"(?m)^[ \t]*(Daily|Weekly)[ \t]+[^\n]*?\s([0-9]+(?:\.[0-9]+)
                    r"(?: · (resets in [^\n]+))?")
 
 
-def _devin_usage_reset(lines: list[str], now: datetime) -> Optional[tuple[datetime, str]]:
-    """Read exhausted buckets from Devin's /usage response below the quota banner."""
+def devin_usage_reset(lines: list[str], now: datetime) -> Optional[tuple[datetime, str]]:
+    """The latest reset of the used-up allowances in Devin's last /usage report of ``lines``, with its text."""
     text = "\n".join(lines)
     reports = re.findall(
         r"(?m)^[│┃][ \t]+/usage(?:[ \t]+[0-9]{1,2}:[0-9]{2})?[ \t]*$"
@@ -1314,7 +1314,7 @@ def _classify_limit(adapter: Adapter, text: str, pattern: str, now: Optional[dat
             return None
         resumes = _resumes_above(adapter, lines[:index])
         if line_pattern == DEVIN_QUOTA_BANNER:
-            usage = _devin_usage_reset(below, now or datetime.now(timezone.utc))
+            usage = devin_usage_reset(below, now or datetime.now(timezone.utc))
             if usage is not None:
                 return Classification("limit", pattern, resume_at=usage[0], resume_window=usage[1],
                                       limit_resumes=resumes, limit_row=lines[index])

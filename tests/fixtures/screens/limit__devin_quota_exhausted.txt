@@ -1,0 +1,19 @@
+
+
+
+
+
+
+
+
+
+
+ ▲ Quota exhausted
+   Your weekly usage quota has been exhausted. Visit https://app.devin.ai/
+   settings/usage to purchase on-demand usage or turn on auto-reload.
+
+ ● ~/coding/.kankan/kankan/analysis-devin-1
+──────────────────────────────────────── Run the Current Kankan Analysis Task ─
+❭ Ask Devin to build features, fix bugs, or work on your code
+───────────────────────────────────────────────────────────────────────────────
+Fusion · Gemini 4 Neon ◆ GLM-5.2 High · bypass  Press Ctrl+O to view the full …

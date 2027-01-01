@@ -1767,7 +1767,9 @@ QUOTA_RECOVERY_REASONS = {
     "menu": "the quota menu did not react as expected, close it in its terminal with `Not now`",
     "delivery": "it is uncertain whether `resume` was received, continue it in its terminal",
 }
-# auto-resume F§4–5: an agent stopped by a temporary error of its model service
+# auto-resume F§4–5: an agent stopped by a temporary error of its model service, which opens no reassignment offer
+OVERLOAD_RECOVERY_REASONS = {**QUOTA_RECOVERY_REASONS,
+                             "screen": "its screen is not recognized, resume it in its terminal"}
 STATUS_OVERLOAD_RECOVERY = "      overload: resumes by itself after {at}"
 STATUS_OVERLOAD_WAITING = "      overload: {reason}"
 STATUS_OVERLOAD_GAVE_UP = "      overload: gave up after {attempts} attempts, resume it in its terminal"

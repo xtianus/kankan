@@ -1,0 +1,19 @@
+   settings/usage to purchase on-demand usage or turn on auto-reload.
+
+┃ /usage                                                                 19:52
+
+ Usage
+ Daily           ■■■■■■■■■■■■■■■■■■■■  1% used · resets in 13h 7m
+ Weekly          ■■■■■■■■■■■■■■■■■■■■  100% used · resets in 1d 13h
+
+ This session
+ Agent messages  16 messages
+ Activity        2 turns · 37 tool calls · 0 files · 35 commands
+ Tokens          1.2M in · 9.4k out
+ Model           Gemini 4 Neon Medium
+
+ ● ~/coding/.kankan/kankan/analysis-devin-1
+──────────────────────────────────────── Run the Current Kankan Analysis Task ─
+❭ Ask Devin to build features, fix bugs, or work on your code
+───────────────────────────────────────────────────────────────────────────────
+Fusion · Gemini 4 Neon ◆ GLM-5.2 High · bypass  Press Ctrl+O to view the full …

@@ -124,6 +124,11 @@ def observe(launcher: Launcher, cls: Classification) -> None:
     if launcher.task is None or signalled or launcher.state not in ("working", "suspending") or cls.state == "limit":
         _end(launcher, "signal" if signalled else "state")
         return
+    _count_anew(launcher)  # before a new error: a command and the error can come between two polls
+    from kankan import suitewait
+    if record.active and suitewait.outstanding(launcher):
+        _end(launcher, "test_run")  # asked for since the error, which opens no record over one: the agent waits for it
+        return
     screen = layout.parse(launcher.last_screen)
     error = message(launcher.adapter, screen) if cls.state in ("ready", "unknown") else None
     if error is None:
@@ -132,6 +137,9 @@ def observe(launcher: Launcher, cls: Classification) -> None:
         # an empty input line: the error answers the `resume`; the text still in it: the submit key had no effect
         bound = NEW_ERROR_SECONDS if screen.idle else launcher.confirm_seconds()
         if record.typing.phase == "submit" and now - record.typing.since >= bound:
+            _again(launcher, error)
+        elif record.gave_up is not None and _told(launcher, record.gave_up.timestamp()):
+            record.attempts = 0  # the user continued the agent, which met the error again before this poll
             _again(launcher, error)
     elif _clear_to_act(launcher):
         if record.error is None or record.went_on:
@@ -148,6 +156,21 @@ def _clear_to_act(launcher: Launcher) -> bool:
         and not suitewait.outstanding(launcher)
 
 
+def _count_anew(launcher: Launcher) -> None:
+    """The agent got somewhere since the last `resume`: a command of its task, or enough work."""
+    record = launcher.overload
+    if not record.attempts or (record.active and record.gave_up is not None):  # the report quotes the count
+        return
+    if _told(launcher, record.submitted_at) or record.worked >= WORKED:
+        record.attempts = 0
+
+
+def _told(launcher: Launcher, since: float) -> bool:
+    """The agent ran a kankan command of its task after ``since``."""
+    activity = launcher.load().task_activity
+    return activity is not None and activity["task_id"] == launcher.held_task["id"] and activity["at"] > since
+
+
 def _without_error(launcher: Launcher, cls: Classification) -> None:
     """Something else is the last thing shown: the record rests, and keeps its count until the agent got somewhere."""
     record = launcher.overload
@@ -155,11 +178,6 @@ def _without_error(launcher: Launcher, cls: Classification) -> None:
         return
     if record.typing.phase == "submit" or cls.state == "working":
         record.went_on = True
-    activity, task = launcher.load().task_activity, launcher.held_task
-    if record.attempts and activity and activity["task_id"] == task["id"] and activity["at"] > record.submitted_at:
-        record.attempts = 0
-    if record.worked >= WORKED:
-        record.attempts = 0
     if record.went_on and not record.attempts:
         _end(launcher, "went_on")
     elif record.active:
@@ -274,7 +292,7 @@ def status_text(entry: dict[str, Any]) -> str:
     if entry["gave_up"] is not None:
         return messages.STATUS_OVERLOAD_GAVE_UP.format(attempts=entry["attempts"])
     if entry["reason"] is not None:
-        return messages.STATUS_OVERLOAD_WAITING.format(reason=messages.QUOTA_RECOVERY_REASONS[entry["reason"]])
+        return messages.STATUS_OVERLOAD_WAITING.format(reason=messages.OVERLOAD_RECOVERY_REASONS[entry["reason"]])
     at = datetime.fromisoformat(entry["next_at"].replace("Z", "+00:00")) if entry["next_at"] else None
     return messages.STATUS_OVERLOAD_RECOVERY.format(
         at=at.astimezone().strftime("%Y-%m-%d %H:%M") if at is not None else "?")

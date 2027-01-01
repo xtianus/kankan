@@ -232,7 +232,7 @@ Since then every `limit` pattern is anchored at the start of a line after the ad
 
 ## Devin wrapped monthly spend reference (2026-12-18)
 
-A Devin closing summary had a wrapped, indented continuation beginning `monthly spend limit` while Devin sat at its ready composer; the bare default pattern matched that prose and falsely stalled the cardless instance. The shipped defaults now omit the bare pattern and keep prefixes on the diagnostic row. Devin’s real quota screen remains unobserved, so its limit patterns are borrowed from Claude Code and Codex diagnostic wording. Prose starting a line with a complete diagnostic can still look like a limit. Explicit adapter overrides copied from the old defaults retain the bare wording until edited.
+A Devin closing summary had a wrapped, indented continuation beginning `monthly spend limit` while Devin sat at its ready composer; the bare default pattern matched that prose and falsely stalled the cardless instance. The shipped defaults now omit the bare pattern and keep prefixes on the diagnostic row. Devin’s real quota screen was unobserved then (see [below](#devin-quota-stop-2027-01-01)), so its limit patterns are borrowed from Claude Code and Codex diagnostic wording. Prose starting a line with a complete diagnostic can still look like a limit. Explicit adapter overrides copied from the old defaults retain the bare wording until edited.
 
 ## Partners: session ids, forks and the cache (2026-12-16)
 
@@ -326,3 +326,7 @@ After its own retries Codex ends the turn with one of these rows, always marked 
 | The answer ends early | `■ stream disconnected before completion: stream closed before response.completed` |
 | A failure reported in the answer | `■ stream disconnected before completion: <message>` |
 | Content filter, **not temporary** | `■ stream disconnected before completion: Incomplete response returned, reason: content_filter` |
+
+## Devin quota stop (2027-01-01)
+
+A real quota stop of Devin 3000.18.13, seen in an analysis session of this project (pane 79x19). The turn ended with ` ▲ Quota exhausted`, then `Your weekly usage quota has been exhausted. Visit https://app.devin.ai/settings/usage to purchase on-demand usage or turn on auto-reload.` wrapped over two indented rows, and an empty input line at rest. The notice names no reset. kankan's `/usage` answered with `Weekly … 100% used · resets in 1d 13h` and a session summary, 12 rows that pushed the notice off the visible screen, so that the screen classified as *ready*. kankan now takes the report it asked for as the notice. Fixtures: `limit__devin_quota_exhausted.txt` (the observed rows of the notice, joined with the captured input line) and `ready__devin_usage_exhausted.txt` (captured).

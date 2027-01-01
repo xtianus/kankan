@@ -37,6 +37,8 @@ CODEX = {
 DEVIN = {
     "ready__devin_ruled_idle": (True, False, None, 0),
     "ready__devin_usage_report": (True, False, None, 1),
+    "ready__devin_usage_exhausted": (True, False, None, 1),  # the quota notice scrolled off
+    "limit__devin_quota_exhausted": (True, False, None, 0),
     "unknown__devin_draft_resume": (False, False, resume_input.PROMPT, 0),
     "unknown__devin_usage_typed": (False, False, resume_input.USAGE, 0),  # with the suggestion row
     "working__devin_thinking": (False, True, None, 1),
@@ -67,14 +69,14 @@ def test_parse_the_captured_screens(git_repo, harness, name, idle, working, held
     assert (screen.idle, screen.working) == (idle, working)
     assert [text for text in TEXTS if screen.holds(text)] == ([] if held is None else [held])
     assert screen.blank() == (held is None)
-    sent = resume_input.USAGE if name == "ready__devin_usage_report" else resume_input.PROMPT
+    sent = resume_input.USAGE if name.startswith("ready__devin_usage") else resume_input.PROMPT
     assert len(screen.echoes(sent)) == echoes
     assert classify(git_repo, harness, name).state == name.split("__")[0]
 
 
 def test_every_new_captured_screen_is_covered():
     patterns = ("*codex_error*", "*codex_ruled*", "*codex_draft*", "*codex_resume_echo*", "*codex_usage_limit_ruled*",
-                "*devin_ruled*", "*devin_usage*", "*devin_draft_resume*")
+                "*devin_ruled*", "*devin_usage*", "*devin_quota*", "*devin_draft_resume*")
     found = {path.stem for pattern in patterns for path in SCREENS.glob(f"{pattern}.txt")}
     assert found and found <= {*CODEX, *DEVIN}
 

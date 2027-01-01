@@ -18,7 +18,8 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Optional
 
 from kankan import clock, messages, resume_input
-from kankan.adapters import DEVIN_QUOTA_BANNER, Classification, clean, limit_line, parse_resume, program, reset_zone
+from kankan.adapters import (DEVIN_QUOTA_BANNER, Classification, clean, devin_echo_row, devin_usage_reset, limit_line,
+                             parse_resume, program, reset_zone)
 from kankan.errors import KankanError
 from kankan.resume_input import PROMPT, USAGE, Request, Screen, Typing
 
@@ -55,10 +56,28 @@ def parse(launcher: Launcher) -> Screen:
 
 def current_notice(launcher: Launcher, cls: Classification) -> Classification:
     """A limit on the idle screen of an agent whose card's first prompt is still to be sent is an older turn's: the
-    screen takes the prompt, and a limit that still holds is reported again (auto-resume T§5)."""
-    if cls.state != "limit" or not supported(launcher) or not _unprompted(launcher) or not parse(launcher).idle:
+    screen takes the prompt, and a limit that still holds is reported again (auto-resume T§5). Devin's usage report can
+    push the notice it was asked for off the screen: as the last thing shown it stands for the notice."""
+    if not supported(launcher):
+        return cls
+    if cls.state == "ready" and launcher.recovery.usage.phase == "submit":
+        return _usage_notice(launcher) or cls
+    if cls.state != "limit" or not _unprompted(launcher) or not parse(launcher).idle:
         return cls
     return Classification("ready")
+
+
+def _usage_notice(launcher: Launcher) -> Optional[Classification]:
+    """The limit that the report kankan asked for shows, unless something was submitted since."""
+    if open_record(launcher) is None or launcher.recovery.typing.phase == "submit":
+        return None
+    screen = parse(launcher)
+    report = screen.below_echo(USAGE)
+    if not screen.idle or any(devin_echo_row(row) for row in report):
+        return None
+    found = devin_usage_reset([f"┃ {USAGE}", *report], clock.now())
+    return None if found is None else Classification("limit", DEVIN_QUOTA_BANNER, resume_at=found[0],
+                                                     resume_window=found[1])
 
 
 def _unprompted(launcher: Launcher) -> bool:
@@ -242,7 +261,8 @@ def observe(launcher: Launcher, cls: Classification) -> None:
         if known is not None and _relative(token) and _relative(known) and found is not None and old is not None \
                 and abs(found - old) < 2 * PRECISION:
             return  # the same countdown, redrawn
-    launcher.recovery = Attempt(hold=attempt.hold, polled=now, unsent=attempt.unsent)
+    asked = attempt.usage if token is not None and attempt.typing.phase != "submit" else Typing()
+    launcher.recovery = Attempt(hold=attempt.hold, polled=now, unsent=attempt.unsent, usage=asked)
     reset = resolve(token, now, late=late) if token is not None else None
     attempted = _time(record["attempted"]) if record is not None else None
     earlier = attempted or (_time(record["reset_at"]) if record is not None else None)
@@ -269,7 +289,7 @@ def observe(launcher: Launcher, cls: Classification) -> None:
 def _answered_by_limit(launcher: Launcher) -> bool:
     """The limit on the screen answers the submitted text: it stands below an echo that was not there before."""
     screen, typing = parse(launcher), launcher.recovery.typing
-    if len(screen.echoes(typing.text)) <= typing.echoes:
+    if not screen.new_echo(typing.text, typing.echoes, typing.answer):
         return False
     return screen.selected is not None or any(limit_line(launcher.adapter, row) for row in screen.below_echo(typing.text))
 
@@ -302,7 +322,7 @@ def _progress(launcher: Launcher, record: LimitRecovery, cls: Classification) ->
 
 def _answered(attempt: Attempt, screen: Screen) -> bool:
     typing = attempt.typing
-    return typing.phase == "submit" and len(screen.echoes(typing.text)) > typing.echoes \
+    return typing.phase == "submit" and screen.new_echo(typing.text, typing.echoes, typing.answer) \
         and bool(screen.below_echo(typing.text))
 
 

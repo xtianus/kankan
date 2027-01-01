@@ -409,7 +409,7 @@ While kankan is going to resume an agent, `kankan status` shows one of these lin
 | `overload: resumes by itself after <time>` | Nothing to do. |
 | `overload: resumes by itself once every user detached from its terminal` | Detach from the agent's tmux session. |
 | `overload: resumes by itself once the text in its composer is sent or cleared` | Send or clear the draft in the agent's input line. |
-| `overload: its screen is not recognized, resume it in its terminal or reassign the card when offered` | Look at the agent's session and type `resume` there. |
+| `overload: its screen is not recognized, resume it in its terminal` | Look at the agent's session and type `resume` there. |
 | `overload: gave up after 6 attempts, resume it in its terminal` | Type `resume` in the agent's session once the service works again. |
 
 #### Keeping allowance and reassigning

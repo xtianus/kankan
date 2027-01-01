@@ -1302,6 +1302,27 @@ def test_a_limit_is_waited_out_and_resumed_once(project, fake, harnessed, wall, 
     assert tmux.pastes == [PROMPT]
 
 
+def test_devins_report_gives_the_reset_when_it_pushes_the_notice_off_the_screen(project, fake, harnessed, wall):
+    """auto-resume F§7 tests 2 and 4, as seen in a real pane of 19 rows: the report alone stands for the notice, also
+    after a limit that answered the `resume`."""
+    launcher = harnessed("devin")
+    tmux = launcher.tmux
+    tmux.height = 17
+    card = stalled_on(project, fake, launcher)
+    assert "exhausted" not in tmux.text
+    assert resume_labels(fake, card) == ["Resume 2026-12-31 03:16"] and reset_at(project, launcher) == "2026-12-31 03:16"
+    once(launcher, lambda: quota(launcher, 8, 16))
+    wall(3, 18)
+    run_steps(launcher, 40)
+    assert reset_at(project, launcher) == "2026-12-31 08:16" and tmux.inputs == [*RESUMED["devin"], *USAGE]
+    wall(8, 18)
+    run_steps(launcher, 60)
+    assert tmux.inputs == [*RESUMED["devin"], *RESUMED["devin"]] and launcher.state == "working"
+    tmux.finish("Done.")
+    run_steps(launcher, 10)
+    assert launcher.state != "limited" and state_of(project, launcher).limit_recovery is None
+
+
 def test_devins_report_is_not_asked_for_while_a_user_is_attached(project, fake, harnessed):
     """auto-resume F§7 test 2."""
     launcher = harnessed("devin")
@@ -1376,6 +1397,28 @@ def test_a_new_reset_after_resume_gets_one_more(project, fake, harnessed, wall, 
     wall(8, 18)
     run_steps(launcher, 60)
     assert tmux.inputs == [*RESUMED[harness], *RESUMED[harness]] and launcher.state == "working"
+
+
+@pytest.mark.parametrize("effect", ["answer", "limit"])
+def test_an_older_echo_that_scrolls_off_hides_no_answer(project, fake, harnessed, wall, effect):
+    """auto-resume F§7 tests 1 and 4 in a low pane: the second `resume` is answered between two polls, and the echo of
+    the first one leaves the screen as the new one appears: one echo before, one after."""
+    launcher = harnessed("codex")
+    tmux = launcher.tmux
+    tmux.height = 12
+    stalled_on(project, fake, launcher)
+    once(launcher, lambda: quota(launcher, 8, 16))
+    wall(3, 18)
+    run_steps(launcher, 40)
+    assert tmux.text.count("› resume") == 1 and reset_at(project, launcher) == "2026-12-31 08:16"
+    once(launcher, (lambda: quota(launcher, 13, 16)) if effect == "limit" else (lambda: tmux.finish("", "• Done.")))
+    wall(8, 18)
+    run_steps(launcher, 40)
+    assert tmux.text.count("› resume") == 1 and tmux.inputs == [*RESUMED["codex"], *RESUMED["codex"]]
+    if effect == "limit":
+        assert reset_at(project, launcher) == "2026-12-31 13:16" and reason(project, launcher) is None
+    else:
+        assert launcher.state != "limited" and state_of(project, launcher).limit_recovery is None
 
 
 @pytest.mark.parametrize("harness,again", [("codex", "same"), ("codex", "none"), ("devin", "none")])
@@ -1617,6 +1660,30 @@ def test_a_prompt_answered_by_a_limit_is_not_sent_again(project, fake, harnessed
     wall(3, 18)
     run_steps(launcher, 60)
     assert tmux.pastes == [PROMPT] and tmux.inputs == RESUMED[harness] and launcher.state == "working"
+
+
+@pytest.mark.parametrize("harness", ["codex", "devin"])
+def test_nothing_is_typed_after_a_failed_delivery(project, fake, harnessed, wall, harness):
+    """auto-resume T§4: whether the agent got the earlier input is unknown, so the user decides; once that is settled
+    the recovery goes on."""
+    launcher = harnessed(harness)
+    card = held(project, fake, launcher, holder_type=TYPES[harness])
+    if harness == "codex":
+        launcher.report_delivery_failure("prompt")
+        assert "Error" in label_names(fake, card)
+    else:  # its own record, without the text whose echo would settle it
+        launcher.delivery = {"kind": "prompt", "attempt": 2, "n": 1, "failed": True, "label_set": False}
+    quota(launcher)
+    run_steps(launcher, 14)
+    wall(3, 18)
+    run_steps(launcher, 30)
+    assert launcher.state == "limited" and launcher.tmux.inputs == [] and reason(project, launcher) == "delivery"
+    if harness == "codex":
+        fake.user_label(card["id"], project.cfg.labels["error"], add=False)
+    else:
+        launcher.delivery = None
+    run_steps(launcher, 60)
+    assert launcher.tmux.inputs == RESUMED[harness][:2]  # `resume`, or Devin's report, whose countdown starts now
 
 
 def test_a_devin_limit_without_the_prompts_echo_does_not_confirm_it(project, fake, harnessed, wall):

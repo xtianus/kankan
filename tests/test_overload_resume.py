@@ -496,6 +496,48 @@ def test_a_kankan_command_counts_the_attempts_anew(project, fake, launcher, held
     assert launcher.overload.attempts == (0 if activity else 1)
 
 
+def test_a_command_and_a_new_error_between_two_polls_count_anew(project, fake, launcher, held):
+    """F§7 test 11: the launcher sees neither the work nor the command alone, only the error that followed them."""
+    fail_turn(launcher)
+    step_until(launcher, lambda: launcher.tmux.inputs[-1:] == ["resume"])
+
+    def answer(text):
+        value = {"task_id": launcher.held_task["id"], "turn": None, "at": clock.now().timestamp() + 1}
+        instancestate.update_state(project.paths, launcher.instance,
+                                   lambda state: setattr(state, "task_activity", value))
+        launcher.tmux.fail()
+    launcher.tmux.answer = answer
+    step_until(launcher, lambda: launcher.tmux.inputs[-1:] == ["Enter"], step=1)
+    run_steps(launcher, 6)
+    assert launcher.overload.active and launcher.overload.attempts == 0
+
+
+def test_a_command_after_the_give_up_starts_new_attempts(project, fake, launcher, held):
+    """F§7 test 11: the user continued the agent, which ran a command and met the error again between two polls."""
+    give_up(launcher)
+    run_steps(launcher, 2)
+    value = {"task_id": launcher.held_task["id"], "turn": None, "at": clock.now().timestamp() + 1}
+    instancestate.update_state(project.paths, launcher.instance, lambda state: setattr(state, "task_activity", value))
+    run_steps(launcher, 1)
+    assert launcher.overload.gave_up is None and launcher.overload.attempts == 0
+    assert launcher.overload.next_at is not None and has_error(project, fake, held)
+
+
+@pytest.mark.parametrize("gone_up", [False, True], ids=["waiting", "given-up"])
+def test_a_full_run_asked_for_since_the_error_ends_the_record(project, fake, launcher, held, gone_up):
+    """F§7 test 12 (T§7): the user continued the agent, which submitted a run and met the error again between two
+    polls: the run's result continues it, not `resume`."""
+    if gone_up:
+        give_up(launcher)
+    else:
+        fail_turn(launcher)
+    typed = list(launcher.tmux.inputs)
+    ticket(project, launcher, "waiting", wait=3600)
+    pass_time(launcher, 15 * 60)
+    assert not launcher.overload.active and launcher.tmux.inputs == typed
+    assert state_of(project, launcher).overload is None
+
+
 @pytest.mark.parametrize("lost", [False, True], ids=["not-written", "answer-lost"])
 def test_a_failed_board_call_is_retried_and_the_comment_posted_once(project, fake, launcher, held, monkeypatch, lost):
     """F§7 test 11 (T§7): the `Error` is retried every ``wait_poll_seconds`` with the same operation."""

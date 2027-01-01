@@ -313,7 +313,7 @@ class CodexTmux(AgyTmux):
     line, also during work, when a row above the input line says so. A long draft wraps at ``width``."""
 
     def __init__(self, width=150):
-        self.width = width
+        self.width, self.height = width, 0  # ``height`` cuts the visible screen, 0 shows everything
         super().__init__()
         self.harness = "codex"
 
@@ -335,7 +335,9 @@ class CodexTmux(AgyTmux):
         box = self.wrapped("›") if self.draft else ["› Ask Codex to do anything"]
         lines = [*self.transcript, *working, "", rule, *box, rule, "  fixture-model default · /tmp/x · Fix the tests",
                  "" if self.draft else "  ← for agents · ? for shortcuts"]
-        row = len(self.transcript) + len(working) + 1 + len(box)
+        gone = max(0, len(lines) - self.height) if self.height else 0  # scrolled off the visible screen
+        lines = lines[gone:]
+        row = len(self.transcript) + len(working) + 1 + len(box) - gone
         self.cursor = (len(box[-1]) if self.draft else 2, row)
         self.text = "\n".join(lines)
         if self.mangle is not None:
@@ -358,23 +360,25 @@ class CodexTmux(AgyTmux):
 
 
 class DevinTmux(AgyTmux):
-    """A Devin pane as captured (``ready__devin_ruled_idle``, ``…_usage_report``); its quota notice is the assumed one.
-    ``usage`` is the reset `/usage` reports for the used-up allowance, None when it shows none used up."""
+    """A Devin pane as captured (``ready__devin_ruled_idle``, ``…_usage_report``); its quota notice and report are those of
+    ``limit__devin_quota_exhausted`` and ``ready__devin_usage_exhausted``. ``usage`` is the reset `/usage` reports for the
+    used-up allowance, None when it shows none used up. ``height`` cuts the visible screen, 0 shows everything."""
 
     HEADER = ("  Devin CLI", "  v3000.18.13", " ● /tmp/x")  # an echo is found after rows that were there before
 
     def __init__(self):
-        self.usage = "1d 13h"
+        self.usage, self.height = "1d 13h", 0
         super().__init__()
         self.harness = "devin"
         self.transcript = list(self.HEADER)
         self.render()
 
     def exhaust(self, reset=None, menu=False):
-        """The assumed notice; the reset comes only with `/usage`, unless ``reset`` replaces its report."""
+        """The notice; the reset comes only with `/usage`, unless ``reset`` replaces its report."""
         self.usage = reset if reset is not None else self.usage
         self.mode = "ready"
-        self.finish("", "▲ quota exhausted")
+        self.finish("", " ▲ Quota exhausted", "   Your weekly usage quota has been exhausted. Visit https://app.devin.ai/",
+                    "   settings/usage to purchase on-demand usage or turn on auto-reload.")
 
     def render(self):
         rule = "─" * 150
@@ -383,7 +387,9 @@ class DevinTmux(AgyTmux):
         lines = [*self.transcript, "", rule, "❭ " + (self.draft or resting), rule, "SWE-2.1 XHigh · bypass"]
         if self.draft == "/usage":
             lines.append("┃ /usage              Show session usage of credits / ACUs")
-        self.cursor = (2 + len(self.draft), len(self.transcript) + 2)
+        gone = max(0, len(lines) - self.height) if self.height else 0  # scrolled off the visible screen
+        lines = lines[gone:]
+        self.cursor = (2 + len(self.draft), len(self.transcript) + 2 - gone)
         self.text = "\n".join(lines)
         if self.mangle is not None:
             self.text = self.mangle(self.text)
@@ -401,7 +407,8 @@ class DevinTmux(AgyTmux):
     def report(self):
         used, reset = ("100", self.usage) if self.usage else ("40", "0d 05h")
         self.finish(" Usage", f" Daily   ■■■■■■■■■■■■■■■■■■■■  {used}% used · resets in {reset}",
-                    " Weekly  ■■■■■■■■■■■■■■■■■■■■  10% used · resets in 5d 02h")
+                    " Weekly  ■■■■■■■■■■■■■■■■■■■■  10% used · resets in 5d 02h", "", " This session",
+                    " Agent messages  16 messages", " Model           Fixture Medium", "", " ● /tmp/x")
 
 
 def make_launcher(project, name, *, harness="claude", agent_type="claude-opus55-medium", state="idle", tmux=None):

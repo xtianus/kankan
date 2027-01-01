@@ -55,6 +55,12 @@ class Screen:
         """The rows of the transcript where a submitted ``text`` begins."""
         return [] if self.composer is None else self.layout.echoes(self.rows[:self.composer.top], text)
 
+    def new_echo(self, text: str, echoes: int, answer: tuple[str, ...]) -> bool:
+        """``text`` was submitted since the screen showed ``echoes`` echoes and ``answer`` below the last of them. In a
+        low pane an older echo can scroll off as the new one appears: then something else follows the last echo."""
+        found = len(self.echoes(text))
+        return found > echoes or (found > 0 and bool(answer) and self.below_echo(text)[:len(answer)] != answer)
+
     def below_echo(self, text: str) -> tuple[str, ...]:
         """The transcript below the last echo of ``text``, the rows of the echo itself and the harness's hints apart."""
         found = self.echoes(text)
@@ -279,6 +285,7 @@ class Typing:
     before: Optional[int] = None  # the option selected before the last move
     activity: Optional[float] = None  # the session's activity when the input sequence began
     echoes: int = 0  # of the text, before the paste
+    answer: tuple[str, ...] = ()  # below the last of them, before the paste
     submitted_at: float = 0.0  # wall time
     failed: Optional[str] = None
     next_try: float = 0.0
@@ -312,6 +319,10 @@ def drive(launcher: Launcher, typing: Typing, request: Request) -> None:
     """At most one input towards the submission of ``request.text``; what follows the submission is the caller's."""
     shape = layout(launcher.harness)
     if shape is None or launcher.pane is None or launcher.session is None or typing.phase == "submit":
+        return
+    if launcher.delivery is not None:  # an earlier input may still reach the agent
+        if launcher.delivery["failed"]:
+            request.reason("delivery")
         return
     now = clock.monotonic()
     overdue = now - typing.since >= launcher.confirm_seconds()
@@ -410,6 +421,7 @@ def _send(launcher: Launcher, typing: Typing, request: Request, step: Step, scre
     assert launcher.pane is not None and typing.activity is not None
     if step.kind == "paste":
         typing.text, typing.echoes = request.text, len(screen.echoes(request.text))
+        typing.answer = screen.below_echo(request.text)
     if step.kind == "submit":
         request.submitting()
         typing.submitted_at = clock.now().timestamp()
