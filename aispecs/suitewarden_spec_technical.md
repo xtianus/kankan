@@ -259,7 +259,7 @@ The runner is outside every existing limit: `partner_timeout_minutes` concerns p
 - **`kankan-implementation`, `kankan-review`:** where they say that a run goes to a partner, a full run goes to the suite warden when `workflow.suite_warden` is true.
 - **`kankan-integration`:** step 2, the same; step 3, `kankan verify` that answers `waiting: true` ends the turn, and the same command is run again when the prompt says that the run is over; `kankan fail` after a user's stop, an exception to "an obstacle is a `kankan block`".
 - **`kankan-partners`:** "Test runs" excludes full runs when `workflow.suite_warden` is true; the snapshot procedure is not needed for them; the rule about repeating a run once for load applies to a new `submit` of the same state; the note's line of F§2 with `<w>`, only when the suite warden is on. The agent counts its own tickets that ran, as it counts the runs of its partners: the note stays a plain `kankan note` that kankan does not check.
-- **`kankan-teamreview`:** teammates get `focused` when the policy is `full` and the suite warden is on.
+- **`kankan-teamreview`:** teammates get `none` when `workflow.skip_focused_tests` is true; otherwise they get `focused` when `workflow.tests` is `full` and the suite warden is on, and `workflow.tests` in the other cases.
 
 Every passage names the condition, so that the same skills serve a project with the suite warden off.
 

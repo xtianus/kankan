@@ -561,8 +561,47 @@ def test_suite_warden_integration_partners_and_teamreview():
     assert "`test runs: <p> by partners, <w> by the suite warden, <s> taken over`" in partners
     assert "Such a run needs no snapshot." in partners
     assert "applies to a new `kankan suite submit` of the same state" in partners
-    assert "give `focused` as the teammates' test policy" in skill_text("kankan-teamreview")
+    assert ("Otherwise it is `focused` when `workflow.suite_warden` is true and `workflow.tests` is `full` "
+            "(teammates then never run the full suite)") in skill_text("kankan-teamreview")
     assert "a full test run's ticket is not such a process" in skill_text("kankan-workflow")
+
+
+def test_skills_exclude_focused_runs_except_to_repair_a_failed_run():
+    """Skip-focused-tests F§4 test 2: a card that skips focused tests makes no focused runs, except to repair a failed
+    full run or verification, to judge load after a full run, or when a card instruction asks for more."""
+    workflow = skill_text("kankan-workflow")
+    assert "`skip_focused_tests` (whether the card skips focused tests, see Tests)" in workflow
+    assert '"skip_focused_tests": options[' in inspect.getsource(agentcmds.task_data)
+    tests = workflow.split("\n## Tests\n", 1)[1].split("\n### ", 1)[0]
+    for words in (
+            "The full policy gives reviewers `focused`, or `none` when `workflow.skip_focused_tests` is true",
+            "When `workflow.skip_focused_tests` is true, make no focused runs, neither yourself nor through partners "
+            "or teammates",
+            "To repair a failed full run or a failed `kankan verify`, while `workflow.tests` is `full`, the implementer "
+            "runs the failing tests and those needed to find the cause and check the fix, without the rest of the suite.",
+            "When the card skips the full suite too, `workflow.tests` is `none` and the repair runs no tests.",
+            "After a full run, a failing test can be run again on its own to judge load, in any phase, also by a "
+            "partner.",
+            "A card instruction that asks for more tests prevails.",
+            "Full runs are unchanged"):
+        assert words in tests, words
+    assert ("the tests to run: no focused runs when `workflow.skip_focused_tests` is true, except to repair a failed full "
+            "run or `kankan verify` while `workflow.tests` is `full`, to run a failing test of a full run again on its "
+            "own to judge load, or when a card instruction asks for them (a full run that Test runs gives to a "
+            "partner is unchanged);") in skill_text("kankan-partners")
+
+
+def test_team_review_teammates_run_no_tests_when_the_card_skips_focused_tests():
+    """Skip-focused-tests F§4 test 12: `skip_focused_tests` decides before the suite warden does, so the teammates run
+    no tests with it on or off; the implementer gives them the policy of that step, not `workflow.tests` itself."""
+    team = skill_text("kankan-teamreview")
+    assert ("The teammates' test policy is `none` when `workflow.skip_focused_tests` is true. Otherwise it is "
+            "`focused` when `workflow.suite_warden` is true and `workflow.tests` is `full` (teammates then never run "
+            "the full suite), and `workflow.tests` in the other cases.") in team
+    implementation = skill_text("kankan-implementation")
+    assert ("Give teammates the test policy that step 1 of `kankan-teamreview` derives from the refreshed "
+            "task.") in implementation
+    assert "Give teammates the refreshed `workflow.tests`" not in implementation
 
 
 def test_phase_check_section_says_the_time_limit_and_the_broken_check():

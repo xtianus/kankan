@@ -29,7 +29,7 @@ This section and the following ones describe kankan with the suite warden on, wh
 
 **Partners.** A full run is no longer given to a partner. The agent that needs it asks the suite warden itself. A partner waiting in the queue would spend its own time limit there, and would keep its lead at work instead of freeing its place ([§6](#6-other-cards-meanwhile)). Partners still make every other test run, and the agent may give a partner the log of a failed full run to read, or the failing tests to run on their own. The `Partner outcome:` note counts these runs apart: `test runs: <p> by partners, <w> by the suite warden, <s> taken over`.
 
-**Team review.** Teammates never run the full suite. On a card whose policy is the full suite, they may run focused tests.
+**Team review.** Teammates never run the full suite. They run no tests when the card skips focused tests. Otherwise, on a card whose policy is the full suite, they may run focused tests.
 
 The full run of `kankan release` takes a ticket too: it has no card, so none shows 🧪, a comment or `Stop test suite` ([release F§3.2](release_spec_functional.md)).
 

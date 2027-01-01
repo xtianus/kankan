@@ -16,7 +16,7 @@ Run `kankan task --json` and act only on what it says. Run it again when a comma
 | `task_id`, `phase` | the task and its phase: `analysis`, `impl`, `review` or `integration` |
 | `kind` | `task`, `question`, `merge_request` or `hold_wip` (a suspension: commit the work in progress and run `kankan yield --json`) |
 | `step` | analysis: `classify`, `functional`, `approve_functional`, `technical`, `approve_technical`, `plan`, `approve_plan` or `complete`; implementation of a card with a plan: `check_plan`, `approve_revised_plan` or `implement` |
-| `workflow` | `tests` (`full`, `focused` or `none`), `verify`, `teamreview`, `teamreview_rounds` (in implementation, `3` for the team review loop, `1` for the single round of a card that came back, `null` without team review); for analysis `analysis` (`selected` artifacts and `approval_needed`); for implementation `revised_plan_approval` and `skip_objections` (the rules for skipping review objections); `suite_warden` (when `workflow.suite_warden` is true, full test runs take a ticket, see Full test runs with the suite warden) |
+| `workflow` | `tests` (`full`, `focused` or `none`), `skip_focused_tests` (whether the card skips focused tests, see Tests), `verify`, `teamreview`, `teamreview_rounds` (in implementation, `3` for the team review loop, `1` for the single round of a card that came back, `null` without team review); for analysis `analysis` (`selected` artifacts and `approval_needed`); for implementation `revised_plan_approval` and `skip_objections` (the rules for skipping review objections); `suite_warden` (when `workflow.suite_warden` is true, full test runs take a ticket, see Full test runs with the suite warden) |
 | `card_id`, `short`, `title`, `url` | the Trello card |
 | `desc` | the card's description: the specification |
 | `card_instructions`, `card_instructions_error` | instructions on how to work, see Card instructions; the error is set when the description's agent headings are invalid: go on with `desc` and `kankan note` the problem |
@@ -103,7 +103,15 @@ A project can give kankan a check of its own that runs at the end of a phase. `d
 ## Tests
 
 
-`workflow.tests` tells you which tests to run in your phase: `full` (the project's whole test suite), `focused` (tests of the changes and what depends on them) or `none`. When `workflow.partners` is true, run them through partners as `kankan-partners` says. The full policy gives reviewers `focused` and gives integrators `none` when `workflow.verify` is true, since `kankan verify` runs the full suite in that case. Documentation-only changes and merges that change no file (such as a merge request with nothing new to merge) have `workflow.tests` set to `none`. `workflow.tests` follows the committed diff: read the task again after committing.
+`workflow.tests` tells you which tests to run in your phase: `full` (the project's whole test suite), `focused` (tests of the changes and what depends on them) or `none`. When `workflow.partners` is true, run them through partners as `kankan-partners` says. The full policy gives reviewers `focused`, or `none` when `workflow.skip_focused_tests` is true, and gives integrators `none` when `workflow.verify` is true, since `kankan verify` runs the full suite in that case. Documentation-only changes and merges that change no file (such as a merge request with nothing new to merge) have `workflow.tests` set to `none`. `workflow.tests` follows the committed diff: read the task again after committing.
+
+When `workflow.skip_focused_tests` is true, make no focused runs, neither yourself nor through partners or teammates: in implementation, when `workflow.tests` is `full`, the full run is the test of the change. Three exceptions hold:
+
+- To repair a failed full run or a failed `kankan verify`, while `workflow.tests` is `full`, the implementer runs the failing tests and those needed to find the cause and check the fix, without the rest of the suite. When the card skips the full suite too, `workflow.tests` is `none` and the repair runs no tests.
+- After a full run, a failing test can be run again on its own to judge load, in any phase, also by a partner.
+- A card instruction that asks for more tests prevails.
+
+Full runs are unchanged, and so is what other rules attach to them: the run on a new tip after another synchronization, and the repeat of the whole suite for load.
 
 ### Full test runs with the suite warden
 

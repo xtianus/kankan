@@ -674,7 +674,9 @@ def test_init_updates_outdated_global_commands(git_repo, env):
 
 
 def test_init_explains_release_before_the_skip_full_question(git_repo, env):
-    """Release F§8 test 21: the text of F§2 comes right before the question of the item, with the user branch's name."""
+    """Release F§8 test 21: the text of F§2 comes right before the question of the item, with the user branch's name.
+    Skip-focused-tests F§4 test 11: it follows the question on `skip focused tests`, and nothing asks about
+    `skip all tests`."""
     fake, board = env
     events: list[str] = []
     prompt = Answers({"skip full test suite and kankan verify": "y"})
@@ -685,10 +687,30 @@ def test_init_explains_release_before_the_skip_full_question(git_repo, env):
 
     init.init(git_repo, board["url"], prompt=ask, interactive=True, say=events.append)
     hint = messages.INIT_SKIP_FULL_HINT.format(user="main")
+    assert hint == ("With the next item ticked, cards never run the full suite, only focused tests unless you skip "
+                    "those too: use `kankan release` to run the full suite before their work reaches `main`.")
     index = events.index(hint)
+    assert events[index - 1] == "skip focused tests [y/N] "
+    assert not any("skip all tests" in event for event in events)
     assert events[index + 1] == "skip full test suite and kankan verify [y/N] "
     assert events.count(hint) == 1
     assert tune.Settings.load(git_repo).workflow_default("skip full test suite and kankan verify")
+
+
+def test_init_offers_the_former_key_as_the_default_of_skip_focused_tests(git_repo, env):
+    """Skip-focused-tests F§4 test 11: `workflow.skip-all-tests=yes` alone is the default of `skip focused tests`
+    only."""
+    fake, board = env
+    committed = git_repo / tune.TUNE_DIR / tune.COMMITTED_FILE
+    committed.parent.mkdir(exist_ok=True)
+    committed.write_text("workflow.skip-all-tests=yes\n")
+    _, _, prompt = run(git_repo, board)
+    assert "skip focused tests [Y/n] " in prompt.asked
+    assert "skip full test suite and kankan verify [y/N] " in prompt.asked
+    assert not any("skip all tests" in question for question in prompt.asked)
+    settings = tune.Settings.load(git_repo)
+    assert settings.workflow_default("skip focused tests")
+    assert not settings.workflow_default("skip full test suite and kankan verify")
 
 
 def test_init_without_terminal_does_not_explain_release(git_repo, env):

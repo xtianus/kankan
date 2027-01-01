@@ -69,7 +69,7 @@ A refused last hand-over is corrected, committed and handed over again ([phase c
 ### 4.3 `kankan-implementation`
 
 1. Task cards: at `step: check_plan`, revise the plan against the current integration branch, commit, `kankan done --plan <path>`; at `approve_revised_plan`, answer comments and resubmit; at `implement`, implement from the plan, or from `files`, `desc` and `handoff`; with a newest `reviews` entry not yet judged, judge each point, fix, and comment `Review outcome: …` ([§9.3](#93-outcome-comments)); with `test_failures` increased, fix the cause; keep `## Affected files` true.
-2. Commit, then `kankan task --json` again before team review and tests: the test policy follows the committed diff, and the first read predates the commits (on a merge request, the merge or the empty commit). Teammates get the refreshed `workflow.tests`; a later commit (a team review fix) needs another read before the tests.
+2. Commit, then `kankan task --json` again before team review and tests: the test policy follows the committed diff, and the first read predates the commits (on a merge request, the merge or the empty commit). Teammates get the policy derived by `kankan-teamreview` from the refreshed task: `none` when `workflow.skip_focused_tests` is true, otherwise `focused` when `workflow.suite_warden` is true and `workflow.tests` is `full`, and `workflow.tests` in the other cases; a later commit (a team review fix) needs another read before the tests.
 3. Run team review unless skipped or a plain merge; comment its outcome.
 4. Run the tests of `workflow.tests`, post the final comment with `kankan note` (one bullet per repository-relative path created or modified), then `kankan done`.
 5. Merge requests (`kind: merge_request`): merge `merge_request.commit` with `git merge --no-ff`, or commit the empty "Nothing new to merge…" commit, then read the task again as in 2; a plain merge ends with `kankan done --skip-review`.
@@ -157,7 +157,7 @@ When the last selected artifact is approved at hand-over, analysis completes dir
 | `task_id`, `phase` | the task's ID (`<assignment>` plus a counter of restarts) and phase (`analysis`, `impl`, `review`, `integration`) |
 | `kind` | `task`, `question`, `merge_request`, or `hold_wip` (a suspension: commit the work in progress and `yield`) |
 | `step` | analysis: `classify`, `functional`, `approve_functional`, `technical`, `approve_technical`, `plan`, `approve_plan`, `complete`; implementation of a task card with a plan: `check_plan`, `approve_revised_plan`, `implement`; absent otherwise |
-| `workflow` | `tests` (`full`, `focused`, `none`; `none` for `docs_only` and `no_changes`), `verify` (whether `verify` is required), `teamreview` (boolean for the phase), for analysis `analysis = {selected, approval_needed}`, for implementation `revised_plan_approval` |
+| `workflow` | `tests` (`full`, `focused`, `none`; `none` for `docs_only` and `no_changes`), `verify` (whether `verify` is required), `skip_focused_tests` (whether the option is in force), `teamreview` (boolean for the phase), for analysis `analysis = {selected, approval_needed}`, for implementation `revised_plan_approval` |
 | `card_id`, `short`, `title`, `url` | the card, title without kankan's prefix |
 | `desc`, `card_instructions`, `card_instructions_error` | [workflow T§18.3](workflow_spec_technical.md#183-delivery) |
 | `checklist` | the items of `Workflow` and `User Commands`: `checklist`, `name`, `ticked` |

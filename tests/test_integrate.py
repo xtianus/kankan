@@ -25,6 +25,7 @@ def test_verify_required(policy, command):
     assert integrate.verify_required(policy, command) is (policy == "full" and command == " make test ")
 
 
+@pytest.mark.parametrize("skip_focused", [False, True])
 @pytest.mark.parametrize("policy,expected", [
     ("no_changes", ("none", "none", "none", "none", "none")),
     ("docs_only", ("none", "none", "none", "none", "none")),
@@ -32,10 +33,14 @@ def test_verify_required(policy, command):
     ("focused", ("focused", "focused", "focused", "focused", "none")),
     ("full", ("full", "full", "focused", "full", "none")),
 ])
-def test_phase_tests(policy, expected):
+def test_phase_tests(policy, expected, skip_focused):
+    """``expected``: analysis, implementation, review, integration, integration with verification. Skipping focused
+    tests changes one result, the reviewer's under the policy ``full``."""
+    if skip_focused and policy == "full":
+        expected = (*expected[:2], "none", *expected[3:])
     for verify in (False, True):
         phases = ("analysis", "impl", "review", "integration")
-        assert tuple(integrate.phase_tests(phase, policy, verify) for phase in phases) == (
+        assert tuple(integrate.phase_tests(phase, policy, verify, skip_focused) for phase in phases) == (
             *expected[:3], expected[4 if verify else 3])
 
 
@@ -309,12 +314,14 @@ def test_docs_only_and_skip_options(git_repo, fake_trello, monkeypatch):
     project = make_project(git_repo, fake_trello, monkeypatch, test_command="exit 1")
     agents = Agents(project, fake_trello, monkeypatch)
     try:
-        cases = [({"README.md": "doc\n"}, None, "docs_only", "docs-only"),
-                 ({"src/a.py": "a\n"}, integrate.SKIP_ALL, "none", "skipped-all"),
-                 ({"src/b.py": "b\n"}, integrate.SKIP_FULL, "focused", "skipped-full-suite")]
-        for files, item, policy, value in cases:
-            card = fake_trello.add_card(project.cfg.lists["integration"], f"Card {policy}")
-            if item:
+        both = (integrate.SKIP_FOCUSED, integrate.SKIP_FULL)
+        cases = [({"README.md": "doc\n"}, (), "docs_only", "docs-only"),
+                 ({"docs/a.md": "doc\n"}, both, "docs_only", "docs-only"),
+                 ({"src/a.py": "a\n"}, both, "none", "skipped-all"),
+                 ({"src/b.py": "b\n"}, (integrate.SKIP_FULL,), "focused", "skipped-full-suite")]
+        for number, (files, items, policy, value) in enumerate(cases):
+            card = fake_trello.add_card(project.cfg.lists["integration"], f"Card {number}")
+            for item in items:
                 tick(project, card["id"], item)
             agent = agents.activate(card, "integration")
             for path, text in files.items():
@@ -349,13 +356,17 @@ def on_integration_branch(project, path, text):
     git(project.paths.repo, "worktree", "remove", "--force", str(scratch))
 
 
-def test_no_changes_merge_request_integrates_without_verification(git_repo, fake_trello, monkeypatch):
-    """Workflow F§15 test 47: a merge request with nothing new to merge, a failing test command and no test option:
-    no tests, no verification, `Kankan-Tested: no-changes` and the integration branch's files unchanged."""
+@pytest.mark.parametrize("items", [(), (integrate.SKIP_FOCUSED, integrate.SKIP_FULL)], ids=["no-skip", "both-skips"])
+def test_no_changes_merge_request_integrates_without_verification(git_repo, fake_trello, monkeypatch, items):
+    """Workflow F§15 test 47, skip-focused-tests F§4 test 6: a merge request with nothing new to merge and a failing
+    test command, with or without the test options: no tests, no verification, `Kankan-Tested: no-changes` and the
+    integration branch's files unchanged."""
     project = make_project(git_repo, fake_trello, monkeypatch, test_command="exit 1")
     agents = Agents(project, fake_trello, monkeypatch)
     try:
         card = fake_trello.add_card(project.cfg.lists["integration"], "Merge branch feature into kankan-agents")
+        for item in items:
+            tick(project, card["id"], item)
         agent = agents.activate(card, "integration", kind="merge_request")
         empty_commit(agent)
         before = tip(project)
@@ -618,12 +629,14 @@ def test_two_integrators_one_main_moved(git_repo, fake_trello, monkeypatch):
 
 
 def test_policy_seen_staleness_refused_in_verify_and_integrate(project, fake, agents):
-    """Workflow T§10.2: a policy changed since the task returned it is refused by `verify` and `integrate` until the
-    agent reads the task again."""
+    """Workflow T§10.2, skip-focused-tests F§4 test 7: a policy changed since the task returned it (`skip focused
+    tests` ticked on a card that skips the full suite) is refused by `verify` and `integrate` until the agent reads the
+    task again."""
     card, agent = integrator(project, fake, agents, {"src/a.py": "a\n"})
-    assert agent.state().policy_seen == "full"
+    tick(project, card["id"], integrate.SKIP_FULL)
+    assert agent.ok("task")["workflow"]["tests"] == "focused" and agent.state().policy_seen == "focused"
     agent.ok("sync")
-    tick(project, card["id"], integrate.SKIP_ALL)
+    tick(project, card["id"], integrate.SKIP_FOCUSED)
     for command in ("verify", "integrate"):
         code, envelope = agent.run(command, "--tested", head(agent))
         assert code == 14 and "policy is now `none`" in envelope["message"], envelope
@@ -632,6 +645,42 @@ def test_policy_seen_staleness_refused_in_verify_and_integrate(project, fake, ag
     assert agent.ok("verify", "--tested", head(agent))["skipped"] is True
     merge = agent.ok("integrate", "--tested", head(agent))["merge"]
     assert "Kankan-Tested: skipped-all" in trailers(project, merge)
+
+
+def test_skip_focused_ticked_during_integration_of_a_full_suite_card_merges(project, fake, agents):
+    """Skip-focused-tests F§4 test 7: the tick changes neither the integrator's tests nor the verification, so the card
+    is verified and merged without reading the task again."""
+    card, agent = integrator(project, fake, agents, {"src/a.py": "a\n"})
+    agent.ok("sync")
+    tick(project, card["id"], integrate.SKIP_FOCUSED)
+    tested = head(agent)
+    assert agent.ok("verify", "--tested", tested).get("skipped") is not True
+    merge = agent.ok("integrate", "--tested", tested)["merge"]
+    assert f"Kankan-Tested: {tested}" in trailers(project, merge)
+
+
+@pytest.mark.parametrize("command", [FAILING, ""], ids=["test-command", "no-test-command"])
+def test_a_card_skipping_focused_tests_is_still_tested_in_full(git_repo, fake_trello, monkeypatch, command):
+    """Skip-focused-tests F§4 tests 2 and 3: with only `skip focused tests` ticked the integrator's full suite runs, as
+    kankan's verification with a test command and as the integrator's own run without one; the merge names the tested
+    commit."""
+    project = make_project(git_repo, fake_trello, monkeypatch, test_command=command)
+    agents = Agents(project, fake_trello, monkeypatch)
+    try:
+        card = fake_trello.add_card(project.cfg.lists["integration"], "Card")
+        tick(project, card["id"], integrate.SKIP_FOCUSED)
+        agent = agents.activate(card, "integration")
+        agent.commit("src/a.py", "a\n")
+        workflow = agent.ok("task")["workflow"]
+        assert workflow["tests"] == ("none" if command else "full") and workflow["verify"] is bool(command)
+        assert agent.state().policy_seen == "full"
+        agent.ok("sync")
+        tested = head(agent)
+        assert agent.ok("verify", "--tested", tested)["skipped"] is (not command)
+        merge = agent.ok("integrate", "--tested", tested)["merge"]
+        assert f"Kankan-Tested: {tested}" in trailers(project, merge)
+    finally:
+        agents.release_all()
 
 
 @pytest.mark.parametrize("before,after", [(FAILING, ""), ("", FAILING)])

@@ -17,6 +17,7 @@ of the list. The identifier is random text (a number in the entries of earlier v
 from __future__ import annotations
 
 import secrets
+from functools import partial
 from typing import TYPE_CHECKING, Any, Callable, Mapping, Optional, Sequence
 
 from kankan.boardreader import LIVE
@@ -114,16 +115,19 @@ def offered_items(project: Project) -> list[str]:
 
 
 def wanted_items(project: Project, card: Card, record: Optional[Record], offered: list[str], *,
-                 ignore_marker: bool = False) -> list[tuple[str, bool]]:
-    """The `Workflow` items normalization adds when missing, each with the value the option has without it (the tick of
-    the item under its former name, else the workflow default), except the two phase skips of a merge request, ticked;
-    the `do not use` items unticked (they have no default)."""
+                 ignore_marker: bool = False) -> list[tuple[str, checklists.Tick]]:
+    """The `Workflow` items normalization adds when missing, each with the value the option has without it on the card
+    read just before the item is added (the tick of the item under its former name, else the workflow default), except
+    the two phase skips of a merge request, ticked; the `do not use` items unticked (they have no default)."""
     settings = project.settings
     ignore_marker = ignore_marker or normalization_reset.ignores_request(project.refs, card.id, card.desc)
     mr = merge_request(card, record, ignore_marker=ignore_marker)
-    fixed = [(item, True if mr and item in MERGE_REQUEST_TICKED else checklists.option(card, item, settings))
-             for item in checklists.WORKFLOW_ITEMS]
-    return fixed + [(item, False) for item in offered]
+    wanted: list[tuple[str, checklists.Tick]] = [
+        (item, True if mr and item in MERGE_REQUEST_TICKED
+         else partial(checklists.option, item=item, settings=settings))
+        for item in checklists.WORKFLOW_ITEMS]
+    wanted.extend((item, False) for item in offered)
+    return wanted
 
 
 def default_items(project: Project, offered: Optional[list[str]] = None) -> list[tuple[str, bool]]:
@@ -182,7 +186,7 @@ def prepare_card(project: Project, card_id: str, record: Optional[Record], *,
         fresh = project.board.card(card_id, LIVE)
         if fresh is None or (accept is not None and not accept(fresh)):
             return None
-    wanted = list(items) if items is not None else wanted_items(
+    wanted: Sequence[tuple[str, checklists.Tick]] = items if items is not None else wanted_items(
         project, fresh, record, offered_items(project) if offered is None else offered, ignore_marker=ignore_marker)
     if not checklists.ensure_items(project.board, fresh, checklists.WORKFLOW, wanted, accept=accept):
         return None

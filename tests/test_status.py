@@ -1043,6 +1043,19 @@ def test_status_reports_invalid_skip_rules(project, capsys):
     assert code == 0 and problem in out
 
 
+def test_status_asks_to_rename_the_former_skip_all_tests_key(project, capsys):
+    """Skip-focused-tests F§4 test 10: `kankan status` reports the former key with its line and the new key."""
+    path = project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE
+    path.parent.mkdir(exist_ok=True)
+    path.write_text((path.read_text() if path.exists() else "") + "workflow.skip-all-tests=yes\n")
+    problem = messages.TUNE_RENAMED_KEY.format(file=f"{tune.TUNE_DIR}/{tune.COMMITTED_FILE}",
+                                               line=len(path.read_text().splitlines()), key="workflow.skip-all-tests",
+                                               new="workflow.skip-focused-tests")
+    assert diag.status(project)["settings_problems"] == [problem]
+    code, out, _ = run(capsys, ["status"])
+    assert code == 0 and problem in out
+
+
 # ---------------------------------------------------------------------- harnesses enabled on the setting cards (harness-enable T§9)
 
 def test_card_only_harness_has_maximum_five_and_the_phase_line_round_trips(seeded):

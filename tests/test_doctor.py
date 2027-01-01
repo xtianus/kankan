@@ -303,6 +303,22 @@ def test_doctor_reports_invalid_skip_rules_as_a_settings_check(project, fake_tre
     assert "skip_objections_when" in problem.detail and "likelihood < very unlikely" in problem.detail
 
 
+def test_doctor_asks_to_rename_the_former_skip_all_tests_key(project, monkeypatch, capsys):
+    """Skip-focused-tests F§4 test 10: the former key is reported with its line and the new key, and stays as
+    written."""
+    path = project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE
+    path.write_text(path.read_text() + "workflow.skip-all-tests=yes\n")
+    line = len(path.read_text().splitlines())
+    problem = messages.TUNE_RENAMED_KEY.format(file=f"{tune.TUNE_DIR}/{tune.COMMITTED_FILE}", line=line,
+                                               key="workflow.skip-all-tests", new="workflow.skip-focused-tests")
+    [check] = by_name(doctor.run(project.paths.repo, fix=True, online=False), "settings")
+    assert check.status == doctor.MANUAL and check.detail == problem
+    assert path.read_text().splitlines()[line - 1] == "workflow.skip-all-tests=yes"
+    monkeypatch.chdir(project.paths.repo)
+    assert cli.main(["doctor", "--offline"]) == 14
+    assert problem in " ".join(capsys.readouterr().out.split())  # the report wraps a long finding
+
+
 def test_doctor_offers_to_delete_older_caches_and_never_touches_newer(tmp_path):
     """Operations T§4: version 1's loose cache files and `v1/` are offered for deletion; `v2/` (this kankan's) is
     kept and a newer `v3/` never touched; with `--no-fix` or without a terminal they are only reported."""

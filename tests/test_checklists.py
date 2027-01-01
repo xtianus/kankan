@@ -25,7 +25,7 @@ def test_workflow_items_are_the_seventeen_of_the_specification_in_order():
     assert checklists.STOP_TEST_SUITE == "Stop test suite"
     assert checklists.WORKFLOW_ITEMS == (
         "skip functional specification", "skip technical specification", "skip implementation plan",
-        "skip analysis phase", "skip review phase", "skip all tests", "skip full test suite and kankan verify",
+        "skip analysis phase", "skip review phase", "skip focused tests", "skip full test suite and kankan verify",
         "skip affected files check", "skip teamreview in analysis", "skip teamreview in implementation",
         "skip partner in implementation",  # strong-weak F§3
         "skip partner in review", "skip partner in integration",  # partner-tests F§3.1
@@ -35,13 +35,14 @@ def test_workflow_items_are_the_seventeen_of_the_specification_in_order():
 
 
 def test_items_merge_same_name_checklists_in_board_order_and_match_items_after_trimming():
-    card = card_with(("Workflow", 20, [("skip all tests", "incomplete", 2), (" skip review phase ", "complete", 1)]),
+    card = card_with(("Workflow", 20, [("skip focused tests", "incomplete", 2),
+                                       (" skip review phase ", "complete", 1)]),
                      ("Other", 5, [("x", "incomplete", 1)]),
                      ("Workflow", 10, [("skip analysis phase", "complete", 1)]),
                      ("workflow", 1, [("lower case is another checklist", "incomplete", 1)]),
                      (" Workflow ", 2, [("a padded name is another checklist", "incomplete", 1)]))
     assert [item.name for item in checklists.items(card, "Workflow")] == [
-        "skip analysis phase", " skip review phase ", "skip all tests"]
+        "skip analysis phase", " skip review phase ", "skip focused tests"]
     assert checklists.items(card, "User Commands") == []
     assert checklists.items(card_with(), "Workflow") == []
 
@@ -60,9 +61,9 @@ def test_position_above_the_first_workflow(checklist_positions, expected):
 
 def test_option_tick_wins_over_the_default():
     settings = tune.Settings.load(Path("/nonexistent-main-checkout"))
-    card = card_with(("Workflow", 1, [("skip review phase", "complete", 1), (" skip all tests ", "incomplete", 2)]))
+    card = card_with(("Workflow", 1, [("skip review phase", "complete", 1), (" skip focused tests ", "incomplete", 2)]))
     assert checklists.option(card, "skip review phase", settings) is True
-    assert checklists.option(card, "skip all tests", settings) is False  # trimmed name, unticked
+    assert checklists.option(card, "skip focused tests", settings) is False  # trimmed name, unticked
 
 
 def test_option_falls_back_to_workflow_default_with_dashes(tmp_path):
@@ -74,25 +75,31 @@ def test_option_falls_back_to_workflow_default_with_dashes(tmp_path):
     assert checklists.option(card_with(), "skip review phase", settings) is True
     assert checklists.option(card_with(("Workflow", 1, [])), "skip review phase", settings) is True  # item missing
     assert checklists.option(card_with(), "skip full test suite and kankan verify", settings) is True
-    assert checklists.option(card_with(), "skip all tests", settings) is False
+    assert checklists.option(card_with(), "skip focused tests", settings) is False
     assert checklists.option(card_with(), "do not use claude for analysis", settings) is False  # no default
     ticked_off = card_with(("Workflow", 1, [("skip review phase", "incomplete", 1)]))
     assert checklists.option(ticked_off, "skip review phase", settings) is False  # the card's own item wins
 
 
-def test_option_reads_the_former_name_of_a_renamed_item(tmp_path):
-    """strong-weak F§3: a card normalized before the rename keeps working; the new name wins when both are there."""
+@pytest.mark.parametrize(("new", "former"), [
+    ("skip focused tests", "skip all tests"),
+    ("skip partner in implementation", "skip strong-weak collaboration in implementation"),
+])
+def test_option_reads_the_former_name_of_a_renamed_item(tmp_path, new, former):
+    """strong-weak F§3, skip-focused-tests F§4 tests 8 and 9: a card normalized before the rename keeps working, its
+    former box beating the default; the new name wins when both are there."""
     folder = tmp_path / "kankan.tune"
     folder.mkdir()
-    (folder / "config.properties").write_text("workflow.skip-partner-in-implementation=yes\n")
+    (folder / "config.properties").write_text(f"workflow.{new.replace(' ', '-')}=yes\n")
     settings = tune.Settings.load(tmp_path)
-    new, former = "skip partner in implementation", "skip strong-weak collaboration in implementation"
     assert checklists.FORMER_NAMES[new] == former
     assert checklists.option(card_with(("Workflow", 1, [(former, "incomplete", 1)])), new, settings) is False
     assert checklists.option(card_with(("Workflow", 1, [(former, "complete", 1)])), new, settings) is True
     both = card_with(("Workflow", 1, [(former, "complete", 1), (new, "incomplete", 2)]))
     assert checklists.option(both, new, settings) is False  # the new name wins
     assert checklists.option(card_with(("Workflow", 1, [])), new, settings) is True  # neither: the default
+    former_only = card_with(("Workflow", 1, [(former, "complete", 1)]))
+    assert checklists.option(former_only, "skip full test suite and kankan verify", settings) is False
 
 
 def test_do_not_use_items_order_and_implementation_phase_name():
@@ -143,12 +150,12 @@ def item_states(fake, card_id, name="Workflow"):
 def test_ensure_items_preserves_existing_ticks(fake, trello, reader, card_id):
     checklist = trello.create_checklist(card_id, "Workflow")
     trello.create_check_item(checklist.id, "skip review phase", True, 1)
-    trello.create_check_item(checklist.id, "skip all tests", False, 2)
+    trello.create_check_item(checklist.id, "skip focused tests", False, 2)
     before = len(fake.requests)
     checklists.ensure_items(reader, trello.card(card_id), "Workflow", [
-        ("skip review phase", False), ("skip all tests", True), ("skip analysis phase", True),
+        ("skip review phase", False), ("skip focused tests", True), ("skip analysis phase", True),
         ("skip teamreview in analysis", False)])
-    assert item_states(fake, card_id) == {"skip review phase": "complete", "skip all tests": "incomplete",
+    assert item_states(fake, card_id) == {"skip review phase": "complete", "skip focused tests": "incomplete",
                                           "skip analysis phase": "complete", "skip teamreview in analysis": "incomplete"}
     assert not [r for r in fake.requests[before:] if r[0] == "PUT"]  # no tick or untick was written
     # a second call finds everything and writes nothing
@@ -179,7 +186,7 @@ def test_ensure_items_positions_user_commands_only_on_creation(fake, trello, rea
 
 
 def test_ensure_items_creates_workflow_without_position(fake, trello, reader, card_id):
-    checklists.ensure_items(reader, trello.card(card_id), "Workflow", [("skip all tests", False)])
+    checklists.ensure_items(reader, trello.card(card_id), "Workflow", [("skip focused tests", False)])
     path = f"/1/cards/{card_id}/checklists"
     assert [params for method, route, params in fake.request_params if (method, route) == ("POST", path)] == [
         {"name": "Workflow"}]
@@ -204,21 +211,21 @@ def test_ensure_items_rereads_the_card_before_each_write(fake, trello, reader, c
     assert not [r for r in fake.requests[before:] if r[0] in ("POST", "PUT", "DELETE")]
     assert item_states(fake, card_id) == {"skip review phase": "complete"}
     # an item missing from the snapshot but present now is not duplicated; the missing one is added to that checklist
-    checklists.ensure_items(reader, stale, "Workflow", [("skip review phase", False), ("skip all tests", False)])
+    checklists.ensure_items(reader, stale, "Workflow", [("skip review phase", False), ("skip focused tests", False)])
     assert [cl["name"] for cl in fake.state["checklists"].values()] == ["Workflow"]
-    assert item_states(fake, card_id) == {"skip review phase": "complete", "skip all tests": "incomplete"}
+    assert item_states(fake, card_id) == {"skip review phase": "complete", "skip focused tests": "incomplete"}
 
 
 def test_ensure_items_adds_to_the_first_of_same_name_checklists_and_matches_trimmed(fake, trello, reader, card_id):
     first = trello.create_checklist(card_id, "Workflow")
     trello.create_check_item(first.id, " skip review phase ", True, 1)
     second = trello.create_checklist(card_id, "Workflow")
-    trello.create_check_item(second.id, "skip all tests", False, 1)
-    checklists.ensure_items(reader, trello.card(card_id), "Workflow", [("skip review phase", False),
-                                                                      ("skip all tests", True), ("new item", False)])
+    trello.create_check_item(second.id, "skip focused tests", False, 1)
+    checklists.ensure_items(reader, trello.card(card_id), "Workflow", [
+        ("skip review phase", False), ("skip focused tests", True), ("new item", False)])
     names = lambda cl: [i["name"] for i in fake.state["checklists"][cl.id]["checkItems"]]  # noqa: E731
     assert names(first) == [" skip review phase ", "new item"]
-    assert names(second) == ["skip all tests"]
+    assert names(second) == ["skip focused tests"]
 
 
 def test_ensure_items_asks_accept_about_the_read_it_writes_from(fake, trello, reader, card_id):
