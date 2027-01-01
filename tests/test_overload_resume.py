@@ -781,12 +781,15 @@ def test_hold_after_retry_paste_submits_retry(project, fake, launcher, held, und
 def test_retry_does_not_paste_if_error_clears_during_board_check(project, fake, launcher, held, monkeypatch):
     fail_turn(launcher)
     original = resume_input.allowed
+    checked = []
 
     def cleared(*args, **kwargs):
         result = original(*args, **kwargs)
-        launcher.tmux.finish("• Completed.")
+        checked.append(result)
+        launcher.tmux.finish("", "• Completed.")
         return result
 
     monkeypatch.setattr(resume_input, "allowed", cleared)
     pass_time(launcher, 11 * 60, step=1)
+    assert checked == [True]
     assert launcher.tmux.inputs == []

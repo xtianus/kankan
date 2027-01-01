@@ -85,6 +85,7 @@ def _last(rows: list[str]) -> Optional[int]:
 def _begins(row: str, text: str) -> bool:
     """The echo row ``row``, without its mark, shows the beginning of ``text``."""
     row = " ".join(row.split())
+    text = " ".join(text.split())
     return row.casefold() == text.casefold() or (len(row) >= ECHO_CHARS and text.startswith(row))
 
 

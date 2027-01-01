@@ -1559,7 +1559,8 @@ def test_the_request_is_sent_again_after_the_next_reset(project, fake, harnessed
     assert reset_at(project, launcher) == "2026-12-31 08:16"
     wall(8, 18)
     run_steps(launcher, 60)
-    assert tmux.inputs.count(request_text("hold")) == 2 and "resume" not in tmux.inputs
+    requests = [" ".join(text.split()) for text in tmux.inputs]
+    assert requests.count(request_text("hold")) == 2 and "resume" not in tmux.inputs
     assert launcher.state == "suspending"
 
 

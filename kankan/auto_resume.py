@@ -473,11 +473,24 @@ def act(launcher: Launcher, cls: Classification) -> None:
     asked = launcher.held_task.get("suspend_cause")
     cause = asked or (pending or {}).get("reason")
     text = messages.SUSPEND_REQUEST.format(reason=messages.SUSPEND_REASONS.get(cause, cause)) if cause else PROMPT
-    if typing.phase == "paste" and typing.text != text:
-        if typing.text != PROMPT:
+    if typing.phase == "paste":
+        if typing.text.split() != text.split() and typing.text != PROMPT:
             _fail(launcher, record, "withdrawn")  # the unsubmitted request remains in the composer
             return
-        text = PROMPT  # submitted all the same: the request follows as soon as the turn goes on
+        text = typing.text  # a pasted resume still goes first, and a request keeps its spacing
+    elif cause:
+        screen = parse(launcher)
+        # A visible echo may look identical to the new draft in tmux's first-match search.
+        echoes = [screen.rows[index] for index in screen.echoes(text)
+                  if screen.rows[index].startswith(screen.layout.marker + " ")]
+        if echoes:
+            spacing = 1
+            for row in echoes:
+                body = row[len(screen.layout.marker):].lstrip()
+                first_word = body.split(maxsplit=1)[0]
+                rest = body[len(first_word):]
+                spacing = max(spacing, len(rest) - len(rest.lstrip()))
+            text = (" " * (spacing + 1)).join(text.split())
     before = record["attempted"], record["not_before"]
 
     def submitting() -> None:
