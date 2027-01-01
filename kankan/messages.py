@@ -1589,8 +1589,8 @@ INIT_SUITE_FOLDER_PROBLEM = "the turn folder `{folder}` cannot be used ({reason}
 INIT_ASK_LIST_PREFIX = "Prefix of kankan's lists (- for none) [{current}]: "
 INIT_ASK_DOC_GLOBS = "Documentation files (comma-separated Git pathspec globs) [{current}]: "
 INIT_WORKFLOW_TITLE = "Workflow customization"
-INIT_SKIP_FULL_HINT = ("With the next item ticked, cards run only focused tests: use `kankan release` to run the full suite "
-                       "before their work reaches `{user}`.")
+INIT_SKIP_FULL_HINT = ("With the next item ticked, cards never run the full suite, only focused tests unless you skip "
+                       "those too: use `kankan release` to run the full suite before their work reaches `{user}`.")
 INIT_ASK_BRANCH = "Default integration branch, where the agents integrate [{default}]: "
 INIT_BAD_BRANCH = "{name!r} is not a valid branch name"
 INIT_BRANCH_CHANGE_REFUSED = ("the agents integrate into {old}: stop the agents and finish their cards, or free them with "
@@ -2534,9 +2534,9 @@ RELEASE_CARD_FACTS = ("The full test suite failed on commit {commit} of `{branch
 RELEASE_CARD_INSTRUCTIONS = (
     "The full test suite failed on commit {commit} of `{branch}`, which your card branch contains. Find the failing tests "
     "in the attached log and fix the cause. If the suite was stopped by its time limit, find what made it slow or blocked "
-    "it. Run only the failing tests, and those of what you change, until they pass. Do not run the full suite: the user "
-    "runs `kankan release` again. If the failing tests pass on your branch without any change, tell the user so: the cause "
-    "may be the release folder or a test that does not always pass.")
+    "it. Run only the failing tests and, unless the card skips focused tests, those of what you change, until they pass. "
+    "Do not run the full suite: the user runs `kankan release` again. If the failing tests pass on your branch without "
+    "any change, tell the user so: the cause may be the release folder or a test that does not always pass.")
 RELEASE_CARD_AGAIN = ("kankan: the full test suite failed again, on commit {commit} of `{branch}`. If `git merge-base "
                       "--is-ancestor {full} HEAD` fails on the card branch, merge `{branch}` into it first.\n\n- Test "
                       "command: `{command}`\n- End of the run: {how}\n- Duration: {seconds}\n\nThe end of the output (the "

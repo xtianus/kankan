@@ -1,4 +1,4 @@
-# Skip focused tests — functional specification (not implemented)
+# Skip focused tests — functional specification
 
 The `Workflow` item `skip all tests` becomes `skip focused tests`. Each of the two test items then skips its own kind of tests, and a card skips every test when both are ticked. The technical side is in the [technical specification](skip-focused-tests_spec_technical.md).
 

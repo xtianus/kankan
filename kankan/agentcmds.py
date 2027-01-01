@@ -1424,7 +1424,8 @@ def task_data(project: Project, state: InstanceState, record: Record, *, instanc
     found_policy = integrate.card_policy(project, card, branch, integration_branch)
     verify = integrate.verify_required(found_policy, settings.get("test_command"))
     workflow: dict[str, Any] = {
-        "tests": integrate.phase_tests(phase, found_policy, verify),
+        "tests": integrate.phase_tests(phase, found_policy, verify, options[integrate.SKIP_FOCUSED]),
+        "skip_focused_tests": options[integrate.SKIP_FOCUSED],
         "verify": verify,
         "teamreview": phase in ("analysis", "impl") and not is_question and not options.get(
             messages.TEAMREVIEW_SKIP_OPTION.format(phase=messages.PHASE_NAMES[phase]), False),

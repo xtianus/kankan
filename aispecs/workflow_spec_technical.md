@@ -206,7 +206,7 @@ kankan recognizes lists by ID only (`config.json` `lists`: `normalization` when 
 | `automatically approve …` (analysis) | analysis steps | when the file is handed over; stored in `analysis.auto` |
 | `automatically approve implementation plan in implementation` | `done --plan` in implementation | at the hand-over |
 | `skip teamreview in …` | `kankan task`, `kankan teamreview` | at each call |
-| `skip all tests`, `skip full test suite and kankan verify` | `kankan task`, `verify`, `integrate` | at each call ([§10.2](#102-verification-policy)) |
+| `skip focused tests`, `skip full test suite and kankan verify` | `kankan task`, `verify`, `integrate` | at each call ([§10.2](#102-verification-policy)) |
 | `do not use …`, `only use …` | dispatcher | at each assignment ([agents T§6.3](workflowagents_spec_technical.md#63-choosing-a-type)) |
 
 A choice stored in the record is never re-read for that step, so a later edit does not undo a completed step.
@@ -423,7 +423,7 @@ After recording `synced_with`, `sync` in the integration phase runs the phase ch
 **Implements F§4.3 (test options), F§9.1 (documentation-only, merges that change no file, test skips).** New. `policy(card, branch)` is computed from a live card read and the branch. `diff_paths` gives the paths, read verbatim from the raw NUL-separated output (decoded as UTF-8 with `surrogateescape`), of `git diff --name-only -z --ignore-submodules=none <merge base> <branch>` (fully qualified refs, so a changed gitlink counts whatever the configuration) when `git rev-list --count <integration_branch>..<branch>` succeeds and counts at least one commit and `git merge-base --all` finds exactly one merge base, and `None` without a branch, without a commit ahead, with several merge bases (the diff from one of them can be empty although the merge changes files), when the diff is empty but the two trees differ (an empty subtree, which Git lists no path for) or when a Git command fails:
 1. `no_changes`: the diff is known and empty. An unknown diff (`None`) is never empty, so a Git failure never waives the tests and a branch with no commit yet keeps the card's options. Before `kankan sync` the diff from the merge base can miss a merge that changes no file (the change made independently on the integration branch), never report one wrongly; after `sync` it is exact;
 2. `docs_only`: every path of the diff matches a `doc_globs` pattern (Git pathspec semantics: `git ls-files`-style glob, `*` not crossing `/`, `**` crossing; implemented with `fnmatch` on segments as in [§12.4](#124-glob-intersection)); an empty or unknown diff is not documentation-only;
-3. otherwise `none` when `skip all tests` is in force, `focused` when `skip full test suite and kankan verify` is, `full` otherwise.
+3. otherwise `none` when both test options are in force, `focused` when only `skip full test suite and kankan verify` is in force, `full` otherwise. The review phase receives `none` under `full` when `skip focused tests` is in force.
 
 | Policy | Agent tests | `verify` | `Kankan-Tested` |
 |---|---|---|---|

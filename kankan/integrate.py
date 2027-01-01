@@ -37,28 +37,27 @@ if TYPE_CHECKING:
 
 Policy = Literal["no_changes", "docs_only", "none", "focused", "full"]
 
-SKIP_ALL = "skip all tests"
+SKIP_FOCUSED = "skip focused tests"
 CANNOT_RUN_CODES = (126, 127)  # the shell's codes for a command that is not executable or not found
 SKIP_FULL = "skip full test suite and kankan verify"
-OPTION_ITEMS: tuple[str, ...] = (SKIP_ALL, SKIP_FULL)
+OPTION_ITEMS: tuple[str, ...] = (SKIP_FOCUSED, SKIP_FULL)
 
 
 def policy(diff_paths: Optional[Sequence[str]], doc_globs: Sequence[str], options: Mapping[str, bool]) -> Policy:
     """``no_changes`` when the diff is known and empty (a branch with commits that changes no file: it beats every other
     rule); ``docs_only`` when every changed path matches a documentation glob (an unknown diff, ``None``, is neither,
-    and documentation beats the test skips); else ``none`` when ``skip all tests`` is on (it beats the other skip),
-    ``focused`` when ``skip full test suite and kankan verify`` is, and ``full``. ``options`` says by item name whether
-    each of ``OPTION_ITEMS`` is on (a missing name is off). The path matcher is the one of ``overlap`` (segment globs,
+    and documentation beats the test skips); else ``full`` unless ``skip full test suite and kankan verify`` is on;
+    with it, ``none`` when ``skip focused tests`` is on too, and ``focused`` otherwise. A card that skips only the focused
+    tests is therefore ``full``: see ``phase_tests``. ``options`` says by item name whether each of ``OPTION_ITEMS`` is on
+    (a missing name is off). The path matcher is the one of ``overlap`` (segment globs,
     ``*`` not crossing ``/``, ``**`` crossing), so affected files and documentation globs mean the same thing."""
     if diff_paths is not None and not diff_paths:
         return "no_changes"
     if diff_paths and all(any(overlap.path_matches(glob, path) for glob in doc_globs) for path in diff_paths):
         return "docs_only"
-    if options.get(SKIP_ALL, False):
-        return "none"
-    if options.get(SKIP_FULL, False):
-        return "focused"
-    return "full"
+    if not options.get(SKIP_FULL, False):
+        return "full"
+    return "none" if options.get(SKIP_FOCUSED, False) else "focused"
 
 
 def verify_required(policy: Policy, test_command: Optional[str]) -> bool:
@@ -66,12 +65,14 @@ def verify_required(policy: Policy, test_command: Optional[str]) -> bool:
     return policy == "full" and bool((test_command or "").strip())
 
 
-def phase_tests(phase: str, policy: Policy, verify: bool) -> Literal["full", "focused", "none"]:
-    """Test runs T§1: the tests the agent in this phase runs itself."""
+def phase_tests(phase: str, policy: Policy, verify: bool,
+                skip_focused: bool) -> Literal["full", "focused", "none"]:
+    """Test runs T§1: the tests the agent in this phase runs itself. ``skip_focused`` says whether the card skips focused
+    tests, which the policy ``full`` does not tell."""
     if policy == "no_changes" or policy == "docs_only" or (phase == "integration" and verify):
         return "none"
     if phase == "review" and policy == "full":
-        return "focused"
+        return "none" if skip_focused else "focused"
     return policy
 
 

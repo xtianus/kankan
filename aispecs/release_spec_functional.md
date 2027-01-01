@@ -16,12 +16,12 @@ With the full test policy every card runs the project's whole suite at least twi
 
 The project chooses it with the workflow default that already exists for the item `skip full test suite and kankan verify` ([workflow F§4.3](workflow_spec_functional.md#43-card-checklists)). It is off by default.
 
-- **On:** normalized cards get the item ticked. Their agents run only focused tests, and kankan does not verify them in integration. The user can untick the item on a card that deserves the full suite.
+- **On:** normalized cards get the item ticked. Their agents run only focused tests unless `skip focused tests` is also ticked, and kankan does not verify them in integration. The user can untick the item on a card that deserves the full suite.
 - **Off:** cards run the full suite as today. `kankan release` is still the way to merge their work, and runs the suite once more on the result.
 
 The feature adds no setting of its own for this choice. `kankan init` explains the choice where it asks about this item, and so does the user manual:
 
-> With this item ticked, cards run only focused tests: use `kankan release` to run the full suite before their work reaches `main`.
+> With the next item ticked, cards never run the full suite, only focused tests unless you skip those too: use `kankan release` to run the full suite before their work reaches `main`.
 
 A change of the default applies to the cards normalized afterwards and to the cards without that item, for example those created directly in `Analysis`. Cards that have the item keep their tick.
 
@@ -110,7 +110,7 @@ The card is created at the top of `Analysis`, titled "Fix the full test suite at
 - the end of the test output, shown as text;
 - the instructions for its agents:
 
-> The full test suite failed on commit c246e0c of `kankan-agents`, which your card branch contains. Find the failing tests in the attached log and fix the cause. If the suite was stopped by its time limit, find what made it slow or blocked it. Run only the failing tests, and those of what you change, until they pass. Do not run the full suite: the user runs `kankan release` again. If the failing tests pass on your branch without any change, tell the user so: the cause may be the release folder or a test that does not always pass.
+> The full test suite failed on commit c246e0c of `kankan-agents`, which your card branch contains. Find the failing tests in the attached log and fix the cause. If the suite was stopped by its time limit, find what made it slow or blocked it. Run only the failing tests and, unless the card skips focused tests, those of what you change, until they pass. Do not run the full suite: the user runs `kankan release` again. If the failing tests pass on your branch without any change, tell the user so: the cause may be the release folder or a test that does not always pass.
 
 The complete log is attached. When it cannot be attached, the card says where the log is on the machine. kankan's credentials never appear in the card or in its log.
 
@@ -155,7 +155,7 @@ Choices of this specification, confirmed by its approval:
 4. The integration branch has nothing that `main` lacks: the command says there is nothing to release and succeeds without running the suite.
 5. `main` is checked out with a changed file: the command names the folder and runs no test. With only an untracked file there, the release goes on, unless the release brings a file with that path.
 6. A documentation-only change, and a commit whose suite has already passed: the suite runs in both cases.
-7. The suite fails: `main` does not move. One card is at the top of `Analysis` with the commit, the end of the output, the instructions and the log, and with `skip full test suite and kankan verify` ticked. The tasks of its agents ask for focused tests.
+7. The suite fails: `main` does not move. One card is at the top of `Analysis` with the commit, the end of the output, the instructions and the log, and with `skip full test suite and kankan verify` ticked. The tasks of its agents ask for focused tests unless the card also skips them.
 8. The suite fails again while that card is open: it gets a comment and the new log, and no second card appears. After the card is in `Done`, another failure creates a new card.
 9. The suite exceeds the time limit: it counts as a failure, and the card says so.
 10. The user interrupts the command during the suite: all the processes of the suite end, `main` does not move, no card appears, and the next ticket gets the turn.

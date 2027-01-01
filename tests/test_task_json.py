@@ -43,6 +43,7 @@ def test_task_fields_of_an_analysis_task(project, fake, agents):
     assert data["workflow"]["analysis"] == {"selected": ["functional", "technical", "plan"],
                                             "approval_needed": ["functional", "technical", "plan"]}
     assert data["workflow"]["teamreview"] is True and data["workflow"]["tests"] == "full"
+    assert data["workflow"]["skip_focused_tests"] is False
     assert data["card_id"] == card["id"] and data["short"] == card["shortLink"] and data["title"] == "Analyse me"
     assert data["desc"] == "Build the thing.\n\n"
     assert data["card_instructions"] == "## agent: all\nRun the full suite." and data["card_instructions_error"] is None
@@ -129,16 +130,84 @@ def test_task_policy_docs_only_and_skips(project, fake, agents):
         in data["checklist"]
 
 
+FOCUSED, FULL, FORMER = "skip focused tests", "skip full test suite and kankan verify", "skip all tests"
+STAGES = ("analysis", "impl", "review", "integration")
+
+
+@pytest.mark.parametrize("on,command,path,tests,verify", [
+    ((FOCUSED,), "make test", "src/code.py", ("full", "full", "none", "none"), True),
+    ((FOCUSED,), "", "src/code.py", ("full", "full", "none", "full"), False),
+    ((FOCUSED, FULL), "make test", "src/code.py", ("none",) * 4, False),
+    ((FULL,), "make test", "src/code.py", ("focused",) * 4, False),
+    ((), "make test", "docs/guide.md", ("none",) * 4, False),
+    ((FOCUSED,), "make test", "docs/guide.md", ("none",) * 4, False),
+    ((FULL,), "make test", "docs/guide.md", ("none",) * 4, False),
+    ((FOCUSED, FULL), "make test", "docs/guide.md", ("none",) * 4, False),
+], ids=["focused-verified", "focused-unverified", "both", "full-suite", "docs", "docs-focused", "docs-full-suite",
+        "docs-both"])
+def test_task_tests_of_every_phase_by_test_items(project, fake, agents, on, command, path, tests, verify):
+    """Skip-focused-tests F§4 tests 2–6: the tests each phase's task asks for, by the two test items."""
+    tune.write_value(project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE, "test_command", command)
+    for stage, expected in zip(STAGES, tests):
+        card = fake.add_card(project.cfg.lists[stage], f"Card of {stage}")
+        for item in on:
+            workflow_item(fake, card, item)
+        agent = agents.activate(card, stage)
+        agent.commit(path, "words")
+        workflow = agent.ok("task")["workflow"]
+        assert (workflow["tests"], workflow["verify"], workflow["skip_focused_tests"]) == \
+            (expected, verify, FOCUSED in on), stage
+
+
+@pytest.mark.parametrize("boxes,default,skips_focused,review,impl", [
+    ([(FORMER, True)], False, True, "none", "full"),
+    ([(FORMER, True), (FULL, True)], False, True, "none", "none"),
+    ([(FORMER, True), (FOCUSED, False)], False, False, "focused", "full"),
+    ([(FORMER, False)], True, False, "focused", "full"),
+], ids=["former-alone", "former-and-full-suite", "new-item-wins", "unticked-former-beats-default"])
+def test_task_of_a_card_with_the_former_box(project, fake, agents, boxes, default, skips_focused, review, impl):
+    """Skip-focused-tests F§4 tests 8 and 9: a card that lacks `skip focused tests` is read from its `skip all tests`
+    box, which beats the workflow default and skips only the focused tests."""
+    from tests.helpers import write_settings
+    write_settings(project.paths.repo, {"workflow.skip-focused-tests": default})
+    for stage, expected in (("impl", impl), ("review", review)):
+        card = fake.add_card(project.cfg.lists[stage], f"Card of {stage}")
+        for name, ticked in boxes:
+            workflow_item(fake, card, name, ticked)
+        workflow = agents.activate(card, stage).ok("task")["workflow"]
+        assert (workflow["tests"], workflow["skip_focused_tests"]) == (expected, skips_focused), stage
+
+
+@pytest.mark.parametrize("source", ["box", "default"])
+@pytest.mark.parametrize("stage", ["analysis", "impl"])
+def test_task_says_that_the_card_skips_focused_tests(project, fake, agents, stage, source):
+    """Skip-focused-tests F§4 test 12: `workflow.skip_focused_tests` from the card's box or the workflow default."""
+    card = fake.add_card(project.cfg.lists[stage], "Card")
+    if source == "box":
+        workflow_item(fake, card, FOCUSED)
+    else:
+        from tests.helpers import write_settings
+        write_settings(project.paths.repo, {"workflow.skip-focused-tests": True})
+    workflow = agents.activate(card, stage).ok("task")["workflow"]
+    assert workflow["skip_focused_tests"] is True and workflow["tests"] == "full"
+
+
+@pytest.mark.parametrize("on", [(), ("skip focused tests",), ("skip focused tests",
+                                                              "skip full test suite and kankan verify")],
+                         ids=["no-skip", "focused", "both"])
 @pytest.mark.parametrize("stage", ["impl", "review", "integration"])
-def test_task_policy_no_changes_in_every_phase(project, fake, agents, stage):
-    """Workflow T§10.2: a merge request whose branch has only an empty commit runs no tests in any phase, also with a
-    test command and no test option; before its first commit it keeps the card's options."""
+def test_task_policy_no_changes_in_every_phase(project, fake, agents, stage, on):
+    """Workflow T§10.2, skip-focused-tests F§4 test 6: a merge request whose branch has only an empty commit runs no
+    tests in any phase, also with a test command, whatever the test options; before its first commit it keeps them."""
     tune.write_value(project.main_checkout / tune.TUNE_DIR / tune.COMMITTED_FILE, "test_command", "make test")
     card = fake.add_card(project.cfg.lists[stage], "Merge branch feature into kankan-agents")
+    for item in on:
+        workflow_item(fake, card, item)
     agent = agents.activate(card, stage, kind="merge_request")
     if stage == "impl":
         data = agent.ok("task")
-        assert data["no_changes"] is False and data["workflow"]["tests"] == "full"
+        assert data["no_changes"] is False
+        assert data["workflow"]["tests"] == ("none" if FULL in on else "full")
     gitutil.out(agent.worktree, ["commit", "-q", "--allow-empty", "-m", "Nothing new to merge from feature (0123456)"])
     data = agent.ok("task")
     assert data["no_changes"] is True and data["docs_only"] is False

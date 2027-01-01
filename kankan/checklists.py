@@ -31,7 +31,7 @@ WORKFLOW_ITEMS: tuple[str, ...] = (
     "skip implementation plan",
     "skip analysis phase",
     "skip review phase",
-    "skip all tests",
+    "skip focused tests",
     "skip full test suite and kankan verify",
     SKIP_AFFECTED_FILES_CHECK,
     "skip teamreview in analysis",
@@ -47,7 +47,10 @@ WORKFLOW_ITEMS: tuple[str, ...] = (
 
 # The former name of an item that was renamed: a card normalized before the rename keeps working (``option``), and the
 # workflow default's former key stays an alias (settings).
-FORMER_NAMES: dict[str, str] = {"skip partner in implementation": "skip strong-weak collaboration in implementation"}
+FORMER_NAMES: dict[str, str] = {
+    "skip focused tests": "skip all tests",
+    "skip partner in implementation": "skip strong-weak collaboration in implementation",
+}
 
 _PHASES = ("analysis", "impl", "review")  # the phases that have agent items, in the order they are offered
 _PHASE_NAMES = {"analysis": "analysis", "impl": "implementation", "review": "review"}

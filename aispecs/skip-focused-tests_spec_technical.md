@@ -1,4 +1,4 @@
-# Skip focused tests — technical specification (not implemented)
+# Skip focused tests — technical specification
 
 Implements [skip-focused-tests F](skip-focused-tests_spec_functional.md). It amends [workflow T§4.3](workflow_spec_technical.md#43-checklists) and [T§10.2](workflow_spec_technical.md#102-verification-policy), [test-runs T§1](test-runs_spec_technical.md#1-the-policy-and-the-phases-tests), [suite warden T§12](suitewarden_spec_technical.md#12-task-and-skills), [skills T§4.3](workflowskills_spec_technical.md#43-kankan-implementation) and [T§6](workflowskills_spec_technical.md#6-the-task), and the fix card's instructions of [release F§5](release_spec_functional.md#5-the-fix-card).
 

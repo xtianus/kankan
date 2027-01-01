@@ -14,10 +14,10 @@ The card's test options ([workflow F§4.3](v0.2/workflow_spec_functional.md#43-c
 |---|---|---|---|---|
 | merge that changes no file | none | none | none | not required |
 | documentation only | none | none | none | not required |
-| `skip all tests` | none | none | none | not required |
-| `skip full test suite and kankan verify` | focused tests | focused tests | focused tests | not required |
-| full, project with a test command | full suite | focused tests | none | the test command on the synchronized tip |
-| full, project without a test command | full suite | focused tests | full suite | not required |
+| both test options ticked | none | none | none | not required |
+| only `skip full test suite and kankan verify` | focused tests | focused tests | focused tests | not required |
+| full, project with a test command | full suite | focused tests, or none when `skip focused tests` is ticked | none | the test command on the synchronized tip |
+| full, project without a test command | full suite | focused tests, or none when `skip focused tests` is ticked | full suite | not required |
 
 Focused tests are the tests of what the card changes and of what depends on it. The reviewer runs them only when it needs them to judge the implementation, and by default never runs the full suite. A card instruction ([workflow F§11](v0.2/workflow_spec_functional.md#11-card-instructions)) can still ask the reviewer or the integrator to run more tests, as for any working step.
 
@@ -27,11 +27,11 @@ Each integration attempt follows the table: after the integration branch moved, 
 
 The guarantees of [workflow F§9.1](v0.2/workflow_spec_functional.md#91-steps-and-guarantees) are unchanged. The `Kankan-Tested` trailer of the merge keeps its values: the verified commit, or the commit the integrator tested when the project has no test command, and the values of merges that change no file (`no-changes`), documentation-only changes and test skips.
 
-The meaning of the `Workflow` item `skip full test suite and kankan verify` does not change. In `kankan task`, the `tests` field says which tests the phase's agent runs itself, and `verify` says whether kankan must verify the tip; both follow the table. On a full-policy card, the reviewer's task says `focused`, and the integrator's says `none` with `verify` true when the project has a test command.
+The meaning of the `Workflow` item `skip full test suite and kankan verify` does not change. In `kankan task`, the `tests` field says which tests the phase's agent runs itself, and `verify` says whether kankan must verify the tip; both follow the table. On a full-policy card, the reviewer's task says `focused` unless `skip focused tests` is ticked, when it says `none`, and the integrator's says `none` with `verify` true when the project has a test command.
 
 ## 3. Scope
 
-The change applies to the review and integration phases, for task cards and merge-request cards alike, whatever their integration branch; a plain merge that skips review is tested in integration by the same rules. The implementer's tests (except that a merge that changes no file needs none), team review, question cards, the test-failure counter and the conditions of verification are unchanged. Teammates in a team review follow the policy of the phase that asks them, as before.
+The change applies to the review and integration phases, for task cards and merge-request cards alike, whatever their integration branch; a plain merge that skips review is tested in integration by the same rules. The implementer's tests (except that a merge that changes no file needs none), question cards, the test-failure counter and the conditions of verification are unchanged. Team review teammates run no tests when the card skips focused tests; otherwise they get `focused` when the suite warden is on and the phase asks for `full`, and the phase's tests in other cases.
 
 This revises [workflow F§4.3](v0.2/workflow_spec_functional.md#43-card-checklists), [workflow F§6.6](v0.2/workflow_spec_functional.md#66-review), [workflow F§6.7](v0.2/workflow_spec_functional.md#67-integration), [workflow F§9.1](v0.2/workflow_spec_functional.md#91-steps-and-guarantees), [skills F§3.1](v0.2/workflowskills_spec_functional.md#31-kankan-workflow), [skills F§3.4](v0.2/workflowskills_spec_functional.md#34-kankan-review), [skills F§3.5](v0.2/workflowskills_spec_functional.md#35-kankan-integration) and [skills F§9](v0.2/workflowskills_spec_functional.md#9-acceptance-tests).
 
@@ -40,7 +40,7 @@ This revises [workflow F§4.3](v0.2/workflow_spec_functional.md#43-card-checklis
 1. A source card with no test option ticked, in a project with a test command: the implementer's task says `full`; the reviewer's says `focused`; the integrator's says `none` with verification required. The integrator synchronizes, has kankan verify and integrate the tip, and the merge's `Kankan-Tested` names the verified commit.
 2. The same card in a project without a test command: the reviewer's task says `focused`; the integrator's says `full` without verification, and the merge's `Kankan-Tested` names the commit the integrator tested.
 3. A card with `skip full test suite and kankan verify` ticked: every phase's task says `focused` and no verification is required.
-4. A card with `skip all tests` ticked, and a documentation-only card: every phase's task says `none`, as before.
+4. A card with both test options ticked, and a documentation-only card: every phase's task says `none`.
 5. A failing test command at verification, on a card whose integrator ran no tests: the card goes back to `Implementation` with `kankan: tests failed (1/3)`.
 6. A card whose integrator read `tests: none` with verification required: clear the project's test command before the integrator verifies. `verify` and `integrate` refuse and ask the integrator to read its task again; the new task says `full` without verification, and the integrator runs the full suite before kankan merges.
 7. Attempt `kankan integrate` on a tip that has no passing verification while verification is required: kankan refuses and the integration branch is unchanged.

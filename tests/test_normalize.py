@@ -8,7 +8,7 @@ import pytest
 
 from kankan.config import read_json
 from kankan.refstore import card_ref
-from kankan import adapters, boardsettings, checklists, dispatcher, normalize
+from kankan import adapters, boardsettings, checklists, dispatcher, normalize, tune
 from kankan.cards import Record
 from kankan.config import save_config
 from tests.helpers import bind_project, enable_devin, write_settings
@@ -104,6 +104,28 @@ def test_normalization_steps_and_stays(project, fake, add):
     run(project)
     assert comment_count(fake, raw["id"]) == 2
     assert entry(project, raw["id"])["stay"] != stay
+
+
+@pytest.mark.parametrize(("committed", "local", "ticked"), [
+    ("", "", False),
+    ("workflow.skip-focused-tests=yes", "", True),
+    ("workflow.skip-all-tests=yes", "", True),
+    ("workflow.skip-all-tests=yes\nworkflow.skip-focused-tests=no", "", False),
+    ("workflow.skip-all-tests=yes", "workflow.skip-all-tests=no", False),
+], ids=["default", "new-key", "former-key", "former-and-new-key", "former-key-off-locally"])
+def test_new_card_gets_skip_focused_tests_in_its_place(project, fake, committed, local, ticked):
+    """Skip-focused-tests F§4 tests 1 and 10: a new card has `skip focused tests` between `skip review phase` and the
+    full-suite box, ticked as the default or its former key says, and no `skip all tests`."""
+    for file, text in ((tune.COMMITTED_FILE, committed), (tune.LOCAL_FILE, local)):
+        path = project.main_checkout / tune.TUNE_DIR / file
+        path.write_text((path.read_text() if path.exists() else "") + text + "\n")
+    card_id = normalized_card(project, fake)
+    names, workflow = item_names(fake, card_id), workflow_items(fake, card_id)
+    place = names.index("skip focused tests")
+    assert names[place - 1:place + 2] == [
+        "skip review phase", "skip focused tests", "skip full test suite and kankan verify"]
+    assert "skip all tests" not in names
+    assert workflow["skip focused tests"] is ticked and not workflow["skip full test suite and kankan verify"]
 
 
 def test_normalized_card_moved_to_implementation_by_hand_is_any_card_there(project, fake):
@@ -522,12 +544,12 @@ def test_returning_card_gets_the_deleted_boxes_and_keeps_the_ticks(project, fake
     write_settings(project.paths.repo, {"workflow.skip-review-phase": True})
     card_id = normalized_card(project, fake)
     move_away(project, fake, card_id)
-    delete_boxes(fake, card_id, "skip review phase", "skip all tests")
+    delete_boxes(fake, card_id, "skip review phase", "skip focused tests")
     tick_box(fake, card_id, "skip implementation plan")
     before = workflow_items(fake, card_id)
     move_back(project, fake, card_id)
     after = workflow_items(fake, card_id)
-    assert after == {**before, "skip review phase": True, "skip all tests": False}
+    assert after == {**before, "skip review phase": True, "skip focused tests": False}
     assert len(item_names(fake, card_id)) == len(set(item_names(fake, card_id)))
     assert card_of(fake, card_id)["name"] == NORMALIZED + "Task"
     assert has_hold(project, fake, card_id)
@@ -554,12 +576,12 @@ def test_returning_card_without_hold_waits_then_goes_on_as_its_boxes_say(project
 
 def test_changed_defaults_change_no_box_of_a_returning_card(project, fake):
     """Renormalize F§6 test 3: the workflow defaults change in both directions between two stays; no box changes."""
-    write_settings(project.paths.repo, {"workflow.skip-review-phase": True, "workflow.skip-all-tests": False})
+    write_settings(project.paths.repo, {"workflow.skip-review-phase": True, "workflow.skip-focused-tests": False})
     card_id = normalized_card(project, fake)
     before = workflow_items(fake, card_id)
-    assert before["skip review phase"] and not before["skip all tests"]
+    assert before["skip review phase"] and not before["skip focused tests"]
     move_away(project, fake, card_id)
-    write_settings(project.paths.repo, {"workflow.skip-review-phase": False, "workflow.skip-all-tests": True})
+    write_settings(project.paths.repo, {"workflow.skip-review-phase": False, "workflow.skip-focused-tests": True})
     move_back(project, fake, card_id)
     assert workflow_items(fake, card_id) == before
     assert comment_count(fake, card_id) == 2
@@ -602,48 +624,56 @@ def test_copy_of_a_normalized_card_is_normalized_and_keeps_its_ticks(project, fa
     card."""
     raw = fake.add_card(project.cfg.lists["normalization"], NORMALIZED + "Copy")
     checklist = project.trello.create_checklist(raw["id"], checklists.WORKFLOW)
-    for name, ticked in (("skip all tests", True), ("skip review phase", False)):
+    for name, ticked in (("skip focused tests", True), ("skip review phase", False)):
         project.trello.create_check_item(checklist.id, name, ticked, card_id=raw["id"])
     run(project)
     workflow = workflow_items(fake, raw["id"])
     assert set(checklists.WORKFLOW_ITEMS) <= set(workflow)
-    assert workflow["skip all tests"] and not workflow["skip review phase"]
+    assert workflow["skip focused tests"] and not workflow["skip review phase"]
     assert card_of(fake, raw["id"])["name"] == NORMALIZED + "Copy"
     assert has_hold(project, fake, raw["id"])
     assert comment_count(fake, raw["id"]) == 1
 
 
 @pytest.mark.parametrize("former", [True, False])
-def test_renamed_option_keeps_the_tick_of_the_former_box(project, fake, former):
-    """Renormalize F§6 test 7: the box added under the new name takes the tick of the former one, against the opposite
-    default."""
-    new = "skip partner in implementation"
-    old = checklists.FORMER_NAMES[new]
-    write_settings(project.paths.repo, {"workflow.skip-partner-in-implementation": not former})
+@pytest.mark.parametrize("new", ["skip focused tests", "skip partner in implementation"])
+def test_renamed_option_keeps_the_tick_of_the_former_box(project, fake, new, former):
+    """Renormalize F§6 test 7, skip-focused-tests F§4 test 8: the box added under the new name takes the tick of the
+    former one, against the opposite default; the full-suite box keeps its own tick; once both boxes are there the
+    former one has no effect."""
+    old, full = checklists.FORMER_NAMES[new], "skip full test suite and kankan verify"
+    write_settings(project.paths.repo, {f"workflow.{new.replace(' ', '-')}": not former})
     raw = fake.add_card(project.cfg.lists["normalization"], "Task")
     checklist = project.trello.create_checklist(raw["id"], checklists.WORKFLOW)
     project.trello.create_check_item(checklist.id, old, former, card_id=raw["id"])
+    project.trello.create_check_item(checklist.id, full, not former, card_id=raw["id"])
     run(project)
     workflow = workflow_items(fake, raw["id"])
-    assert workflow[new] is former and workflow[old] is former
+    assert workflow[new] is former and workflow[old] is former and workflow[full] is not former
+    tick_box(fake, raw["id"], new, not former)
+    move_away(project, fake, raw["id"])
+    move_back(project, fake, raw["id"])
+    workflow = workflow_items(fake, raw["id"])
+    assert workflow[new] is not former and workflow[old] is former and workflow[full] is not former
+    assert checklists.option(project.trello.card(raw["id"]), new, project.settings) is not former
 
 
 def test_waiting_card_is_left_alone_until_the_prefix_is_removed(project, fake):
     """Renormalize F§6 test 8: a waiting card with a deleted box is not written to over two polls; without `✅ ` it is
     completed, with no second comment."""
     card_id = normalized_card(project, fake)
-    delete_boxes(fake, card_id, "skip all tests")
+    delete_boxes(fake, card_id, "skip focused tests")
     ids = [card_id] + [c["id"] for c in fake.state["checklists"].values() if c["idCard"] == card_id]
     before = len(fake.requests)
     run(project)
     run(project)
     assert not [(method, path) for method, path in fake.requests[before:]
                 if method != "GET" and any(i in path for i in ids)]
-    assert "skip all tests" not in workflow_items(fake, card_id)
+    assert "skip focused tests" not in workflow_items(fake, card_id)
     assert comment_count(fake, card_id) == 1
     fake.user_rename(card_id, "Task")
     run(project)
-    assert "skip all tests" in workflow_items(fake, card_id)
+    assert "skip focused tests" in workflow_items(fake, card_id)
     assert card_of(fake, card_id)["name"] == NORMALIZED + "Task"
     assert comment_count(fake, card_id) == 1
 
@@ -655,7 +685,7 @@ def test_interrupted_normalization_of_a_returning_card_finishes(project, fake, p
     twice and writes one comment for the stay."""
     card_id = normalized_card(project, fake)
     move_away(project, fake, card_id)
-    delete_boxes(fake, card_id, "skip review phase", "skip all tests", "skip affected files check")
+    delete_boxes(fake, card_id, "skip review phase", "skip focused tests", "skip affected files check")
     fake.user_label(card_id, project.cfg.labels["hold"], add=False)
     fake.inject("POST", path, "400", skip=skip)
     before = len(fake.requests)
