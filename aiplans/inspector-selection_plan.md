@@ -1,6 +1,6 @@
 # Inspector selection — implementation plan
 
-Implement [inspector-selection F§§1–3](../aispecs/inspector-selection_spec_functional.md) and [T§§1–4](../aispecs/inspector-selection_spec_technical.md) for card [6J61cLsZ](https://trello.com/c/6J61cLsZ). The plan was checked against the card branch at `3dcd7c6`.
+Implement [inspector-selection F§§1–3](../aispecs/inspector-selection_spec_functional.md) and [T§§1–4](../aispecs/inspector-selection_spec_technical.md) for card [6J61cLsZ](https://trello.com/c/6J61cLsZ). Implementation rechecked the plan against integration branch `kankan-agents` at `762d8eb`. The Inspector entry points still match the plan.
 
 ## 1. Evaluate and rank available types
 
@@ -10,9 +10,9 @@ Revise the existing failed-harness exclusion and Antigravity assertions in `test
 
 ## 2. Report all harness reasons
 
-Use the known adapter inventory and effective settings in `kankan/boardsettings.py` and `kankan/inspector_dispatch.py` to explain harnesses missing from the tier lists. Keep simultaneous Inspector backoff deadlines in `kankan/inspectorstate.py` and load a legacy single block as one entry. Use `kankan/messages.py` for the wording and record the combined observation through the existing wait field, including during backoff. Preserve settings interpretation, context checks and all non-selection waits. The existing text and JSON renderers should require no format change.
+Keep the settings view independent of the integration branch's snapshot polling and Power-Up observation changes. Use the known adapter inventory and effective settings in `kankan/boardsettings.py` and `kankan/inspector_dispatch.py` to explain harnesses missing from the tier lists. Keep simultaneous Inspector backoff deadlines in `kankan/inspectorstate.py` and load a legacy single block as one entry. Use `kankan/messages.py` for the wording and record the combined observation through the existing wait field, including during backoff. Preserve settings interpretation, context checks and all non-selection waits. The existing text and JSON renderers should require no format change.
 
-In `tests/test_inspector_dispatch.py`, update single-reason expectations for selection waits and replace the old Gemini-only wait case with one that reports an unavailable model group when selection fails. Cover missing or invalid adapters, unconfigured and disabled harnesses, no model choice yet, unsupported Inspector profiles, missing executables, simultaneous causes on one candidate, repeated messages, legacy backoff records, and two successive blocks that expire independently. In `tests/test_status.py`, drive dispatch through settings and blockers that make the inspection wait, then verify both status formats. Check that the wait updates during backoff and that both formats show the selected type when dispatch starts the inspection.
+In `tests/test_inspector_dispatch.py`, update single-reason expectations for selection waits and replace the old Gemini-only wait case with one that reports an unavailable model group when selection fails. Cover missing or invalid adapters, unconfigured and disabled harnesses, no model choice yet, unsupported Inspector profiles, missing executables, simultaneous causes on one candidate, repeated messages, legacy backoff records, and two successive blocks that expire independently. Add a separate Inspector case alongside the existing Power-Up status coverage in `tests/test_status.py`. Drive dispatch through settings and blockers that make the inspection wait, then verify both status formats. Check that the wait updates during backoff and that both formats show the selected type when dispatch starts the inspection.
 
 ## 3. Verify isolated fallback and recovery
 
