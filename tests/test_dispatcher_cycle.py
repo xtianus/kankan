@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from kankan import gitutil
+from kankan import gitutil, prefix
 from kankan.boardreader import LIVE, BoardReader
 from kankan.refstore import card_ref, instance_ref
 from kankan import (analysis, boardconfig, boardsettings, checklists, clock, dispatcher, dispatcherstate, globalcommands,
@@ -904,7 +904,7 @@ def both_types(project):
 
 def tick_command(fake, project, name, ticked=True):
     """The user's tick of an item of the `Global Commands` card."""
-    card_id = next(c["id"] for c in fake.state["cards"].values() if c["name"] == boardconfig.GLOBAL_TITLE)
+    card_id = next(c["id"] for c in fake.state["cards"].values() if c["name"].removeprefix(prefix.FAST_POLL) == boardconfig.GLOBAL_TITLE)
     item = next(item for c in fake.state["checklists"].values() if c["idCard"] == card_id and c["name"] == "Commands"
                 for item in c["checkItems"] if item["name"] == name)
     fake.user_tick_check_item(card_id, item["id"], ticked)
@@ -1054,7 +1054,7 @@ def test_one_comment_for_a_reserved_wait_over_cycles_and_a_restart_until_the_ite
     for _ in range(3):
         run(project)  # each takes the dispatcher's lease anew, as a restart does
     [comment] = reserve_comments(fake, raw)
-    commands = next(c for c in fake.state["cards"].values() if c["name"] == boardconfig.GLOBAL_TITLE)
+    commands = next(c for c in fake.state["cards"].values() if c["name"].removeprefix(prefix.FAST_POLL) == boardconfig.GLOBAL_TITLE)
     assert f"- `claude`: reserved above 80%, 5h 85% used; takes new cards again from " \
         f"{messages.local_time(reset - 1800)}" in comment
     assert f"[Global Commands](https://trello.com/c/{commands['shortLink']})" in comment
@@ -1240,7 +1240,7 @@ def test_a_reading_too_old_leaves_the_item_ticked_and_the_harness_free(project, 
     run(project)
     reading(project, "claude", age=usage.KEEP_SECONDS + 60)
     assert assigned_cards(run(project)) == [raw["id"]]
-    commands = next(c for c in fake.state["cards"].values() if c["name"] == boardconfig.GLOBAL_TITLE)
+    commands = next(c for c in fake.state["cards"].values() if c["name"].removeprefix(prefix.FAST_POLL) == boardconfig.GLOBAL_TITLE)
     assert items(fake, commands["id"], "Commands")[reserve_item("claude")] is True
 
 
@@ -1601,3 +1601,120 @@ def test_title_fast_step_uses_interval_at_each_step(project, monkeypatch, virtua
     next_title = dispatcher.wait_next_cycle(project, None, None)
     assert steps == [1, 3, 9]
     assert next_title == 15
+
+
+def test_unheld_fast_poll_window_wakes_the_dispatcher_early(project, monkeypatch, virtual_time):
+    from kankan import fastpoll, fastpoll_titles, turbo
+    write_settings(project.main_checkout, {"wait_poll_seconds": 30, "fast_poll_seconds": 3})
+    monkeypatch.setattr(clock, "monotonic", lambda: virtual_time[0])
+    monkeypatch.setattr(turbo, "is_active", lambda project, now=None: False)
+    monkeypatch.setattr(fastpoll, "needs_dispatcher_cycle", lambda project: True)
+    monkeypatch.setattr(fastpoll_titles, "next_due_at", lambda project: None)
+    steps = []
+    monkeypatch.setattr(dispatcher, "_fast_step", lambda project, actor: steps.append(virtual_time[0]))
+    dispatcher.wait_next_cycle(project, None, None)
+    assert virtual_time[0] == 3
+    assert steps == []
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_cycle_survives_plugin_discovery_permission_refusal(project, fake, status):
+    from kankan import fastpoll
+
+    fake.inject("GET", r"/1/boards/[^/]+/plugins$", str(status), times=10)
+    run(project)
+    assert fastpoll._load(project)["plugins_unsupported_logged"]
+
+
+def test_cycle_continues_settings_after_refused_activity(project, monkeypatch):
+    from kankan import fastpoll
+
+    original_poll = boardsettings.poll
+    calls = []
+
+    def poll(*args, **kwargs):
+        calls.append(True)
+        return original_poll(*args, **kwargs)
+
+    def refused(*args, **kwargs):
+        raise KankanError(Status.CONFIG_ERROR, "activity refused")
+
+    monkeypatch.setattr(project.board, "board_activity", refused)
+    monkeypatch.setattr(boardsettings, "poll", poll)
+    run(project)
+    assert calls
+    assert fastpoll.backing_off(project)
+
+
+def test_due_title_runs_before_shortened_dispatcher_deadline(project, monkeypatch, virtual_time):
+    from kankan import fastpoll, fastpoll_titles, turbo
+
+    write_settings(project.main_checkout, {"wait_poll_seconds": 30, "fast_poll_seconds": 3})
+    monkeypatch.setattr(clock, "monotonic", lambda: virtual_time[0])
+    monkeypatch.setattr(turbo, "is_active", lambda project, now=None: False)
+    monkeypatch.setattr(fastpoll, "needs_dispatcher_cycle", lambda project: True)
+    monkeypatch.setattr(fastpoll_titles, "next_due_at", lambda project: 0.0)
+    steps = []
+    monkeypatch.setattr(dispatcher, "_fast_step", lambda project, actor: steps.append(virtual_time[0]))
+    dispatcher.wait_next_cycle(project, None, None)
+    assert steps == [1]
+    assert virtual_time[0] == 3
+
+
+@pytest.mark.parametrize("source", ["settings_read", "settings_step", "board_read"])
+def test_dispatcher_transient_errors_back_off_open_windows(project, monkeypatch, source):
+    from kankan import fastpoll
+    from kankan.project import Project
+
+    window = fastpoll.Window("workflow", fastpoll.WORKFLOW, "Implement feature", float("inf"))
+    monkeypatch.setattr(fastpoll, "windows", lambda project: [window])
+    error = KankanError(Status.NETWORK_ERROR, "offline")
+
+    def fail(_cycle):
+        raise error
+
+    if source == "settings_read":
+        monkeypatch.setattr(boardsettings, "poll", lambda project, **kwargs: error)
+        assert "settings" not in run(project).errors
+    elif source == "settings_step":
+        steps = [(name, fail if name == "settings" else step) for name, step in dispatcher.STEPS]
+        monkeypatch.setattr(dispatcher, "STEPS", steps)
+        assert run(project).errors["settings"] == "offline"
+    else:
+        def finish_wait(project, actor, report, next_title):
+            assert report is None
+            assert fastpoll.backing_off(project)
+            dispatcherstate.update(project.paths, lambda state: setattr(state, "stop_requested", True))
+            return next_title
+
+        monkeypatch.setattr(Project, "open", lambda cwd: project)
+        monkeypatch.setattr(dispatcher, "cycle", lambda project, actor: fail(None))
+        monkeypatch.setattr(dispatcher, "wait_next_cycle", finish_wait)
+        assert dispatcher.main(str(project.paths.repo)) == 0
+    assert fastpoll.backing_off(project)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_refused_activity_keeps_presence_acceleration(project, fake, monkeypatch, status):
+    from time import time
+
+    from kankan import fastpoll
+
+    plugin = "kankan-test-powerup"
+    write_settings(project.main_checkout, {"fast_poll_power_up_id": plugin, "turbo_mode": "no"})
+    card = fake.add_card(project.cfg.lists["analysis"], "Open card")
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    fake.set_card_plugin_data(card["id"], plugin, {"presenceAt": time() * 1000})
+    read_activity = project.board.board_activity
+
+    def refuse_activity(*args, **kwargs):
+        fake.inject("GET", r"/1/boards/[^/]+/actions$", str(status))
+        return read_activity(*args, **kwargs)
+
+    monkeypatch.setattr(project.board, "board_activity", refuse_activity)
+    report = run(project)
+    assert "settings" not in report.errors
+    assert fastpoll._load(project)["unsupported"] is not None
+    assert not fastpoll.backing_off(project)
+    assert card["id"] in {window.card_id for window in fastpoll.windows(project)}
+    assert fastpoll.needs_dispatcher_cycle(project)

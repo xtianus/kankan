@@ -11,7 +11,8 @@ A command called through another copy of kankan than the launcher's is first han
 (``run_as_launcher``, kankan-path T§2), so the code check only finds real upgrades.
 
 Every command that changes Trello or a record does so under the project lock from a live read of the card, which must
-still be in its list (``ineligible``) and without `HOLD` (``on_hold``); ``yield`` and ``note`` are exempt. A user's action during a
+still be in its list (``ineligible``) and without `HOLD` (``on_hold``); ``yield`` and ``note`` are exempt, and ``yield``
+accepts only a suspended card (agent-stops T§1). A user's action during a
 step wins: nothing is moved back or commented twice.
 
 A releasing command (``done``, ``changes``, ``block``, ``question``, ``yield``) records its intent in the task before
@@ -102,11 +103,13 @@ COMMANDS: tuple[Command, ...] = (
 )
 # strong-weak T§5, partner-tests T§4: the commands that give the card back, end the lead's turn or change the tested
 # tip, refused while a partner runs
-PARTNER_RELEASING = frozenset({"done", "yield", "block", "handoff", "make-task", "ask", "fail", "teamreview",
+PARTNER_RELEASING = frozenset({"done", "block", "handoff", "make-task", "ask", "fail", "teamreview",
                                "wait", "changes", "tests-failed", "verify", "integrate", "sync"})
 # suite warden T§6: with a full test run open, the first refuse and the second end the run and go on
+# ``yield`` is in neither set: ``yield_`` checks partners and ends the run itself, only once the card is known to be
+# suspended, so that a refused yield changes nothing (agent-stops T§1.2)
 SUITE_REFUSED = frozenset({"done", "changes", "sync", "integrate", "tests-failed", "ask", "wait"})
-SUITE_ENDING = frozenset({"yield", "block", "fail"})
+SUITE_ENDING = frozenset({"block", "fail"})
 BY_NAME: dict[str, Command] = {command.name: command for command in COMMANDS}
 NAMES = frozenset(command.name.split()[0] for command in COMMANDS)  # the words the command line registers
 
@@ -362,14 +365,14 @@ def _suite_checked(word: str, ctx: AgentContext) -> None:
     suitewarden.end_tickets(ctx.project.paths, ctx.instance, messages.SUITE_TASK_ENDED, str(ctx.task["id"]))
 
 
-def _remember(ctx: AgentContext, key: str, value: RefValue) -> None:
+def _remember(ctx: AgentContext, key: str, value: RefValue, extra: Optional[Mapping[str, Any]] = None) -> None:
     """Record in the task that the command ``key`` starts its record change from ``value``, the record read under the
-    project lock (see the module)."""
+    project lock (see the module); ``extra`` is what a repeat of the command needs besides."""
     task_id, expect = ctx.task["id"], value.oid
 
     def put(state: InstanceState) -> None:
         if state.task and state.task.get("id") == task_id:
-            state.task["command"] = {"key": key, "expect": expect}
+            state.task["command"] = {"key": key, "expect": expect, **(extra or {})}
     instancestate.update_state(ctx.project.paths, ctx.instance, put)
 
 
@@ -605,17 +608,79 @@ def _suspend_cause(state: InstanceState) -> str | None:
     return cause if isinstance(cause, str) else None
 
 
+def _delivered_suspend_cause(state: InstanceState, task_id: str) -> Optional[str]:
+    """The reason of the suspension request written to the terminal of task ``task_id``, or None. A request only queued
+    (``suspend_requested``) is not delivered: its condition may be gone (agent-stops T§1.1)."""
+    task = state.task
+    if not task or task.get("id") != task_id:
+        return None
+    cause = task.get("suspend_cause")
+    return cause if isinstance(cause, str) and cause else None
+
+
+def live_suspension(project: Project, card_id: str, record: Record) -> Optional[str]:
+    """Why a live read shows the card suspended, or None (agent-stops T§1.1 step 3). Not through ``locked_card``,
+    which refuses an archived or deleted card."""
+    cfg = project.cfg
+    fresh = project.board.card(card_id, LIVE)
+    if fresh is None or fresh.closed or fresh.board_id != cfg.board_id:
+        return "gone"
+    if fresh.list_id != cfg.lists.get(record.stage):
+        return "moved"
+    if cfg.labels["hold"] in fresh.label_ids:
+        return "hold"
+    if record.stage == "analysis" and record.kind == "task" and cfg.labels["question"] in fresh.label_ids:
+        return "question"
+    return None
+
+
+def _refuse_yield(ctx: AgentContext) -> KankanError:
+    """The refusal of a ``yield`` without a suspension (agent-stops F§2), recorded in the audit log. A request queued
+    for a condition since gone is dropped, so that no later command tells the agent to yield."""
+    task_id = ctx.task["id"]
+
+    def drop(state: InstanceState) -> None:
+        if state.suspend_requested and state.suspend_requested.get("task_id") == task_id:
+            state.suspend_requested = None
+    instancestate.update_state(ctx.project.paths, ctx.instance, drop)
+    ctx.log("yield_refused", phase=ctx.phase, kind=ctx.kind)
+    return KankanError(Status.NEEDS_ACTION, messages.AGENT_YIELD_NOT_SUSPENDED.format(
+        way_out=messages.way_out(ctx.phase, ctx.kind)))
+
+
 def yield_(ctx: AgentContext, key: str) -> dict[str, Any]:
-    """``kankan yield``: the card released where it is (no move, no list or `HOLD` check: this is how the holder
-    honours them), the worktree detached (clean on a task card), ``cause`` the suspension's reason or ``yield``."""
+    """``kankan yield``: a suspended card released where it is (no move: this is how the holder honours `HOLD` and the
+    user's moves), the worktree detached (clean on a task card), ``cause`` the suspension's reason. Without a suspension
+    it is refused before anything else is checked or changed (agent-stops T§1.1); a repeat after an ambiguous failure
+    keeps the first run's ``cause``, whether or not the suspension still holds."""
     project = ctx.project
+    task_id = str(ctx.task["id"])
+    state = ctx.state()
+    saved = ((state.task or {}).get("command") or {}).get("cause") if ctx.rerun else None
+    if isinstance(saved, str):
+        cause = saved
+    else:
+        reason = _delivered_suspend_cause(state, task_id)
+        if reason is None:
+            with project_lock(project.paths):
+                _, record = _still_bound(ctx)
+                reason = live_suspension(project, ctx.card_id, record)
+        if reason is None:
+            raise _refuse_yield(ctx)
+        cause = YIELD_CAUSES.get(reason, "yield")
+    if ctx.phase in PARTNER_PHASES:
+        from kankan import partners
+        partners.require_none_active(project, ctx.instance, task_id)
+        # outside the project lock, since ending a run waits for its runner (suite warden T§6); before the check of the
+        # worktree, where the run may leave files; and before the release, since the launcher takes a card released
+        # without the signal below for a lost one
+        from kankan import suitewarden
+        suitewarden.end_tickets(project.paths, ctx.instance, messages.SUITE_TASK_ENDED, task_id)
     if ctx.kind != "question":
         require_clean(ctx.worktree)
-    reason = _suspend_cause(ctx.state())
-    cause = YIELD_CAUSES.get(str(reason), "yield")
     with project_lock(project.paths):
         value, record = _still_bound(ctx)
-        _remember(ctx, key, value)
+        _remember(ctx, key, value, extra={"cause": cause})
         if ctx.kind != "question":
             _detach(ctx)
         write_record(ctx, value, record.evolve(cause=cause, **HOLDER_FIELDS))

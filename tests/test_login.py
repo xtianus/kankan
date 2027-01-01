@@ -569,3 +569,27 @@ def test_no_usage_reading_of_agy_or_agy3p_while_signed_out(project, agent_path, 
     usage.refresh(project, ["agy", "agy3p"])
     assert started == ["agy"]
     assert set(usage._step(project).requested) == {"agy", "agy3p"}
+
+
+def test_login_presence_advances_an_existing_card_check(project, fake_trello, monkeypatch):
+    from kankan import fastpoll
+    from kankan.config import atomic_write_json
+    from tests.helpers import write_settings
+
+    write_settings(project.main_checkout, {"turbo_mode": "no", "wait_poll_seconds": 30, "fast_poll_seconds": 3})
+    card = fake_trello.add_card(project.cfg.lists["kankan"], messages.LOGIN_TITLE)
+    checks = []
+    coordinator = login.Coordinator(project, object(), lambda *args, **kwargs: None)
+    monkeypatch.setattr(coordinator, "card_needed", lambda *args: True)
+    monkeypatch.setattr(coordinator, "commands", checks.append)
+    monkeypatch.setattr(login.clock, "monotonic", lambda: 100.0)
+    coordinator.card_step()
+    assert checks == [card["id"]]
+    assert coordinator.next_card == 130.0
+    atomic_write_json(project.paths.kankan_dir / "fast-poll.json",
+                      {"windows": {card["id"]: {"kind": fastpoll.LOGIN, "name": messages.LOGIN_TITLE,
+                                               "presence_at": time.time() * 1000, "presence_origin": time.time()}}})
+    monkeypatch.setattr(login.clock, "monotonic", lambda: 103.0)
+    coordinator.card_step()
+    assert checks == [card["id"], card["id"]]
+    assert coordinator.next_card == 106.0

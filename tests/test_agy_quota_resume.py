@@ -200,8 +200,10 @@ def test_the_menu_is_closed_and_one_resume_continues_the_task(project, fake, lau
     wall(3, 16)
     run_steps(launcher, 30)
     assert tmux.inputs == []
+    launcher.reminder_attempted, launcher.reminded_wall = True, 1.0  # reminded before the stall
     run_steps(launcher, 60)
     assert tmux.inputs == ["Down", "Down", "Down", "Enter", "resume", "Enter"]
+    assert not launcher.reminder_attempted and launcher.reminded_wall is None  # `resume` sets it to work
     assert launcher.state == "working"
     assert not [name for name in label_names(fake, stalled) if name.startswith("Resume ")]
     assert state_of(project, launcher).agy_recovery is None and state_of(project, launcher).limit_episode is None
@@ -655,6 +657,7 @@ def test_a_question_being_closed_or_answered_gets_no_input(project, fake, launch
     assert launcher.state == "limited"
     conversation = record_of(project, card).conversation
     if closing == "question-done":
+        launcher.last_board_check = float("inf")
         launcher.next_board_check = float("inf")  # the check of the input itself, before the card is closed
         [item] = [item["id"] for checklist in fake.state["checklists"].values() if checklist["idCard"] == card["id"]
                   for item in checklist["checkItems"] if item["name"] == "Question done"]

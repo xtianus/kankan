@@ -312,9 +312,10 @@ def poll(launcher: Launcher, cls: Classification) -> None:
     """On the held-card poll schedule while ``limited`` with a card: offer the item, finish an interrupted offer,
     read its tick and accept or reject a request, independently of `Resume` labels. Errors are logged and retried."""
     now = clock.monotonic()
-    if now < launcher.next_reassign_poll:
+    if now < min(launcher.next_reassign_poll, launcher.last_reassign_poll + launcher.card_poll_interval()):
         return
-    launcher.next_reassign_poll = now + launcher.setting("wait_poll_seconds")
+    launcher.last_reassign_poll = now
+    launcher.next_reassign_poll = now + launcher.card_poll_interval()
     try:
         data = pending(launcher)
         if data is not None:

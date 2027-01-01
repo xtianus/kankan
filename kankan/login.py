@@ -26,7 +26,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional, Tuple, TypeVar
 
-from kankan import clock, procutil
+from kankan import clock, procutil, fastpoll, fastpoll_titles
 from kankan import turbo
 from kankan.boardreader import LIVE, max_age
 from kankan.config import Paths, atomic_write_json, file_lock, read_json
@@ -37,7 +37,7 @@ from kankan import messages, notify, tmux_names
 from kankan.adapters import Adapter, adapter_types, classify, load_adapter, program, shipped_types, tail
 
 if TYPE_CHECKING:
-    from kankan.trello import Comment
+    from kankan.trello import Card, Comment
     from kankan.project import Project
 
 T = TypeVar("T")
@@ -428,6 +428,7 @@ class Coordinator:
         self.next_check: Dict[str, float] = {}
         self.probes: Dict[str, Dict[str, Any]] = {}
         self.next_card: float = 0.0
+        self.last_card: float = 0.0
         self.retry_at: float = 0.0
         self.pid: int = os.getpid()
         self.start: Optional[int] = procutil.start_time(self.pid)
@@ -437,7 +438,7 @@ class Coordinator:
         return self.project.paths
 
     def interval(self) -> float:
-        return float(turbo.poll_interval(self.project, "wait_poll_seconds"))
+        return fastpoll.login_interval(self.project)
 
     # ------------------------------------------------------------ election
     @staticmethod
@@ -733,9 +734,10 @@ class Coordinator:
             if data.get("login_card"):
                 self.archive(data)
             return
-        if clock.monotonic() < self.next_card:
+        if clock.monotonic() < min(self.next_card, self.last_card + self.interval()):
             return
-        self.next_card = clock.monotonic() + self.interval()
+        self.last_card = clock.monotonic()
+        self.next_card = self.last_card + self.interval()
         card = self.ensure_card()
         if card is not None:
             self.commands(card)
@@ -753,14 +755,21 @@ class Coordinator:
         read = self.project.board.settings_cards(list_id, LIVE)
         if not read.list_available:
             return None
-        found = sorted((c for c in read.cards if c.name == messages.LOGIN_TITLE and not c.closed), key=lambda c: c.pos)
+        journal = fastpoll_titles.view(self.project)
+        found = sorted((c for c in read.cards if fastpoll_titles.effective_name(c, journal) == messages.LOGIN_TITLE and not c.closed), key=lambda c: c.pos)
         card = next((c for c in found if c.id == known), None) or (found[0] if found else None)
         desc = card_desc(self.project, data)
         if card is None:
+            def find_created() -> Optional[Card]:
+                fresh = self.project.board.settings_cards(list_id, LIVE)
+                current_journal = fastpoll_titles.view(self.project)
+                return next((candidate for candidate in fresh.cards
+                             if fastpoll_titles.effective_name(candidate, current_journal) == messages.LOGIN_TITLE
+                             and not candidate.closed), None)
+
             created = self.project.trello._write_once(
                 lambda: self.project.trello.create_card(list_id, messages.LOGIN_TITLE, desc, pos="top"),
-                lambda: next((c for c in self.project.board.settings_cards(list_id, LIVE).cards
-                              if c.name == messages.LOGIN_TITLE and not c.closed), None))
+                find_created)
             self.log("login_card_created", card=created.id)
             card_id = created.id
         else:
@@ -924,7 +933,8 @@ def card_orphan(project: Project) -> Optional[str]:
             or any(expiring_fresh(e) for e in (data.get("harnesses") or {}).values() if isinstance(e, dict)):
         return None
     read = project.board.settings_cards(project.cfg.lists["kankan"], LIVE)
-    found = [c for c in read.cards if c.name == messages.LOGIN_TITLE and not c.closed] if read.list_available else []
+    journal = fastpoll_titles.view(project)
+    found = [c for c in read.cards if fastpoll_titles.effective_name(c, journal) == messages.LOGIN_TITLE and not c.closed] if read.list_available else []
     return found[0].id if found else None
 
 

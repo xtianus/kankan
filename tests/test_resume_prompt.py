@@ -156,10 +156,12 @@ def test_another_prompt_typed_by_an_attached_user_answers_as_today(project, fake
     comment, the agent works."""
     launcher = launchers()
     card = waiting(project, fake, launcher)
+    launcher.tmux.attached_at = BEFORE  # detached since, so that only the answer itself marks the turn as the user's
     launcher.tmux.activity = LATER
     launcher.tmux.show(screen("Option B, please."))
     run_steps(launcher, 3)
     assert launcher.state == "working" and derived(project, launcher) == "working"
+    assert launcher.terminal_turn  # no reminder when it stops (agent-stops F§3)
     assert "Answer needed" not in names(fake, card)
     assert len(resumed_comments(fake, card)) == 1 and events(project, "resumed_from_terminal")
     assert not events(project, "resume_not_answer")

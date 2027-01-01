@@ -6,6 +6,7 @@ import re
 import subprocess
 import sys
 import uuid
+from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence
 
 from kankan import clock
@@ -26,6 +27,15 @@ def _pane(pane: Optional[str]) -> str:
     if pane is None:
         raise KankanError(Status.INTERNAL_ERROR, "no tmux pane to write to")
     return pane
+
+
+@dataclass(frozen=True)
+class TerminalActivity:
+    """Use of a session's terminal by people, in epoch seconds: the last attach, the last input (the attach itself when
+    nothing was typed since), and whether a client is attached. kankan's own pastes and keys do not count."""
+    attached_at: Optional[float]
+    activity: Optional[float]
+    attached: bool
 
 
 class Tmux:
@@ -151,6 +161,17 @@ class Tmux:
             if key.lower() in FORBIDDEN_KEYS:
                 raise KankanError(Status.INTERNAL_ERROR, f"kankan never sends {key} to an agent")
             self.run(["send-keys", "-t", pane, key])
+
+    def terminal_activity(self, session: str) -> TerminalActivity:
+        """The terminal use of ``session``, kept by tmux after a detach; all empty when nobody ever attached."""
+        proc = self.run(["display-message", "-p", "-t", f"={session}:",
+                         "#{session_last_attached}\t#{session_activity}\t#{session_attached}"], check=False)
+        parts = proc.stdout.rstrip("\n").split("\t")
+        if proc.returncode != 0 or len(parts) != 3 or not parts[0].isdigit():
+            return TerminalActivity(None, None, False)
+        attached_at = float(parts[0])
+        activity = max(attached_at, float(parts[1])) if parts[1].isdigit() else attached_at
+        return TerminalActivity(attached_at, activity, parts[2].isdigit() and int(parts[2]) > 0)
 
     def client_activity(self, session: str) -> Optional[float]:
         """Latest keyboard activity (epoch seconds) of the clients attached to ``session``."""

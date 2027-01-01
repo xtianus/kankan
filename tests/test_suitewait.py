@@ -9,7 +9,8 @@ from typing import Any, Optional
 
 import pytest
 
-from kankan import boardsettings, checklists, diag, instancestate, messages, prefix, suitewait, suitewarden, workflow
+from kankan import (boardsettings, checklists, clock, diag, instancestate, messages, prefix, suitewait, suitewarden,
+                    workflow)
 from kankan.boardreader import LIVE
 from kankan.config import atomic_write_json, save_config
 from tests.helpers import bind_project
@@ -304,10 +305,11 @@ def test_typing_in_terminal_returns_to_working_then_waits_again(project, launche
     ticket(project, launcher)
     enter(launcher)
     run_steps(launcher, 2)
+    launcher.tmux.attached_at = 1.0  # detached since, so that only the input itself marks the turn as the user's
     launcher.tmux.activity = time.time() + 5
     launcher.tmux.show("working")
     run_steps(launcher, 2)
-    assert launcher.state == "working"
+    assert launcher.state == "working" and launcher.terminal_turn  # no reminder when it stops (agent-stops F§3)
     launcher.tmux.show("ready")
     run_steps(launcher, 10)
     assert launcher.state == "working"
@@ -315,13 +317,31 @@ def test_typing_in_terminal_returns_to_working_then_waits_again(project, launche
     assert launcher.state == "waiting_tests" and launcher.tmux.pastes == []
 
 
-def test_forgotten_wait(project, launcher):
+def test_forgotten_wait(project, launcher, monkeypatch, virtual_time):
+    start = clock.monotonic() - virtual_time[0]
+    monkeypatch.setattr(clock, "monotonic", lambda: start + virtual_time[0])
     directory = ticket(project, launcher, wait=0, board={})
     launcher.tmux.show("ready")
-    run_steps(launcher, 50)
+    run_steps(launcher, 1, seconds=40)  # few long steps: little real time adds to the virtual time
+    run_steps(launcher, 1)
     assert launcher.state == "working"
-    run_steps(launcher, 20)
+    run_steps(launcher, 1, seconds=20)
+    run_steps(launcher, 1)
     assert launcher.state == "waiting_tests" and read(directory)["wait"]["automatic"]
+
+
+def test_forgotten_wait_comes_before_a_reminder_due_at_the_same_time(project, launcher, monkeypatch):
+    """Agent-stops T§3.5: with an inactivity time of one minute, a check made less than a second before the minute ends
+    does not let the reminder go first."""
+    now = [10 ** 6]
+    monkeypatch.setattr(clock, "monotonic", lambda: now[0])
+    setting = launcher.setting
+    monkeypatch.setattr(launcher, "setting", lambda key: 1 if key == "idle_ready_minutes" else setting(key))
+    ticket(project, launcher, wait=0, board={})
+    launcher.tmux.show("ready")
+    for now[0] in (10 ** 6, 10 ** 6 + 59.5, 10 ** 6 + 60):
+        launcher.working(launcher.screen())
+    assert launcher.state == "waiting_tests" and launcher.tmux.pastes == []
 
 
 @pytest.mark.parametrize("why", ["background", "partner", "notified"])
@@ -336,7 +356,9 @@ def test_no_forgotten_wait(project, launcher, monkeypatch, why):
     if why == "background":
         from kankan.adapters import Classification
         monkeypatch.setattr(launcher, "screen", lambda: Classification("ready", background="bg"))
-    run_steps(launcher, 90)
+    for seconds in (20, 20, 20, 5, 5):  # past a forgotten wait, well before the reminder of a stopped agent
+        run_steps(launcher, 1, seconds=seconds)
+    run_steps(launcher, 1)
     assert launcher.state == "working" and launcher.tmux.pastes == []
 
 

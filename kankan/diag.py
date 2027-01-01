@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Dict, List, Mapping, Optional, Tuple
 
 from kankan import clock
-from kankan import fastpoll_titles
+from kankan import fastpoll, fastpoll_titles
 from kankan import gitutil
 from kankan import globalcommands
 from kankan.boardreader import LIVE, max_age
@@ -146,8 +146,17 @@ def _instance_row(project: Project, name: str, type_name: str, holds: List[str],
         state = instancestate.InstanceState()
     liveness = instances.liveness(project, name)
     proc = instances.read_proc(project, name) or {}
+    stopped_since = reminded_at = None
+    if liveness == "alive" and state.state == "working" and isinstance(state.stopped, dict):
+        since = state.stopped.get("since")
+        if isinstance(since, str) and _wall(since) is not None:
+            stopped_since = since
+            reminded = state.stopped.get("reminded_at")
+            if isinstance(reminded, str) and _wall(reminded) is not None:
+                reminded_at = reminded
     row: Dict[str, Any] = {"instance": name, "type": type_name, "liveness": liveness,
                            "state": state.state if liveness == "alive" else None,
+                           "stopped_since": stopped_since, "reminded_at": reminded_at,
                            "gave_up": bool(proc.get("gave_up")), "stop_requested": state.stop_requested,
                            "cards": [{"card": card_id, "short": snap.cards[card_id].short if card_id in snap.cards
                                       else None} for card_id in holds],
@@ -312,6 +321,7 @@ def status(project: Project, *, verbose: bool = False, tmux: Optional[Tmux] = No
         "integration": integration_branches(project),
         "settings_problems": project.settings.problems(),
         "fast_poll": fast_poll_windows(project),
+        "fast_poll_power_up_ambiguous": fastpoll.ambiguous_power_up(project),
         "inspector": _inspector_entries(project, snap),
         "settings_in_progress": settings_in_progress(project, settings_state) if not adapter_error else [],
     }
@@ -419,7 +429,7 @@ def cards_records(project: Project) -> Dict[str, Any]:
 
 def _instance_text(row: Dict[str, Any]) -> List[str]:
     cards_text = ", ".join(str(item["short"] or item["card"]) for item in row["cards"]) or "-"
-    state = row["state"] or "-"
+    state = "stopped" if row.get("stopped_since") is not None else row["state"] or "-"
     parts = [f"    {row['instance']:<22} {row['liveness']:<11} {state:<12} {cards_text}"]
     cache = row.get("cache")
     if cache is not None:
@@ -435,6 +445,12 @@ def _instance_text(row: Dict[str, Any]) -> List[str]:
     if ticket is not None:
         parts.append(messages.STATUS_TEST_TICKET.format(ticket=ticket["ticket"], state=ticket["state"],
                                                         position=ticket["position"] or "-", end=ticket["ends_at"] or "-"))
+    if row.get("stopped_since") is not None:
+        since = _clock(row["stopped_since"])
+        if row.get("reminded_at") is not None:
+            parts.append(messages.STATUS_STOPPED_REMINDED.format(since=since, reminded=_clock(row["reminded_at"])))
+        else:
+            parts.append(messages.STATUS_STOPPED.format(since=since))
     if row["gave_up"]:
         parts.append(messages.STATUS_GAVE_UP)
     if row["stop_requested"]:
@@ -588,6 +604,10 @@ def status_text(data: Dict[str, Any]) -> str:
     if inspections:
         lines.append(messages.STATUS_INSPECTOR)
         lines += inspections
+    ambiguous = data.get("fast_poll_power_up_ambiguous")
+    if ambiguous:
+        lines.append("Multiple kankan Power-Ups match (" + ", ".join(ambiguous)
+                     + "). Select one with fast_poll_power_up_id.")
     windows = data.get("fast_poll") or []
     if windows:
         lines.append(messages.STATUS_FAST_POLL.format(windows=", ".join(

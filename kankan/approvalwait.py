@@ -201,6 +201,7 @@ def _check(launcher: Launcher, turn: dict[str, Any]) -> str:
                     or (state.suspend_requested and state.suspend_requested.get("task_id") == task["id"]) \
                     or current.get("suspend_cause"):
                 return False
+            state.stopped = None
             state.launcher_state, state.state = "waiting_human", derived
             state.notes.pop("idle_since", None)
             ended = state.turn_ended_at
@@ -217,6 +218,7 @@ def _recovered(launcher: Launcher, turn: dict[str, Any]) -> None:
     if launcher.state != "waiting_human":
         launcher.log("launcher_state", old=launcher.state, new="waiting_human")
     launcher.state = "waiting_human"
+    launcher.clear_stopped()
     drop(launcher)
     launcher.ready_since = None
     launcher.waiting_saw_ready = True

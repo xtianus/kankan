@@ -11,7 +11,7 @@ from kankan import globalcommands
 from kankan.config import atomic_write_json, save_config
 from kankan.refstore import instance_ref
 from kankan import cli as v2_cli
-from kankan import diag, dispatcher, dispatcherstate, ibranches, instances, instancestate, messages, tune, workflow
+from kankan import diag, dispatcher, dispatcherstate, ibranches, inspectorstate, instances, instancestate, messages, tune, workflow
 from tests.helpers import bind_project
 
 OPUS = "claude-opus55-medium"
@@ -448,7 +448,7 @@ def test_instance_limit_reason_in_both_status_formats(project, fake_trello, caps
     agent_type = "devin-swe21-medium"
     project.cfg.agents = {"phases": {"analysis": [{"type": agent_type, "max": 2}]}}
     save_config(project.paths, project.cfg)
-    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type, **kwargs: "ok")
     waiting = fake_trello.add_card(project.cfg.lists["analysis"], "Waiting for Devin")
     checklists.ensure_items(project.board, project.trello.card(waiting["id"]), "Workflow",
                             [("only use devin for analysis", True)])
@@ -480,6 +480,236 @@ def test_instance_limit_reason_in_both_status_formats(project, fake_trello, caps
         assert all(row["reason"] != reason for phase in data["phases"] for row in phase["waiting"])
     finally:
         for fd in fds:
+            os.close(fd)
+
+
+# ---------------------------------------------------------------------- stopped agents (agent-stops T§4)
+
+@pytest.fixture
+def stopped_instance(project):
+    """A live instance whose persisted stop can be changed by a test."""
+    import os
+    from tests.test_dispatcher_cycle import idle_instance
+
+    name = "impl-claude-1"
+    project.cfg.agents = {"phases": {"impl": [{"type": OPUS, "max": 1}]}}
+    save_config(project.paths, project.cfg)
+    fds = [idle_instance(project, name, OPUS)]
+    yield name, fds
+    for fd in fds:
+        os.close(fd)
+
+
+@pytest.mark.parametrize("reminded", [None, "2026-12-27T19:09:00Z"])
+def test_agent_stops_20_status_shows_stop_and_reminder(project, stopped_instance, capsys, reminded):
+    """A stopped working agent shows its stop and any reminder in text and JSON."""
+    name, _ = stopped_instance
+    since = "2026-12-27T19:07:00Z"
+
+    def save(state):
+        state.state = "working"
+        state.stopped = {"since": since, "reminded_at": reminded}
+    instancestate.update_state(project.paths, name, save)
+    code, output, error = run(capsys, ["status", "--json"])
+    assert code == 0, error
+    [row] = [item for phase in json.loads(output)["data"]["phases"] for item in phase["instances"]]
+    assert (row["state"], row["stopped_since"], row["reminded_at"]) == ("working", since, reminded)
+    code, output, error = run(capsys, ["status"])
+    assert code == 0, error
+    [line] = [line for line in output.splitlines() if name in line]
+    expected = messages.STATUS_STOPPED_REMINDED.format(since=diag._clock(since), reminded=diag._clock(reminded)) \
+        if reminded else messages.STATUS_STOPPED.format(since=diag._clock(since))
+    assert line.split()[2] == "stopped"
+    assert expected in line
+    row.update(gave_up=True, stop_requested=True)
+    assert diag._instance_text(row)[0].index(expected) < diag._instance_text(row)[0].index(messages.STATUS_GAVE_UP)
+
+
+@pytest.mark.parametrize("case", ["none", "dead", "not working", "bad since", "bad reminder"])
+def test_agent_stops_21_status_omits_invalid_or_inapplicable_stop(project, stopped_instance, capsys, case):
+    """Absent, inapplicable and malformed stop timestamps are not displayed."""
+    import os
+    name, fds = stopped_instance
+    since = "2026-12-27T19:07:00Z"
+
+    def save(state):
+        state.state = "idle" if case == "not working" else "working"
+        state.stopped = None if case == "none" else {
+            "since": "invalid" if case == "bad since" else since,
+            "reminded_at": "invalid" if case == "bad reminder" else "2026-12-27T19:09:00Z"}
+    instancestate.update_state(project.paths, name, save)
+    if case == "dead":
+        os.close(fds.pop())
+    code, output, error = run(capsys, ["status", "--json"])
+    assert code == 0, error
+    [row] = [item for phase in json.loads(output)["data"]["phases"] for item in phase["instances"]]
+    assert row["stopped_since"] == (since if case == "bad reminder" else None)
+    assert row["reminded_at"] is None
+    code, output, error = run(capsys, ["status"])
+    assert code == 0, error
+    [line] = [line for line in output.splitlines() if name in line]
+    assert ("(stopped since " in line) == (case == "bad reminder")
+    assert "reminded at" not in line
+    assert (line.split()[2] == "stopped") == (case == "bad reminder")
+
+
+# ---------------------------------------------------------------------- why no Inspector starts (inspector-selection F§2)
+
+def test_status_explains_why_no_harness_can_inspect_and_then_shows_the_type(project, fake_trello, capsys, monkeypatch,
+                                                                           agent_path):
+    """inspector-selection F§3 tests 3–4: dispatch judges the saved settings and the active blockers; both status
+    formats show its wait, its changes, and the selected type once the inspection starts."""
+    from kankan import boardconfig, inspector, inspector_dispatch, inspector_run, labels
+    from kankan.boardreader import LIVE
+    from tests.agent_helpers import CLAUDE, CODEX, configure
+    from tests.helpers import MemoryState, enable_devin, write_settings
+
+    configure(project, monkeypatch)
+    enable_devin(agent_path)
+    write_settings(project.main_checkout, {"inspector_enabled": True})
+    disabled = {phase: {"value": {"claude": None}} for phase in boardconfig.PHASES}
+    atomic_write_json(project.paths.kankan_dir / "board-settings.json",
+                      boardconfig.SettingsState(settings=disabled).to_dict())
+    source = fake_trello.add_card(project.cfg.lists["impl"], "Failed")
+    labels.set_label(project, source["id"], project.cfg.labels["error"], "inactivity", MemoryState(),
+                     attribution=inspector.Attribution(detail="no signal", agent_type=CODEX, phase="impl",
+                                                       task_id="t1", screen="screen\n", screen_source="launcher"))
+    launched = []
+    monkeypatch.setattr(inspector_run, "launch", lambda project, occ_id, attempt_id: launched.append(occ_id))
+
+    def step():
+        inspector_dispatch.step(project, project.board.snapshot(LIVE), {})
+
+    def shown():
+        """The wait and the type of the one inspection, as the JSON form and the text form give them."""
+        code, output, error = run(capsys, ["status", "--json"])
+        assert code == 0, error
+        [entry] = json.loads(output)["data"]["inspector"]
+        code, output, error = run(capsys, ["status"])
+        assert code == 0, error
+        lines = output.splitlines()
+        line = lines[lines.index(messages.STATUS_INSPECTOR) + 1]
+        assert source["shortLink"] in line
+        return entry["wait"], entry["agent_type"], line
+
+    globalcommands.save(project.paths, {"codex": {"always": {"until": None, "name": None}}})
+    step()
+    wait, agent_type, line = shown()
+    assert agent_type is None and not launched
+    for reason in ("claude is disabled on Analysis Agents", "codex paused", "devin does not support inspections",
+                   "agy Inspector executable `agy` is not installed"):
+        assert reason in wait and reason in line, reason
+    assert "\n" not in wait
+
+    def limited(journal):
+        [occ] = journal.occurrences.values()
+        occ.blocks = {"codex": {"usage_limit": time.time() + 600}}
+    inspectorstate.update(project.paths, limited)
+    globalcommands.save(project.paths, {})
+    step()
+    wait, agent_type, line = shown()
+    blocked = "codex blocked during the last inspection run (usage limit)"
+    assert blocked in wait and blocked in line and "codex paused" not in wait and not launched
+
+    # Exercise actual setting-card attribution for cost and verification while Codex backs off.
+    unverified = "claude-sonnet5-medium"
+    settings = {**disabled,
+                "analysis": {"card_id": "analysis-settings", "value": {"claude": CLAUDE}},
+                "impl": {"value": {"claude": unverified}}}
+    atomic_write_json(project.paths.kankan_dir / "board-settings.json",
+                      boardconfig.SettingsState(settings=settings,
+                                                cards={"analysis-settings": {"costs": {"claude": CLAUDE}}}).to_dict())
+    with monkeypatch.context() as checks:
+        checks.setattr(boardsettings, "check_status",
+                       lambda project, agent_type, **kwargs: "needed" if agent_type.name == unverified else "ok")
+        step()
+    wait, agent_type, line = shown()
+    assert agent_type is None and not launched
+    for reason in (blocked, f"{CLAUDE} refused for its cost on Analysis Agents", f"{unverified} model not verified"):
+        assert reason in wait and reason in line, reason
+
+    atomic_write_json(project.paths.kankan_dir / "board-settings.json",
+                      boardconfig.SettingsState(settings=disabled).to_dict())
+
+    def clear_blocks(journal):
+        [occ] = journal.occurrences.values()
+        occ.blocks.clear()
+    inspectorstate.update(project.paths, clear_blocks)
+    step()
+    wait, agent_type, line = shown()
+    assert launched and wait is None and agent_type == CODEX
+    assert CODEX in line and "waiting" not in line
+
+
+@pytest.mark.parametrize("blocker", ["instance", "logout", "model check"])
+def test_inspector_status_reads_saved_harness_blockers(project, fake_trello, capsys, monkeypatch, agent_path, blocker):
+    """The real dispatch context exposes each saved blocker in both status formats."""
+    import os
+    from kankan import boardconfig, inspector, inspector_dispatch, inspector_run, labels, login
+    from kankan.boardreader import LIVE
+    from tests.agent_helpers import CODEX, configure
+    from tests.helpers import MemoryState, enable_devin, write_settings
+    from tests.test_dispatcher_cycle import idle_instance
+
+    configure(project, monkeypatch)
+    enable_devin(agent_path)
+    write_settings(project.main_checkout, {"inspector_enabled": True})
+    disabled = {phase: {"value": {"claude": None}} for phase in boardconfig.PHASES}
+    episodes = {}
+    if blocker == "model check":
+        episodes = {"codex": {"id": "codex-1", "contributors": [], "cause": "model check quota"}}
+    atomic_write_json(project.paths.kankan_dir / "board-settings.json",
+                      boardconfig.SettingsState(settings=disabled, limit_episodes=episodes).to_dict())
+    source = fake_trello.add_card(project.cfg.lists["impl"], "Failed")
+    labels.set_label(project, source["id"], project.cfg.labels["error"], "inactivity", MemoryState(),
+                     attribution=inspector.Attribution(detail="no signal", agent_type=CODEX, phase="impl",
+                                                       task_id="t1", screen="screen\n", screen_source="launcher"))
+    launched = []
+    monkeypatch.setattr(inspector_run, "launch", lambda project, occ_id, attempt_id: launched.append(occ_id))
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type, **kwargs: "ok")
+    fd = None
+    if blocker == "instance":
+        fd = idle_instance(project, "impl-codex-1", CODEX)
+
+        def stall(state):
+            state.state, state.launcher_state = "stalled", "limited"
+        instancestate.update_state(project.paths, "impl-codex-1", stall)
+        reason = "codex usage limit (impl-codex-1)"
+    elif blocker == "logout":
+        login.mark_out(project, "codex", "impl-codex-1")
+        reason = "codex logged out"
+    else:
+        reason = "Codex model check quota"
+
+    def inspector_line():
+        code, output, error = run(capsys, ["status"])
+        assert code == 0, error
+        lines = output.splitlines()
+        line = lines[lines.index(messages.STATUS_INSPECTOR) + 1]
+        assert source["shortLink"] in line
+        return line
+
+    try:
+        inspector_dispatch.step(project, project.board.snapshot(LIVE), {})
+        code, output, error = run(capsys, ["status", "--json"])
+        assert code == 0, error
+        [entry] = json.loads(output)["data"]["inspector"]
+        assert reason in entry["wait"] and entry["agent_type"] is None and not launched
+        assert reason in inspector_line()
+
+        if blocker == "instance":
+            def recover(state):
+                state.state, state.launcher_state = "idle", "idle"
+            instancestate.update_state(project.paths, "impl-codex-1", recover)
+            inspector_dispatch.step(project, project.board.snapshot(LIVE), {})
+            code, output, error = run(capsys, ["status", "--json"])
+            assert code == 0, error
+            [entry] = json.loads(output)["data"]["inspector"]
+            assert launched and entry["agent_type"] == CODEX and entry["wait"] is None
+            line = inspector_line()
+            assert CODEX in line and "waiting" not in line
+    finally:
+        if fd is not None:
             os.close(fd)
 
 
@@ -958,7 +1188,7 @@ def test_status_shows_what_keeps_a_ticked_card_waiting(project, fake_trello, mon
     """force-start F§5: not the busy agent, which the tick ignores, but what remains."""
     project.cfg.agents = {"phases": {"impl": [{"type": OPUS, "max": 1}]}}
     save_config(project.paths, project.cfg)
-    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type, **kwargs: "ok")
     used_up = usage.UsageView(0.0, {"claude": usage.Allowance(0.0, None, 50.0, None)}, frozenset())
     monkeypatch.setattr(usage, "view", lambda project: used_up)
     instances.create(project, "impl-claude-1", OPUS)
@@ -1087,3 +1317,11 @@ def test_antigravity_group_usage_lines(project, monkeypatch, agent_path, tmp_pat
     reading = usage.read(adapter)
     usage._store(usage.cache_key(adapter), {**reading, "at": clock.now().timestamp() - 65})
     assert usage_lines(project) == expected
+
+
+def test_reports_ambiguous_power_up_ids(project):
+    atomic_write_json(project.paths.kankan_dir / "fast-poll.json",
+                      {"windows": {}, "ambiguous_power_up": ["app2", "app1"]})
+    data = diag.status(project)
+    assert data["fast_poll_power_up_ambiguous"] == ["app1", "app2"]
+    assert "Multiple kankan Power-Ups match (app1, app2). Select one with fast_poll_power_up_id." in diag.status_text(data)
