@@ -94,11 +94,14 @@ In the regular pass, held types are never takers. Therefore `roomy_types`, `stal
 - it has another harness than the label's type;
 - its harness is not paused;
 - it is not held;
-- it is free, or its harness is not used up as far as is known.
+- it is free, or its harness is not used up as far as is known;
+- no other obstacle of its harness or model stops it (`_obstacle`: logged out, a usage limit from a stalled instance or a model check, model check not verified, model no longer free, agent type not starting). Being busy or at its maximum is no obstacle.
+
+The last condition, and removal for a usage limit or a used-up allowance, are specified in [limit-implementer-label T§1](limit-implementer-label_spec_technical.md#1-predicates-in-kankandispatcherpy).
 
 F§5 speaks of the harness of the other implementer. A free type of a harness that is reserved or used up counts as able to take over, because it takes cards anyway.
 
-The test runs once on the snapshot and again on the card read live under the project lock. A label of a held type also stays when the card's `Force start` is ticked. The rest of the procedure is that of a paused harness.
+The test runs once on the snapshot and again on the card read live under the project lock. The reserve also leaves the label of a held type when the card's `Force start` is ticked; a usage limit or a used-up allowance of that type can still remove it. The rest of the procedure is that of a paused harness.
 
 ## 7. Teammates and partners
 
