@@ -1230,6 +1230,11 @@ def test_a_sign_out_waits_while_only_the_same_program_is_left(project, fake, can
 def test_the_wait_of_a_gemini_only_account_reports_the_group_without_a_model(project, candidates, worker, agent_path):
     from tests.helpers import enable_agy
 
+    enable_agy(agent_path, catalog=None)
+    chosen, reason = inspector_dispatch.choose(project, context(project), None, usable)
+    assert chosen is None
+    assert "agy3p cannot inspect until the agy catalog is read" in reason
+
     enable_agy(agent_path, catalog="tests/fixtures/models/agy-gemini-models.tsv")
     candidates["analysis"] = [AGY]
     chosen, reason = inspector_dispatch.choose(project, context(project, paused={"agy": None}), "agy", usable)
@@ -1249,8 +1254,17 @@ def test_the_block_of_an_older_record_is_read_as_one_entry(fields, blocks):
     assert inspectorstate.Occurrence.from_dict(data).blocks == blocks
 
 
-def test_malformed_blocks_fail_closed():
-    data = {"id": "o", "card_id": "c", "cause": "x", "at": "now", "seq": 1, "blocks": {"agy": 5.0}}
+@pytest.mark.parametrize("fields", [
+    {"blocks": {"agy": 5.0}},
+    {"blocks": {"agy": {"logout": True}}},
+    {"blocks": {"agy": {"logout": float("inf")}}},
+    {"blocks": {"agy": {"logout": float("nan")}}},
+    {"blocks": {"": {"logout": 5.0}}},
+    {"blocks": {"agy": {"": 5.0}}},
+    {"not_before": 5.0, "blocked_harness": ["agy"]},
+])
+def test_malformed_blocks_fail_closed(fields):
+    data = {"id": "o", "card_id": "c", "cause": "x", "at": "now", "seq": 1, **fields}
     with pytest.raises(ValueError):
         inspectorstate.Occurrence.from_dict(data)
 

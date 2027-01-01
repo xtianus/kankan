@@ -25,6 +25,7 @@ A terminal record is dropped once nothing about it remains to be done, except it
 from __future__ import annotations
 
 import dataclasses
+import math
 import secrets
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -160,8 +161,10 @@ class Occurrence:
             values["blocks"] = _legacy_blocks(data)
         blocks = values["blocks"]
         if not isinstance(blocks, dict) or not all(
-                isinstance(causes, dict) and all(isinstance(until, (int, float)) for until in causes.values())
-                for causes in blocks.values()):
+                isinstance(harness, str) and harness and isinstance(causes, dict)
+                and all(cause in (BLOCK_LOGOUT, BLOCK_LIMIT) and type(until) in (int, float)
+                        and math.isfinite(until) for cause, until in causes.items())
+                for harness, causes in blocks.items()):
             raise ValueError("malformed Inspector blocks")
         occurrence = cls(**values)
         if occurrence.state not in STATES or not isinstance(occurrence.id, str) or not isinstance(occurrence.card_id, str):
@@ -175,8 +178,10 @@ def _legacy_blocks(data: dict[str, Any]) -> dict[str, dict[str, Any]]:
     until, harness = data.get("not_before"), data.get("blocked_harness")
     if until is None or not harness:
         return {}
+    if not isinstance(harness, str):
+        raise ValueError("malformed Inspector block harness")
     logout = data.get("blocked_login") is True or data.get("wait") == f"{harness} logout"
-    return {str(harness): {BLOCK_LOGOUT if logout else BLOCK_LIMIT: until}}
+    return {harness: {BLOCK_LOGOUT if logout else BLOCK_LIMIT: until}}
 
 
 def _build(kind: Any, data: dict[str, Any]) -> Any:

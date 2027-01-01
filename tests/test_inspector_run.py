@@ -46,11 +46,16 @@ sys.exit(inspector_run.worker_main(sys.argv[1]))
     monkeypatch.setattr(inspector_run.build, "command",
                         lambda command, folder: [sys.executable, "-c", worker, folder, str(script)])
 
-    def write(body, *, stream_json=False):
+    def write(body, *, stream_json=False, shipped_arguments=False):
         if stream_json:
             stream_worker = worker.replace('"{effort}"]', '"{effort}", "--input-format", "stream-json"]')
             monkeypatch.setattr(inspector_run.build, "command",
                                 lambda command, folder: [sys.executable, "-c", stream_worker, folder, str(script)])
+        if shipped_arguments:
+            shipped_worker = worker.replace('"{model}", "{effort}"]',
+                                            '*adapters.load_adapter(checkout, name).inspector[1:]]')
+            monkeypatch.setattr(inspector_run.build, "command",
+                                lambda command, folder: [sys.executable, "-c", shipped_worker, folder, str(script)])
         script.write_text("import sys, time\nprompt = sys.stdin.read()\n" + body)
     return write
 
@@ -537,7 +542,7 @@ def test_unavailable_reason_distinguishes_unsupported_and_missing_program():
 
 
 def test_same_harness_worker_isolated_from_running_source(project, harness, tmp_path):
-    source_session = tmp_path / "source-session.json"
+    source_session = Path(os.environ["CLAUDE_CONFIG_DIR"]) / "source-session.json"
     source_session.write_text('{"session": "source-session-id"}')
     source_input = tmp_path / "source-input"
     ready = tmp_path / "source-ready"
@@ -577,11 +582,12 @@ Path({str(observed)!r}).write_text(json.dumps({{
     "pid": os.getpid(), "sid": os.getsid(0), "home": os.environ["HOME"],
     "config": os.environ["CLAUDE_CONFIG_DIR"], "tmp": os.environ["TMPDIR"],
     "cwd": os.getcwd(), "argv": sys.argv[1:], "prompt": prompt,
+    "copied_session": (Path(os.environ["CLAUDE_CONFIG_DIR"]) / "source-session.json").exists(),
 }}))
 while not Path({str(release)!r}).exists():
     time.sleep(0.02)
 print({report_block(ACTIONABLE)!r})
-''')
+''', shipped_arguments=True)
         occ_id, attempt = occurrence(project, harness="claude", agent_type="claude-test-low")
 
         def attribute(journal):
@@ -602,9 +608,14 @@ print({report_block(ACTIONABLE)!r})
         assert worker.wait(timeout=15) == 0
         assert inspector_run.poll(project, occ_id) == "done"
         result = json.loads(observed.read_text())
+        assert not result["copied_session"]
         assert result["pid"] != source.pid
         assert result["sid"] != os.getsid(source.pid)
-        assert result["argv"] == ["m", "low"]
+        assert result["argv"] == [
+            "-p", "--no-session-persistence", "--model", "m", "--effort", "low",
+            "--permission-mode", "plan", "--tools", "Read,Glob,Grep",
+            "--setting-sources", "", "--strict-mcp-config",
+        ]
         assert "isolation test brief" in result["prompt"]
         assert Path(result["home"]).parent == folder / "scratch"
         assert Path(result["tmp"]).parent == folder / "scratch"

@@ -181,7 +181,6 @@ def choose(project: Project, ctx: Context, failed: Optional[str], profile: Calla
         return min(eligible, key=lambda entry: entry[0])[1], ""  # min keeps the first of equal ranks
 
     known = adapter_types(project.main_checkout, installed_only=False)
-    present = set(adapter_types(project.main_checkout))
     extra = (configured | set(blocked) | ({failed} if failed else set())) - set(known)
     inventory = [*known, *sorted(extra)]
     for harness in inventory:
@@ -193,9 +192,12 @@ def choose(project: Project, ctx: Context, failed: Optional[str], profile: Calla
         unusable = profile(harness)
         if unusable:
             note(harness, [unusable])
-        elif harness not in present:  # not installed, or its catalog is unread or has no model
-            note(harness, [absent_reason(project.main_checkout, harness)
-                           or messages.INSPECTOR_ADAPTER_REMOVED.format(harness=harness)])
+        elif harness not in seen.adapters:  # not installed, or its catalog is unread or has no model
+            reason = absent_reason(project.main_checkout, harness)
+            shared_catalog = messages.DEVIN_CATALOG_UNREAD.format(harness=program(harness))
+            if reason == shared_catalog and program(harness) != harness:
+                reason = messages.INSPECTOR_SHARED_CATALOG_UNREAD.format(harness=harness, program=program(harness))
+            note(harness, [reason or messages.INSPECTOR_ADAPTER_UNAVAILABLE.format(harness=harness)])
         else:
             note(harness, boardsettings.absence_reasons(project, seen, harness))
     text = "; ".join(", ".join(reasons[harness]) for harness in inventory if reasons.get(harness))
@@ -210,7 +212,7 @@ def light_context(project: Project, snapshot: Snapshot, records: Mapping[str, ob
     return workflow.Context(
         project=project, snapshot=snapshot, records={}, instances=dispatcher.instance_views(project, records),  # type: ignore[arg-type]  # records: the cycle's cards.Record mapping
         logged_out=login.harnesses_out(project.paths), paused=globalcommands.paused(project),
-        check=lambda agent_type: boardsettings.check_status(project, agent_type),
+        check=lambda agent_type: boardsettings.check_status(project, agent_type, seen=seen),
         check_limits={harness: boardsettings.limit_text(episode, harness)
                       for harness, episode in seen.state.limit_episodes.items()},
         cost_refused=lambda key, agent_type: boardsettings.cost_refused(project, key, agent_type, seen))
@@ -610,7 +612,6 @@ def _relaunch(facts: Facts, occ: Occurrence) -> Literal["no", "handled", "requeu
         def select_again(o: Occurrence) -> None:
             o.state = QUEUED
             o.attempt = None
-            o.wait = None
         _change(facts.project, occ.id, select_again)
         return "requeued"
     deadline = time.time() + RUN_MINUTES * 60

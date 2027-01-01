@@ -894,14 +894,15 @@ def _number(value: Any) -> float:
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
 
 
-def check_status(project: Project, agent_type: AgentType) -> CheckStatus:
+def check_status(project: Project, agent_type: AgentType, *, seen: Optional[View] = None) -> CheckStatus:
     """The model check of ``agent_type`` for its harness's current version: a read of the cache, no process, no lock
     of the project. ``needed`` when there is none (or the harness version is not known yet)."""
     try:
-        adapter = load_adapter(project.main_checkout, agent_type.harness)
+        adapter = (seen.adapters.get(agent_type.harness) if seen is not None
+                   else load_adapter(project.main_checkout, agent_type.harness))
     except KankanError:
         return "needed"
-    entry = _result(adapter, agent_type)
+    entry = _result(adapter, agent_type) if adapter is not None else None
     status: CheckStatus = entry["status"] if entry else "needed"
     return status
 
@@ -1201,19 +1202,21 @@ def cost_refused(project: Project, key: str, agent_type: AgentType, seen: Option
     state = seen.state if seen else load(project)
     card_id = state.settings.get(key, {}).get("card_id")
     costs = state.cards.get(card_id, {}).get("costs", {}) if card_id else {}
-    return costs.get(agent_type.harness) == agent_type.name or _refused_now(project, state, key, agent_type)
+    return costs.get(agent_type.harness) == agent_type.name or _refused_now(project, state, key, agent_type, seen)
 
 
-def _refused_now(project: Project, state: SettingsState, key: str, agent_type: AgentType) -> bool:
+def _refused_now(project: Project, state: SettingsState, key: str, agent_type: AgentType,
+                 seen: Optional[View] = None) -> bool:
     """devin-harness T§8: the refusal judged from the cached catalog, read only for a type chosen while free."""
     chosen = state.chosen_free.get(key, {}).get(agent_type.harness, {})
     if chosen.get("type") != agent_type.name or not chosen.get("free"):
         return False
     try:
-        adapter = load_adapter(project.main_checkout, agent_type.harness)
+        adapter = (seen.adapters.get(agent_type.harness) if seen is not None
+                   else load_adapter(project.main_checkout, agent_type.harness))
     except KankanError:
         return False
-    return _refused(state, key, agent_type.harness, agent_type, adapter)
+    return adapter is not None and _refused(state, key, agent_type.harness, agent_type, adapter)
 
 
 def _record_costs(state: SettingsState, key: str, card_id: str, costs: Mapping[str, str]) -> bool:

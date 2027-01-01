@@ -448,7 +448,7 @@ def test_instance_limit_reason_in_both_status_formats(project, fake_trello, caps
     agent_type = "devin-swe21-medium"
     project.cfg.agents = {"phases": {"analysis": [{"type": agent_type, "max": 2}]}}
     save_config(project.paths, project.cfg)
-    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type, **kwargs: "ok")
     waiting = fake_trello.add_card(project.cfg.lists["analysis"], "Waiting for Devin")
     checklists.ensure_items(project.board, project.trello.card(waiting["id"]), "Workflow",
                             [("only use devin for analysis", True)])
@@ -491,7 +491,7 @@ def test_status_explains_why_no_harness_can_inspect_and_then_shows_the_type(proj
     formats show its wait, its changes, and the selected type once the inspection starts."""
     from kankan import boardconfig, inspector, inspector_dispatch, inspector_run, labels
     from kankan.boardreader import LIVE
-    from tests.agent_helpers import CODEX, configure
+    from tests.agent_helpers import CLAUDE, CODEX, configure
     from tests.helpers import MemoryState, enable_devin, write_settings
 
     configure(project, monkeypatch)
@@ -541,7 +541,30 @@ def test_status_explains_why_no_harness_can_inspect_and_then_shows_the_type(proj
     blocked = "codex blocked during the last inspection run (usage limit)"
     assert blocked in wait and blocked in line and "codex paused" not in wait and not launched
 
-    inspectorstate.update(project.paths, lambda journal: [occ.blocks.clear() for occ in journal.occurrences.values()])
+    # Exercise actual setting-card attribution for cost and verification while Codex backs off.
+    unverified = "claude-sonnet5-medium"
+    settings = {**disabled,
+                "analysis": {"card_id": "analysis-settings", "value": {"claude": CLAUDE}},
+                "impl": {"value": {"claude": unverified}}}
+    atomic_write_json(project.paths.kankan_dir / "board-settings.json",
+                      boardconfig.SettingsState(settings=settings,
+                                                cards={"analysis-settings": {"costs": {"claude": CLAUDE}}}).to_dict())
+    with monkeypatch.context() as checks:
+        checks.setattr(boardsettings, "check_status",
+                       lambda project, agent_type, **kwargs: "needed" if agent_type.name == unverified else "ok")
+        step()
+    wait, agent_type, line = shown()
+    assert agent_type is None and not launched
+    for reason in (blocked, f"{CLAUDE} refused for its cost on Analysis Agents", f"{unverified} model not verified"):
+        assert reason in wait and reason in line, reason
+
+    atomic_write_json(project.paths.kankan_dir / "board-settings.json",
+                      boardconfig.SettingsState(settings=disabled).to_dict())
+
+    def clear_blocks(journal):
+        [occ] = journal.occurrences.values()
+        occ.blocks.clear()
+    inspectorstate.update(project.paths, clear_blocks)
     step()
     wait, agent_type, line = shown()
     assert launched and wait is None and agent_type == CODEX
@@ -1023,7 +1046,7 @@ def test_status_shows_what_keeps_a_ticked_card_waiting(project, fake_trello, mon
     """force-start F§5: not the busy agent, which the tick ignores, but what remains."""
     project.cfg.agents = {"phases": {"impl": [{"type": OPUS, "max": 1}]}}
     save_config(project.paths, project.cfg)
-    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type, **kwargs: "ok")
     used_up = usage.UsageView(0.0, {"claude": usage.Allowance(0.0, None, 50.0, None)}, frozenset())
     monkeypatch.setattr(usage, "view", lambda project: used_up)
     instances.create(project, "impl-claude-1", OPUS)
