@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from kankan import clock
 from kankan import instances
 from kankan.launcher import Launcher
+from kankan.tmux import TerminalActivity
 from tests.fakes.fake_agent import SCREENS, devin_echo_rows
 
 
@@ -21,6 +22,8 @@ class FakeTmux:
         self.pastes = []
         self.paste_calls = []  # (text, submit key, submit delay) of each paste
         self.keys = []
+        self.attached_at = None
+        self.attached = False
         self.activity = None  # wall time of the attached user's last keystroke
         self.on_paste = None  # called with the text: the agent's reaction
         self.runs = []  # other tmux commands, such as the `send-keys` of a `keys:` answer
@@ -43,6 +46,14 @@ class FakeTmux:
 
     def send_keys(self, pane, keys):
         self.keys.append(list(keys))
+
+    def terminal_activity(self, session):
+        if self.attached_at is not None:
+            return TerminalActivity(self.attached_at, max(self.attached_at, self.activity)
+                                    if self.activity is not None else self.attached_at, self.attached)
+        if self.activity is not None:
+            return TerminalActivity(self.activity - 1, self.activity, True)
+        return TerminalActivity(None, None, False)
 
     def client_activity(self, session):
         return self.activity

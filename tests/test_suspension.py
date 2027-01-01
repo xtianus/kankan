@@ -2,6 +2,7 @@
 §20.3), in-process with a fake tmux and virtual time: `HOLD` and moves (suspension request, or the direct release of
 a ``waitinguser`` holder), resuming a waiting task, title prefixes, approval ticks, the `question` label on a held
 analysis card, and forwarded comments (review focus 2: the user's action wins)."""
+import dataclasses
 import json
 import os
 import time
@@ -9,11 +10,12 @@ import time
 import pytest
 
 from kankan.refstore import card_ref
-from kankan import analysis, boardsettings, checklists, clock, instances, instancestate, prefix, promptcache
+from kankan import agentcmds, analysis, boardsettings, checklists, clock, instances, instancestate, prefix, promptcache
+from kankan.errors import KankanError, Status
 from kankan.adapters import Classification
 from kankan.agentstatus import Event
 from kankan.cards import Record
-from kankan.launcher import AwaitingWrite
+from kankan.launcher import AwaitingWrite, Write
 from kankan.config import save_config
 from tests.helpers import bind_project
 from tests.launcher_fakes import make_launcher, release, run_steps
@@ -615,3 +617,136 @@ def test_repeated_board_checks_log_one_suspend_requested(project, fake, launcher
         assert record_of(project, card["id"]).holder == resumed.instance
     finally:
         release(project, resumed)
+
+
+def test_suspension_cause_is_persisted_before_paste(project, fake, launchers):
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    observed = []
+    def react(text):
+        if "kankan yield" in text:
+            state = launcher.load()
+            observed.append((state.task.get("suspend_cause"), state.suspend_requested))
+            fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
+    launcher.tmux.on_paste = react
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.tmux.show("ready")
+    run_steps(launcher, 8)
+    assert observed and observed[0][0] == "hold" and observed[0][1] is not None
+    assert launcher.load().suspend_requested is None
+
+
+@pytest.mark.parametrize("name,harness,agent_type", [("impl-claude-1", "claude", CLAUDE),
+                                                     ("impl-codex-1", "codex", CODEX)])
+def test_cancel_unsent_suspension_clears_request(project, fake, launchers, name, harness, agent_type):
+    launcher = launchers(name, harness=harness, agent_type=agent_type)
+    launcher.adapter = dataclasses.replace(launcher.adapter, status=None)  # the fake terminal has no status channel
+    card = working(project, fake, launcher, holder_type=agent_type)
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.next_board_check = 0
+    launcher.board_check()
+    assert launcher.load().suspend_requested is not None
+    fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
+    launcher.next_board_check = 0
+    launcher.board_check()
+    assert launcher.load().suspend_requested is None
+
+
+def test_undone_hold_restores_the_write_it_held_back(project, fake, launchers):
+    """Agent-stops T§1.2: an approval tick queued when `HOLD` arrives is sent when `HOLD` goes before the request."""
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    queued = Write("forward", "kankan: `Plan accepted` ticked; go on with your task.")
+    launcher.writes = [queued]
+    launcher.can_write = lambda cls, queue=False: False
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.next_board_check = 0
+    launcher.board_check()
+    assert launcher.writes == [] and launcher.load().suspend_requested is not None
+    fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
+    launcher.next_board_check = 0
+    launcher.board_check()
+    assert launcher.writes == [queued] and launcher.suspended_writes == []
+    assert launcher.load().suspend_requested is None
+
+
+def test_sent_suspension_drops_the_writes_it_held_back(project, fake, launchers):
+    launcher = launchers()
+    card = working(project, fake, launcher)
+    launcher.writes = [Write("forward", "kankan: `Plan accepted` ticked; go on with your task.")]
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.next_board_check = 0
+    launcher.board_check()
+    launcher.tmux.show("ready")
+    run_steps(launcher, 2)
+    assert launcher.state == "suspending" and launcher.suspended_writes == []
+
+
+def queued_hold(project, fake, launcher):
+    card = working(project, fake, launcher)
+    queued = Write("forward", "held-back write")
+    launcher.writes = [queued]
+    fake.user_label(card["id"], project.cfg.labels["hold"])
+    launcher.tmux.show("working")
+    launcher.next_board_check = 0
+    launcher.board_check()
+    assert launcher.load().suspend_requested is not None and launcher.suspended_writes == [queued]
+    return card, queued
+
+
+def test_undone_hold_before_suspension_send(project, fake, launchers):
+    launcher = launchers()
+    card, queued = queued_hold(project, fake, launcher)
+    fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
+    launcher.tmux.show("ready")
+    cls = launcher.screen()
+    pastes = len(launcher.tmux.pastes)
+    assert not launcher.send_suspension(cls)
+    assert len(launcher.tmux.pastes) == pastes
+    assert "suspend_cause" not in launcher.load().task
+    launcher.board_check()
+    assert launcher.load().suspend_requested is None and launcher.writes == [queued]
+
+
+def test_suspension_cleared_during_live_read(project, fake, launchers, monkeypatch):
+    launcher = launchers()
+    queued_hold(project, fake, launcher)
+    original = agentcmds.live_suspension
+    def clear(project, card_id, record):
+        reason = original(project, card_id, record)
+        launcher.update(lambda state: setattr(state, "suspend_requested", None))
+        return reason
+    monkeypatch.setattr(agentcmds, "live_suspension", clear)
+    launcher.tmux.show("ready")
+    pastes = len(launcher.tmux.pastes)
+    assert not launcher.send_suspension(launcher.screen())
+    assert len(launcher.tmux.pastes) == pastes and "suspend_cause" not in launcher.load().task
+
+
+def test_suspension_live_read_failure_is_throttled(project, fake, launchers, monkeypatch, virtual_time):
+    launcher = launchers()
+    queued_hold(project, fake, launcher)
+    original, calls = agentcmds.live_suspension, []
+    def flaky(project, card_id, record):
+        calls.append(clock.monotonic())
+        if len(calls) == 1:
+            raise KankanError(Status.NETWORK_ERROR, "offline")
+        return original(project, card_id, record)
+    monkeypatch.setattr(agentcmds, "live_suspension", flaky)
+    launcher.tmux.show("ready")
+    cls = launcher.screen()
+    assert not launcher.send_suspension(cls)
+    assert launcher.load().suspend_requested is not None
+    assert not launcher.send_suspension(cls) and len(calls) == 1
+    virtual_time[0] += 5
+    assert launcher.send_suspension(cls) and len(calls) == 2
+
+
+def test_suspension_uses_live_move_reason(project, fake, launchers):
+    launcher = launchers()
+    card, _ = queued_hold(project, fake, launcher)
+    fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
+    fake.user_move(card["id"], project.cfg.lists["blocked"])
+    launcher.tmux.show("ready")
+    assert launcher.send_suspension(launcher.screen())
+    assert launcher.load().task["suspend_cause"] == "moved"

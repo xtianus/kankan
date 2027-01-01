@@ -351,16 +351,137 @@ def test_commands_refused_on_hold_or_moved_change_nothing(project, fake, agents)
 def test_yield_needs_clean_worktree_and_is_recognized_when_repeated(project, fake, agents):
     card = card_in(project, fake, "impl")
     agent = agents.activate(card, "impl")
+    fake.user_label(card["id"], project.cfg.labels["hold"])
     (agent.worktree / "wip.txt").write_text("uncommitted")
-    assert agent.run("yield")[1]["status"] == "needs_action"
+    code, envelope = agent.run("yield")
+    assert envelope["status"] == "needs_action" and "wip.txt" in envelope["message"], envelope
     assert record_of(project, card["id"]).holder == agent.instance
     (agent.worktree / "wip.txt").unlink()
     agent.ok("yield")
     record = record_of(project, card["id"])
-    assert record.holder is None and record.cause == "yield" and fake.card_list(card["id"]) == project.cfg.lists["impl"]
-    # repeated after an ambiguous failure (the task not yet ended by the launcher): recognized, success
-    assert agent.ok("yield")["cause"] == "yield"
+    assert record.holder is None and record.cause == "hold" and fake.card_list(card["id"]) == project.cfg.lists["impl"]
+    # repeated after an ambiguous failure (the task not yet ended by the launcher): recognized, success, with the
+    # first run's cause even though `HOLD` is gone meanwhile
+    fake.user_label(card["id"], project.cfg.labels["hold"], add=False)
+    assert agent.state().task["command"]["cause"] == "hold"
+    assert agent.ok("yield")["cause"] == "hold"
     assert agent.run("note", "after")[1]["status"] == "not_owner"
+
+
+# ---------------------------------------------------------------------- yield without a suspension (agent-stops F§2)
+
+NOT_SUSPENDED = ("this card is not suspended (no `HOLD`, no move by the user, no request from kankan), so it cannot be "
+                 "given back. Unfinished work is no reason to stop: go on with the task until it is finished. ")
+ASK_FAIL = "If you need an answer from the user, run `kankan ask`. If something prevents you from going on, run "
+
+
+def untouched(project, fake, agent, card_id):
+    """All a refused ``yield`` must leave as it was: the card, its record, the worktree and the task."""
+    card, state = fake.state["cards"][card_id], agent.state()
+    return (card["idList"], list(card["idLabels"]), card["closed"], card["name"], card["desc"],
+            list(fake.card_comments(card_id)), project.refs.read(f"refs/agent-cards/{card_id}").oid,
+            worktrees.current_branch(agent.worktree), worktrees.dirty_files(agent.worktree), state.task,
+            state.task_activity, state.signal)
+
+
+def refused(project, fake, agent, card_id, way_out):
+    """``yield`` is refused with the message of F§2 ending with ``way_out``, changes nothing and is logged."""
+    before = untouched(project, fake, agent, card_id)
+    logged = len([e for e in auditlog.read(project.paths) if e["event"] == "yield_refused"])
+    code, envelope = agent.run("yield")
+    assert code == 14 and envelope["status"] == "needs_action", envelope
+    assert envelope["message"] == NOT_SUSPENDED + way_out
+    assert untouched(project, fake, agent, card_id) == before
+    entries = [e for e in auditlog.read(project.paths) if e["event"] == "yield_refused"]
+    assert len(entries) == logged + 1
+    assert (entries[-1]["instance"], entries[-1]["card"], entries[-1]["task"]) \
+        == (agent.instance, card_id, before[9]["id"])
+    return entries[-1]
+
+
+def test_agent_stops_1_reviewer_without_suspension_keeps_the_card(project, fake, agents):
+    card = card_in(project, fake, "review")
+    agent = agents.activate(card, "review")
+    entry = refused(project, fake, agent, card["id"], ASK_FAIL + "`kankan block` or `kankan fail`.")
+    assert (entry["phase"], entry["kind"]) == ("review", "task")
+    assert record_of(project, card["id"]).holder == agent.instance
+
+
+def test_agent_stops_1_the_refusal_goes_before_the_clean_worktree_check(project, fake, agents):
+    card = card_in(project, fake, "impl")
+    agent = agents.activate(card, "impl")
+    (agent.worktree / "wip.txt").write_text("uncommitted")
+    refused(project, fake, agent, card["id"], ASK_FAIL + "`kankan block` or `kankan fail`.")
+    assert (agent.worktree / "wip.txt").read_text() == "uncommitted"
+
+
+@pytest.mark.parametrize("stage,kind,way_out", [
+    ("analysis", "task", ASK_FAIL + "`kankan fail`."),
+    ("impl", "task", ASK_FAIL + "`kankan block` or `kankan fail`."),
+    ("integration", "task", "If something prevents you from going on, run `kankan block` or `kankan fail`."),
+    ("impl", "question", "If something prevents you from going on, run `kankan fail`."),
+], ids=["analyst", "implementer", "integrator", "question"])
+def test_agent_stops_2_every_agent_gets_the_way_out_of_its_phase(project, fake, agents, stage, kind, way_out):
+    card = card_in(project, fake, stage)
+    agent = agents.activate(card, stage, kind=kind)
+    refused(project, fake, agent, card["id"], way_out)
+
+
+@pytest.mark.parametrize("stage,act,cause", [
+    ("impl", "hold", "hold"), ("impl", "move", "user_move"), ("impl", "archive", "user_move"),
+    ("impl", "delete", "user_move"), ("analysis", "question", "question"),
+])
+def test_agent_stops_4_the_users_action_lets_the_card_be_given_back(project, fake, agents, stage, act, cause):
+    """Accepted from a live read of the card, before any request from kankan reached the agent."""
+    card = card_in(project, fake, stage)
+    agent = agents.activate(card, stage)
+    if act in ("hold", "question"):
+        fake.user_label(card["id"], project.cfg.labels[act])
+    elif act == "move":
+        fake.user_move(card["id"], project.cfg.lists["analysis"])
+    elif act == "archive":
+        fake.user_archive(card["id"])
+    else:
+        fake.user_delete(card["id"])
+    assert agent.state().task.get("suspend_cause") is None and agent.state().suspend_requested is None
+    assert agent.ok("yield")["cause"] == cause
+    record = record_of(project, card["id"])
+    assert record.holder is None and record.cause == cause and agent.signal() == "released"
+
+
+def test_agent_stops_4_the_question_label_suspends_only_an_analysis_task(project, fake, agents):
+    card = card_in(project, fake, "impl")
+    agent = agents.activate(card, "impl")
+    fake.user_label(card["id"], project.cfg.labels["question"])
+    refused(project, fake, agent, card["id"], ASK_FAIL + "`kankan block` or `kankan fail`.")
+
+
+def test_agent_stops_5_a_delivered_request_outlives_hold_but_not_the_task(project, fake, agents):
+    """kankan asked for the card, then `HOLD` was removed: accepted. The same agent taking the card again cannot give it
+    back."""
+    card = card_in(project, fake, "impl")
+    agent = agents.activate(card, "impl")
+    instancestate.update_state(project.paths, agent.instance,
+                               lambda state: state.task.__setitem__("suspend_cause", "hold"))
+    assert agent.ok("yield")["cause"] == "hold"
+    assert record_of(project, card["id"]).cause == "hold"
+
+    def end(state):  # as the launcher ends the released task
+        state.task = state.signal = None
+    instancestate.update_state(project.paths, agent.instance, end)
+    again = agents.activate(card, "impl", name=agent.instance)
+    refused(project, fake, again, card["id"], ASK_FAIL + "`kankan block` or `kankan fail`.")
+
+
+def test_agent_stops_5_hold_removed_before_the_request_is_refused_and_the_request_dropped(project, fake, agents):
+    card = card_in(project, fake, "impl")
+    agent = agents.activate(card, "impl")
+    task_id = agent.state().task["id"]
+    instancestate.update_state(project.paths, agent.instance,
+                               lambda s: setattr(s, "suspend_requested", {"task_id": task_id, "reason": "hold"}))
+    refused(project, fake, agent, card["id"], ASK_FAIL + "`kankan block` or `kankan fail`.")
+    assert agent.state().suspend_requested is None
+    assert agent.ok("task")["kind"] == "task"  # no longer `hold_wip`
 
 
 # ---------------------------------------------------------------------- analysis (workflow T§7)

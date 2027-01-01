@@ -15,23 +15,25 @@ instances."""
 from __future__ import annotations
 
 import dataclasses
+import math
 import os
 import signal
 import subprocess
 import time
 from collections import deque
 from dataclasses import dataclass
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, List, NoReturn, Optional, Set
 
-from kankan import build, clock, devindelivery, fastpoll, fastpoll_titles, faults, partners, procutil
+from kankan import agentcmds, build, clock, devindelivery, fastpoll, fastpoll_titles, faults, partners, procutil
 from kankan.agentstatus import Event, OscChannel, match
 from kankan import turbo
 from kankan.boardreader import LIVE, max_age
 from kankan.config import atomic_write_json, check_registry, project_lock
 from kankan.errors import KankanError, Status
 from kankan.refstore import card_ref
-from kankan.tmux import Tmux
+from kankan.tmux import TerminalActivity, Tmux
 from kankan.trello import Card
 from kankan import (activation, agy_quota_resume, alerts, approvalwait, boardsettings, cards, costs, dirtyworktree,
                     dispatcher, instances, labels, limit_reassign, login, messages, modelcheck, prefix, promptcache,
@@ -58,6 +60,10 @@ SCREEN_POLL = _screen_poll()
 FATAL_EXIT = 3  # configuration problems: the supervisor does not restart the launcher (agents T§5.1)
 LIMIT_STOP_REPORT_SECONDS = 1800  # agents T§5.8: a stop request pending this long in `limited` is reported
 CONFIRM_SECONDS = 15.0  # agents T§5.5, for a harness without a status channel
+REMINDER_DELAY_SECONDS = 120.0  # agent-stops F§3: a stopped agent is reminded after this time (not configurable)
+STOPPED_STATUS_SECONDS = 60.0  # agent-stops F§5: shorter stops are not shown by `kankan status`
+TERMINAL_INPUT_CONFIRM_SECONDS = 5.0  # agent-stops T§2.3: a key counts as typed when its client stays this long
+USER_RECENT_SECONDS = 60.0  # agent-stops F§3: terminal use this long before a stop means the user is there
 CLOSING_SECONDS = 60.0
 # agents T§5.3: the derived state of each launcher state (``starting`` depends on the task)
 DERIVED = {"idle": "idle", "working": "working", "suspending": "working", "closing": "working",
@@ -133,6 +139,20 @@ class Launcher:
         self.status_ready_since: Optional[float] = None
         self.start_deadline: Optional[float] = None
         self.ready_since: Optional[float] = None
+        # agent-stops T§3.2: the current stop, its reminder and its `Error`
+        self.stopped_mono: Optional[float] = None
+        self.stopped_wall: Optional[float] = None
+        self.stopped_published = False
+        self.reminder_attempted = False
+        self.reminded_wall: Optional[float] = None
+        self.terminal_turn = False
+        self.kankan_message_wall = _wall()
+        self.seen_terminal_activity: Optional[float] = None
+        self.terminal_input_seen: Optional[tuple[float, float]] = None  # unconfirmed: tmux time, monotonic time seen
+        self.inactivity_reports = 0
+        self.pending_inactivity_op: Optional[str] = None
+        self.next_inactivity_retry = 0.0
+        self.next_suspension_retry = 0.0
         self.last_cls = "unknown"
         self.turn_recorded = False  # the status path recorded a turn end in this step (it prevails over the screen)
         self.screen_stale = False  # this step's screen predates a turn start confirmed by status: it ends no turn
@@ -188,6 +208,7 @@ class Launcher:
         self.last_reconcile_check = 0.0
         self.unsent_pending: Optional[str] = None  # a give-back that could not release the card yet (agents T§5.5)
         self.unsent_writes: List[Write] = []  # the writes it held back, sent if the user undoes the change
+        self.suspended_writes: List[Write] = []  # the same for a suspension request not yet sent (agent-stops T§1.2)
         self.next_worktree_check = 0.0
         self.qa_prompted = False  # the agent process got the question task's prompt (workflow T§11.3)
         self.qa_resume_record: Optional[cards.Record] = None
@@ -273,10 +294,16 @@ class Launcher:
             if state == "waiting_human":
                 self.waiting_since_wall = _wall()  # resume-prompt T§3
         self.state = state
+        if state not in ("working", "suspending"):
+            self.ready_since = self.stopped_mono = self.stopped_wall = None
+            self.stopped_published = False
+            self.pending_inactivity_op = None
         derived = self.derived()
 
         def put(s: InstanceState) -> None:
             s.launcher_state, s.state = state, derived
+            if state not in ("working", "suspending"):
+                s.stopped = None
             if state == "idle" and not s.notes.get("idle_since"):
                 s.notes["idle_since"] = clock.iso(clock.now())
             elif state != "idle":
@@ -365,6 +392,7 @@ class Launcher:
         previous = self.load()
 
         def reset(state: InstanceState) -> None:
+            state.stopped = None
             state.status_period = None
             state.status_silent = False
             if not (state.task and (state.screen_blocked or {}).get("card") == state.task.get("card")):
@@ -920,10 +948,16 @@ class Launcher:
             self.recover_cardless_limit()  # false-usage-limits T§2: before the dialog and screen-watch returns
         self.end_completed_limit()  # false-usage-limits T§2: also before the dialog and screen-watch returns
         if dialog:
+            if self.state in ("working", "suspending"):
+                self.track_terminal_input()
+            self.clear_stopped()
             return False
         recovering = self.state == "limited" and agy_quota_resume.holds(self)
         # agy-quota-resume T§3: recovery reports a screen it does not know itself
         if not recovering and screenwatch.step(self, cls):  # blocked: no write, no forwarding; the card's checks go on
+            if self.state in ("working", "suspending"):
+                self.track_terminal_input()
+            self.clear_stopped(keep_report=True)
             if self.task is not None:
                 self.board_check()
             if self.stop_requested():
@@ -998,6 +1032,9 @@ class Launcher:
         """The board is unreachable: only local evidence and the pane are served. A graceful stop rechecks a failed
         Devin delivery against the screen and the transcript (publishing nothing), then keeps the card and exits,
         reporting an actual screen block before the delivery failure (devin-delivery T§4)."""
+        if self.state in ("working", "suspending"):
+            self.track_terminal_input()
+            self.outage_stop(self.delivery_screen(cls))
         stopping = self.stop_requested()
         if stopping and (self.agy.hold or (self.state == "limited" and agy_quota_resume.holds(self))) \
                 and not self.completion_pending():
@@ -1017,6 +1054,20 @@ class Launcher:
                 and not self.completion_pending():
             return self.stop_blocked("delivery", release=False)
         return False
+
+    def outage_stop(self, cls: Classification) -> None:
+        """Follow the agent's stop while the board is unreachable, since `kankan status` needs no board: only its time
+        is kept and shown. The wait for the reminder or `Error` starts once the board answers, so that an agent that
+        forgot to wait is put back to waiting first (agent-stops T§3.4)."""
+        if cls.state != "ready":
+            self.went_on(cls)
+        elif self.take_signal_peek():
+            self.clear_stopped()
+        elif self.task and self.harness_episode is None and not self.unstarted() and not self.writes \
+                and self.reconcile is None and self.qa_resume_record is None:
+            now = clock.monotonic()
+            self.begin_stop(now)
+            self.publish_stop_if_due(now)
 
     def delivery_screen(self, cls: Classification) -> Classification:
         if self.harness == "devin" and cls.state in ("unknown", "ready", "working"):
@@ -1195,6 +1246,7 @@ class Launcher:
         """The harness is logged in again: the agent restarts when the adapter says so, and the task's prompt is sent
         again (comments added meanwhile are forwarded at the next wait)."""
         self.log("login_recovered", restart=self.adapter.login_restart)
+        self.note_kankan_message()
         self.ready_since = None
         self.inactivity_reported = False
         self.reset_delivery()
@@ -1368,6 +1420,8 @@ class Launcher:
                     activated=activated)
 
     def begin_task(self, task: Dict[str, Any]) -> None:
+        self.note_kankan_message()
+        self.inactivity_reports = 0
         self.forget_turn()
         self.count_from_now(task, activated=True)
         agy_quota_resume.clear(self)
@@ -1447,6 +1501,8 @@ class Launcher:
         self.paste(write.text)
         if self.awaiting is None:
             self.writes.pop(0)
+            if write.kind == "forward":
+                self.note_kankan_message()
             self.next_flush = clock.monotonic() + 1.0
         return self.exit_now
 
@@ -1564,6 +1620,8 @@ class Launcher:
                     self.remember_delivery_cleanup(state)
 
             self.update(clear_delivery)
+        if write is not None and write.kind in ("prompt", "forward"):
+            self.note_kankan_message()
         if write is not None and write.kind == "prompt":
             self.log("prompt_delivered", card=(self.task or {}).get("card"))
             self.qa_prompted = True
@@ -1614,6 +1672,7 @@ class Launcher:
     def recover_delivery(self) -> None:
         """The agent works after a failed delivery (the user typed the prompt): the task goes on."""
         task = self.held_task
+        self.terminal_turn = True
         if self.writes and self.writes[0].pending_forward:
             self.writes.clear()
             self.reset_delivery()
@@ -1771,14 +1830,14 @@ class Launcher:
             self.unsent_pending = None
             self.writes = self.unsent_writes or [Write("prompt", activation.task_prompt(task["phase"]), initial=True)]
             self.unsent_writes = []
-        if self.load().suspension_logged is not None:
+        pending_state = self.load()
+        if pending_state.suspension_logged is not None or pending_state.suspend_requested is not None:
             # agy-quota-resume T§2: a stalled agent did not get the request, which would keep its recovery waiting
             recovering = self.state in ("limited", "logged_out") and agy_quota_resume.holds(self)
 
             def cancel_suspension(state: InstanceState) -> None:
                 state.suspension_logged = None
-                if self.harness == "devin" or recovering:
-                    state.suspend_requested = None
+                state.suspend_requested = None
             self.update(cancel_suspension)
             if recovering and self.agy.hold and not self.writes:
                 self.writes, self.agy.unsent = self.agy.unsent, []
@@ -1787,6 +1846,8 @@ class Launcher:
                     self, delivery.get("text")) == "draft":
                 self.save_delivery({**delivery, "failed": False, "label_set": False, "suspension_withheld": False})
                 self.clear_card_label("error", "delivery")
+        if self.suspended_writes and not self.writes:  # the user undid the change before the request was sent
+            self.writes, self.suspended_writes = self.suspended_writes, []
         self.delivery_label_removed(card)
         suitewait.board_step(self, card)
         from kankan import forward
@@ -1927,6 +1988,9 @@ class Launcher:
         if self.writes and not devin_delivery:  # Devin reconciles a write before suspending
             if self.agy.hold:
                 self.agy.unsent = list(self.writes)  # sent after all when the change is undone before the reset
+            else:  # not the one already pasted, nor a forward, which its journal queues again
+                unsent = self.writes[1:] if self.awaiting is not None else self.writes
+                self.suspended_writes = [write for write in unsent if not write.pending_forward]
             self.writes.clear()
             self.reset_delivery()
         if not devin_delivery and self.state in ("waiting_human", "waiting_tests") and self.release_waiting(reason):
@@ -2017,15 +2081,45 @@ class Launcher:
         pending = self.suspend_pending()
         if pending is None or (self.delivery and self.delivery.get("devin")) or not self.can_write(cls, queue=True):
             return False
-        reason = messages.SUSPEND_REASONS.get(str(pending.get("reason")), str(pending.get("reason")))
+        task = self.held_task
+        now = clock.monotonic()
+        if now < self.next_suspension_retry:
+            return False
+        try:
+            value = self.project.refs.read(card_ref(task["card"]))
+            record = cards.Record.from_blob(value.meta) if value is not None else None
+            cause = agentcmds.live_suspension(self.project, task["card"], record) if (
+                record is not None and record.holder == self.instance and record.session == self.held_lease.session
+            ) else None
+        except KankanError as err:
+            if err.status == Status.CONFIG_ERROR:
+                raise
+            self.log("board_check_failed", error=err.message)
+            self.next_suspension_retry = now + self.setting("wait_poll_seconds")
+            return False
+        if cause is None:
+            self.next_board_check = 0.0
+            return False
+
+        def save(state: InstanceState) -> bool:
+            # before the paste: an agent that yields at once finds the request on disk (agent-stops T§1.2)
+            if (state.task is None or state.task.get("id") != task["id"]
+                    or (state.suspend_requested or {}).get("task_id") != task["id"]):
+                return False
+            state.task["suspend_cause"] = cause
+            return True
+        if not self.update(save):
+            return False
+        task["suspend_cause"] = cause
+        reason = messages.SUSPEND_REASONS.get(cause, cause)
         self.paste(messages.SUSPEND_REQUEST.format(reason=reason))
 
         def clear(state: InstanceState) -> None:
-            if state.task is not None:
-                state.task["suspend_cause"] = pending.get("reason")
-            state.suspend_requested = None
+            if (state.suspend_requested or {}).get("task_id") == task["id"]:
+                state.suspend_requested = None
         self.update(clear)
-        self.ready_since = None
+        self.suspended_writes = []
+        self.note_kankan_message()
         self.set_state("suspending")
         return True
 
@@ -2087,6 +2181,7 @@ class Launcher:
         return dict(sig)
 
     def handle_signal(self, sig: Dict[str, Any]) -> None:
+        self.clear_stopped()
         kind = sig.get("kind")
         self.log("signal_received", kind=kind)
         self.harness_passed()
@@ -2107,12 +2202,14 @@ class Launcher:
                 self.task = current
 
     def working(self, cls: Classification) -> None:
+        self.track_terminal_input()
         sig = self.take_signal()
         if sig is not None:
             self.handle_signal(sig)
             return
         if self.state == "working" and self.suspend_pending():
-            self.send_suspension(cls)
+            if not self.send_suspension(cls) and not self.harness_step(cls):
+                self.check_inactivity(cls)  # a terminal that takes no write does not hide the stop
             return
         if self.harness_step(cls):
             return
@@ -2146,54 +2243,200 @@ class Launcher:
         if self.derived() == "waitinguser":
             self.refresh_prefix()
 
-    def check_inactivity(self, cls: Classification) -> None:
-        """A working instance whose screen stays ready without a signal for ``idle_ready_minutes`` (×3 while
-        suspending) gets `Error` (cause ``inactivity``), once per task. An agent ready with background work gets one
-        reminder per holding of the card first (background-work T§3)."""
+    def terminal_activity(self) -> TerminalActivity:
+        return self.tmux.terminal_activity(self.session_name())
+
+    def track_terminal_input(self) -> None:
+        """Note that the user typed in the terminal since kankan's last message: the turn is the user's. Attaching or
+        detaching alone does not count. The prefix key of a detach looks like typing until the client is gone, so a
+        key counts once another one follows or the client has stayed attached for a while (agent-stops T§2.3)."""
+        ta = self.terminal_activity()
+        if not ta.attached or ta.activity is None or ta.attached_at is None or ta.activity <= ta.attached_at:
+            self.terminal_input_seen = None
+            return
         now = clock.monotonic()
-        limit = self.setting("idle_ready_minutes") * 60 * (3 if self.state == "suspending" else 1)
-        self.ready_since = (self.ready_since or now) if cls.state == "ready" else None
-        if self.inactivity_reported or not self.task or self.ready_since is None:
-            return
-        if now - self.ready_since >= limit:
-            if self.background_reminder_due(cls):
-                self.remind_background(cls)
+        seen = self.terminal_input_seen
+        if seen is not None and seen[0] <= ta.attached_at:
+            seen = self.terminal_input_seen = None  # of an earlier client, which detached between two steps
+        if self.seen_terminal_activity is None or ta.activity > self.seen_terminal_activity:
+            self.seen_terminal_activity = ta.activity
+            if ta.activity < math.floor(self.kankan_message_wall):
                 return
-            self.inactivity_reported = True
-            if self.task.get("kind") == "question":
-                return  # the conversation goes on (agents T§5.10)
-            comment = messages.NO_SIGNAL_BACKGROUND.format(session=self.session_name(), instance=self.instance) \
-                if cls.background else messages.NO_SIGNAL
-            try:
-                labels.set_label(self.project, self.task["card"], self.project.cfg.labels["error"], "inactivity",
-                                 self.store, comment=comment, op_id=f"inactive-{self.task['id']}",
-                                 attribution=self.attribution(comment))
-            except KankanError as err:
-                self.log("label_failed", error=err.message)
-
-    def background_reminder_due(self, cls: Classification) -> bool:
-        """The reminder applies (background-work T§3 step 1): working (not suspending) on a task or merge-request
-        card, background work shown, and no reminder yet in this holding of the card (its assignment)."""
-        task = self.held_task
-        return self.state == "working" and task.get("kind") != "question" and cls.background is not None \
-            and self.load().background_reminder != task.get("assignment")
-
-    def remind_background(self, cls: Classification) -> None:
-        """Write the reminder when the screen allows it, after checking again that it is still due; the record comes
-        before the paste, so a launcher that dies between them never writes a second one (background-work T§3)."""
-        if not self.can_write(cls):
-            return  # still past the limit: the next step decides again
-        task = self.held_task
-        fresh = self.screen()
-        state = self.load()
-        signal = state.signal is not None and state.signal.get("task_id") == task["id"]
-        if fresh.state != "ready" or fresh.background is None or signal or self.suspend_pending() \
-                or state.background_reminder == task.get("assignment"):
+            if seen is None:
+                self.terminal_input_seen = (ta.activity, now)
+                return
+        elif seen is None or now - seen[1] < TERMINAL_INPUT_CONFIRM_SECONDS:
             return
-        self.update(lambda s: setattr(s, "background_reminder", task.get("assignment")))
-        self.ready_since = None  # the inactivity time starts again from the next ready step
-        self.paste(messages.BACKGROUND_REMINDER)
-        self.log("background_reminder", card=task["card"], pattern=fresh.background)
+        self.terminal_turn = True
+        self.terminal_input_seen = None
+
+    def user_at_terminal(self) -> bool:
+        """The user deals with the agent directly, so no reminder is written: they started the turn, or opened the
+        terminal or typed in it since shortly before the stop (agent-stops F§3)."""
+        if self.terminal_turn:
+            return True
+        activity = self.terminal_activity().activity
+        return self.stopped_wall is not None and activity is not None \
+            and activity >= math.floor(self.stopped_wall - USER_RECENT_SECONDS)
+
+    def clear_stopped(self, *, keep_report: bool = False) -> None:
+        """The agent is not stopped any more: a later stop begins anew (agent-stops T§3.4)."""
+        self.ready_since = self.stopped_mono = self.stopped_wall = None
+        if not keep_report:
+            self.pending_inactivity_op = None
+        if self.stopped_published:
+            self.stopped_published = False
+            self.update(lambda state: setattr(state, "stopped", None))
+
+    def note_kankan_message(self) -> None:
+        """kankan wrote a message that sets the agent to work: it may be reminded again (agent-stops T§3.3)."""
+        self.reminder_attempted = False
+        self.reminded_wall = None
+        self.terminal_turn = False
+        self.kankan_message_wall = _wall()
+        self.seen_terminal_activity = self.terminal_activity().activity
+        self.terminal_input_seen = None
+        self.inactivity_reported = False
+        self.clear_stopped()
+
+    def begin_stop(self, now: float) -> None:
+        """Keep the time of the first ready screen of a stop."""
+        if self.stopped_mono is None:
+            self.stopped_mono = self.ready_since if self.ready_since is not None else now
+            self.stopped_wall = _wall()
+
+    def publish_stop_if_due(self, now: float) -> None:
+        if not self.stopped_published and self.stopped_mono is not None \
+                and now - self.stopped_mono >= STOPPED_STATUS_SECONDS:
+            self.publish_stopped()
+
+    def publish_stopped(self) -> None:
+        """Save the stop, and its reminder if any, for `kankan status`."""
+        if self.stopped_wall is None:
+            return
+
+        def iso(wall: float) -> str:
+            return clock.iso(datetime.fromtimestamp(wall, timezone.utc))
+        stopped = {"since": iso(self.stopped_wall),
+                   "reminded_at": iso(self.reminded_wall) if self.reminded_wall is not None else None}
+        self.update(lambda state: setattr(state, "stopped", stopped))
+        self.stopped_published = True
+
+    def _approval_waiting(self, task: Dict[str, Any]) -> bool:
+        """A file of the held card waits for the user's approval, by the local record."""
+        from kankan import workflow
+        value = self.project.refs.read(card_ref(task["card"]))
+        record = cards.Record.from_blob(value.meta) if value is not None else None
+        return bool(record is not None and record.holder == self.instance
+                    and record.assignment == task.get("assignment") and record.stage == task.get("phase")
+                    and workflow.approval_waiting(record, record.stage) is not None)
+
+    def send_reminder(self, cls: Classification, now: float) -> str:
+        """Write the reminder that fits the stopped agent (agent-stops F§3, T§3.6 step 6), after checking everything
+        again: ``sent``, ``abort`` (the next step decides), ``user`` (at the terminal) or ``cant_write`` (including
+        a failed paste)."""
+        if not self.can_write(cls):
+            return "user" if self.user_at_terminal() else "cant_write"
+        fresh = self.screen()
+        if fresh.state != "ready":
+            return "abort"
+        if self.user_at_terminal():
+            return "user"
+        task = self.held_task
+
+        def check(state: InstanceState) -> tuple[bool, Optional[str]]:
+            valid = (state.task or {}).get("id") == task["id"] and (state.signal or {}).get("task_id") != task["id"]
+            if self.state == "working" and (state.suspend_requested or {}).get("task_id") == task["id"]:
+                valid = False
+            return valid, agentcmds._delivered_suspend_cause(state, str(task["id"]))
+        valid, cause = self.update(check)
+        if not valid:
+            return "abort"
+        if cause is not None:
+            kind, text = "suspension", messages.SUSPEND_REQUEST.format(reason=messages.SUSPEND_REASONS.get(cause, cause))
+        elif self._approval_waiting(task):
+            kind, text = "approval", messages.REMINDER_APPROVAL
+        elif fresh.background is not None:
+            kind, text = "background", messages.BACKGROUND_REMINDER
+        else:
+            kind = "stop"
+            template = messages.STOP_REMINDER_QUESTION if task.get("kind") == "question" else messages.STOP_REMINDER
+            text = template.format(way_out=messages.way_out(str(task.get("phase") or ""),
+                                                            str(task.get("kind") or "task")))
+        self.reminder_attempted = True  # before the paste: a failing one is not repeated
+        self.ready_since = now
+        try:
+            self.paste(text)
+        except (KankanError, OSError) as err:
+            self.log("stop_reminder_failed", card=task["card"], task=task["id"], kind=kind, error=str(err))
+            return "cant_write"
+        self.reminded_wall = _wall()
+        self.publish_stopped()
+        fields: Dict[str, Any] = {"card": task["card"], "task": task["id"], "kind": kind, "text": text}
+        if kind == "background" and fresh.background:
+            fields["pattern"] = fresh.background
+        self.log("stop_reminder", **fields)
+        return "sent"
+
+    def went_on(self, cls: Classification) -> None:
+        """The screen is not ready: the stop is over, and an agent at work has its next stop reported again."""
+        if cls.state == "working":
+            self.inactivity_reported = False
+        self.clear_stopped(keep_report=cls.state != "working")
+
+    def check_inactivity(self, cls: Classification) -> None:
+        """An agent whose screen stays ready without a signal gets one reminder per message of kankan, is shown as
+        stopped by `kankan status`, and after ``idle_ready_minutes`` (×3 when asked to give the card back) gets `Error`
+        (cause ``inactivity``), again after each later stop; never on a question card (agent-stops T§3.6)."""
+        if not self.task or self.harness_episode is not None or self.unstarted():
+            self.clear_stopped()
+            return
+        if cls.state != "ready":
+            self.went_on(cls)
+            return
+        now = clock.monotonic()
+        self.begin_stop(now)
+        if self.ready_since is None:
+            self.ready_since = now
+        if self.inactivity_reported:
+            self.publish_stop_if_due(now)
+            return
+        cause = agentcmds._delivered_suspend_cause(self.load(), str(self.task["id"]))
+        idle = self.setting("idle_ready_minutes") * 60
+        limit = idle * (3 if self.state == "suspending" or cause is not None else 1)
+        # a queued suspension goes before a reminder, also while the board cannot confirm it: the stop is still reported
+        queued = self.state == "working" and self.suspend_pending() is not None
+        if not self.reminder_attempted and not queued \
+                and now - self.ready_since >= min(REMINDER_DELAY_SECONDS, idle) and not self.user_at_terminal():
+            if self.send_reminder(cls, now) in ("sent", "abort"):
+                return
+        self.publish_stop_if_due(now)
+        if now - self.ready_since < limit:
+            return
+        if self.task.get("kind") == "question":
+            self.inactivity_reported = True  # the conversation goes on (agents T§5.10)
+            return
+        if now < self.next_inactivity_retry:
+            return
+        if self.pending_inactivity_op is None:
+            self.inactivity_reports += 1  # also when this report stays uncertain: the next stop gets its own comment
+            self.pending_inactivity_op = f"inactive-{self.task['id']}-{self.inactivity_reports}"
+        if cls.background:
+            comment = messages.NO_SIGNAL_BACKGROUND.format(session=self.session_name(), instance=self.instance)
+        elif self.reminded_wall is not None:
+            comment = messages.NO_SIGNAL_REMINDED.format(session=self.session_name())
+        else:
+            comment = messages.NO_SIGNAL.format(session=self.session_name())
+        try:
+            labels.set_label(self.project, self.task["card"], self.project.cfg.labels["error"], "inactivity",
+                             self.store, comment=comment, op_id=self.pending_inactivity_op,
+                             attribution=self.attribution(comment))
+        except KankanError as err:
+            self.log("label_failed", error=err.message)
+            self.next_inactivity_retry = now + self.setting("wait_poll_seconds")
+            return
+        self.inactivity_reported = True
+        self.pending_inactivity_op = None
 
     def session_name(self) -> str:
         """The instance's tmux session, as `tmux attach -t` takes it."""
@@ -2204,6 +2447,7 @@ class Launcher:
         ``harness_ready_seconds`` without a signal afterwards is a question (agents T§9). True while it shows."""
         now = clock.monotonic()
         if cls.state == "harness_prompt":
+            self.clear_stopped()  # it waits for an answer
             op, excerpt = harness_excerpt(self.adapter, self.last_screen)
             if self.harness_episode is None or self.harness_episode.get("excerpt") != excerpt:
                 self.harness_episode = {"op": op, "excerpt": excerpt, "seen_at": _wall(), "ready_since": None}
@@ -2473,6 +2717,8 @@ class Launcher:
         task = self.task
         if task is None:
             return
+        self.note_kankan_message()
+        self.inactivity_reports = 0
         if clear_prefix:
             self.clear_prefix(task["card"])
         self.forget_turn()
@@ -2480,6 +2726,7 @@ class Launcher:
         costs.guard(paths, "end", task["card"], costs.end, paths, task, self.instance, self.harness, worked=worked)
         self.remove_teamreview(str(task["id"]))
         self.writes.clear()
+        self.suspended_writes = []
         self.reset_delivery()
         self.harness_episode = None
         self.task = None
@@ -2507,13 +2754,15 @@ class Launcher:
         buffered writes, signals and verifications go; the instance stays ``limited`` without a card, and its title
         prefix and labels are the board cleanup's (``limit_reassign.finish_release``)."""
         task = self.task
+        self.note_kankan_message()
+        self.inactivity_reports = 0
         self.forget_turn()
         self.writes.clear()
         self.reset_delivery()
         self.harness_episode = None
         self.task = None
         self.qa_resume_record = None
-        self.unsent_pending, self.unsent_writes = None, []
+        self.unsent_pending, self.unsent_writes, self.suspended_writes = None, [], []
         self.reconcile = None
         self.resume_label = self.resume_window = None
         self.prev_state = None

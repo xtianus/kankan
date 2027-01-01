@@ -806,7 +806,7 @@ def test_state_has_the_fields_of_agents_technical_4_6(project):
     # `attachment_cursor` (workflow T§20.3) is described with `comment_cursor` in the table's reused row;
     # `start_failures` is specified by assignment fallback T§2, which changes the table once consolidated
     assert fields == STATE_FIELDS | {"convergence_failures", "attachment_cursor", "start_failures",
-                                     "background_reminder",  # background-work T§3, until consolidated
+                                     "stopped",  # agent-stops T§3.1, until consolidated
                                      "limit_episode",  # limit-reassign T§1, until consolidated
                                      "delivery_cleanup", "stop_comment", "stop_observation", "suspension_logged",
                                      "partner_command_at"}  # strong-weak T§7, until consolidated

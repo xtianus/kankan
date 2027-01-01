@@ -135,8 +135,9 @@ class InstanceState:
     # reason (the last one), reported (the ``since`` alert A9 was posted for, or None), kept (card IDs whose kept
     # record was logged)}; cleared by a start, `up`, `start` and `instance recover`
     start_failures: dict[str, Any] | None = None
-    # the assignment whose holding already got the background-work reminder (background-work T§3): one per holding
-    background_reminder: Optional[str] = None
+    # agent-stops T§3.1: {"since": ISO UTC, "reminded_at": ISO UTC or None} while the agent has been stopped without a
+    # signal for at least a minute (`kankan status` shows it), None otherwise
+    stopped: dict[str, Any] | None = None
     # limit-reassign T§1, T§4: the usage-limit episode of the harness process (id, pid, start, card, assignment,
     # after_resume) and, after a reassignment, the retirement of the old conversation and worktree (``retire``)
     limit_episode: dict[str, Any] | None = None

@@ -216,7 +216,7 @@ TUNE_DESCRIPTIONS = {
                          "members, so that Trello notifies them of every comment; without it, only the comments that "
                          "need the user mention someone."),
     "session_prefix": "Prefix of kankan's tmux session names: letters, digits or `_`, then `-`.",
-    "idle_ready_minutes": "Minutes an agent may show a ready screen without a signal before its card gets an Error label.",
+    "idle_ready_minutes": "Minutes a stopped agent may stay without a signal, counted from kankan's reminder if it got one, before its card gets an Error label; with 1, the reminder also comes after one minute instead of two.",
     "idle_exit_minutes": "Minutes an idle agent instance lives before it is asked to exit; empty: never.",
     "screen_blocked_minutes": "Minutes an unrecognized screen may last before the agent counts as blocked and its card is reported.",
     "ready_settle_seconds": "Seconds a ready screen must last without interruption before kankan's first write to an agent without a status channel.",
@@ -947,8 +947,53 @@ FORWARD_ATTACHMENT = "- {name}: {where} [{status}]"
 FORWARDED = "kankan: forwarded to the agent."
 RESUMED = "kankan: resumed (answered from the terminal)."
 APPROVAL_TICKED = "kankan: `{item}` ticked; go on with your task."  # workflow technical §7.3
-NO_SIGNAL = "kankan: agent stopped without a signal; it needs a look."  # agents technical §5.10
-# background-work F§3: the reminder written to an agent ready with background work, and its `Error` comment
+# agent-stops T§3.7: the `Error` comment of an agent that stopped without a signal, without and after a reminder
+NO_SIGNAL = ("kankan: agent stopped without a signal; it needs a look. Attach to its session (`tmux attach -t {session}`) "
+             "and tell it to go on.")
+NO_SIGNAL_REMINDED = ("kankan: agent stopped without a signal, also after a reminder; it needs a look. Attach to its "
+                      "session (`tmux attach -t {session}`) and tell it to go on.")
+# agent-stops F§2, T§1.3: what an agent can use in its phase instead of giving the card back (<way out>)
+WAY_OUT_ANALYSIS = ("If you need an answer from the user, run `kankan ask`. If something prevents you from going on, "
+                    "run `kankan fail`.")
+WAY_OUT_WORK = ("If you need an answer from the user, run `kankan ask`. If something prevents you from going on, run "
+                "`kankan block` or `kankan fail`.")
+WAY_OUT_INTEGRATION = "If something prevents you from going on, run `kankan block` or `kankan fail`."
+WAY_OUT_QUESTION = "If something prevents you from going on, run `kankan fail`."
+
+
+def way_out(phase: str, kind: str) -> str:
+    """agent-stops T§1.3: the <way out> of an agent of ``phase`` on a card of ``kind``."""
+    if kind == "question":
+        return WAY_OUT_QUESTION
+    if phase == "analysis":
+        return WAY_OUT_ANALYSIS
+    if phase == "integration":
+        return WAY_OUT_INTEGRATION
+    return WAY_OUT_WORK
+
+
+AGENT_YIELD_NOT_SUSPENDED = ("this card is not suspended (no `HOLD`, no move by the user, no request from kankan), so it "
+                             "cannot be given back. Unfinished work is no reason to stop: go on with the task until it is "
+                             "finished. {way_out}")
+# agent-stops F§3, T§3.7: the reminder to a stopped agent (text A, on a question card, and text C)
+STOP_REMINDER = ("kankan: you stopped without telling kankan that your task is finished, or why you cannot finish it. Go on "
+                 "with the task now, in this turn, until it is finished, then run the command that ends your phase. "
+                 "Unfinished work is no reason to stop. If a process you started is still running, wait for it. "
+                 "{way_out} If a kankan command told you to stop, stay stopped: kankan tells the user.")
+STOP_REMINDER_QUESTION = ("kankan: you stopped without telling kankan that your task is finished, or why you cannot finish "
+                          "it. Go on with the task now, in this turn, until it is finished, then answer with `kankan "
+                          "answer`, or run `kankan handoff` when the card is to be implemented. Unfinished work is no "
+                          "reason to stop. If a process you started is still running, wait for it. {way_out} If a kankan "
+                          "command told you to stop, stay stopped: kankan tells the user.")
+REMINDER_APPROVAL = ("kankan: you stopped without telling kankan why, while a file of this card waits for the user's "
+                     "approval. Do not go past the approval. If you changed the file, commit it and hand it over again. "
+                     "If you only answered a comment, run `kankan wait`. If you need an answer from the user, run "
+                     "`kankan ask`.")
+# agent-stops T§4.2: `kankan status` of an instance stopped for at least a minute
+STATUS_STOPPED = "(stopped since {since})"
+STATUS_STOPPED_REMINDED = "(stopped since {since}, reminded at {reminded})"
+# background-work F§3: the reminder written to an agent ready with background work (text B of agent-stops F§3), and its
+# `Error` comment
 BACKGROUND_REMINDER = ("kankan: your turn ended without a signal while a process you started is still running. Wait for "
                        "it to finish, or stop it if you no longer need it, then go on with your task or signal kankan. "
                        "Do not end your turn while it runs.")

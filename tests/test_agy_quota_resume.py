@@ -200,8 +200,10 @@ def test_the_menu_is_closed_and_one_resume_continues_the_task(project, fake, lau
     wall(3, 16)
     run_steps(launcher, 30)
     assert tmux.inputs == []
+    launcher.reminder_attempted, launcher.reminded_wall = True, 1.0  # reminded before the stall
     run_steps(launcher, 60)
     assert tmux.inputs == ["Down", "Down", "Down", "Enter", "resume", "Enter"]
+    assert not launcher.reminder_attempted and launcher.reminded_wall is None  # `resume` sets it to work
     assert launcher.state == "working"
     assert not [name for name in label_names(fake, stalled) if name.startswith("Resume ")]
     assert state_of(project, launcher).agy_recovery is None and state_of(project, launcher).limit_episode is None
