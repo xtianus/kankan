@@ -1615,3 +1615,80 @@ def test_unheld_fast_poll_window_wakes_the_dispatcher_early(project, monkeypatch
     dispatcher.wait_next_cycle(project, None, None)
     assert virtual_time[0] == 3
     assert steps == []
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_cycle_survives_plugin_discovery_permission_refusal(project, fake, status):
+    from kankan import fastpoll
+
+    fake.inject("GET", r"/1/boards/[^/]+/plugins$", str(status), times=10)
+    run(project)
+    assert fastpoll._load(project)["plugins_unsupported_logged"]
+
+
+def test_cycle_continues_settings_after_refused_activity(project, monkeypatch):
+    from kankan import fastpoll
+
+    original_poll = boardsettings.poll
+    calls = []
+
+    def poll(*args, **kwargs):
+        calls.append(True)
+        return original_poll(*args, **kwargs)
+
+    def refused(*args, **kwargs):
+        raise KankanError(Status.CONFIG_ERROR, "activity refused")
+
+    monkeypatch.setattr(project.board, "board_activity", refused)
+    monkeypatch.setattr(boardsettings, "poll", poll)
+    run(project)
+    assert calls
+    assert fastpoll.backing_off(project)
+
+
+def test_due_title_runs_before_shortened_dispatcher_deadline(project, monkeypatch, virtual_time):
+    from kankan import fastpoll, fastpoll_titles, turbo
+
+    write_settings(project.main_checkout, {"wait_poll_seconds": 30, "fast_poll_seconds": 3})
+    monkeypatch.setattr(clock, "monotonic", lambda: virtual_time[0])
+    monkeypatch.setattr(turbo, "is_active", lambda project, now=None: False)
+    monkeypatch.setattr(fastpoll, "needs_dispatcher_cycle", lambda project: True)
+    monkeypatch.setattr(fastpoll_titles, "next_due_at", lambda project: 0.0)
+    steps = []
+    monkeypatch.setattr(dispatcher, "_fast_step", lambda project, actor: steps.append(virtual_time[0]))
+    dispatcher.wait_next_cycle(project, None, None)
+    assert steps == [1]
+    assert virtual_time[0] == 3
+
+
+@pytest.mark.parametrize("source", ["settings_read", "settings_step", "board_read"])
+def test_dispatcher_transient_errors_back_off_open_windows(project, monkeypatch, source):
+    from kankan import fastpoll
+    from kankan.project import Project
+
+    window = fastpoll.Window("workflow", fastpoll.WORKFLOW, "Implement feature", float("inf"))
+    monkeypatch.setattr(fastpoll, "windows", lambda project: [window])
+    error = KankanError(Status.NETWORK_ERROR, "offline")
+
+    def fail(_cycle):
+        raise error
+
+    if source == "settings_read":
+        monkeypatch.setattr(boardsettings, "poll", lambda project, **kwargs: error)
+        assert "settings" not in run(project).errors
+    elif source == "settings_step":
+        steps = [(name, fail if name == "settings" else step) for name, step in dispatcher.STEPS]
+        monkeypatch.setattr(dispatcher, "STEPS", steps)
+        assert run(project).errors["settings"] == "offline"
+    else:
+        def finish_wait(project, actor, report, next_title):
+            assert report is None
+            assert fastpoll.backing_off(project)
+            dispatcherstate.update(project.paths, lambda state: setattr(state, "stop_requested", True))
+            return next_title
+
+        monkeypatch.setattr(Project, "open", lambda cwd: project)
+        monkeypatch.setattr(dispatcher, "cycle", lambda project, actor: fail(None))
+        monkeypatch.setattr(dispatcher, "wait_next_cycle", finish_wait)
+        assert dispatcher.main(str(project.paths.repo)) == 0
+    assert fastpoll.backing_off(project)

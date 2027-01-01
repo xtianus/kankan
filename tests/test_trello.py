@@ -1395,3 +1395,11 @@ def test_read_board_plugins_params_refusals_and_errors(fake, board, monkeypatch)
     with pytest.raises(KankanError) as exc:
         c.read_board_plugins(b["id"])
     assert exc.value.status == Status.TRELLO_ERROR
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_board_plugins_permission_refusal_is_unsupported(fake, board, status):
+    board_id = board[0]["id"]
+    fake.inject("GET", f"/1/boards/{board_id}/plugins$", str(status))
+    result = client(fake).read_board_plugins(board_id)
+    assert result.refused and result.payload == []

@@ -263,3 +263,198 @@ def test_discovery_failure_keeps_the_last_match_until_retry(board, clock, monkey
     clock.offset += board.settings.get("poll_seconds") + 1
     assert fastpoll.resolve_power_up(board).plugin_id == PLUGIN
     assert len(reads) == 3
+
+
+def test_quiet_period_unaffected_by_presence_refreshes(board, fake_trello, clock, monkeypatch):
+    """F§5, F§11 test 7: presence refreshes never move ``noticed_at``, delay the 10 s quiet period, or post comments."""
+    import json
+
+    from kankan import boardsettings, messages, trello
+    from tests.test_fastpoll import IMPL, card, choose, kankan_comments
+
+    monkeypatch.setattr(trello, "time", clock)
+    write_settings(board.main_checkout, {"fast_poll_power_up_id": PLUGIN, "turbo_mode": "no",
+                                         "fast_poll_seconds": 3, "settings_poll_seconds": 20,
+                                         "fast_window_seconds": 60})
+
+    def advance(seconds):
+        clock.offset += seconds
+        fake_trello.pass_time(seconds)
+
+    advance(30)
+    boardsettings.poll(board)
+    impl = card(board, fake_trello, IMPL)["id"]
+    applied = messages.SETTINGS_APPLIED.split("{", 1)[0]
+    assert not kankan_comments(fake_trello, impl, applied)
+    comments_before = len(fake_trello.card_comments(impl))
+    state_path = board.paths.kankan_dir / "fast-poll.json"
+
+    advance(21)
+    fake_trello.set_card_plugin_data(impl, PLUGIN, {"presenceAt": clock.time() * 1000})
+    boardsettings.poll(board)
+    opened = json.loads(state_path.read_text())["windows"][impl]
+    assert opened["noticed_at"] is None
+    assert len(fake_trello.card_comments(impl)) == comments_before
+
+    advance(4)
+    ts_idle = clock.time() * 1000
+    fake_trello.set_card_plugin_data(impl, PLUGIN, {"presenceAt": ts_idle})
+    boardsettings.poll(board)
+    refreshed = json.loads(state_path.read_text())["windows"][impl]
+    assert refreshed["presence_at"] == ts_idle > opened["presence_at"]
+    assert refreshed["noticed_at"] is None
+    assert len(fake_trello.card_comments(impl)) == comments_before
+
+    choose(fake_trello, impl, "claude", "claude-opus55-high")
+    activity = fake_trello.state["cards"][impl]["dateLastActivity"]
+    advance(5)
+    ts_early = clock.time() * 1000
+    fake_trello.set_card_plugin_data(impl, PLUGIN, {"presenceAt": ts_early})
+    assert fake_trello.state["cards"][impl]["dateLastActivity"] == activity
+    boardsettings.poll(board)
+    assert not kankan_comments(fake_trello, impl, applied)
+    early = json.loads(state_path.read_text())["windows"][impl]
+    assert early["presence_at"] == ts_early
+    assert early["noticed_at"] is not None
+
+    advance(7)
+    ts_latest = clock.time() * 1000
+    fake_trello.set_card_plugin_data(impl, PLUGIN, {"presenceAt": ts_latest})
+    assert fake_trello.state["cards"][impl]["dateLastActivity"] == activity
+    boardsettings.poll(board)
+    assert [c for c in kankan_comments(fake_trello, impl, applied) if "claude-opus55-high" in c]
+    final = json.loads(state_path.read_text())["windows"][impl]
+    assert final["presence_at"] == ts_latest > ts_early
+    assert final["noticed_at"] == early["noticed_at"]
+
+
+def test_disabling_power_up_stops_presence_reads_after_poll_seconds(board, fake_trello, clock, monkeypatch):
+    """F§3, F§11 test 6: disabling the Power-Up on the board stops presence reads once ``poll_seconds`` elapses."""
+    from kankan import boardreader, trello
+
+    monkeypatch.delenv("KANKAN_TEST_NO_CACHE", raising=False)
+    monkeypatch.setattr(boardreader, "time", clock)
+    monkeypatch.setattr(trello, "time", clock)
+    write_settings(board.main_checkout, {"fast_poll_power_up_id": "", "turbo_mode": "no",
+                                         "poll_seconds": 20, "fast_window_seconds": 60})
+    fake_trello.add_board_plugin(board.cfg.board_id, PLUGIN, "kankan", fastpoll.CANONICAL_CONNECTOR_URL)
+    target = fake_trello.add_card(board.cfg.lists["analysis"], "Open card")
+    fake_trello.set_card_plugin_data(target["id"], PLUGIN, {"presenceAt": clock.time() * 1000})
+    fastpoll.observe(board, board.board.snapshot(LIVE))
+    assert fastpoll.active_power_up_id(board) == PLUGIN
+    [original] = fastpoll.windows(board)
+
+    def advance(seconds):
+        clock.offset += seconds
+        fake_trello.pass_time(seconds)
+
+    fake_trello.state["board_plugins"][board.cfg.board_id][PLUGIN]["enabled"] = False
+    advance(10)
+    fake_trello.set_card_plugin_data(target["id"], PLUGIN, {"presenceAt": clock.time() * 1000})
+    before = len(fake_trello.request_params)
+    fastpoll.observe(board, board.board.snapshot(LIVE))
+    requests = fake_trello.request_params[before:]
+    assert not any(path.endswith("/plugins") for _, path, _ in requests)
+    assert any(params.get("card_pluginData") == "true" for _, _, params in requests)
+    assert fastpoll.active_power_up_id(board) == PLUGIN
+    [still_active] = fastpoll.windows(board)
+    assert still_active.expires_at > original.expires_at
+
+    advance(11)
+    fake_trello.set_card_plugin_data(target["id"], PLUGIN, {"presenceAt": clock.time() * 1000})
+    fastpoll.observe(board, board.board.snapshot(LIVE))
+    assert fastpoll.active_power_up_id(board) is None
+    assert not fastpoll.plugin_data_wanted(board)
+    assert [window.expires_at for window in fastpoll.windows(board)] == [still_active.expires_at]
+
+    before = len(fake_trello.request_params)
+    fastpoll.observe(board, board.board.snapshot(LIVE))
+    requests = fake_trello.request_params[before:]
+    assert not any(path.endswith("/plugins") or "card_pluginData" in params for _, path, params in requests)
+    advance(60)
+    fastpoll.observe(board, board.board.snapshot(LIVE))
+    assert fastpoll.windows(board) == []
+
+
+@pytest.mark.parametrize("refusal", ["plugins", "card_plugin_data"])
+def test_activity_triggers_keep_working_when_power_up_is_refused(board, fake_trello, clock, refusal):
+    """F§7, F§11 test 7: refused discovery or card ``pluginData`` leaves comment and checklist triggers working."""
+    import json
+
+    if refusal == "plugins":
+        write_settings(board.main_checkout, {"fast_poll_power_up_id": "", "turbo_mode": "no"})
+        fake_trello.refuse_board_plugins = True
+    else:
+        write_settings(board.main_checkout, {"fast_poll_power_up_id": PLUGIN, "turbo_mode": "no"})
+        fake_trello.card_plugin_data = "refuse"
+    target = fake_trello.add_card(board.cfg.lists["review"], "Review")
+    checklist = board.trello.create_checklist(target["id"], "Steps")
+    item = board.trello.create_check_item(checklist.id, "Done", False)
+    fake_trello.set_card_plugin_data(target["id"], PLUGIN, {"presenceAt": clock.time() * 1000})
+    fastpoll.observe(board, board.board.snapshot(LIVE))
+    assert fastpoll.windows(board) == []
+    if refusal == "plugins":
+        assert json.loads((board.paths.kankan_dir / "fast-poll.json").read_text())["plugins_unsupported_logged"] is True
+        assert fastpoll.active_power_up_id(board) is None
+    else:
+        assert not board.board.card_plugin_data_available()
+
+    fake_trello.user_comment(target["id"], "Please review")
+    clock.offset += 4
+    fastpoll.observe(board, board.board.snapshot(LIVE))
+    [window] = fastpoll.windows(board)
+    assert window.card_id == target["id"] and window.kind == fastpoll.WORKFLOW
+    for checked in (True, False):
+        fake_trello.user_tick_check_item(target["id"], item.id, checked)
+        clock.offset += 4
+        fastpoll.observe(board, board.board.snapshot(LIVE))
+        [extended] = fastpoll.windows(board)
+        assert extended.card_id == target["id"] and extended.expires_at > window.expires_at
+        window = extended
+
+
+def test_normalization_fire_prefix_lifecycle(board, fake_trello, clock, monkeypatch):
+    """F§6, F§11 test 8: ``🔥 ✅ Card`` restores ``✅ `` without a second comment, drops only ``🔥 `` on expiry, and
+    keeps ``🔥 `` when ``HOLD`` is removed."""
+    from kankan import boardsettings, dispatcher, trello
+
+    monkeypatch.setattr(trello, "time", clock)
+    monkeypatch.setattr(boardsettings, "check_status", lambda project, agent_type: "ok")
+    write_settings(board.main_checkout, {"fast_poll_power_up_id": PLUGIN, "turbo_mode": "no",
+                                         "fast_window_seconds": 30})
+    raw = fake_trello.add_card(board.cfg.lists["normalization"], "Card", desc="")
+    fake_trello.set_card_plugin_data(raw["id"], PLUGIN, {"presenceAt": clock.time() * 1000})
+
+    def norm_comments():
+        return [c for c in fake_trello.card_comments(raw["id"]) if "this card is normalized" in c]
+
+    def start(project, name):
+        return True
+
+    dispatcher.cycle(board, start=start)
+    assert fake_trello.state["cards"][raw["id"]]["name"] == "🔥 ✅ Card"
+    assert len(norm_comments()) == 1
+
+    fake_trello.user_rename(raw["id"], "🔥 Card")
+    dispatcher.cycle(board, start=start)
+    assert fake_trello.state["cards"][raw["id"]]["name"] == "🔥 ✅ Card"
+    assert board.cfg.labels["hold"] in fake_trello.state["cards"][raw["id"]]["idLabels"]
+    assert len(norm_comments()) == 1
+
+    clock.offset += 32
+    fake_trello.pass_time(32)
+    dispatcher.cycle(board, start=start)
+    assert fastpoll.windows(board) == []
+    assert fake_trello.state["cards"][raw["id"]]["name"] == "✅ Card"
+
+    fake_trello.set_card_plugin_data(raw["id"], PLUGIN, {"presenceAt": clock.time() * 1000})
+    dispatcher.cycle(board, start=start)
+    assert fake_trello.state["cards"][raw["id"]]["name"] == "🔥 ✅ Card"
+    assert [window.card_id for window in fastpoll.windows(board)] == [raw["id"]]
+
+    fake_trello.user_label(raw["id"], board.cfg.labels["hold"], add=False)
+    dispatcher.cycle(board, start=start)
+    assert fake_trello.state["cards"][raw["id"]]["idList"] == board.cfg.lists["analysis"]
+    assert fake_trello.state["cards"][raw["id"]]["name"] == "🔥 Card"
+    assert [window.card_id for window in fastpoll.windows(board)] == [raw["id"]]
+    assert len(norm_comments()) == 1

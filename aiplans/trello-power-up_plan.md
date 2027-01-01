@@ -72,6 +72,7 @@ Files: `docs/developer-manual.md`, `docs/user-manual.md`, `aiknowledge/trello.md
 
 ## Affected files
 
+- aiknowledge/architecture.md
 - aiplans/trello-power-up_plan.md
 - aiknowledge/trello.md
 - aispecs/kanban_requirements.md

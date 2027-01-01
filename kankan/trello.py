@@ -983,10 +983,11 @@ class TrelloClient:
         return Read(data, sent_at, response_date, refused, plugin_data_refused, card_refused, card_given)
 
     def read_board_plugins(self, board_id: str) -> Read:
-        """B10: the Power-Ups enabled on the board, undecoded; ``refused``, with none, on HTTP 400 or 404."""
+        """B10: the Power-Ups enabled on the board, undecoded; ``refused`` on HTTP 400, 401, 403 or 404."""
         sent_at = time.time()
-        response = self._request("GET", f"/1/boards/{board_id}/plugins", {"filter": "enabled"})
-        if response.status in (400, 404):
+        response = self._request("GET", f"/1/boards/{board_id}/plugins", {"filter": "enabled"},
+                                 ok_codes=(200, 401, 403))
+        if response.status in (400, 401, 403, 404):
             return Read([], sent_at, response.response_date, refused=True)
         if response.status != 200 or not isinstance(response.payload, list):
             raise KankanError(Status.TRELLO_ERROR, f"Trello board Power-Ups: HTTP {response.status}, invalid response",

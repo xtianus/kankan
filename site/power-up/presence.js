@@ -15,6 +15,7 @@
 		let inFlight = false;
 		let pendingSync = false;
 		let pendingForce = false;
+		let archived = false;
 		let timer = null;
 		let key = null;
 		try {
@@ -48,11 +49,17 @@
 			clear();
 			timer = setTimeout(() => sync({ force }), delay + Math.floor(random() * 2000));
 		}
+		// An archived card gets no status and no timer; only a redraw or a visibility change resumes it.
+		function pauseIfArchived(card) {
+			archived = Boolean(card.closed);
+			if (archived) onStatus('archived');
+			return archived;
+		}
 		async function sync({ force = false } = {}) {
 			clear();
 			if (disposed || readonly) return;
 			if (hidden()) {
-				onStatus('paused');
+				if (!archived) onStatus('paused');
 				return;
 			}
 			if (inFlight) {
@@ -68,7 +75,8 @@
 					return;
 				}
 				const card = await t.card('closed');
-				if (card.closed || disposed || hidden()) return;
+				if (disposed || hidden()) return;
+				if (pauseIfArchived(card)) return;
 				const current = now();
 				const raw = read();
 				let local = Number(raw);
@@ -108,7 +116,8 @@
 					return;
 				}
 				const latestCard = await t.card('closed');
-				if (latestCard.closed || disposed || hidden()) return;
+				if (disposed || hidden()) return;
+				if (pauseIfArchived(latestCard)) return;
 				const previous = read();
 				const timestamp = now();
 				const newerLocal = Number(previous);
@@ -147,7 +156,7 @@
 			if (readonly || disposed) return;
 			if (hidden()) {
 				clear();
-				onStatus('paused');
+				if (!archived) onStatus('paused');
 			} else {
 				void sync();
 			}
@@ -167,6 +176,12 @@
 			options.window.addEventListener('beforeunload', dispose);
 		}
 		void sync();
+		if (typeof t.render === 'function') {
+			// A restore can arrive while a check that still sees the card archived is in flight.
+			t.render(() => {
+				if (archived || inFlight) void sync();
+			});
+		}
 		return { sync, dispose };
 	}
 	return { create };

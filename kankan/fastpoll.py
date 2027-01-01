@@ -50,7 +50,7 @@ _malformed_logged: set[str] = set()
 
 @dataclass(frozen=True)
 class Window:
-    """An open window: the card, its ``kind`` (``settings`` or ``control``), its title when last seen and the
+    """An open window: the card, its kind (settings, control, workflow, global commands or login), its title and the
     wall-clock time it closes at without further activity."""
     card_id: str
     kind: str
@@ -650,7 +650,11 @@ def _check_windows(project: Project, actor: Optional[Actor]) -> None:
             raise
         failed(project, err)
         return
-    observe(project, snap)
+    try:
+        observe(project, snap)
+    except KankanError as err:
+        failed(project, err)
+        return
     current = windows(project)
     if backing_off(project):
         return

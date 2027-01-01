@@ -1589,7 +1589,10 @@ def _resume_gc(cycle: Cycle) -> None:
 def _settings(cycle: Cycle) -> None:
     """The setting cards (agents T§3.2), their programs not installed (harness-enable T§8), the model checks (run in a background thread, never holding the project lock) and the login coordinator (T§9)."""
     project = cycle.project
-    fastpoll.observe(project, cycle.snapshot)
+    try:
+        fastpoll.observe(project, cycle.snapshot)
+    except KankanError as err:
+        fastpoll.failed(project, err)
     error = boardsettings.poll(project, observe=False)
     if error is not None and error.status in fastpoll.TRANSIENT and fastpoll.windows(project):
         fastpoll.failed(project, error)

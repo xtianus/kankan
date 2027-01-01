@@ -445,3 +445,54 @@ def test_manual_removal_preserves_old_read_projection(setup_titles):
     fake.user_rename(card["id"], "Review Agents")
     titles.reconcile(project, [project.board.card(card["id"], LIVE)])
     assert titles.effective_name(old, titles.view(project)) == "Review Agents"
+
+
+def test_reconcile_fix_preserves_owned_fire_on_workflow_card(git_repo, fake_trello, monkeypatch, capsys):
+    """F§6, F§11 test 8: ``kankan reconcile --fix`` keeps an owned ``🔥 `` on workflow cards."""
+    import json
+    import time
+
+    from kankan import cli as v2_cli
+    from kankan.cards import Record
+    from kankan.refstore import card_ref
+    from tests.helpers import write_settings
+
+    plugin = "kankan-test-powerup"
+    project = bind_project(git_repo, fake_trello, monkeypatch)
+    monkeypatch.chdir(git_repo)
+    write_settings(project.main_checkout, {"fast_poll_power_up_id": plugin, "turbo_mode": "no"})
+
+    stranded = fake_trello.add_card(project.cfg.lists["impl"], "👷 Stranded card")
+    stale = fake_trello.add_card(project.cfg.lists["impl"], "👷 Held-less card")
+    plain = fake_trello.add_card(project.cfg.lists["analysis"], "Open workflow card")
+    lone = fake_trello.add_card(project.cfg.lists["analysis"], "🔥 User title")
+    record = Record(card=stale["id"], short=stale["shortLink"], stage="impl")
+    project.refs.create(card_ref(stale["id"]), project.refs.write_blob(record.to_dict()))
+    now_ms = time.time() * 1000
+    for target in (stranded, stale, plain):
+        fake_trello.set_card_plugin_data(target["id"], plugin, {"presenceAt": now_ms})
+
+    fastpoll.observe(project, project.board.snapshot(LIVE))
+    assert stranded["name"] == "🔥 👷 Stranded card"
+    assert stale["name"] == "🔥 👷 Held-less card"
+    assert plain["name"] == "🔥 Open workflow card"
+
+    code = v2_cli.main(["reconcile", "--fix", "--json"])
+    out, err = capsys.readouterr()
+    assert code == 0, err
+    issues = json.loads(out)["data"]
+    fixed = {(issue["kind"], issue["subject"]) for issue in issues if issue["fixed"]}
+    assert ("stranded_card_moved", stranded["id"]) in fixed
+    assert ("stale_prefix_removed", stale["id"]) in fixed
+    assert not any(issue["kind"] == "stale_prefix" and not issue["fixed"] for issue in issues)
+
+    assert stranded["idList"] == project.cfg.lists["analysis"]
+    assert stranded["name"] == "🔥 Stranded card"
+    assert stale["idList"] == project.cfg.lists["impl"]
+    assert stale["name"] == "🔥 Held-less card"
+    assert plain["name"] == "🔥 Open workflow card"
+    assert lone["name"] == "🔥 User title"
+    entries = titles.view(project).entries
+    for target, expected in ((stranded, "Stranded card"), (stale, "Held-less card"), (plain, "Open workflow card")):
+        assert entries[target["id"]]["state"] == "owned"
+        assert entries[target["id"]]["confirmed_source"] == expected

@@ -412,3 +412,44 @@ def test_ac5_a_window_opening_before_the_cleanup_retry_keeps_one_indicator(proje
     clock.advance(WINDOW + 1)
     fastpoll.step(project, actor)
     assert title_of(fake, card_id) == original
+
+
+def test_check_windows_backs_off_on_observation_error(project, monkeypatch):
+    def refused(*args, **kwargs):
+        raise KankanError(Status.CONFIG_ERROR, "activity refused")
+
+    monkeypatch.setattr(fastpoll, "observe", refused)
+    fastpoll._check_windows(project, dispatcher_actor(project))
+    assert fastpoll.backing_off(project)
+
+
+def test_global_commands_fast_check_and_transient_backoff(project, monkeypatch):
+    from kankan import globalcommands
+
+    window = fastpoll.Window("global", fastpoll.GLOBAL_COMMANDS, "Global Commands", 9999999999)
+    monkeypatch.setattr(fastpoll, "observe", lambda *args: None)
+    monkeypatch.setattr(fastpoll, "windows", lambda *args: [window])
+    calls = []
+
+    def failing_run(*args):
+        calls.append(True)
+        raise KankanError(Status.NETWORK_ERROR, "offline")
+
+    monkeypatch.setattr(globalcommands, "run", failing_run)
+    fastpoll._check_windows(project, dispatcher_actor(project))
+    assert calls == [True]
+    assert fastpoll.backing_off(project)
+
+
+@pytest.mark.parametrize("status", [401, 403])
+def test_discovery_refusal_preserves_comment_trigger(project, fake, clock, status):
+    from kankan import boardconfig
+
+    card = fake.add_card(project.cfg.lists["kankan"], next(iter(boardconfig.TITLES.values())))
+    fake.inject("GET", r"/1/boards/[^/]+/plugins$", str(status), times=10)
+    fastpoll.observe(project, project.board.snapshot(LIVE))
+    assert fastpoll._load(project)["plugins_unsupported_logged"]
+    clock.advance(FAST + 1)
+    fake.user_comment(card["id"], "hello")
+    fastpoll.observe(project, project.board.snapshot(LIVE))
+    assert card["id"] in {window.card_id for window in fastpoll.windows(project)}

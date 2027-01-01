@@ -616,6 +616,9 @@ def test_section_loads_presence_controller() -> None:
     assert 'id="probe"' not in html
     assert "presenceProbeAt" not in html
     assert "turboActivityAt" not in html
+    # The status line must fit the 40px frame without the browser's default spacing.
+    assert "html, body, p { margin: 0; padding: 0; }" in html
+    assert "font: 12px/16px " in html
 
 
 def test_presence_refresh_reload_visibility_and_observer() -> None:
@@ -710,6 +713,7 @@ function fixture(opts = {}) {
     const timers = new Map(), values = new Map(), shared = new Map();
     const statuses = [], writes = [], listeners = {};
     let writable = true, closed = false, reject = false, gate = null;
+    const renders = [];
     const storage = {
         getItem(key) { if (opts.blocked) throw Error('blocked'); return values.get(key) ?? null; },
         setItem(key, value) { if (opts.blocked) throw Error('blocked'); values.set(key, value); },
@@ -727,6 +731,7 @@ function fixture(opts = {}) {
                 getContext: () => ({board, card}),
                 memberCanWriteToModel: async () => { if (gate) await gate; return writable; },
                 card: async () => ({closed}),
+                render: fn => { renders.push(fn); },
                 get: async () => shared.get(id) || 0,
                 set: async (_s, _v, _k, value) => {
                     writes.push([id, value]);
@@ -742,6 +747,7 @@ function fixture(opts = {}) {
     }
     return {
         options, timers, values, shared, writes, statuses, listeners, doc,
+        render() { renders.forEach(fn => fn()); },
         advance(ms) { clock += ms; },
         setClosed(value) { closed = value; },
         setReject(value) { reject = value; },
@@ -780,10 +786,59 @@ function fixture(opts = {}) {
 
     const archive = fixture();
     archive.setClosed(true);
-    create(archive.options());
+    const archivedView = create(archive.options());
     await flush();
     assert.equal(archive.writes.length, 0);
     assert.equal(archive.timers.size, 0);
+    assert.equal(archive.statuses.at(-1), 'archived');
+    archive.setClosed(false);
+    archive.render();
+    await flush();
+    assert.equal(archive.writes.length, 1);
+    assert.equal(archive.statuses.at(-1), 'active');
+    assert.equal(archive.timers.size, 1);
+
+    // Archiving while open stops the timer; a redraw after the restore resumes it.
+    archive.setClosed(true);
+    archive.advance(15000);
+    archive.fire();
+    await flush();
+    assert.equal(archive.writes.length, 1);
+    assert.equal(archive.statuses.at(-1), 'archived');
+    assert.equal(archive.timers.size, 0);
+    archive.render();
+    await flush();
+    assert.equal(archive.timers.size, 0);
+    archive.doc.hidden = true;
+    archive.listeners.visibilitychange();
+    assert.equal(archive.statuses.at(-1), 'archived');
+    archive.doc.hidden = false;
+    archive.setClosed(false);
+    archive.render();
+    await flush();
+    assert.equal(archive.writes.length, 2);
+    assert.equal(archive.statuses.at(-1), 'active');
+    assert.equal(archive.timers.size, 1);
+    archivedView.dispose();
+
+    // A section loaded in an already hidden tab publishes nothing until it is shown.
+    const background = fixture();
+    background.doc.hidden = true;
+    background.doc.visibilityState = 'hidden';
+    const backgroundView = create(background.options());
+    await flush();
+    background.render();
+    await flush();
+    assert.equal(background.writes.length, 0);
+    assert.equal(background.values.size, 0);
+    assert.equal(background.timers.size, 0);
+    assert.equal(background.statuses.at(-1), 'paused');
+    background.doc.hidden = false;
+    background.doc.visibilityState = 'visible';
+    background.listeners.visibilitychange();
+    await flush();
+    assert.equal(background.writes.length, 1);
+    backgroundView.dispose();
 
     const skew = fixture();
     skew.shared.set('b/c', 9000000);
