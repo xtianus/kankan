@@ -382,7 +382,7 @@ With [suite warden F§5](suitewarden_spec_functional.md#5-waiting-for-the-result
 
 **Merges that change no file.** When the card branch has commits beyond the integration branch but changes no file against it, such as a merge request with nothing new to merge ([§9.6](#96-merge-requests)), no tests run in any phase and no verification is required, whatever the card's test options; the merge's `Kankan-Tested` trailer says `no-changes`. kankan is certain of it once the card branch is synchronized: before that, a change the integration branch made independently can hide it, and the card's options decide until integration. A card branch whose only difference is an empty folder recorded by Git, which changes no file, is not such a merge: the card's options decide.
 
-**Source changes with a test skip.** Either test skip waives kankan's verification. Synchronization and the check of the exact branch tip still apply. The merge records `Kankan-Tested: skipped-all` when all tests were skipped and `Kankan-Tested: skipped-full-suite` when the full suite was skipped. Documentation-only changes retain `docs-only` and merges that change no file `no-changes`.
+**Source changes with a test skip.** `skip full test suite and kankan verify` waives kankan's verification; `skip focused tests` alone does not. Synchronization and the check of the exact branch tip still apply. The merge records `Kankan-Tested: skipped-all` when both items are ticked and `Kankan-Tested: skipped-full-suite` when only `skip full test suite and kankan verify` is. Documentation-only changes retain `docs-only` and merges that change no file `no-changes`.
 
 **Guarantees.**
 - Only the exact tip submitted for integration, containing the current integration branch, enters the integration branch.
