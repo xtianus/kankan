@@ -2163,7 +2163,7 @@ class Launcher:
             if self.task.get("kind") == "question":
                 return  # the conversation goes on (agents T§5.10)
             comment = messages.NO_SIGNAL_BACKGROUND.format(session=self.session_name(), instance=self.instance) \
-                if cls.background else messages.NO_SIGNAL
+                if cls.background else messages.NO_SIGNAL.format(session=self.session_name())
             try:
                 labels.set_label(self.project, self.task["card"], self.project.cfg.labels["error"], "inactivity",
                                  self.store, comment=comment, op_id=f"inactive-{self.task['id']}",
