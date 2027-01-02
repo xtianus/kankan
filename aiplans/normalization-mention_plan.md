@@ -1,6 +1,6 @@
 # Remove normalization mention — implementation plan
 
-[Card ZV17hWs6](https://trello.com/c/ZV17hWs6) removes the `@mention` that kankan currently adds to normalization comments on cards without card members. Checked against `kankan-agents` at `6b4b238` (`kankan/VERSION` `0.3.106`).
+[Card ZV17hWs6](https://trello.com/c/ZV17hWs6) removes the `@mention` that kankan currently adds to normalization comments on cards without card members. Checked against `kankan-agents` at `57bf101` (`kankan/VERSION` `0.3.115`). The airesumer integration changed other passages in the workflow specifications and user manual. Apply the edits below to the named passages and preserve the surrounding updates.
 
 ## Scope and boundaries
 
@@ -25,7 +25,7 @@
      - In `_complete` (`fresh_start=True`), replace `normalize.comment_notifying_once(project, card.id, messages.NORMALIZED, normalize.stay_op_id(card.id, operation.stay_id))` with `project.trello.comment_once(card.id, messages.NORMALIZED, normalize.stay_op_id(card.id, operation.stay_id))`.
    - In [`kankan/notify.py`](../kankan/notify.py):
      - In `ensure_members`'s docstring, qualify "the comment that follows falls back to a mention" to "a following notifying comment falls back to a mention" (since a failed add during normalization no longer falls back to a mention).
-   - In [`kankan/VERSION`](../kankan/VERSION): raise the version above the tip of `kankan-agents` (currently `0.3.106` → `0.3.107`).
+   - In [`kankan/VERSION`](../kankan/VERSION): raise the version above the tip of `kankan-agents` (at the checked tip, `0.3.115` → `0.3.116`).
 
 2. **Update specifications and user documentation.**
    - [`aispecs/workflow_spec_functional.md`](../aispecs/workflow_spec_functional.md):
@@ -54,7 +54,7 @@
    - Run the focused test suite covering normalization, reset, preserved `notifying` callers in dispatcher and agent reports, and acceptance index:
      `.venv/bin/python -m pytest -q tests/test_normalize.py tests/test_normalization_reset.py tests/test_dispatcher_cycle.py tests/test_agent_reports.py tests/test_acceptance_index.py`
    - Commit the changes and then run `python3 -I kankan.tune/check-version.py kankan-agents` (which checks committed `HEAD` against `kankan-agents`) and confirm exit code 0.
-   - Respect the card's `workflow.tests` policy (currently `focused`, with `skip full test suite and kankan verify` ticked).
+   - Re-read `kankan task --json` after committing the implementation to get the test policy for the code diff. The plan-only diff has policy `none`. With `skip full test suite and kankan verify` ticked, the implementation is expected to take focused tests through a partner.
 
 ## Affected files
 
