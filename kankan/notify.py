@@ -62,7 +62,7 @@ def had_members(project: Project, card_id: str) -> bool:
 def ensure_members(project: Project, card_id: str, *, always: bool = False) -> bool:
     """Workflow F§14.1: with ``add_card_members`` on, or ``always`` (the `Alerts` card), a card without members that
     never had any gets the board's admins and normal members other than kankan's account. Returns True when nothing
-    more is due; False after a Trello failure (logged: the caller goes on and the comment that follows falls back to
+    more is due; False after a Trello failure (logged: the caller goes on and a following notifying comment falls back to
     a mention)."""
     if not always and not project.settings.get("add_card_members"):
         return True

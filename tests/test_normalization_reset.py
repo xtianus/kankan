@@ -1,6 +1,6 @@
 """Returning a previously started card to Normalization."""
 
-from kankan import checklists, dispatcher, normalization_controller, normalization_reset
+from kankan import checklists, dispatcher, messages, normalization_controller, normalization_reset
 from kankan.boardreader import LIVE
 from tests.helpers import bind_project
 
@@ -57,6 +57,9 @@ def test_authorized_reset_restores_defaults_and_removes_comments(git_repo, fake_
     card_id = card["id"]
     project.trello.add_comment(card_id, "Old comment", "reset-cleanup-test")
     operation = offer(project, actor, card_id)
+    offers = [c.text for c in project.board.live_comment_inventory(card_id)
+              if c.text.startswith(messages.NORMALIZATION_RESET_OFFER)]
+    assert len(offers) == 1 and "@" not in offers[0]
     live = project.board.card(card_id, LIVE)
     assert live is not None
     item = checklists.find(live, checklists.WORKFLOW, "skip analysis phase")
@@ -76,7 +79,8 @@ def test_authorized_reset_restores_defaults_and_removes_comments(git_repo, fake_
     assert restored is not None and restored[1].state == "incomplete"
     assert checklists.find_by_id(live, operation.data["item_id"]) is None
     comments = project.board.live_comment_inventory(card_id)
-    assert len(comments) == 1 and "this card is normalized" in comments[0].text
+    assert len(comments) == 1 and comments[0].text.startswith(messages.NORMALIZED)
+    assert "@" not in comments[0].text
 
 
 def test_preserved_merge_request_marker_does_not_restore_merge_routing(git_repo, fake_trello, monkeypatch):
@@ -219,8 +223,9 @@ def test_preserve_offer_names_removed_integration_label(git_repo, fake_trello, m
     offer(project, actor, card_id)
     live = project.board.card(card_id, LIVE)
     assert live is not None and label.id not in live.label_ids
-    assert any("restore the removed label" in comment.text and "integration:non-default" in comment.text
-               for comment in project.board.live_comment_inventory(card_id))
+    offers = [comment.text for comment in project.board.live_comment_inventory(card_id)
+              if "restore the removed label" in comment.text and "integration:non-default" in comment.text]
+    assert len(offers) == 1 and "@" not in offers[0]
     fake_trello.user_label(card_id, label.id)
     fake_trello.user_label(card_id, project.cfg.labels["hold"], add=False)
     step(project, actor)

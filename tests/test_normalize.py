@@ -8,7 +8,7 @@ import pytest
 
 from kankan.config import read_json
 from kankan.refstore import card_ref
-from kankan import adapters, boardsettings, checklists, dispatcher, normalize, tune
+from kankan import adapters, boardsettings, checklists, dispatcher, messages, normalize, notify, tune
 from kankan.cards import Record
 from kankan.config import save_config
 from tests.helpers import bind_project, enable_devin, write_settings
@@ -59,7 +59,7 @@ def items(fake, card_id, checklist):
 
 
 @pytest.mark.parametrize("add", [False, True])
-def test_normalization_steps_and_stays(project, fake, add):
+def test_normalization_steps_and_stays(project, fake, add, monkeypatch):
     """HOLD, the Workflow items (defaults ticked, `do not use` unticked), members, prefix and one comment per stay; the
     prefix removed by hand normalizes again without a second comment; a later stay comments again."""
     write_settings(project.paths.repo, {"add_card_members": add, "workflow.skip-review-phase": True,
@@ -68,6 +68,11 @@ def test_normalization_steps_and_stays(project, fake, add):
     raw = fake.add_card(norm, "Task", desc="")  # no description needed in Normalization
     member = fake.add_member("alice")
     fake.add_board_member(project.cfg.board_id, member)
+
+    def unexpected_mention(*args):
+        pytest.fail("normalization must not request mentions")
+
+    monkeypatch.setattr(notify, "mention", unexpected_mention)
     report = run(project)
     assert (raw["id"], "normalized") in report.normalized
     card = card_of(fake, raw["id"])
@@ -82,7 +87,8 @@ def test_normalization_steps_and_stays(project, fake, add):
     assert (member["id"] in card["idMembers"]) is add
     normalized = [c for c in fake.card_comments(raw["id"]) if "this card is normalized" in c]
     assert len(normalized) == 1
-    assert normalized[0].count("@boardowner") == (0 if add else 1)
+    assert normalized[0].startswith(messages.NORMALIZED)
+    assert "@" not in normalized[0]
     stay = entry(project, raw["id"])["stay"]
     assert isinstance(stay, str) and stay and entry(project, raw["id"])["commented"] is True
     # nothing more while normalized and held
@@ -103,6 +109,7 @@ def test_normalization_steps_and_stays(project, fake, add):
     fake.user_move(raw["id"], norm)
     run(project)
     assert comment_count(fake, raw["id"]) == 2
+    assert all(c.startswith(messages.NORMALIZED) and "@" not in c for c in fake.card_comments(raw["id"]))
     assert entry(project, raw["id"])["stay"] != stay
 
 

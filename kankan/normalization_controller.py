@@ -180,8 +180,8 @@ def _setup(project: Project, actor: cards.DispatcherActor, state: Lifecycle, val
         _advance(project, actor, state, value, operation, "setting_up", item_id=None,
                  before_items=sorted(checklists.item_ids(fresh)))
         return
-    comment = normalize.comment_notifying_once(
-        project, card.id, normalize.reset_offer_text(operation.data.get("integration_labels", [])),
+    comment = project.trello.comment_once(
+        card.id, normalize.reset_offer_text(operation.data.get("integration_labels", [])),
         f"reset-offer-{operation.operation_id}")
     held = project.cfg.labels["hold"]
     check = checklists.reconcile_item_unticked(
@@ -295,8 +295,8 @@ def _complete(project: Project, actor: cards.DispatcherActor, state: Lifecycle, 
                                            accept=lambda candidate: _inside(project, candidate))
         if prepared is None or project.cfg.labels["hold"] not in prepared.label_ids:
             return
-        normalize.comment_notifying_once(project, card.id, messages.NORMALIZED,
-                                         normalize.stay_op_id(card.id, operation.stay_id))
+        project.trello.comment_once(card.id, messages.NORMALIZED,
+                                    normalize.stay_op_id(card.id, operation.stay_id))
     else:
         item_id = operation.data.get("item_id")
         if isinstance(item_id, str):

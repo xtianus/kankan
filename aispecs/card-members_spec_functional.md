@@ -33,7 +33,7 @@ With either value:
 
 **Cards with card members** work as today: Trello notifies them of every comment, and kankan mentions nobody.
 
-**Cards that never had card members** get a mention on every notifying comment, and only there: the card's creator, or the board's admins when kankan created the card or its creator is unknown, as in workflow F§14.1. The notifying comments are those listed there: questions of agents, errors, blocks, answers to questions, handoff summaries, files waiting for approval, the comment that a card is normalized, invalid setting cards and invalid headings, and alerts.
+**Cards that never had card members** get a mention on every notifying comment, and only there: the card's creator, or the board's admins when kankan created the card or its creator is unknown, as in workflow F§14.1. The notifying comments are those listed there: questions of agents, errors, blocks, answers to questions, handoff summaries, files waiting for approval, invalid setting cards and invalid headings, and alerts.
 
 Some comments that report a problem have no mention today, which goes unnoticed because the cards have card members. With this feature they too are notifying comments, so on a card that never had card members they carry the mention:
 
@@ -42,11 +42,11 @@ Some comments that report a problem have no mention today, which goes unnoticed 
 - the comment that an integration is done locally but could not be pushed;
 - on the `Login` card, the comments that a harness is logged out, that it was logged out again right after its login, that its login expires soon, and that a sign-in attempt failed or expired. kankan creates that card, so they mention the board's admins, the only people who can sign in from it. The sign-in link, kankan's immediate replies to a comment and the comments that a harness is logged in mention nobody.
 
-**Routine comments** mention nobody, so on a card without card members they notify nobody: claims, moves, agents' notes, review reports, kankan's replies to something the user just did on the board, and the comments on [dependency waits](dependency-waits_spec_functional.md) and [overlap waits](overlap-wait_spec_functional.md#2-the-comment-on-a-waiting-card). A user who wants to follow a card closely joins it or watches it in Trello.
+**Routine comments** mention nobody, so on a card without card members they notify nobody: normalization comments (including reset offers), claims, moves, agents' notes, review reports, kankan's replies to something the user just did on the board, and the comments on [dependency waits](dependency-waits_spec_functional.md) and [overlap waits](overlap-wait_spec_functional.md#2-the-comment-on-a-waiting-card). A user who wants to follow a card closely joins it or watches it in Trello.
 
 ## 4. Acceptance tests
 
-1. With the setting absent, a card the user created without card members goes through normalization, analysis, implementation, review and integration: it never gets a card member. The comment that it is normalized and the request to approve its specification mention its creator. The claim comments mention nobody.
+1. With the setting absent, a card the user created without card members goes through normalization, analysis, implementation, review and integration: it never gets a card member. The request to approve its specification mentions its creator. The normalization and claim comments mention nobody.
 2. With the setting absent, on another such card in `Implementation`, an agent asks a question, reports an error and blocks the card: each of the three comments mentions the creator.
 3. With the setting at `yes`, a card in a workflow list that never had card members gets the board's admins and normal members before kankan's first comment, and no comment mentions anyone.
 4. With either value, a card to which the user added one person keeps exactly that person, and no comment mentions anyone.

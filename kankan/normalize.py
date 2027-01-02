@@ -24,7 +24,7 @@ from kankan.boardreader import LIVE
 from kankan.config import Paths, atomic_write_json, project_lock, read_json
 from kankan.errors import KankanError, Status
 from kankan.refstore import RefValue, card_ref
-from kankan.trello import Card, Comment, Snapshot
+from kankan.trello import Card, Snapshot
 from kankan import fastpoll_titles, normalization_reset
 from kankan import adapters, cards, checklists, inspector_publish, messages, notify, prefix, workflow
 from kankan.cards import Record
@@ -80,11 +80,6 @@ def notifying(project: Project, card_id: str, text: str) -> str:
     """A notifying comment (workflow T§20.1): the mentions due on a card without members, then the text."""
     mentions = notify.mention(project, card_id)
     return f"{mentions} {text}" if mentions else text
-
-
-def comment_notifying_once(project: Project, card_id: str, text: str, op_id: str) -> Comment:
-    """Post a notifying comment once per ``op_id`` (evaluating mentions only when absent)."""
-    return project.trello.comment_once(card_id, lambda: notifying(project, card_id, text), op_id)
 
 
 def reset_offer_text(removed_integration_labels: Sequence[str] = ()) -> str:
@@ -376,7 +371,7 @@ class Normalizer:
             notify.ensure_members(project, card.id)
             ensure_prefix(project, card.id)
             if not entries[card.id].get("commented"):
-                comment_notifying_once(project, card.id, messages.NORMALIZED, stay_op_id(card.id, stay))
+                project.trello.comment_once(card.id, messages.NORMALIZED, stay_op_id(card.id, stay))
                 entries[card.id] = record_stay(project.paths, card.id, stay, commented=True)
         project.log("card_normalized", card=card.id, stay=stay)
         self.done.append((card.id, "normalized"))
