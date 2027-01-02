@@ -219,6 +219,18 @@ Do you want to proceed?
 
 After the block the agent may end its turn without a kankan signal. The default Claude adapter recognizes the prompt as the state `harness_prompt` (patterns `will automatically block this request` and `do you want to proceed`, all required); the fixture `harness_prompt__claude_dangerous_rm.txt` is built from this report, not captured. The handling (a question on the card, and the user's reply forwarded as instructions) is specified in the [agents specification](../aispecs/workflowagents_spec_functional.md#9-harness-prompts). To be captured: the screen during the countdown and after the block, and the version of Claude Code that shows it.
 
+### Mobile notifications and the stopped countdown (observed 2027-01-02)
+
+Observed with Claude Code 2.1.358 on `analysis-claude-1`, in a 79x19 pane, for `rm -f $S/*.out $S/*.err` ("Dangerous rm operation on possibly-empty variable path"). `S` was assigned earlier in the same command; the prompt itself suggests `"${S:?}"/*.out` or a literal path.
+
+**A cursor key stops the countdown.** The user pressed Down in the agent's session. The prompt then stayed open without the line `will automatically block this request`, with the cursor on `2. No`. kankan had logged `harness_prompt` while the countdown ran, but `kankan adapter check` reads the screen without that line as `unknown`, because all the patterns are required. The prompt then waits for an answer in the session, and `kankan status` keeps showing the instance as `working`.
+
+**Problem.** Claude Code notifies the user's mobile app about the prompt, without knowing that kankan handles it. The user cannot tell a prompt that resolves itself from one that needs them, and opening the session and pressing a key turns the first into the second.
+
+**What to do today.** Ignore a notification from a kankan agent and act on the card's `Answer needed`, `Error` or `Blocked`. A prompt whose countdown was stopped must be answered in the session.
+
+**Possible fix (not implemented, not tested).** Turn the notifications off for kankan's agents only: add `"inputNeededNotifEnabled": false` and `"agentPushNotifEnabled": false` to the JSON that the launcher passes to Claude Code with `--settings` (today only `statusLine`, and only when the adapter's prompt cache reporter is `claude_status_line`). The user's own sessions keep the values of `~/.claude/settings.json`. To be checked first: that `--settings` overrides both values, that no notification arrives for a prompt, and that the sessions remain reachable from the mobile app (`remoteControlAtStartup` is a separate setting).
+
 ## Codex usage limit under a padded composer (2026-12-13)
 
 A real Codex 0.177.4 usage-limit screen, captured from `review-codex-1` and saved as `tests/fixtures/screens/limit__codex_limit_padded_composer.txt` (the pane was 158x48 at capture, 200x50 when the limit appeared). The limit came as the answer to the first prompt of a new conversation: `■ You’ve hit your usage limit. Upgrade to Pro (…), visit … to purchase more credits or try` / `again at 7:04 PM.`, wrapped over two lines. Codex keeps its composer and footer at the bottom of the pane, so the limit message stayed at the top with about 40 blank rows below it. A window of the last 30 rows *including blank rows* missed it, and the screen read `ready`, which led to the inactivity `Error`. Since then the classifier reads the last `tail_lines` non-blank lines. The same turn sent the OSC 7501 status value `error`, which the status channel does not map.
