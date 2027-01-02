@@ -1,8 +1,18 @@
 """Returning a previously started card to Normalization."""
 
-from kankan import checklists, dispatcher, messages, normalization_controller, normalization_reset
+import pytest
+
+from kankan import checklists, dispatcher, messages, normalization_controller, normalization_reset, notify
 from kankan.boardreader import LIVE
 from tests.helpers import bind_project
+
+
+@pytest.fixture
+def forbid_mentions(monkeypatch):
+    def unexpected_mention(*args):
+        pytest.fail("normalization reset must not request mentions")
+
+    monkeypatch.setattr(notify, "mention", unexpected_mention)
 
 
 def prepare(git_repo, fake, monkeypatch):
@@ -51,7 +61,7 @@ def test_unhold_preserves_comments_and_ticks(git_repo, fake_trello, monkeypatch)
     assert any(comment.text.startswith("Keep this") for comment in project.board.live_comment_inventory(card_id))
 
 
-def test_authorized_reset_restores_defaults_and_removes_comments(git_repo, fake_trello, monkeypatch):
+def test_authorized_reset_restores_defaults_and_removes_comments(git_repo, fake_trello, monkeypatch, forbid_mentions):
     fake = fake_trello
     project, card, actor = prepare(git_repo, fake, monkeypatch)
     card_id = card["id"]
@@ -205,7 +215,7 @@ def test_lost_stay_file_keeps_settled_reset_epoch(git_repo, fake_trello, monkeyp
     assert normalize.load(project.paths)[card_id]["stay"] == stay
 
 
-def test_preserve_offer_names_removed_integration_label(git_repo, fake_trello, monkeypatch):
+def test_preserve_offer_names_removed_integration_label(git_repo, fake_trello, monkeypatch, forbid_mentions):
     from kankan import cards, gitutil
     from kankan.refstore import card_ref
 
